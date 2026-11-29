@@ -9539,6 +9539,53 @@
           "status_history"
         ]
       },
+      "DeviceDetail": {
+        "description": "One fact about a device's hardware.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/DeviceDetailKey"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ]
+      },
+      "DeviceDetailKey": {
+        "description": "What a `DeviceDetail` states. Serialized upper-case; clients translate it into a label.",
+        "type": "string",
+        "enum": [
+          "MANUFACTURER",
+          "PRODUCT",
+          "FIRMWARE_VERSION",
+          "CAPACITY",
+          "ROTATION_RATE",
+          "FORM_FACTOR",
+          "INTERFACE",
+          "PCI_VENDOR",
+          "PCI_DEVICE",
+          "PCI_SUBSYSTEM_VENDOR",
+          "PCI_SUBSYSTEM_DEVICE",
+          "SYSTEM_VENDOR",
+          "SYSTEM_PRODUCT",
+          "SYSTEM_VERSION",
+          "BOARD_VENDOR",
+          "BOARD_NAME",
+          "BOARD_VERSION",
+          "BIOS_VERSION",
+          "BIOS_DATE",
+          "VBIOS_VERSION",
+          "VIDEO_MEMORY",
+          "CORES",
+          "THREADS",
+          "FAMILY_MODEL_STEPPING",
+          "MICROCODE"
+        ]
+      },
       "DeviceDto": {
         "type": "object",
         "properties": {
@@ -9559,6 +9606,11 @@
             ]
           },
           "name": {
+            "description": "The name to show: the user's own name for the device where there is one.",
+            "type": "string"
+          },
+          "system_name": {
+            "description": "The name the device was detected under, which a user's name never replaces.",
             "type": "string"
           },
           "type_index": {
@@ -9573,6 +9625,7 @@
         },
         "required": [
           "name",
+          "system_name",
           "type",
           "type_index",
           "uid",
@@ -9713,6 +9766,13 @@
             "type": "object",
             "additionalProperties": {
               "$ref": "#/components/schemas/ChannelInfo"
+            }
+          },
+          "details": {
+            "description": "What else is known about the hardware, such as its maker, for display. The names in\n `model` are kept short, and this holds what that leaves out.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceDetail"
             }
           },
           "driver_info": {

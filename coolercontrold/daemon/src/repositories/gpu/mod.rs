@@ -6,6 +6,7 @@ mod amd_fdinfo;
 pub mod amd_overdrive;
 pub mod boot_image;
 pub mod gpu_repo;
+mod hardware_details;
 mod nvapi;
 mod nvapi_io;
 mod nvidia;

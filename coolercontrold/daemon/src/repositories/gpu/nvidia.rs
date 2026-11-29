@@ -30,18 +30,20 @@ use tokio::sync::OnceCell;
 use crate::config::Config;
 use crate::device::health::FailsafeRef;
 use crate::device::{
-    ChannelInfo, ChannelKind, ChannelName, ChannelSample, ChannelStatus, Device, DeviceInfo,
-    DeviceType, DriverInfo, DriverType, Duty, SpeedOptions, Status, StatusRefill, Temp, TempInfo,
-    TempStatus, TypeIndex, UID,
+    ChannelInfo, ChannelKind, ChannelName, ChannelSample, ChannelStatus, Device, DeviceDetail,
+    DeviceInfo, DeviceType, DriverInfo, DriverType, Duty, SpeedOptions, Status, StatusRefill, Temp,
+    TempInfo, TempStatus, TypeIndex, UID,
 };
 use crate::repositories::failsafe::{self, FailsafeStatusData, FailureLogAction};
 use crate::repositories::gpu::gpu_repo::{
     COMMAND_TIMEOUT_DEFAULT, COMMAND_TIMEOUT_FIRST_TRY, GPU_LOAD_NAME, GPU_POWER_NAME,
     GPU_TEMP_NAME,
 };
+use crate::repositories::gpu::hardware_details::{self, GpuFacts};
 use crate::repositories::gpu::nvapi_io::{self, NvApiIo};
 use crate::repositories::gpu::nvml_io::{self, NvmlIo};
 use crate::repositories::hwmon::device_io;
+use crate::repositories::hwmon::devices::{self, PciDeviceNames, PciIds};
 use crate::repositories::repository::DeviceLock;
 use crate::repositories::taken_channels::TakenChannels;
 use crate::repositories::utils::ShellCommand;
@@ -120,7 +122,10 @@ impl GpuNVidia {
         // Workers first, so every read of a GPU runs on its own thread from here on.
         let poll_rate = self.config.get_settings()?.poll_rate;
         self.start_nvml_workers(starting_nvidia_index, poll_rate);
-        let init_readings = self.read_init_readings(NVML_INIT_READ_TIMEOUT).await;
+        let mut init_readings = self.read_init_readings(NVML_INIT_READ_TIMEOUT).await;
+        for readings in init_readings.values_mut() {
+            readings.resolve_pci_names().await;
+        }
         self.start_nvapi(&init_readings).await;
         let init_hotspots = self.read_init_hotspots(&init_readings).await;
         self.retrieve_nvml_devices(starting_nvidia_index, &init_readings, &init_hotspots)
@@ -616,6 +621,7 @@ impl GpuNVidia {
 
             let driver_name = format!("nvml:{}", readings.nvml_version.clone().unwrap_or_default());
             let driver_locations = readings.pci_bus_id.iter().cloned().collect();
+            let details = readings.hardware_details(&name);
             let mut device_raw = Device::new(
                 name,
                 DeviceType::GPU,
@@ -625,6 +631,7 @@ impl GpuNVidia {
                     temps: temp_infos,
                     temp_max: 150,
                     channels: channel_infos,
+                    details,
                     driver_info: DriverInfo {
                         drv_type: DriverType::NVML,
                         name: Some(driver_name),
@@ -1992,6 +1999,12 @@ pub struct NvmlInitReadings {
     driver_version: Option<String>,
     nvml_version: Option<String>,
     fan_duty_percent_range: Option<(u32, u32)>,
+    /// For the names in the PCI ID database. Display only, as are the three after it.
+    pci_ids: Option<PciIds>,
+    /// Looked up after the read, off the worker: see `resolve_pci_names`.
+    pci_names: Option<PciDeviceNames>,
+    vbios_version: Option<String>,
+    memory_total_bytes: Option<u64>,
 }
 
 impl NvmlInitReadings {
@@ -2004,6 +2017,12 @@ impl NvmlInitReadings {
             temperature_celsius: device.temperature(TemperatureSensor::Gpu).ok(),
             memory_temperature_celsius: GpuNVidia::get_memory_temp(device),
             pci_bus: pci_info.as_ref().map(|info| info.bus),
+            pci_ids: pci_info.as_ref().map(|info| {
+                hardware_details::nvml_pci_ids(info.pci_device_id, info.pci_sub_system_id)
+            }),
+            pci_names: None,
+            vbios_version: device.vbios_version().ok(),
+            memory_total_bytes: device.memory_info().ok().map(|memory| memory.total),
             pci_bus_id: pci_info.map(|info| info.bus_id),
             needs_hotspot_register: needs_hotspot_register(device.architecture()),
             fan_count,
@@ -2018,6 +2037,24 @@ impl NvmlInitReadings {
             nvml_version: device.nvml().sys_nvml_version().ok(),
             fan_duty_percent_range: device.min_max_fan_speed().ok(),
         }
+    }
+
+    /// Names the card's PCI ids from the PCI ID database, which is read on the blocking pool
+    /// rather than on the GPU's worker.
+    async fn resolve_pci_names(&mut self) {
+        if let Some(ids) = self.pci_ids {
+            self.pci_names = devices::lookup_pci_names(ids).await;
+        }
+    }
+
+    /// What to show of the card beyond `name`.
+    fn hardware_details(&self, name: &str) -> Vec<DeviceDetail> {
+        let facts = GpuFacts {
+            pci: self.pci_names.as_ref(),
+            vbios_version: self.vbios_version.as_deref(),
+            memory_bytes: self.memory_total_bytes,
+        };
+        facts.details(Some(name))
     }
 
     /// Each fan whose duty reads. Past `FanIndex` there are none: the count is not believable,
@@ -2132,6 +2169,7 @@ fn needs_hotspot_register(architecture: Result<DeviceArchitecture, NvmlError>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::DeviceDetailKey;
     use crate::repositories::gpu::nvapi_io::HotspotReader;
     use crate::repositories::gpu::nvml_io::NvmlJob;
     use crate::setting::CCDeviceSettings;
@@ -3145,6 +3183,63 @@ mod tests {
         let nv_info = repo.nvidia_device_infos.values().next().unwrap();
         assert_eq!(nv_info.fan_indices, [0, 1]);
         assert_eq!(nv_info.hotspot_pci_bus, Some(1));
+    }
+
+    #[test]
+    fn a_device_shows_the_card_details_its_readings_hold() {
+        // Goal: an NVML GPU's device carries the card's maker, VBIOS and memory, and a GPU whose
+        // readings hold none carries no details. Method: build one device from readings with
+        // the names already resolved, and one from readings with a name alone.
+        let mut repo = repo_with_disabled(&[]);
+        let detailed = NvmlInitReadings {
+            name: Some("RTX 5090".to_owned()),
+            pci_names: Some(PciDeviceNames {
+                vendor_name: Some("NVIDIA Corporation".to_owned()),
+                device_name: Some("GB202 [GeForce RTX 5090]".to_owned()),
+                subvendor_name: Some("Gigabyte Technology Co., Ltd".to_owned()),
+                subdevice_name: None,
+            }),
+            vbios_version: Some("98.02.2E.40.4B".to_owned()),
+            memory_total_bytes: Some(34_190_917_632),
+            ..Default::default()
+        };
+        let bare = NvmlInitReadings {
+            name: Some("RTX 5080".to_owned()),
+            ..Default::default()
+        };
+        let init_readings = HashMap::from([(0, detailed), (1, bare)]);
+
+        let devices = repo
+            .retrieve_nvml_devices(1, &init_readings, &HashMap::new())
+            .unwrap();
+
+        assert_eq!(devices.len(), 2);
+        for device in devices.values() {
+            let device = device.borrow();
+            let details: Vec<(DeviceDetailKey, &str)> = device
+                .info
+                .details
+                .iter()
+                .map(|detail| (detail.key, detail.value.as_str()))
+                .collect();
+            if device.name == "RTX 5080" {
+                assert!(details.is_empty());
+                continue;
+            }
+            assert_eq!(
+                details,
+                [
+                    (DeviceDetailKey::PciVendor, "NVIDIA Corporation"),
+                    (DeviceDetailKey::PciDevice, "GB202 [GeForce RTX 5090]"),
+                    (
+                        DeviceDetailKey::PciSubsystemVendor,
+                        "Gigabyte Technology Co., Ltd"
+                    ),
+                    (DeviceDetailKey::VbiosVersion, "98.02.2E.40.4B"),
+                    (DeviceDetailKey::VideoMemory, "32 GB"),
+                ]
+            );
+        }
     }
 
     #[test]

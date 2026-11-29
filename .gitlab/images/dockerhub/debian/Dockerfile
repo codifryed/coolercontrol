@@ -59,6 +59,7 @@ ENV CC_DATA_DIR=/etc/coolercontrol
 RUN apt update && apt install -y --no-install-recommends \
     libusb-1.0-0 \
     libdrm-amdgpu1 \
+    pci.ids \
     openrc \
     kmod && \
     sed -i 's/#rc_sys=""/rc_sys="docker"/' /etc/rc.conf && \

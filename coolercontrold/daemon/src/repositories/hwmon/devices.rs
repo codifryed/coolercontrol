@@ -3,7 +3,7 @@
 
 use super::pci_ids;
 use crate::cc_fs;
-use crate::device::UID;
+use crate::device::{DeviceDetail, DeviceDetailKey, UID};
 use crate::repositories::hwmon::hwmon_repo::HwmonDriverInfo;
 use crate::repositories::hwmon::identity::{IdentityReader, Stalled};
 use crate::rt;
@@ -53,6 +53,17 @@ pub const DEVICE_NAME_MAC_SMC: &str = "macsmc_hwmon";
 const DIMM_DEVICE_NAMES: [&str; 2] = ["spd5118", "jc42"];
 /// The highest 7-bit i2c address.
 const I2C_ADDRESS_MAX: u16 = 0x7f;
+/// How a `HID_ID` starts for a USB device: the bus type, `BUS_USB` in `linux/input.h`.
+const HID_ID_BUS_USB: &str = "0003:";
+/// The subsystems whose devices are a part of the PCI device above them, not a device attached
+/// to it: a network card's PHY, a wireless card's radio, and an `NVMe` drive's controller, which
+/// is the drive.
+const PCI_PART_SUBSYSTEMS: [&str; 3] = ["mdio_bus", "ieee80211", "nvme"];
+/// How far above such a device its PCI device can sit: a PHY is three levels down, in
+/// `<pci device>/mdio_bus/<bus>/<phy>`.
+const PCI_PART_ANCESTORS_MAX: usize = 4;
+/// The subsystem of a PCI device itself.
+const PCI_SUBSYSTEM: &str = "pci";
 
 struct GlobPaths {
     pwm: String,
@@ -506,25 +517,100 @@ pub async fn get_device_pci_names(
     let Some(ids) = pci_ids_for(&uevents) else {
         return Ok(None);
     };
+    Ok(lookup_pci_names(ids).await)
+}
+
+/// The **PCI and SUBSYSTEM PCI** names of the PCI device a device is a part of, for a device
+/// that is not a PCI device itself, such as the PHY of a network card.
+///
+/// Only the subsystems in `PCI_PART_SUBSYSTEMS` qualify. Most children of a PCI device are
+/// devices of their own, as a DIMM behind the `SMBus` controller or a drive behind the SATA
+/// controller, and the controller's name would be wrong for them.
+///
+/// `device` is the canonical device path, as `get_static_device_path_str` gives it.
+pub async fn get_parent_pci_names(
+    device: &Path,
+    reader: &IdentityReader,
+) -> Result<Option<PciDeviceNames>, Stalled> {
+    let Some(ids) = find_parent_pci_ids(device, reader).await? else {
+        return Ok(None);
+    };
+    Ok(lookup_pci_names(ids).await)
+}
+
+async fn find_parent_pci_ids(
+    device: &Path,
+    reader: &IdentityReader,
+) -> Result<Option<PciIds>, Stalled> {
+    if is_part_of_pci_device(device).not() {
+        return Ok(None);
+    }
+    for ancestor in device.ancestors().skip(1).take(PCI_PART_ANCESTORS_MAX) {
+        // The radio of a USB adapter is a part of that adapter, not of the PCI USB controller
+        // further up.
+        if is_on_another_bus(ancestor) {
+            return Ok(None);
+        }
+        // Not every directory on the way up is a device: `mdio_bus/` has no `uevent`.
+        let Some(content) = reader.text(&ancestor.join("uevent")).await? else {
+            continue;
+        };
+        if let Some(ids) = pci_ids_for(&parse_uevent(&content)) {
+            return Ok(Some(ids));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the device's subsystem is one whose devices are a part of the PCI device above.
+fn is_part_of_pci_device(device: &Path) -> bool {
+    subsystem_name(device).is_some_and(|name| PCI_PART_SUBSYSTEMS.contains(&name.as_str()))
+}
+
+/// Whether a directory above a part is a device that is neither a PCI device nor one of its
+/// parts, as a USB device is. A directory that is no device, as `mdio_bus/`, is not.
+fn is_on_another_bus(ancestor: &Path) -> bool {
+    let Some(name) = subsystem_name(ancestor) else {
+        return false;
+    };
+    if name == PCI_SUBSYSTEM {
+        return false;
+    }
+    PCI_PART_SUBSYSTEMS.contains(&name.as_str()).not()
+}
+
+/// The bus or class a device belongs to, from its `subsystem` link.
+fn subsystem_name(device: &Path) -> Option<String> {
+    let subsystem = cc_fs::read_link(device.join("subsystem")).ok()?;
+    Some(subsystem.file_name()?.to_str()?.to_owned())
+}
+
+/// The PCI ID database's names for a vendor, device, subsystem vendor and subsystem device id.
+pub async fn lookup_pci_names(ids: PciIds) -> Option<PciDeviceNames> {
     // A streaming scan of a 1.3 MB file on disk, so it runs on the blocking pool.
     let lookup =
         rt::spawn_blocking(move || pci_ids::lookup_device(ids.0, ids.1, ids.2, ids.3)).await;
     let info = match lookup {
         Ok(Ok(info)) => info,
         Ok(Err(err)) => {
-            info!("Could not read PCI ID database: {err}, device name information will be limited");
-            return Ok(None);
+            debug!(
+                "Could not read PCI ID database: {err}, device name information will be limited"
+            );
+            return None;
         }
         Err(err) => {
-            info!("PCI ID lookup failed: {err}, device name information will be limited");
-            return Ok(None);
+            debug!("PCI ID lookup failed: {err}, device name information will be limited");
+            return None;
         }
     };
-    Ok(Some(pci_names_from(info)))
+    Some(pci_names_from(info))
 }
 
-/// The vendor, device, subsystem vendor and subsystem device ids from a PCI device's `uevent`.
-fn pci_ids_for(uevents: &HashMap<String, String>) -> Option<(u16, u16, u16, u16)> {
+/// The vendor, device, subsystem vendor and subsystem device ids of a PCI device.
+pub type PciIds = (u16, u16, u16, u16);
+
+/// The ids from a PCI device's `uevent`.
+fn pci_ids_for(uevents: &HashMap<String, String>) -> Option<PciIds> {
     let (vendor_id, model_id) = uevents.get("PCI_ID")?.split_once(':')?;
     let (subsys_vendor_id, subsys_model_id) = uevents.get("PCI_SUBSYS_ID")?.split_once(':')?;
     Some((
@@ -641,6 +727,83 @@ pub async fn get_device_hid_phys(
     uevent_value(base_path, "HID_PHYS", reader).await
 }
 
+/// What a HID device reports of itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HidNames {
+    /// Only a USB device has one apart from its product name.
+    pub manufacturer: Option<String>,
+    /// Such as `OCTO`.
+    pub product: Option<String>,
+}
+
+/// The names a HID device reports, or None for a device that is not one.
+///
+/// A USB device's HID name leads with its manufacturer string, which is long and often noisy, so
+/// the USB device's own `product` string is preferred. On the other buses, Bluetooth among them,
+/// the HID name is the product alone.
+///
+/// `device` is the canonical device path, as `get_static_device_path_str` gives it, or None
+/// where it does not resolve.
+pub async fn get_hid_names(
+    base_path: &Path,
+    device: Option<&Path>,
+    reader: &IdentityReader,
+) -> Result<Option<HidNames>, Stalled> {
+    let uevents = get_device_uevent_details(base_path, reader).await?;
+    let Some(hid_name) = uevents.get("HID_NAME") else {
+        return Ok(None);
+    };
+    let mut names = HidNames {
+        manufacturer: None,
+        product: None,
+    };
+    let is_usb = uevents
+        .get("HID_ID")
+        .is_some_and(|hid_id| hid_id.starts_with(HID_ID_BUS_USB));
+    if is_usb {
+        if let Some(usb_device) = device.and_then(hid_usb_device_path) {
+            let manufacturer = reader.text(&usb_device.join("manufacturer")).await?;
+            names.manufacturer = manufacturer.as_deref().and_then(non_blank);
+            let product = reader.text(&usb_device.join("product")).await?;
+            names.product = product.as_deref().and_then(non_blank);
+        }
+    }
+    if names.product.is_none() {
+        names.product = non_blank(hid_name);
+    }
+    Ok(Some(names))
+}
+
+/// The firmware revision a drive reports: `firmware_rev` for `NVMe`, `rev` for SCSI and SATA.
+pub async fn get_device_firmware_version(
+    base_path: &Path,
+    reader: &IdentityReader,
+) -> Result<Option<String>, Stalled> {
+    let device = device_path(base_path);
+    for attribute in ["firmware_rev", "rev"] {
+        let revision = reader.text(&device.join(attribute)).await?;
+        if let Some(revision) = revision.as_deref().and_then(non_blank) {
+            return Ok(Some(revision));
+        }
+    }
+    Ok(None)
+}
+
+/// The USB device a HID device belongs to: its parent is the USB interface, and the interface's
+/// parent is the device that holds the string descriptors.
+fn hid_usb_device_path(hid_device: &Path) -> Option<&Path> {
+    let usb_interface = hid_device.parent()?;
+    usb_interface.parent()
+}
+
+fn non_blank(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
 async fn uevent_value(
     base_path: &Path,
     key: &str,
@@ -659,27 +822,29 @@ async fn get_device_uevent_details(
     if let Some(details) = cached {
         return Ok(details);
     }
-    let mut device_details = HashMap::new();
     let mut uevent_content = reader.text(&device_path(base_path).join("uevent")).await?;
     if uevent_content.is_none() {
         // If the `device_path` doesn't exist, try to read it from the `base_path`
         uevent_content = reader.text(&base_path.join("uevent")).await?;
     }
-    if let Some(content) = uevent_content {
-        for line in content.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                let key = k.trim().to_string();
-                let value = v.trim().to_string();
-                device_details.insert(key, value);
-            }
-        }
-    }
+    let device_details = parse_uevent(uevent_content.as_deref().unwrap_or_default());
     UEVENT_CACHE.with(|cache| {
         cache
             .borrow_mut()
             .insert(base_path.to_path_buf(), device_details.clone());
     });
     Ok(device_details)
+}
+
+/// The `KEY=value` lines of a `uevent` file.
+fn parse_uevent(content: &str) -> HashMap<String, String> {
+    let mut details = HashMap::new();
+    for line in content.lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            details.insert(key.trim().to_string(), value.trim().to_string());
+        }
+    }
+    details
 }
 
 // NOT USED UNTIL ABOVE BUG IS FIXED IN HWMON DRIVER:
@@ -717,15 +882,31 @@ async fn get_device_uevent_details(
 // }
 
 #[allow(clippy::struct_field_names)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Default, Clone)]
 pub struct PciDeviceNames {
-    #[allow(dead_code)]
     pub vendor_name: Option<String>,
     pub device_name: Option<String>,
-    #[allow(dead_code)]
     pub subvendor_name: Option<String>,
-    #[allow(dead_code)]
     pub subdevice_name: Option<String>,
+}
+
+impl PciDeviceNames {
+    /// The names there are, as details, in a fixed order.
+    pub fn details(&self) -> Vec<DeviceDetail> {
+        let names = [
+            (DeviceDetailKey::PciVendor, &self.vendor_name),
+            (DeviceDetailKey::PciDevice, &self.device_name),
+            (DeviceDetailKey::PciSubsystemVendor, &self.subvendor_name),
+            (DeviceDetailKey::PciSubsystemDevice, &self.subdevice_name),
+        ];
+        names
+            .into_iter()
+            .filter_map(|(key, name)| {
+                let value = name.clone()?;
+                Some(DeviceDetail { key, value })
+            })
+            .collect()
+    }
 }
 
 /// Tests
@@ -1862,6 +2043,259 @@ mod tests {
                 Device::create_uid_from("spd5118", DeviceType::Hwmon, 0, Some(&on_real_sysfs)),
                 "1a1f27e4c9a6f31abd2493cf107df416caa9c9605d453cc9e83e4d32cf7572b1"
             );
+        });
+    }
+
+    /// Builds a network card with a PHY under it, as the kernel lays out `r8169`, and points the
+    /// hwmon device link at the PHY. The PHY's subsystem link names `subsystem`. The MII bus and
+    /// the card carry the subsystem links they have on real hardware.
+    async fn setup_pci_child(ctx: &HwmonDeviceContext, subsystem: &str) {
+        let pci_device = Path::new(&ctx.test_dir).join("devices/pci0000:00/0000:0a:00.0");
+        let mii_bus = pci_device.join("mdio_bus/r8169-0-a00");
+        let phy = mii_bus.join("r8169-0-a00:00");
+        cc_fs::create_dir_all(&phy).await.unwrap();
+        for (device, ancestor_subsystem) in [(&mii_bus, "class/mdio_bus"), (&pci_device, "bus/pci")]
+        {
+            let subsystem_dir = Path::new(&ctx.test_dir).join(ancestor_subsystem);
+            cc_fs::create_dir_all(&subsystem_dir).await.unwrap();
+            std::os::unix::fs::symlink(&subsystem_dir, device.join("subsystem")).unwrap();
+        }
+        let pci_uevent = b"DRIVER=r8169\nPCI_ID=10EC:8126\nPCI_SUBSYS_ID=1462:7E51\n".to_vec();
+        cc_fs::write(pci_device.join("uevent"), pci_uevent)
+            .await
+            .unwrap();
+        cc_fs::write(phy.join("uevent"), b"DEVTYPE=PHY\n".to_vec())
+            .await
+            .unwrap();
+        let subsystem_dir = Path::new(&ctx.test_dir).join("bus").join(subsystem);
+        cc_fs::create_dir_all(&subsystem_dir).await.unwrap();
+        std::os::unix::fs::symlink(&subsystem_dir, phy.join("subsystem")).unwrap();
+        std::os::unix::fs::symlink(&phy, ctx.hwmon_path.join("device")).unwrap();
+    }
+
+    /// The canonical device path, resolved as detection resolves it.
+    fn canonical_device(ctx: &HwmonDeviceContext) -> PathBuf {
+        PathBuf::from(get_static_device_path_str(&ctx.hwmon_path).unwrap())
+    }
+
+    // Goal: a network card's PHY takes its ids from the card, three levels above it and past a
+    // directory that is no device. Method: the real layout and ids of an RTL8126.
+    #[test]
+    #[serial]
+    fn a_phy_takes_the_pci_ids_of_its_network_card() {
+        cc_fs::test_runtime(async {
+            let ctx = setup().await;
+            setup_pci_child(&ctx, "mdio_bus").await;
+
+            let ids = find_parent_pci_ids(&canonical_device(&ctx), &IdentityReader::inline())
+                .await
+                .unwrap();
+
+            assert_eq!(ids, Some((0x10ec, 0x8126, 0x1462, 0x7e51)));
+        });
+    }
+
+    // Goal: an NVMe drive takes the ids of its PCI device, which is the drive itself.
+    // Method: the same layout under the nvme subsystem.
+    #[test]
+    #[serial]
+    fn an_nvme_drive_takes_the_pci_ids_of_its_device() {
+        cc_fs::test_runtime(async {
+            let ctx = setup().await;
+            setup_pci_child(&ctx, "nvme").await;
+
+            let ids = find_parent_pci_ids(&canonical_device(&ctx), &IdentityReader::inline())
+                .await
+                .unwrap();
+
+            assert_eq!(ids, Some((0x10ec, 0x8126, 0x1462, 0x7e51)));
+        });
+    }
+
+    // Goal: negative space. A device that is merely attached to a PCI controller must not take
+    // the controller's ids. Method: the same layout under the i2c subsystem, as a DIMM behind
+    // the SMBus controller is, and then with no subsystem link at all.
+    #[test]
+    #[serial]
+    fn an_attached_device_takes_no_pci_ids_from_its_controller() {
+        cc_fs::test_runtime(async {
+            let ctx = setup().await;
+            setup_pci_child(&ctx, "i2c").await;
+            let ids = find_parent_pci_ids(&canonical_device(&ctx), &IdentityReader::inline())
+                .await
+                .unwrap();
+            assert_eq!(ids, None);
+
+            let ctx = setup().await;
+            let device_dir = ctx.hwmon_path.join("device");
+            cc_fs::create_dir_all(&device_dir).await.unwrap();
+            let ids = find_parent_pci_ids(&canonical_device(&ctx), &IdentityReader::inline())
+                .await
+                .unwrap();
+            assert_eq!(ids, None);
+        });
+    }
+
+    // Goal: the radio of a USB wireless adapter does not take the ids of the PCI USB
+    // controller its adapter is plugged into, though that controller is within reach of the
+    // climb. Method: a radio directly under a USB device on a root-hub port, as drivers that
+    // register the radio on the USB device lay it out.
+    #[test]
+    #[serial]
+    fn a_usb_radio_takes_no_pci_ids_from_its_usb_controller() {
+        cc_fs::test_runtime(async {
+            let ctx = setup().await;
+            let controller = Path::new(&ctx.test_dir).join("devices/pci0000:00/0000:00:14.0");
+            let usb_device = controller.join("usb1/1-5");
+            let radio = usb_device.join("ieee80211/phy0");
+            cc_fs::create_dir_all(&radio).await.unwrap();
+            let pci_uevent = b"DRIVER=xhci_hcd\nPCI_ID=8086:7A60\nPCI_SUBSYS_ID=1462:7E51\n";
+            cc_fs::write(controller.join("uevent"), pci_uevent.to_vec())
+                .await
+                .unwrap();
+            cc_fs::write(usb_device.join("uevent"), b"DEVTYPE=usb_device\n".to_vec())
+                .await
+                .unwrap();
+            for (device, subsystem) in [(&usb_device, "bus/usb"), (&radio, "class/ieee80211")] {
+                let subsystem_dir = Path::new(&ctx.test_dir).join(subsystem);
+                cc_fs::create_dir_all(&subsystem_dir).await.unwrap();
+                std::os::unix::fs::symlink(&subsystem_dir, device.join("subsystem")).unwrap();
+            }
+            std::os::unix::fs::symlink(&radio, ctx.hwmon_path.join("device")).unwrap();
+
+            let ids = find_parent_pci_ids(&canonical_device(&ctx), &IdentityReader::inline())
+                .await
+                .unwrap();
+
+            assert_eq!(ids, None);
+        });
+    }
+
+    /// Builds a HID device two levels under a `usb_device` directory, as the kernel lays out a
+    /// USB HID device, and points the hwmon device link at it. Returns the `usb_device` directory.
+    async fn setup_hid_device(ctx: &HwmonDeviceContext, hid_id: &str, hid_name: &str) -> PathBuf {
+        let usb_device = Path::new(&ctx.test_dir).join("devices/usb6/6-7");
+        let hid_device = usb_device.join("6-7:1.1/0003:0C70:F011.0008");
+        cc_fs::create_dir_all(&hid_device).await.unwrap();
+        let uevent = format!("DRIVER=hid-generic\nHID_ID={hid_id}\nHID_NAME={hid_name}\n");
+        cc_fs::write(hid_device.join("uevent"), uevent.into_bytes())
+            .await
+            .unwrap();
+        std::os::unix::fs::symlink(&hid_device, ctx.hwmon_path.join("device")).unwrap();
+        usb_device
+    }
+
+    async fn hid_names_of(ctx: &HwmonDeviceContext) -> Option<HidNames> {
+        let device = canonical_device(ctx);
+        get_hid_names(&ctx.hwmon_path, Some(&device), &IdentityReader::inline())
+            .await
+            .unwrap()
+    }
+
+    // Goal: a USB HID device is named by its product alone, without the manufacturer the HID
+    // name leads with, and the manufacturer is kept apart. Method: the Octo's real strings, in
+    // the files two levels up.
+    #[test]
+    #[serial]
+    fn usb_hid_names_come_from_the_usb_device() {
+        cc_fs::test_runtime(async {
+            let ctx = setup().await;
+            let hid_name = "Aqua Computer GmbH & Co. KG OCTO";
+            let usb_device = setup_hid_device(&ctx, "0003:00000C70:0000F011", hid_name).await;
+            cc_fs::write(usb_device.join("product"), b"OCTO\n".to_vec())
+                .await
+                .unwrap();
+            let manufacturer = b"Aqua Computer GmbH & Co. KG\n".to_vec();
+            cc_fs::write(usb_device.join("manufacturer"), manufacturer)
+                .await
+                .unwrap();
+
+            let names = hid_names_of(&ctx).await.unwrap();
+
+            assert_eq!(names.product.as_deref(), Some("OCTO"));
+            assert_eq!(
+                names.manufacturer.as_deref(),
+                Some("Aqua Computer GmbH & Co. KG")
+            );
+        });
+    }
+
+    // Goal: a USB device without a usable product string still gets a name. Method: a missing
+    // and then a blank `product` file, each of which must fall back to the HID name.
+    #[test]
+    #[serial]
+    fn usb_hid_product_falls_back_to_the_hid_name() {
+        cc_fs::test_runtime(async {
+            let hid_name = "CORSAIR HX1000i Power Supply";
+            let ctx = setup().await;
+            setup_hid_device(&ctx, "0003:00001B1C:00001C1E", hid_name).await;
+            let names = hid_names_of(&ctx).await.unwrap();
+            assert_eq!(names.product.as_deref(), Some(hid_name));
+            assert_eq!(names.manufacturer, None);
+
+            let ctx = setup().await;
+            let usb_device = setup_hid_device(&ctx, "0003:00001B1C:00001C1E", hid_name).await;
+            cc_fs::write(usb_device.join("product"), b" \n".to_vec())
+                .await
+                .unwrap();
+            let names = hid_names_of(&ctx).await.unwrap();
+            assert_eq!(names.product.as_deref(), Some(hid_name));
+        });
+    }
+
+    // Goal: negative space. Only a USB device's ancestor is read, and only a HID device has
+    // names. Method: a Bluetooth HID id above USB string files that must be ignored, then a
+    // device whose uevent has no HID name at all.
+    #[test]
+    #[serial]
+    fn hid_names_read_no_usb_string_off_other_buses() {
+        cc_fs::test_runtime(async {
+            let ctx = setup().await;
+            let hid_name = "MX Vertical Advanced Ergonomic Mouse";
+            let not_usb = setup_hid_device(&ctx, "0005:0000046D:0000B020", hid_name).await;
+            for file in ["product", "manufacturer"] {
+                cc_fs::write(not_usb.join(file), b"unrelated\n".to_vec())
+                    .await
+                    .unwrap();
+            }
+            let names = hid_names_of(&ctx).await.unwrap();
+            assert_eq!(names.product.as_deref(), Some(hid_name));
+            assert_eq!(names.manufacturer, None);
+
+            let ctx = setup().await;
+            let device_dir = ctx.hwmon_path.join("device");
+            cc_fs::create_dir_all(&device_dir).await.unwrap();
+            cc_fs::write(device_dir.join("uevent"), b"DRIVER=nct6687\n".to_vec())
+                .await
+                .unwrap();
+            assert_eq!(hid_names_of(&ctx).await, None);
+        });
+    }
+
+    // Goal: a drive's firmware revision is read from whichever attribute its bus uses, and a
+    // device with neither has none. Method: an NVMe attribute, a SCSI one, then a PCI device's
+    // `revision`, which is no firmware revision.
+    #[test]
+    #[serial]
+    fn firmware_version_is_read_from_the_drive() {
+        cc_fs::test_runtime(async {
+            for (attribute, content, expected) in [
+                ("firmware_rev", "620311WD\n", Some("620311WD")),
+                ("rev", "4PC1\n", Some("4PC1")),
+                ("revision", "0x01\n", None),
+            ] {
+                let ctx = setup().await;
+                let device_dir = ctx.hwmon_path.join("device");
+                cc_fs::create_dir_all(&device_dir).await.unwrap();
+                cc_fs::write(device_dir.join(attribute), content.as_bytes().to_vec())
+                    .await
+                    .unwrap();
+                let version =
+                    get_device_firmware_version(&ctx.hwmon_path, &IdentityReader::inline())
+                        .await
+                        .unwrap();
+                assert_eq!(version.as_deref(), expected);
+            }
         });
     }
 

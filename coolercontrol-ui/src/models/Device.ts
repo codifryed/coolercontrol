@@ -48,6 +48,8 @@ export type Color = string
 export class Device {
     public readonly uid: UID
     public readonly name: string
+    /** The name the device was detected under. Absent from an older daemon. */
+    public readonly system_name?: string
     public readonly type: DeviceType
     public readonly type_index: TypeIndex
 

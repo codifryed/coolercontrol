@@ -35,7 +35,7 @@ const _: () = assert!(PART_NUMBER.end - PART_NUMBER.start < MODEL_STRING_CAPACIT
 /// Each part is left out when the contents do not give it. None for any other memory type,
 /// whose layout differs, and when the memory type is all there is to say.
 pub fn model(eeprom: &[u8]) -> Option<String> {
-    if eeprom.get(MEMORY_TYPE_OFFSET) != Some(&MEMORY_TYPE_DDR5) {
+    if is_ddr5(eeprom).not() {
         return None;
     }
     let maker = maker(eeprom);
@@ -66,6 +66,20 @@ pub fn model(eeprom: &[u8]) -> Option<String> {
     }
     debug_assert!(model.is_empty().not());
     Some(model)
+}
+
+/// Who made the module, as its model names them. None for any other memory type, and for a
+/// maker that is not listed.
+pub fn module_maker(eeprom: &[u8]) -> Option<&'static str> {
+    if is_ddr5(eeprom).not() {
+        return None;
+    }
+    maker(eeprom)
+}
+
+/// Whether the contents are a DDR5 module's: any other memory type is laid out differently.
+fn is_ddr5(eeprom: &[u8]) -> bool {
+    eeprom.get(MEMORY_TYPE_OFFSET) == Some(&MEMORY_TYPE_DDR5)
 }
 
 fn maker(eeprom: &[u8]) -> Option<&'static str> {
@@ -231,6 +245,17 @@ impl TestSpd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Goal: the maker is given on its own as the model names it, and only for DDR5.
+    /// Method: the real module, the same contents as another memory type, and no contents.
+    #[test]
+    fn names_the_maker_of_a_ddr5_module_only() {
+        let eeprom = TestSpd::g_skill_24_gb().bytes();
+        assert_eq!(module_maker(&eeprom), Some("G.Skill"));
+        let ddr4 = TestSpd::g_skill_24_gb().memory_type(0x0c).bytes();
+        assert_eq!(module_maker(&ddr4), None);
+        assert_eq!(module_maker(&[]), None);
+    }
 
     /// Goal: a real module decodes to its full model name.
     /// Method: the fields read from a 24 GB G.Skill module.

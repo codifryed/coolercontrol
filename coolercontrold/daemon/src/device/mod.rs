@@ -941,6 +941,80 @@ pub struct DeviceInfo {
     /// per-thread channels are on.
     pub per_thread_freq: Option<bool>,
     pub driver_info: DriverInfo,
+
+    /// What else is known about the hardware, such as its maker, for display. The names in
+    /// `model` are kept short, and this holds what that leaves out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<DeviceDetail>,
+}
+
+/// Most details one device can have: fewer than the kinds there are, as no device has them all.
+pub const MAX_DEVICE_DETAILS: usize = 16;
+
+/// Most bytes one detail's value can have. The longest names in the PCI ID database fit, and
+/// an attribute that a device or its firmware filled with a page of text does not.
+pub const DEVICE_DETAIL_VALUE_LEN_MAX: usize = 128;
+
+/// One fact about a device's hardware.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceDetail {
+    pub key: DeviceDetailKey,
+    pub value: String,
+}
+
+/// Cuts each value to `DEVICE_DETAIL_VALUE_LEN_MAX`. The values are what hardware supplied, and
+/// every one is sent with each device info response.
+pub fn bound_detail_values(details: &mut [DeviceDetail]) {
+    for detail in details {
+        // A cut inside a character would not be text.
+        let end = detail
+            .value
+            .floor_char_boundary(DEVICE_DETAIL_VALUE_LEN_MAX);
+        let end = detail.value[..end].trim_end().len();
+        detail.value.truncate(end);
+        assert!(detail.value.len() <= DEVICE_DETAIL_VALUE_LEN_MAX);
+    }
+}
+
+/// What a `DeviceDetail` states. Serialized upper-case; clients translate it into a label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[schemars(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DeviceDetailKey {
+    // Plain comments: a doc comment on a variant splits the schema's enum into a `oneOf`.
+    // As the device itself reports them.
+    Manufacturer,
+    Product,
+    FirmwareVersion,
+    // A drive. The interface is the link it is on, as `SATA 6.0 Gb/s` or `PCIe 4.0 x4`.
+    Capacity,
+    RotationRate,
+    FormFactor,
+    Interface,
+    // From the PCI ID database. The subsystem is the card or board around the PCI device.
+    PciVendor,
+    PciDevice,
+    PciSubsystemVendor,
+    PciSubsystemDevice,
+    // The whole machine, per the firmware's DMI table. Its serial numbers are root-only in
+    // sysfs and so have no kind here.
+    SystemVendor,
+    SystemProduct,
+    SystemVersion,
+    BoardVendor,
+    BoardName,
+    BoardVersion,
+    BiosVersion,
+    BiosDate,
+    // A graphics card.
+    VbiosVersion,
+    VideoMemory,
+    // A processor package, per cpuinfo. The family, model and stepping are one value, as
+    // `26 / 68 / 0`.
+    Cores,
+    Threads,
+    FamilyModelStepping,
+    Microcode,
 }
 
 impl DeviceInfo {
@@ -970,6 +1044,7 @@ impl Default for DeviceInfo {
             amd_gpu_overdrive: None,
             per_thread_freq: None,
             driver_info: DriverInfo::default(),
+            details: Vec::new(),
         }
     }
 }
@@ -1265,6 +1340,39 @@ mod tests {
     use std::cell::RefCell;
 
     const POLL_RATE: f64 = 1.0;
+
+    /// Goal: a detail's value never exceeds its limit, is still text after the cut, and a value
+    /// within the limit is left alone.
+    /// Method: a value at the limit, one past it, one whose cut would leave a trailing space,
+    /// and one whose character of two bytes straddles the limit.
+    #[test]
+    fn detail_values_are_cut_to_their_limit() {
+        let at_limit = "a".repeat(DEVICE_DETAIL_VALUE_LEN_MAX);
+        let spaced = format!("{} tail", "a".repeat(DEVICE_DETAIL_VALUE_LEN_MAX - 1));
+        let straddling = format!("{}\u{e9}", "a".repeat(DEVICE_DETAIL_VALUE_LEN_MAX - 1));
+        let mut details: Vec<DeviceDetail> = [
+            "OCTO".to_owned(),
+            at_limit.clone(),
+            format!("{at_limit}b"),
+            spaced,
+            straddling,
+        ]
+        .into_iter()
+        .map(|value| DeviceDetail {
+            key: DeviceDetailKey::Product,
+            value,
+        })
+        .collect();
+
+        bound_detail_values(&mut details);
+
+        let values: Vec<&str> = details.iter().map(|detail| detail.value.as_str()).collect();
+        let cut_short = &at_limit[..DEVICE_DETAIL_VALUE_LEN_MAX - 1];
+        assert_eq!(
+            values,
+            vec!["OCTO", &at_limit, &at_limit, cut_short, cut_short]
+        );
+    }
 
     /// A test `StatusAugmenter` that rewrites every channel's duty to a
     /// fixed sentinel. Lets us verify that `record_stats` reads post-augmenter

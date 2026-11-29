@@ -61,20 +61,30 @@ pub fn affects(hwmon_name: &str) -> bool {
     hwmon_name == DEVICE_NAME
 }
 
-/// The module's model, from the SPD EEPROM the driver exposes beside the sensor.
+/// What a memory module's SPD says of it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ModuleIdentity {
+    pub model: Option<String>,
+    pub maker: Option<&'static str>,
+}
+
+/// The module's identity, from the SPD EEPROM the driver exposes beside the sensor.
 ///
-/// None when it cannot be read. A board that write-protects the hub gives only the first
+/// Empty when it cannot be read. A board that write-protects the hub gives only the first
 /// page, which identifies nothing: the rest needs a page switch such a board refuses.
-pub async fn read_model(hwmon_path: &Path, io: &DeviceIo) -> Option<String> {
+pub async fn read_identity(hwmon_path: &Path, io: &DeviceIo) -> ModuleIdentity {
     let eeprom_path = devices::device_path(hwmon_path).join(EEPROM_FILE);
     match io.read_bytes(&eeprom_path).await {
-        Ok(eeprom) => ddr5_spd::model(&eeprom),
+        Ok(eeprom) => ModuleIdentity {
+            model: ddr5_spd::model(&eeprom),
+            maker: ddr5_spd::module_maker(&eeprom),
+        },
         Err(err) => {
             debug!(
                 "{} is not readable, so its module has no model: {err}",
                 eeprom_path.display()
             );
-            None
+            ModuleIdentity::default()
         }
     }
 }
@@ -463,15 +473,18 @@ mod tests {
         });
     }
 
-    /// Goal: the model is decoded from the `eeprom` file of the device behind the hwmon
-    /// directory, and a missing file gives none.
+    /// Goal: the model and maker are decoded from the `eeprom` file of the device behind the
+    /// hwmon directory, and a missing file gives neither.
     /// Method: a hwmon directory with and without `device/eeprom`.
     #[test]
-    fn reads_the_model_from_the_device_eeprom() {
+    fn reads_the_identity_from_the_device_eeprom() {
         cc_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let io = DeviceIo::default();
-            assert_eq!(read_model(dir.path(), &io).await, None);
+            assert_eq!(
+                read_identity(dir.path(), &io).await,
+                ModuleIdentity::default()
+            );
 
             let device = dir.path().join("device");
             cc_fs::create_dir_all(&device).await.unwrap();
@@ -480,10 +493,12 @@ mod tests {
                 .await
                 .unwrap();
 
+            let identity = read_identity(dir.path(), &io).await;
             assert_eq!(
-                read_model(dir.path(), &io).await.as_deref(),
+                identity.model.as_deref(),
                 Some("G.Skill 24 GB DDR5 (F5-8400J4052G24G)")
             );
+            assert_eq!(identity.maker, Some("G.Skill"));
         });
     }
 

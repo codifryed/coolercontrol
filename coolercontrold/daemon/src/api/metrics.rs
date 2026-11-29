@@ -148,6 +148,7 @@ mod tests {
     fn make_device(name: &str, uid: &str, d_type: DeviceType) -> DeviceDto {
         DeviceDto {
             name: name.to_string(),
+            system_name: name.to_string(),
             d_type,
             type_index: 0,
             uid: uid.to_string(),

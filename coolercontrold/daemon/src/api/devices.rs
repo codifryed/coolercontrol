@@ -379,7 +379,10 @@ pub async fn amd_gpu_overdrive_get(
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceDto {
+    /// The name to show: the user's own name for the device where there is one.
     pub name: String,
+    /// The name the device was detected under, which a user's name never replaces.
+    pub system_name: String,
     #[serde(rename(serialize = "type"))]
     pub d_type: DeviceType,
     pub type_index: u8,
@@ -392,6 +395,7 @@ impl From<&Device> for DeviceDto {
     fn from(device: &Device) -> Self {
         Self {
             name: device.name.clone(),
+            system_name: device.name.clone(),
             d_type: device.d_type,
             type_index: device.type_index,
             uid: device.uid.clone(),

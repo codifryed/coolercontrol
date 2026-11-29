@@ -30,6 +30,7 @@ Depends:
 Recommends:
  liquidctl,
  lm-sensors,
+ pci.ids,
 Description: Powerful cooling control and monitoring.
  This is the system daemon for CoolerControl.
  CoolerControl is an open-source application for monitoring and controlling supported cooling
