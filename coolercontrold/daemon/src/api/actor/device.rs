@@ -927,7 +927,7 @@ impl DeviceHandle {
 
 /// Boundary resolution shared by REST and gRPC (both consume these DTOs):
 /// user overrides replace the device name and channel/temp labels. Raw
-/// names remain available via the UID and the raw channel keys.
+/// names remain available via `system_name` (REST only) and the raw channel keys.
 fn apply_name_overrides(overrides: &OverridesController, devices: &mut [DeviceDto]) {
     for device in devices {
         debug_assert!(device.name.is_empty().not());
@@ -1318,6 +1318,7 @@ mod tests {
             );
             let mut devices = vec![DeviceDto {
                 name: "raw-device".to_string(),
+                system_name: "raw-device".to_string(),
                 d_type: DeviceType::Hwmon,
                 type_index: 1,
                 uid: uid.clone(),
@@ -1329,6 +1330,7 @@ mod tests {
 
             let device = &devices[0];
             assert_eq!(device.name, "Motherboard");
+            assert_eq!(device.system_name, "raw-device");
             assert_eq!(device.info.temps.get("temp1").unwrap().label, "Coolant");
             // No override for fan1: the raw detected label stays.
             assert_eq!(

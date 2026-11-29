@@ -60,8 +60,8 @@ use crate::config::Config;
 use crate::device::health::{FailsafeRef, UnreachableRef};
 use crate::device::{
     ChannelAttribute, ChannelExtensionNames, ChannelInfo, ChannelKind, ChannelName, ChannelSample,
-    ChannelStatus, Device, DeviceInfo, DeviceType, DeviceUID, DriverInfo, DriverType, Duty,
-    SpeedOptions, Status, Temp, TempInfo, TempName, TempStatus, TypeIndex, Watts,
+    ChannelStatus, Device, DeviceDetail, DeviceInfo, DeviceType, DeviceUID, DriverInfo, DriverType,
+    Duty, SpeedOptions, Status, Temp, TempInfo, TempName, TempStatus, TypeIndex, Watts,
     MAX_CHANNEL_ATTRIBUTES, UID,
 };
 use crate::diagnostics::support::{ChannelExclusion, HardwareSupportController, HwmonExclusion};
@@ -75,7 +75,8 @@ use crate::repositories::hwmon::devices::HWMON_DEVICE_NAME_BLACKLIST;
 use crate::repositories::hwmon::drivetemp::DrivetempState;
 use crate::repositories::hwmon::identity::{self, IdentityReader, Stalled};
 use crate::repositories::hwmon::{
-    attributes, auto_curve, chip_name, devices, drivetemp, fans, power, spd5118, temps, thinkpad,
+    attributes, auto_curve, chip_name, devices, drivetemp, fans, hardware_info, power, spd5118,
+    temps, thinkpad,
 };
 use crate::repositories::repository::{DeviceList, DeviceLock, Repository};
 use crate::repositories::taken_channels::TakenChannels;
@@ -453,6 +454,9 @@ pub struct HwmonDriverInfo {
     pub name: String,
     pub path: PathBuf,
     pub model: Option<String>,
+    /// What else is known of the hardware, for display.
+    #[serde(skip)]
+    pub details: Vec<DeviceDetail>,
     pub u_id: UID,
     pub channels: Vec<HwmonChannelInfo>,
     #[serde(flatten)]
@@ -825,6 +829,7 @@ impl HwmonRepo {
                 temp_max: 150,
                 profile_max_length,
                 model: driver.model.clone(),
+                details: driver.details.clone(),
                 thinkpad_fan_control,
                 driver_info: DriverInfo {
                     drv_type: DriverType::Kernel,
@@ -990,17 +995,6 @@ impl HwmonRepo {
             .await?;
         debug_assert!(assigned_uids.contains(&device_uid));
         Ok((u_id, device_uid))
-    }
-
-    /// The device's model, from its own attribute or its PCI ids.
-    async fn read_model(path: &Path, identity: &IdentityReader) -> Result<Option<String>, Stalled> {
-        let pci_device_names = devices::get_device_pci_names(path, identity).await?;
-        let model = devices::get_device_model_name(path, identity)
-            .await?
-            .or_else(|| {
-                pci_device_names.and_then(|names| names.subdevice_name.or(names.device_name))
-            });
-        Ok(model)
     }
 
     /// Notes an hwmon device the daemon is dropping, so the report can say why
@@ -2563,19 +2557,15 @@ impl Repository for HwmonRepo {
                 error!("Could not install the read table for {device_name}: {err}");
             }
             // Display only, not in the UID: a stall leaves the device without a model.
-            let mut model = Self::read_model(&path, &identity).await.unwrap_or_default();
-            if model.is_none() {
-                if spd5118::affects(&device_name) {
-                    model = spd5118::read_model(&path, &io).await;
-                }
-            }
-            debug!("Detected Device Model: {model:?}");
+            let hardware = hardware_info::detect(&path, &device_name, &identity, &io).await;
+            debug!("Detected Device Hardware: {hardware:?}");
             let taken_channels = TakenChannels::with_capacity(channels.len());
             let hwmon_driver_info = HwmonDriverInfo {
                 hwmon_name: device_name.clone(),
                 name: device_name,
                 path,
-                model,
+                model: hardware.model,
+                details: hardware.details,
                 u_id,
                 channels,
                 drivetemp,

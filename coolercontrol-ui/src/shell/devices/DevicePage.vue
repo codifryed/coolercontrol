@@ -12,7 +12,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { type Color, DeviceType, getDeviceTypeDisplayName, type UID } from '@/models/Device.ts'
-import { getDriverTypeDisplayName } from '@/models/DeviceInfo.ts'
+import { getDeviceDetailLabel, getDriverTypeDisplayName } from '@/models/DeviceInfo.ts'
 import {
     overdriveButtonAction,
     overdriveCanDisable,
@@ -73,7 +73,8 @@ const infoRows = computed((): Array<[string, string]> => {
     const dev = device.value
     if (dev == null) return []
     const rows: Array<[string, string]> = [
-        [t('components.deviceInfo.systemName'), dev.name],
+        // An older daemon sends no system name, only the name a user's own may have replaced.
+        [t('components.deviceInfo.systemName'), dev.system_name ?? dev.name],
         [t('components.deviceInfo.deviceType'), getDeviceTypeDisplayName(dev.type)],
         [t('components.deviceInfo.deviceUID'), dev.uid],
     ]
@@ -81,6 +82,9 @@ const infoRows = computed((): Array<[string, string]> => {
         rows.push([t('components.deviceInfo.firmwareVersion'), dev.lc_info.firmware_version])
     }
     if (dev.info?.model) rows.push([t('components.deviceInfo.model'), dev.info.model])
+    for (const detail of dev.info?.details ?? []) {
+        rows.push([getDeviceDetailLabel(detail.key), detail.value])
+    }
     if (dev.info?.driver_info.name) {
         rows.push([t('components.deviceInfo.driverName'), dev.info.driver_info.name])
     }
@@ -304,7 +308,7 @@ const enableDevice = openManageSensors
             </h2>
             <div class="w-fit rounded-lg border border-border-one bg-bg-two px-4 py-3">
                 <div class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-base">
-                    <template v-for="[label, value] in infoRows" :key="label">
+                    <template v-for="([label, value], index) in infoRows" :key="index">
                         <span class="text-text-color-secondary">{{ label }}</span>
                         <span class="whitespace-pre-line break-all text-text-color">
                             {{ value }}

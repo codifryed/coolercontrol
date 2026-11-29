@@ -16,12 +16,13 @@ use crate::cc_fs;
 use crate::config::Config;
 use crate::device::{
     ChannelExtensionNames, ChannelInfo, ChannelKind, ChannelSample, ChannelStatus, Device,
-    DeviceInfo, DeviceType, DriverInfo, DriverType, Duty, SpeedOptions, Status, StatusRefill, Temp,
-    TempInfo, TempStatus, TypeIndex, UID,
+    DeviceDetail, DeviceInfo, DeviceType, DriverInfo, DriverType, Duty, SpeedOptions, Status,
+    StatusRefill, Temp, TempInfo, TempStatus, TypeIndex, UID,
 };
 use crate::repositories::gpu::gpu_repo::{
     GPU_FREQ_NAME, GPU_LOAD_NAME, GPU_POWER_NAME, GPU_TEMP_NAME,
 };
+use crate::repositories::gpu::hardware_details::GpuFacts;
 use crate::repositories::hwmon::hwmon_repo::{
     install_read_registry, HwmonChannelInfo, HwmonChannelType, HwmonDriverInfo,
 };
@@ -204,7 +205,8 @@ impl GpuAMD {
             {
                 error!("Could not install the read table for {device_name}: {err}");
             }
-            let Ok(model) = Self::read_model(&path, drm_device_name, &identity).await else {
+            let Ok((model, details)) = Self::read_hardware(&path, drm_device_name, &identity).await
+            else {
                 identity::log_skipped(&device_name, &path);
                 continue;
             };
@@ -214,6 +216,7 @@ impl GpuAMD {
                     name: device_name,
                     path,
                     model,
+                    details,
                     u_id,
                     channels,
                     io,
@@ -456,18 +459,39 @@ impl GpuAMD {
         }
     }
 
-    /// The GPU's model: its own attribute, then libdrm's name for it, then its PCI ids.
-    async fn read_model(
+    /// The GPU's model, and the details that model leaves out. The model is its own attribute,
+    /// then libdrm's name for it, then its PCI ids.
+    ///
+    /// # Errors
+    ///
+    /// `Stalled` when the model or the PCI ids did not read. A detail that did not is left out.
+    async fn read_hardware(
         path: &Path,
         drm_device_name: Option<String>,
         identity: &IdentityReader,
-    ) -> Result<Option<String>, Stalled> {
-        let pci_device_names = devices::get_device_pci_names(path, identity).await?;
+    ) -> Result<(Option<String>, Vec<DeviceDetail>), Stalled> {
+        let pci = devices::get_device_pci_names(path, identity).await?;
         let model = devices::get_device_model_name(path, identity)
             .await?
             .or(drm_device_name)
-            .or_else(|| pci_device_names.and_then(|names| names.device_name));
-        Ok(model)
+            .or_else(|| pci.as_ref().and_then(|names| names.device_name.clone()));
+        let device = devices::device_path(path);
+        // Display only: a stall leaves the detail out, and the GPU is kept.
+        let memory = identity
+            .text(&device.join("mem_info_vram_total"))
+            .await
+            .unwrap_or_default();
+        let vbios_version = identity
+            .text(&device.join("vbios_version"))
+            .await
+            .unwrap_or_default();
+        let facts = GpuFacts {
+            pci: pci.as_ref(),
+            vbios_version: vbios_version.as_deref(),
+            memory_bytes: memory.and_then(|bytes| bytes.trim().parse().ok()),
+        };
+        let details = facts.details(model.as_deref());
+        Ok((model, details))
     }
 
     /// Opens the GPU's DRM render node and reads its device info. Returns `None`
@@ -775,6 +799,7 @@ impl GpuAMD {
                         .as_ref()
                         .map_or(17, |fc| fc.fan_curve.points.len() as u8),
                     model: amd_driver.hwmon.model.clone(),
+                    details: amd_driver.hwmon.details.clone(),
                     amd_gpu_overdrive: if amd_driver.uses_pmfw_fan_control() {
                         Some(amd_driver.overdrive_enabled)
                     } else {
@@ -1889,6 +1914,50 @@ mod tests {
             let stored = &gpus.amd_preloaded_statuses.borrow()[&1].1;
             assert_eq!(stored.len(), 1);
             assert_eq!(stored[0].temp, 41.0);
+        });
+    }
+
+    #[test]
+    fn a_stalled_detail_read_keeps_the_gpu() {
+        // Goal: a GPU is not dropped for a value that is only shown. A stall on its video memory
+        // leaves that detail out, and its model is still read. Method: play the identity worker
+        // on the test thread, answer every read from disk but the video memory's, and drop that
+        // one unanswered, which the reader sees as a stall.
+        use crate::device::DeviceDetailKey;
+        use crate::repositories::hwmon::device_io::Request;
+        use futures_util::future::{select, Either};
+
+        crate::cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let device = dir.path().join("device");
+            std::fs::create_dir(&device).unwrap();
+            std::fs::write(device.join("model"), "Radeon RX 6700 XT\n").unwrap();
+            std::fs::write(device.join("mem_info_vram_total"), "12868124672\n").unwrap();
+            let (io, mut rx) = DeviceIo::wedged_for_test(Duration::from_secs(5));
+            let reader = IdentityReader::with_io(io, |_, _| DeviceIo::default());
+            let serving = async {
+                while let Some(request) = rx.recv().await {
+                    if let Request::ReadBytes { path, reply } = request {
+                        if path.ends_with("mem_info_vram_total").not() {
+                            let _ = reply.send(std::fs::read(&path).map_err(Into::into));
+                        }
+                    }
+                }
+                std::future::pending::<std::convert::Infallible>().await
+            };
+            let reading = GpuAMD::read_hardware(dir.path(), None, &reader);
+
+            let hardware = match select(std::pin::pin!(reading), std::pin::pin!(serving)).await {
+                Either::Left((hardware, _)) => hardware,
+                Either::Right((never, _)) => match never {},
+            };
+
+            let (model, details) = hardware.expect("a stalled detail must not skip the GPU");
+            assert_eq!(model.as_deref(), Some("Radeon RX 6700 XT"));
+            let has_memory = details
+                .iter()
+                .any(|detail| detail.key == DeviceDetailKey::VideoMemory);
+            assert!(has_memory.not());
         });
     }
 

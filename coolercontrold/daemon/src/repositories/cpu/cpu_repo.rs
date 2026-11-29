@@ -1217,6 +1217,7 @@ impl Repository for CpuRepo {
                     temps: temp_infos,
                     temp_max: 100,
                     per_thread_freq: self.per_thread_freq_states.get(&association).copied(),
+                    details: self.topology.details(association.physical_id()),
                     driver_info: Self::driver_info(&driver, &identity).await,
                     ..Default::default()
                 },

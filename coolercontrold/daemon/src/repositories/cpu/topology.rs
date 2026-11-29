@@ -7,7 +7,7 @@ use std::ops::Not;
 
 use anyhow::{anyhow, Result};
 
-use crate::device::Mhz;
+use crate::device::{DeviceDetail, DeviceDetailKey, Mhz, MAX_DEVICE_DETAILS};
 use crate::repositories::cpu::percent::{CpuPercent, MAX_LOGICAL_CPUS};
 
 /// The ID of the actual physical CPU. On most systems, there is only one:
@@ -43,6 +43,44 @@ pub struct CpuTopology {
     processor_owners: RefCell<Vec<Option<PhysicalID>>>,
     /// Each processor's `core id` at startup, indexed by processor id. Only labels use it.
     core_ids: Vec<Option<u32>>,
+    /// What each package says of itself beyond its name. Display only.
+    identities: BTreeMap<PhysicalID, CpuIdentity>,
+}
+
+/// What a package's first processor block says of the package, as cpuinfo printed it. Every
+/// processor of a package repeats the same values.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct CpuIdentity {
+    microcode: Option<String>,
+    family: Option<String>,
+    model: Option<String>,
+    stepping: Option<String>,
+    /// `cpu cores`: the package's cores.
+    cores: Option<String>,
+    /// `siblings`: the package's threads.
+    threads: Option<String>,
+}
+
+impl CpuIdentity {
+    fn details(&self) -> Vec<DeviceDetail> {
+        // Three numbers that only mean something together, so they are one detail or none.
+        let signature = match (&self.family, &self.model, &self.stepping) {
+            (Some(family), Some(model), Some(stepping)) => {
+                Some(format!("{family} / {model} / {stepping}"))
+            }
+            _ => None,
+        };
+        let facts = [
+            (DeviceDetailKey::Cores, self.cores.clone()),
+            (DeviceDetailKey::Threads, self.threads.clone()),
+            (DeviceDetailKey::FamilyModelStepping, signature),
+            (DeviceDetailKey::Microcode, self.microcode.clone()),
+        ];
+        facts
+            .into_iter()
+            .filter_map(|(key, value)| Some(DeviceDetail { key, value: value? }))
+            .collect()
+    }
 }
 
 /// One online processor (thread) of a package, as cpuinfo listed it.
@@ -99,6 +137,7 @@ impl CpuTopology {
             apic_order: apic_order(&entries),
             processor_owners: RefCell::new(processor_owners(&entries)),
             core_ids: core_ids(&entries),
+            identities: identities(&entries),
             packages,
             model_names,
         })
@@ -197,6 +236,21 @@ impl CpuTopology {
             .map(|(_, model_name)| model_name.clone())
     }
 
+    /// What to show of a CPU device's hardware beyond its name. Resolved as the name is: a
+    /// device without a physical id of its own takes the lowest package's.
+    pub fn details(&self, physical_id: Option<PhysicalID>) -> Vec<DeviceDetail> {
+        let identity = physical_id
+            .and_then(|id| self.identities.get(&id))
+            .or_else(|| {
+                self.identities
+                    .first_key_value()
+                    .map(|(_, identity)| identity)
+            });
+        let details = identity.map(CpuIdentity::details).unwrap_or_default();
+        assert!(details.len() <= MAX_DEVICE_DETAILS);
+        details
+    }
+
     pub fn package_count(&self) -> usize {
         self.packages.len()
     }
@@ -247,6 +301,7 @@ struct ProcessorEntry {
     model_name: Option<String>,
     apic_id: Option<u32>,
     core_id: Option<u32>,
+    identity: CpuIdentity,
 }
 
 /// Splits one cpuinfo line into its key and value. Skips empty and non-key-value lines.
@@ -290,10 +345,34 @@ fn parse_processor_entries(cpu_info_data: &str) -> Result<Vec<ProcessorEntry>> {
             // `initial apicid` is a different key and never lands here.
             "apicid" => entry.apic_id = value.parse().ok(),
             "core id" => entry.core_id = value.parse().ok(),
+            "microcode" => entry.identity.microcode = non_blank(value),
+            "cpu family" => entry.identity.family = non_blank(value),
+            "model" => entry.identity.model = non_blank(value),
+            "stepping" => entry.identity.stepping = non_blank(value),
+            "cpu cores" => entry.identity.cores = non_blank(value),
+            "siblings" => entry.identity.threads = non_blank(value),
             _ => (),
         }
     }
     Ok(entries)
+}
+
+fn non_blank(value: &str) -> Option<String> {
+    value.is_empty().not().then(|| value.to_owned())
+}
+
+/// Each package's identity, from the first processor block that names the package.
+fn identities(entries: &[ProcessorEntry]) -> BTreeMap<PhysicalID, CpuIdentity> {
+    let mut identities = BTreeMap::new();
+    for entry in entries {
+        let Some(physical_id) = entry.physical_id else {
+            continue;
+        };
+        identities
+            .entry(physical_id)
+            .or_insert_with(|| entry.identity.clone());
+    }
+    identities
 }
 
 /// The board's model name, which is what a machine with no physical id at all, such as the
@@ -536,9 +615,55 @@ mod tests {
     use super::{
         parse_freqs, parse_freqs_into, CpuFreqs, CpuTopology, Not, PackageThread, PhysicalID,
     };
+    use crate::device::DeviceDetailKey;
     use crate::repositories::cpu::fixtures;
     use crate::repositories::cpu::percent::CpuPercent;
     use std::collections::HashMap;
+
+    /// Goal: a CPU device shows its cores, threads, signature and microcode, in that order.
+    /// Method: a real single-package dump, asked by its physical id and, as a zone-keyed device
+    /// asks, without one.
+    #[test]
+    fn details_state_what_the_package_says_of_itself() {
+        let topology = CpuTopology::parse(fixtures::AMD_SINGLE_CPU).unwrap();
+        let expected: Vec<(DeviceDetailKey, &str)> = vec![
+            (DeviceDetailKey::Cores, "8"),
+            (DeviceDetailKey::Threads, "16"),
+            (DeviceDetailKey::FamilyModelStepping, "25 / 33 / 0"),
+            (DeviceDetailKey::Microcode, "0xa20102d"),
+        ];
+        for physical_id in [topology.only_package(), None] {
+            let details = topology.details(physical_id);
+            let found: Vec<(DeviceDetailKey, &str)> = details
+                .iter()
+                .map(|detail| (detail.key, detail.value.as_str()))
+                .collect();
+            assert_eq!(found, expected);
+        }
+    }
+
+    /// Goal: a machine whose cpuinfo holds none of these says nothing, and a signature missing
+    /// a part is left out rather than shown short.
+    /// Method: the Raspberry Pi dump, which has no physical id, then a block without a stepping.
+    #[test]
+    fn details_leave_out_what_cpuinfo_does_not_say() {
+        let topology = CpuTopology::parse(fixtures::RASPBERRY_PI_5).unwrap();
+        assert!(topology.details(Some(0)).is_empty());
+        assert!(topology.details(None).is_empty());
+
+        let partial = concat!(
+            "processor\t: 0\n",
+            "cpu family\t: 6\n",
+            "model\t\t: 62\n",
+            "model name\t: Test CPU\n",
+            "microcode\t: 0x1f\n",
+            "physical id\t: 0\n",
+        );
+        let details = CpuTopology::parse(partial).unwrap().details(Some(0));
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0].key, DeviceDetailKey::Microcode);
+        assert_eq!(details[0].value, "0x1f");
+    }
 
     /// Goal: a single-package machine parses to one package, named by its model name. Method: the
     /// AMD and Intel single-socket dumps.
