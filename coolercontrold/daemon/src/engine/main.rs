@@ -13,8 +13,9 @@ use crate::api::CCError;
 use crate::calibration::{
     self, others_over_limit_note, BatchBeginError, BatchEntry, BatchEntryPhase, Calibration,
     CalibrationAlertGate, CalibrationBatchState, CalibrationEntry, CalibrationStore, ChannelKey,
-    DiagnosisFailure, DiagnosisHost, DiagnosisProgress, DiagnosisRegistry, DiagnosisSettings,
-    FanStateMap, HottestTemp, RepoWriter, SettingsSnapshot, SnapshotKind, CALIBRATION_TEMP_HINT,
+    ChannelRef, DiagnosisFailure, DiagnosisHost, DiagnosisProgress, DiagnosisRegistry,
+    DiagnosisSettings, FanStateMap, HottestTemp, RepoWriter, SettingsSnapshot, SnapshotKind,
+    CALIBRATION_TEMP_HINT,
 };
 use crate::config::Config;
 use crate::device::{
@@ -1197,6 +1198,11 @@ impl Engine {
                     .clear_channel_setting_all_commanders(device_uid, channel_name);
                 self.lcd_commander
                     .clear_channel_setting(device_uid, channel_name);
+                // The daemon no longer drives the channel: a kick in flight must not
+                // write its walk-down or sustain duty over the reset, and the next
+                // start from rest must kick again.
+                self.fan_state_map
+                    .stop_driving(&ChannelRef::new(device_uid, channel_name));
                 repo.apply_setting_reset(device_uid, channel_name).await
             }
             Err(err) => Err(err),
