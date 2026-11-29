@@ -171,6 +171,25 @@ impl FanStateMap {
             .and_then(|entry| entry.commanded_true_duty)
     }
 
+    /// Stop driving a channel: back to `Off` with no commanded duty, so a kick in flight
+    /// aborts and the next start kicks again. Keeps `under_diagnosis`, which only the sweep
+    /// that set it may clear.
+    pub fn stop_driving<Q>(&self, key: &Q)
+    where
+        Q: Hash + Equivalent<ChannelKey> + ?Sized,
+    {
+        let mut inner = self.inner.borrow_mut();
+        let under_diagnosis = inner.get(key).is_some_and(|entry| entry.under_diagnosis);
+        if under_diagnosis {
+            if let Some(entry) = inner.get_mut(key) {
+                entry.state = FanState::Off;
+                entry.commanded_true_duty = None;
+            }
+        } else {
+            inner.swap_remove(key);
+        }
+    }
+
     /// Drop the entry. Used when calibration is cleared.
     pub fn forget(&self, key: &ChannelKey) {
         self.inner.borrow_mut().swap_remove(key);
@@ -356,6 +375,60 @@ mod tests {
         map.forget(&key);
         assert_eq!(map.len(), 0);
         assert_eq!(map.entry(&key).state, FanState::Off);
+    }
+
+    #[test]
+    fn stop_driving_drops_a_channel_not_under_diagnosis() {
+        // Goal: a channel the daemon stops driving reads as never touched, whichever key form
+        // names it. Method: seed a kick in flight, stop by borrowed key, and check the map.
+        let map = FanStateMap::new();
+        let key = k("dev-a", "fan1");
+        map.replace(
+            (&key).into(),
+            ChannelEntry {
+                state: FanState::Kicking { sustain_target: 30 },
+                under_diagnosis: false,
+                commanded_true_duty: Some(35),
+            },
+        );
+        assert!(map.entry(&key).state.is_kicking());
+
+        map.stop_driving(&ChannelRef::from(&key));
+
+        assert_eq!(map.entry(&key), ChannelEntry::default_off());
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn stop_driving_keeps_the_diagnosis_flag() {
+        // Goal: only the sweep clears its own flag, or a later apply would write over the
+        // sweep's raw duties. Method: stop a channel under diagnosis and check that the flag
+        // survives while the dispatcher state is cleared.
+        let map = FanStateMap::new();
+        let key = k("dev-a", "fan1");
+        map.replace(
+            (&key).into(),
+            ChannelEntry {
+                state: FanState::On,
+                under_diagnosis: true,
+                commanded_true_duty: Some(40),
+            },
+        );
+
+        map.stop_driving(&ChannelRef::from(&key));
+
+        let observed = map.entry(&key);
+        assert!(observed.under_diagnosis);
+        assert_eq!(observed.state, FanState::Off);
+        assert!(observed.commanded_true_duty.is_none());
+    }
+
+    #[test]
+    fn stop_driving_an_unknown_channel_adds_no_entry() {
+        // Goal: stopping a channel the dispatcher never saw must not grow the map.
+        let map = FanStateMap::new();
+        map.stop_driving(&ChannelRef::from(&k("dev-a", "fan1")));
+        assert!(map.is_empty());
     }
 
     #[test]

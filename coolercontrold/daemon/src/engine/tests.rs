@@ -37,6 +37,7 @@ mod engine_tests {
         set_speeds: Rc<RefCell<Vec<u8>>>,
         applied_profiles: Rc<RefCell<Vec<Vec<(Temp, Duty)>>>>,
         should_fail: Rc<Cell<bool>>,
+        reset_should_fail: Rc<Cell<bool>>,
         /// What the driver reports for any channel.
         attributes: Vec<ChannelAttribute>,
     }
@@ -74,6 +75,9 @@ mod engine_tests {
         }
 
         async fn apply_setting_reset(&self, _device_uid: &UID, _channel_name: &str) -> Result<()> {
+            if self.reset_should_fail.get() {
+                return Err(anyhow!("Simulated failure to reset"));
+            }
             Ok(())
         }
 
@@ -153,6 +157,7 @@ mod engine_tests {
         set_speeds: Rc<RefCell<Vec<u8>>>,
         applied_profiles: Rc<RefCell<Vec<Vec<(Temp, Duty)>>>>,
         should_fail: Rc<Cell<bool>>,
+        reset_should_fail: Rc<Cell<bool>>,
         calibration_store: Rc<crate::calibration::CalibrationStore>,
         fan_state_map: Rc<crate::calibration::FanStateMap>,
     }
@@ -163,6 +168,7 @@ mod engine_tests {
         let set_speeds = Rc::new(RefCell::new(Vec::new()));
         let applied_profiles = Rc::new(RefCell::new(Vec::new()));
         let should_fail = Rc::new(Cell::new(false));
+        let reset_should_fail = Rc::new(Cell::new(false));
 
         // Create mock repository
         let mock_repo = Rc::new(MockRepository {
@@ -170,6 +176,7 @@ mod engine_tests {
             set_speeds: Rc::clone(&set_speeds),
             applied_profiles: Rc::clone(&applied_profiles),
             should_fail: Rc::clone(&should_fail),
+            reset_should_fail: Rc::clone(&reset_should_fail),
             attributes: Vec::new(),
         });
         repos.hwmon = Some(mock_repo);
@@ -212,6 +219,7 @@ mod engine_tests {
             set_speeds,
             applied_profiles,
             should_fail,
+            reset_should_fail,
             calibration_store,
             fan_state_map,
         }
@@ -507,6 +515,7 @@ mod engine_tests {
                 set_speeds: Rc::new(RefCell::new(Vec::new())),
                 applied_profiles: Rc::new(RefCell::new(Vec::new())),
                 should_fail: Rc::new(Cell::new(false)),
+                reset_should_fail: Rc::new(Cell::new(false)),
                 attributes: vec![
                     attribute("fan1_min", ChannelAttributeKind::FanMin, 382_800.),
                     attribute("fan1_max", ChannelAttributeKind::FanMax, 472_800.),
@@ -3229,6 +3238,98 @@ mod engine_tests {
             assert!(
                 h.fan_state_map.commanded_true_duty(&key).is_none(),
                 "entering firmware control must drop the dispatcher state"
+            );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn reset_forgets_kick_in_flight() {
+        // Goal: resetting a channel mid-kick must drop the dispatcher
+        // state, so the deferred walk-down and sustain writes abort
+        // instead of spinning the fan up again after the reset.
+        use crate::calibration::{ChannelEntry, FanState};
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let device_uid = h.device.borrow().uid.clone();
+            let key = (device_uid.clone(), "fan1".to_string());
+            h.fan_state_map.replace(
+                (&key).into(),
+                ChannelEntry {
+                    state: FanState::Kicking { sustain_target: 30 },
+                    under_diagnosis: false,
+                    commanded_true_duty: Some(35),
+                },
+            );
+            assert!(h.fan_state_map.entry(&key).state.is_kicking());
+
+            h.engine
+                .set_reset(&device_uid, "fan1")
+                .await
+                .expect("reset applies");
+
+            let entry = h.fan_state_map.entry(&key);
+            assert_eq!(entry.state, FanState::Off);
+            assert!(entry.commanded_true_duty.is_none());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn failed_reset_forgets_kick_and_writes_no_duty() {
+        // Goal: a reset can fail after its effect landed, with the
+        // firmware already owning the fan, so a failed reset must not
+        // write a duty that pulls the channel back into manual.
+        // Method: fail the reset on a kicking channel and check the
+        // error, the absence of writes and the dropped kick state.
+        use crate::calibration::{ChannelEntry, FanState};
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let device_uid = h.device.borrow().uid.clone();
+            let key = (device_uid.clone(), "fan1".to_string());
+            h.fan_state_map.replace(
+                (&key).into(),
+                ChannelEntry {
+                    state: FanState::Kicking { sustain_target: 30 },
+                    under_diagnosis: false,
+                    commanded_true_duty: Some(35),
+                },
+            );
+            assert!(h.fan_state_map.entry(&key).state.is_kicking());
+            assert!(h.set_speeds.borrow().is_empty());
+            h.reset_should_fail.set(true);
+
+            let reset = h.engine.set_reset(&device_uid, "fan1").await;
+
+            assert!(reset.is_err());
+            assert!(h.set_speeds.borrow().is_empty());
+            assert_eq!(h.fan_state_map.entry(&key), ChannelEntry::default_off());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn reset_keeps_a_sweep_under_diagnosis() {
+        // Goal: a reset arriving mid-sweep must not clear the sweep's
+        // flag, or later applies would write over its raw duties.
+        // Method: mark the channel as a sweep does, reset it, and check
+        // the flag.
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let device_uid = h.device.borrow().uid.clone();
+            let key = (device_uid.clone(), "fan1".to_string());
+            h.fan_state_map.begin_diagnosis(key.clone());
+            assert!(h.fan_state_map.is_under_diagnosis(&key));
+
+            h.engine
+                .set_reset(&device_uid, "fan1")
+                .await
+                .expect("reset applies");
+
+            assert!(h.fan_state_map.is_under_diagnosis(&key));
+            assert_eq!(
+                h.fan_state_map.entry(&key).state,
+                crate::calibration::FanState::Off
             );
         });
     }
