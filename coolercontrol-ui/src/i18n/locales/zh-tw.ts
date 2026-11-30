@@ -1142,7 +1142,7 @@ export default {
             stallsValue: '{count}（{duration}）',
             timeInRange: '區間時長',
             timeInRangeHelp:
-                '此線在時間範圍內停留時間最長的五個區間，以及其餘所有區間的占比。區間寬度約為波動範圍的十分之一，步長為 1、2 或 5。',
+                '此線在已記錄的歷史中停留時間最長的至多五個相鄰區間，以及其餘所有區間的占比。區間寬度依讀數的波動範圍而定，步長為 1、2 或 5。',
             line: '線條',
             band: '{from} 至 {to}',
             otherBands: '其他區間',

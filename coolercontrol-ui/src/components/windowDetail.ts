@@ -12,12 +12,15 @@ import {
 } from '@/components/chartStats.ts'
 
 // The stats panel's measured behaviour rows: time in range for every line, direction changes
-// for duty, stopped time and stalls for speed. All of them cover the chart's current window.
+// for duty, stopped time and stalls for speed. Time in range covers the whole recorded history,
+// the others the chart's current window.
 
-export const TOP_BANDS = 5
-const TARGET_BANDS = 10
-// 1-2-5 rounding needs at most 16 bands; this bounds a bad input.
-const MAX_BANDS = 24
+export const BANDS_MAX = 5
+// The share of readings cut from each end before sizing the bands, so a brief spike does not
+// widen them.
+const CORE_TRIM = 0.05
+// Bounds the 1-2-5 search: 20 decades above the minimum width.
+const WIDTH_STEPS_MAX = 60
 // Keeps a reading on a band edge out of the band below (0.7 / 0.1 is 6.999...).
 const EDGE_EPSILON = 1e-9
 
@@ -34,11 +37,13 @@ export interface TimeInRangeBand {
 }
 
 export interface TimeInRange {
-    // The most visited bands, most visited first.
+    // Adjacent bands, lowest first. A band between two visited ones can hold no reading.
     bands: Array<TimeInRangeBand>
-    // Share of the window spent in all other bands.
+    // Share of the readings outside the bands.
     rest: number
     width: number
+    // How many readings the shares are of.
+    readings: number
 }
 
 export interface StallCount {
@@ -197,13 +202,20 @@ export function minBandWidthFor(dataType: DataType, precision: number): number {
     return DATA_TYPE_STATS[dataType].minBandWidth(precision)
 }
 
-// The 1-2-5 step nearest to span / TARGET_BANDS, never below minWidth.
-export function niceBandWidth(span: number, minWidth: number): number {
-    const raw = Math.max(span / TARGET_BANDS, minWidth)
-    const magnitude = 10 ** Math.floor(Math.log10(raw))
-    const fraction = raw / magnitude
-    const step = fraction < 1.5 ? 1 : fraction < 3.5 ? 2 : fraction < 7.5 ? 5 : 10
-    return Math.max(step * magnitude, minWidth)
+const bandIndex = (value: number, width: number): number => Math.floor(value / width + EDGE_EPSILON)
+
+// The smallest 1-2-5 step, never below minWidth, whose bands aligned to multiples of it cover
+// low to high in at most BANDS_MAX.
+export function bandWidthFor(low: number, high: number, minWidth: number): number {
+    const magnitude = 10 ** Math.floor(Math.log10(minWidth))
+    let width = minWidth
+    for (let i = 0; i < WIDTH_STEPS_MAX; i++) {
+        const step = [1, 2, 5][i % 3] * magnitude * 10 ** Math.floor(i / 3)
+        if (step < minWidth) continue
+        width = step
+        if (bandIndex(high, width) - bandIndex(low, width) < BANDS_MAX) break
+    }
+    return width
 }
 
 // Decimals needed to print a band edge: none for whole steps, otherwise as many as the step has.
@@ -212,60 +224,75 @@ export function edgeDecimals(width: number): number {
     return Math.min(3, Math.max(0, Math.ceil(-Math.log10(width))))
 }
 
-// Counts the readings into bands aligned to multiples of the width, so the edges read as round
-// numbers, and keeps the TOP_BANDS most visited. Null without readings.
+// Sizes the bands on the central 90% of the readings, then counts every reading into bands
+// aligned to multiples of the width, so the edges read as round numbers. Spare bands go to the
+// visited neighbours, the busier side first. Null without readings.
 export function timeInRange(
     values: ArrayLike<number>,
     minWidth: number,
     current: number | null,
 ): TimeInRange | null {
-    let low = Number.POSITIVE_INFINITY
-    let high = Number.NEGATIVE_INFINITY
-    let total = 0
-    for (let i = 0; i < values.length; i++) {
-        const value = values[i]
-        if (Number.isNaN(value)) continue
-        if (value < low) low = value
-        if (value > high) high = value
-        total++
-    }
+    const readings = Float64Array.from(values)
+        .filter((value) => !Number.isNaN(value))
+        .sort()
+    const total = readings.length
     if (total === 0) return null
-    const width = niceBandWidth(high - low, minWidth)
-    const start = Math.floor(low / width + EDGE_EPSILON) * width
-    const indexOf = (value: number): number => Math.floor((value - start) / width + EDGE_EPSILON)
-    const bandCount = Math.min(MAX_BANDS, indexOf(high) + 1)
-    const counts = new Array<number>(bandCount).fill(0)
-    for (let i = 0; i < values.length; i++) {
-        const value = values[i]
-        if (Number.isNaN(value)) continue
-        counts[Math.min(bandCount - 1, Math.max(0, indexOf(value)))]++
+    const coreLow = readings[Math.floor((total - 1) * CORE_TRIM)]
+    const coreHigh = readings[Math.ceil((total - 1) * (1 - CORE_TRIM))]
+    const width = bandWidthFor(coreLow, coreHigh, minWidth)
+    const counts = new Map<number, number>()
+    for (const value of readings) {
+        const index = bandIndex(value, width)
+        counts.set(index, (counts.get(index) ?? 0) + 1)
     }
-    const currentIndex = current == null ? -1 : indexOf(current)
+    let first = bandIndex(coreLow, width)
+    let last = bandIndex(coreHigh, width)
+    while (last - first + 1 < BANDS_MAX) {
+        const below = counts.get(first - 1) ?? 0
+        const above = counts.get(last + 1) ?? 0
+        if (below === 0 && above === 0) break
+        if (above > below) last++
+        else first--
+    }
+    const currentIndex = current == null ? null : bandIndex(current, width)
     const bands: Array<TimeInRangeBand> = []
-    for (const [index, count] of counts.entries()) {
-        if (count === 0) continue
+    let shown = 0
+    // The width search can run out on an extreme reading. Bands past the cap count as the rest.
+    const bandCount = Math.min(last - first + 1, BANDS_MAX)
+    for (let index = first; index < first + bandCount; index++) {
+        const count = counts.get(index) ?? 0
+        shown += count
         bands.push({
-            from: start + index * width,
-            to: start + (index + 1) * width,
+            from: index * width,
+            to: (index + 1) * width,
             share: count / total,
             current: index === currentIndex,
         })
     }
-    bands.sort((a, b) => b.share - a.share || a.from - b.from)
-    const top = bands.slice(0, TOP_BANDS)
-    const topShare = top.reduce((sum, band) => sum + band.share, 0)
-    return { bands: top, rest: Math.max(0, 1 - topShare), width }
+    return { bands, rest: (total - shown) / total, width, readings: total }
 }
 
-// The newest status's raw value for one line, or null when it holds no reading.
-function currentValue(
-    history: ReadonlyArray<Status>,
+// The history without the daemon's zero-fill. The fill is always the oldest run, so every status
+// after the first real one is a reading, a poll where everything read 0 included.
+function recordedStatuses(history: ReadonlyArray<Status>): ReadonlyArray<Status> {
+    const first = history.findIndex((status) => !isSyntheticStatus(status))
+    return first === -1 ? [] : history.slice(first)
+}
+
+// One line's values across recorded statuses in display units, NaN where a status lacks the
+// value.
+function recordedValues(
+    recorded: ReadonlyArray<Status>,
     channelName: string,
     dataType: DataType,
-): number | null {
-    const newest = history[history.length - 1]
-    if (newest == null || isSyntheticStatus(newest)) return null
-    return valueOf(newest, channelName, dataType) ?? null
+    precision: number,
+): Float64Array {
+    const values = new Float64Array(recorded.length)
+    for (const [index, status] of recorded.entries()) {
+        const value = valueOf(status, channelName, dataType) ?? Number.NaN
+        values[index] = toDisplayUnits(value, dataType, precision)
+    }
+    return values
 }
 
 // Pads half a poll around the chart's samples: devices stamp one tick a few ms apart.
@@ -279,6 +306,7 @@ export function channelDetail(
     const pad = options.pollSeconds / 2
     const statuses =
         samples == null ? [] : statusesInWindow(history, samples.first - pad, samples.last + pad)
+    const recorded = recordedStatuses(history)
     const details = new Map<DataType, LineDetail>()
     for (const dataType of dataTypes) {
         const values = windowValues(statuses, channelName, dataType)
@@ -303,14 +331,12 @@ export function channelDetail(
             const duty = windowValues(statuses, channelName, DataType.DUTY)
             detail.stalls = stalls(duty, values, options.stallDutyMin, options.pollSeconds)
         }
-        for (let i = 0; i < values.length; i++) {
-            values[i] = toDisplayUnits(values[i], dataType, options.precision)
-        }
-        const current = currentValue(history, channelName, dataType)
+        const allValues = recordedValues(recorded, channelName, dataType, options.precision)
+        const current = allValues[allValues.length - 1]
         detail.timeInRange = timeInRange(
-            values,
+            allValues,
             minBandWidthFor(dataType, options.precision),
-            current == null ? null : toDisplayUnits(current, dataType, options.precision),
+            current == null || Number.isNaN(current) ? null : current,
         )
         details.set(dataType, detail)
     }

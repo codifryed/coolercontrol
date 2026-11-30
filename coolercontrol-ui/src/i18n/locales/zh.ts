@@ -1139,7 +1139,7 @@ export default {
             stallsValue: '{count}（{duration}）',
             timeInRange: '区间时长',
             timeInRangeHelp:
-                '此线在时间窗口内停留时间最长的五个区间，以及其余所有区间的占比。区间宽度约为波动范围的十分之一，步长为 1、2 或 5。',
+                '此线在已记录的历史中停留时间最长的至多五个相邻区间，以及其余所有区间的占比。区间宽度随读数的波动范围而定，步长为 1、2 或 5。',
             line: '线条',
             band: '{from} 至 {to}',
             otherBands: '其他区间',

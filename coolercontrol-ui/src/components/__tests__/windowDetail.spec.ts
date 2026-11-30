@@ -7,9 +7,9 @@ import { describe, expect, it } from 'vitest'
 import {
     channelDetail,
     directionChanges,
+    bandWidthFor,
     edgeDecimals,
     minBandWidthFor,
-    niceBandWidth,
     stallDutyMinOf,
     stalls,
     statusesInWindow,
@@ -123,12 +123,18 @@ describe('stallDutyMinOf', () => {
 })
 
 describe('band widths', () => {
-    it('rounds a tenth of the span to the nearest 1-2-5 step', () => {
-        expect(niceBandWidth(40, 1)).toBe(5)
-        expect(niceBandWidth(12, 1)).toBe(1)
-        expect(niceBandWidth(2500, 10)).toBe(200)
-        expect(niceBandWidth(0, 1)).toBe(1)
-        expect(niceBandWidth(0.4, 0.01)).toBeCloseTo(0.05)
+    it('picks the smallest 1-2-5 step that covers the spread in five bands', () => {
+        expect(bandWidthFor(33, 41, 1)).toBe(2)
+        expect(bandWidthFor(30, 70, 1)).toBe(10)
+        expect(bandWidthFor(38, 41, 1)).toBe(1)
+        expect(bandWidthFor(800, 2100, 10)).toBe(500)
+        expect(bandWidthFor(50, 50, 1)).toBe(1)
+        expect(bandWidthFor(4.2, 4.6, 0.01)).toBeCloseTo(0.1)
+    })
+
+    it('aligns the bands before counting them', () => {
+        // 5 wide would need 28-33 up to 48-53: six bands.
+        expect(bandWidthFor(29, 51, 1)).toBe(10)
     })
 
     it('never goes below what the sensor resolves', () => {
@@ -146,15 +152,41 @@ describe('band widths', () => {
 })
 
 describe('timeInRange', () => {
-    it('keeps the five most visited bands and the rest', () => {
-        // 1 °C bands from 40 to 46; 46 holds the most readings.
-        const values = [40, 41, 42, 43, 44, 45, 45, 46, 46, 46]
-        const result = timeInRange(values, 1, 46.4)!
-        expect(result.width).toBe(1)
-        expect(result.bands.map((b) => b.from)).toEqual([46, 45, 40, 41, 42])
-        expect(result.bands[0]).toEqual({ from: 46, to: 47, share: 0.3, current: true })
+    it('lists adjacent bands in value order', () => {
+        // Noise between 33 and 41 reads as five 2 °C bands.
+        const values = [33, 33, 34, 35, 36, 38, 38, 39, 39, 39, 39, 40, 41]
+        const result = timeInRange(values, 1, 39)!
+        expect(result.width).toBe(2)
+        expect(result.bands.map((b) => b.from)).toEqual([32, 34, 36, 38, 40])
+        expect(result.bands[3]).toEqual({ from: 38, to: 40, share: 6 / 13, current: true })
         expect(result.bands.filter((b) => b.current)).toHaveLength(1)
-        expect(result.rest).toBeCloseTo(0.2)
+        expect(result.rest).toBe(0)
+    })
+
+    it('sizes the bands on the central readings and sums outliers as the rest', () => {
+        // 98 readings around 800 rpm, two spikes.
+        const values = Array.from({ length: 98 }, (_, i) => 780 + (i % 5) * 10)
+        const result = timeInRange([...values, 2000, 2100], 10, null)!
+        expect(result.width).toBe(10)
+        expect(result.bands.map((b) => b.from)).toEqual([780, 790, 800, 810, 820])
+        expect(result.rest).toBeCloseTo(0.02)
+    })
+
+    it('keeps an empty band between two visited ones', () => {
+        const result = timeInRange([40, 40, 40, 42, 42, 42], 1, null)!
+        expect(result.bands.map((b) => [b.from, b.share])).toEqual([
+            [40, 0.5],
+            [41, 0],
+            [42, 0.5],
+        ])
+    })
+
+    it('gives spare bands to the visited neighbours, the busier side first', () => {
+        // The core is 50 to 52; 49 and 53 hold one reading each, 47 is not adjacent.
+        const core = [...Array(10).fill(50), ...Array(10).fill(51), ...Array(10).fill(52)]
+        const result = timeInRange([47, 49, ...core, 53], 1, null)!
+        expect(result.bands.map((b) => b.from)).toEqual([49, 50, 51, 52, 53])
+        expect(result.rest).toBeCloseTo(1 / 33)
     })
 
     it('skips missing readings and flags no band for a value outside the window', () => {
@@ -168,8 +200,16 @@ describe('timeInRange', () => {
         expect(timeInRange([N, N], 1, null)).toBeNull()
     })
 
+    it('caps the bands when no width covers the spread', () => {
+        const values = [...Array(10).fill(40), ...Array(10).fill(1e30)]
+        const result = timeInRange(values, 1, null)!
+        expect(result.bands).toHaveLength(5)
+        expect(result.bands[0].share).toBe(0.5)
+        expect(result.rest).toBe(0.5)
+    })
+
     it('puts a reading on a decimal edge in the band it starts', () => {
-        const result = timeInRange([0.7, 0.8, 1.6], 0.01, null)!
+        const result = timeInRange([0.7, 0.8, 1.1], 0.01, null)!
         expect(result.width).toBeCloseTo(0.1)
         expect(result.bands.find((b) => Math.abs(b.from - 0.7) < 1e-9)?.share).toBeCloseTo(1 / 3)
     })
@@ -213,6 +253,45 @@ describe('channelDetail', () => {
         expect(temp.get(DataType.TEMP)?.timeInRange?.bands).toHaveLength(3)
     })
 
+    it('counts time in range over the whole history, without the zero-fill', () => {
+        const history = [
+            status(0, 0, 0, 0),
+            status(1, 0, 0, 0),
+            status(2, 40, 30, 900),
+            status(3, 41, 30, 900),
+            status(4, 42, 30, 900),
+            status(5, 43, 30, 900),
+        ]
+        // The window holds only the last two readings.
+        const samples = { first: T0 + 4, last: T0 + 5 }
+        const detail = channelDetail(history, 'temp1', [DataType.TEMP], samples, options)
+        const result = detail.get(DataType.TEMP)!.timeInRange!
+        expect(result.bands.map((b) => [b.from, b.share])).toEqual([
+            [40, 0.25],
+            [41, 0.25],
+            [42, 0.25],
+            [43, 0.25],
+        ])
+        expect(result.rest).toBe(0)
+        expect(result.readings).toBe(4)
+    })
+
+    it('counts all-stopped polls after the zero-fill as readings', () => {
+        // A fan hub without temps: a stopped poll looks like the fill.
+        const hub = (second: number, rpm: number): Status =>
+            new Status(
+                new Date((T0 + second) * 1000).toISOString(),
+                [],
+                [new ChannelStatus('fan1', rpm, rpm === 0 ? 0 : 30)],
+            )
+        const history = [hub(0, 0), hub(1, 0), hub(2, 900), hub(3, 0), hub(4, 0)]
+        const samples = { first: T0, last: T0 + 4 }
+        const detail = channelDetail(history, 'fan1', [DataType.RPM], samples, options)
+        const result = detail.get(DataType.RPM)!.timeInRange!
+        expect(result.readings).toBe(3)
+        expect(result.bands[0]).toEqual({ from: 0, to: 200, share: 2 / 3, current: true })
+    })
+
     it('keeps readings stamped within half a poll of the first and last samples', () => {
         const history = [
             status(-0.4, 40, 50),
@@ -229,17 +308,17 @@ describe('channelDetail', () => {
 
     it('leaves out the polls a window edge cuts off the chart', () => {
         // The charted device stamps each poll 40 ms after the device the time row comes from.
-        const history = [0, 1, 2, 3, 4].map((s) => status(s + 0.04, 40 + s, 30))
+        const history = [30, 40, 35, 45, 30].map((duty, s) => status(s + 0.04, 40, duty))
         const time = [0, 1, 2, 3, 4].map((s) => T0 + s)
         // Both edges sit less than half a poll from a sample the chart leaves out.
         const samples = sampleRange(time, T0 + 0.3, T0 + 3.7)
         expect(samples).toEqual({ first: T0 + 1, last: T0 + 3 })
-        const detail = channelDetail(history, 'temp1', [DataType.TEMP], samples, options)
-        const bands = detail.get(DataType.TEMP)!.timeInRange!.bands
-        expect(bands.map((b) => b.from).sort((a, b) => a - b)).toEqual([41, 42, 43])
+        const detail = channelDetail(history, 'fan1', [DataType.DUTY], samples, options)
+        // 40, 35, 45: one turn. The cut polls would add two more.
+        expect(detail.get(DataType.DUTY)?.directionChanges).toBe(1)
     })
 
-    it('has no rows when the window holds no sample', () => {
+    it('has no window rows when the window holds no sample', () => {
         const history = [0, 1, 2].map((s) => status(s, 40 + s, 30, 900))
         const detail = channelDetail(history, 'fan1', [DataType.DUTY, DataType.RPM], null, options)
         expect(detail.get(DataType.DUTY)).toEqual({
@@ -247,10 +326,9 @@ describe('channelDetail', () => {
             directionChangesPerMinute: null,
             stoppedShare: null,
             stalls: null,
-            timeInRange: null,
+            timeInRange: expect.objectContaining({ rest: 0 }),
         })
         expect(detail.get(DataType.RPM)?.stoppedShare).toBeNull()
-        expect(detail.get(DataType.RPM)?.timeInRange).toBeNull()
     })
 
     it('bins frequencies in display units', () => {
@@ -268,7 +346,7 @@ describe('channelDetail', () => {
             precision: 1000,
         })
         const result = detail.get(DataType.FREQ)!.timeInRange!
-        expect(result.width).toBeCloseTo(0.05)
+        expect(result.width).toBeCloseTo(0.2)
         expect(result.bands.find((b) => b.current)?.from).toBeCloseTo(4.8)
     })
 })

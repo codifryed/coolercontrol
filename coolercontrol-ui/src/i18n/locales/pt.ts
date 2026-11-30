@@ -1208,7 +1208,7 @@ export default {
             stallsValue: '{count} ({duration})',
             timeInRange: 'Tempo por Faixa',
             timeInRangeHelp:
-                'As cinco faixas em que esta linha passou mais tempo durante a janela, e a parcela de todas as outras. Cada faixa tem cerca de um décimo da variação, em passos de 1, 2 ou 5.',
+                'Até cinco faixas adjacentes em que esta linha passou a maior parte do histórico registrado, e a parcela de todas as outras. A largura das faixas acompanha a dispersão das leituras, em passos de 1, 2 ou 5.',
             line: 'Linha',
             band: '{from} a {to}',
             otherBands: 'Outras Faixas',

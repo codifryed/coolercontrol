@@ -1188,7 +1188,7 @@ export default {
             stallsValue: '{count} ({duration})',
             timeInRange: 'Time in Range',
             timeInRangeHelp:
-                'The five bands this line spent the most time in during the window, and the share of all other bands. Bands are about a tenth of the spread wide, in steps of 1, 2 or 5.',
+                'Up to five adjacent bands where this line spent most of its recorded history, and the share of all other bands. Band width follows the spread of the readings, in steps of 1, 2 or 5.',
             line: 'Line',
             band: '{from} to {to}',
             otherBands: 'Other Bands',
