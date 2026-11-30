@@ -115,22 +115,15 @@ pub async fn run(
             lcd_update_trigger.tick();
             let sleep_phase = sleep_listener.phase();
             if sleep_phase == SleepPhase::Awake {
-                let snapshot_timeout_token = CancellationToken::new();
-                fire_preloads(&repos, snapshot_timeout_token.clone(), scope);
-                tokio::select! {
-                    // Bounds the engine's reaction time. If the
-                    // sleep arm wins, at least one device is
-                    // taking longer than the snapshot budget and
-                    // we proceed with whatever the cache holds so
-                    // the snapshot/processor phase fires on time.
-                    // Late-arriving reads complete in the
-                    // background and land in the next tick's
-                    // snapshot. See the module-level doc for the
-                    // full timing model.
-                    () = rt::sleep(snapshot_timeout_duration) => trace!("Snapshot timeout triggered before preload finished"),
-                    () = snapshot_timeout_token.cancelled() => trace!("Preload finished before snapshot timeout"),
-                }
-                fire_snapshots_and_processes(&repos, &engine, &mut lcd_update_trigger, &status_handle, scope).await;
+                preload_statuses(&repos, snapshot_timeout_duration, scope).await;
+                fire_snapshots_and_processes(
+                    &repos,
+                    &engine,
+                    &mut lcd_update_trigger,
+                    &status_handle,
+                    scope,
+                )
+                .await;
                 alert_controller.process_alerts();
                 device_health_controller.process().await;
                 // At the foot of the working arm: a heartbeat asserts the tick
@@ -217,25 +210,37 @@ async fn align_loop_timing_with_clock() {
     rt::sleep(Duration::from_millis(wait_duration)).await;
 }
 
-/// Initiates the preload process for all repositories.
+/// Runs the `preload_statuses` of every repository concurrently, for at most `snapshot_timeout`.
 ///
-/// This function spawns one task that runs the `preload_statuses` method of every
-/// repository in the given `repos` concurrently. It ensures that all preloads have
-/// completed before cancelling the snapshot timeout token to trigger snapshots
-/// if completed before the `snapshot_timeout`.
-fn fire_preloads<'s>(
+/// The timeout bounds the engine's reaction time. If it wins, at least one device is taking
+/// longer than the snapshot budget, and the tick goes on with whatever the cache holds so the
+/// snapshot/processor phase fires on time. The late reads finish on the scope, in the
+/// background, and land in the next tick's snapshot. See the module-level doc for the full
+/// timing model.
+///
+/// The preloads are awaited here, and spawned only once they are late. A scope polls its tasks
+/// through a `FuturesUnordered`, which wakes its parent again whenever it has polled every task
+/// it holds. As the scope's only task, the preloads did that on every device reply, and each
+/// time cost the runtime an empty turn and an `epoll_wait` that found nothing.
+async fn preload_statuses<'s>(
     repos: &'s Repos,
-    snapshot_timeout_token: CancellationToken,
+    snapshot_timeout: Duration,
     scope: &'s Scope<'s, 's, Result<()>>,
 ) {
-    scope.spawn(async move {
-        // Waits for every concurrent preload to complete.
+    debug_assert!(snapshot_timeout.is_zero().not());
+    let mut preloads = Box::pin(async move {
         let poll_started = Instant::now();
         join_all(repos.iter().map(|repo| Rc::clone(repo).preload_statuses())).await;
         // Recorded in full even when the snapshot timeout has already let the tick go on.
         repos.poll_time.record(poll_started.elapsed());
-        snapshot_timeout_token.cancel();
     });
+    tokio::select! {
+        () = &mut preloads => trace!("Preload finished before snapshot timeout"),
+        () = rt::sleep(snapshot_timeout) => {
+            trace!("Snapshot timeout triggered before preload finished");
+            scope.spawn(preloads);
+        }
+    }
 }
 
 /// Fires the status snapshot tasks for all repositories and processes scheduled speeds.
@@ -462,38 +467,70 @@ mod tests {
     use std::cell::Cell;
     use tokio::sync::Barrier;
 
-    /// Run one after another, the first preload would wait for the second forever.
-    #[test]
-    fn every_repo_preloads_at_the_same_time() {
-        let meeting = Rc::new(Barrier::new(2));
-        let finished = Rc::new(Cell::new(0));
+    /// Two repos whose preloads each wait for the other at `meeting`.
+    fn meeting_repos(meeting: &Rc<Barrier>, finished: &Rc<Cell<u8>>) -> Repos {
         let repo = |device_type| -> Option<Rc<dyn Repository>> {
             Some(Rc::new(StubRepo {
-                meeting: Some(Rc::clone(&meeting)),
-                finished: Rc::clone(&finished),
+                meeting: Some(Rc::clone(meeting)),
+                finished: Rc::clone(finished),
                 ..StubRepo::new(device_type)
             }))
         };
-        let repos: Repos = Rc::new(Repositories {
+        Rc::new(Repositories {
             cpu: repo(DeviceType::CPU),
             hwmon: repo(DeviceType::Hwmon),
             ..Default::default()
-        });
-        let token = CancellationToken::new();
-        let preloads = moro_local::async_scope!(|scope| -> Result<()> {
-            fire_preloads(&repos, token.clone(), scope);
-            Ok(())
-        });
-
-        // Run in sequence, the scope never finishes and poll_to_end panics.
-        let (outcome, _) = rt::poll_to_end(preloads);
-
-        assert!(outcome.is_ok());
-        assert_eq!(finished.get(), 2);
-        assert!(token.is_cancelled());
+        })
     }
 
-    /// Goal: each tick's poll of every device is timed once. Method: fire the preloads of two
+    /// Run one after another, the first preload would wait for the second forever, and the
+    /// snapshot timeout would have to end the wait.
+    #[test]
+    fn every_repo_preloads_at_the_same_time() {
+        let finished = Rc::new(Cell::new(0));
+        let repos = meeting_repos(&Rc::new(Barrier::new(2)), &finished);
+        rt::test_runtime(async {
+            let finished_in_time = Cell::new(0);
+            let outcome = moro_local::async_scope!(|scope| -> Result<()> {
+                preload_statuses(&repos, Duration::from_secs(30), scope).await;
+                finished_in_time.set(finished.get());
+                Ok(())
+            })
+            .await;
+
+            assert!(outcome.is_ok());
+            assert_eq!(finished_in_time.get(), 2);
+        });
+    }
+
+    /// Goal: a preload slower than the snapshot timeout does not hold the tick, and still
+    /// finishes in the background. Method: preloads that wait for a third party, who shows up
+    /// only after the timeout has let the tick go on.
+    #[test]
+    fn a_late_preload_finishes_in_the_background() {
+        let meeting = Rc::new(Barrier::new(3));
+        let finished = Rc::new(Cell::new(0));
+        let repos = meeting_repos(&meeting, &finished);
+        rt::test_runtime(async {
+            let finished_at_timeout = Cell::new(u8::MAX);
+            let outcome = moro_local::async_scope!(|scope| -> Result<()> {
+                preload_statuses(&repos, Duration::from_millis(20), scope).await;
+                finished_at_timeout.set(finished.get());
+                meeting.wait().await;
+                Ok(())
+            })
+            .await;
+
+            assert!(outcome.is_ok());
+            assert_eq!(finished_at_timeout.get(), 0);
+            // The scope ends only once its tasks have.
+            assert_eq!(finished.get(), 2);
+            // The late poll is still timed, in full.
+            assert_eq!(repos.poll_time.stats_ms().count, 1);
+        });
+    }
+
+    /// Goal: each tick's poll of every device is timed once. Method: run the preloads of two
     /// ticks and count the recorded polls.
     #[test]
     fn each_tick_records_one_whole_poll_time() {
@@ -502,14 +539,16 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(repos.poll_time.stats_ms().count, 0);
-        for _ in 0..2 {
-            let preloads = moro_local::async_scope!(|scope| -> Result<()> {
-                fire_preloads(&repos, CancellationToken::new(), scope);
-                Ok(())
-            });
-            let (outcome, _) = rt::poll_to_end(preloads);
-            assert!(outcome.is_ok());
-        }
+        rt::test_runtime(async {
+            for _ in 0..2 {
+                let outcome = moro_local::async_scope!(|scope| -> Result<()> {
+                    preload_statuses(&repos, Duration::from_secs(30), scope).await;
+                    Ok(())
+                })
+                .await;
+                assert!(outcome.is_ok());
+            }
+        });
 
         let poll_time_ms = repos.poll_time.stats_ms();
         assert_eq!(poll_time_ms.count, 2);
