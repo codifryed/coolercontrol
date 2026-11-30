@@ -6,7 +6,7 @@
 //!
 //! A read of one of these cannot wait on hardware the way a hwmon attribute can, so it needs no
 //! device thread. It is read on the runtime thread with plain positional reads, yielding to the
-//! runtime after each one so other ready tasks run in between. tokio's file utilities would send
+//! runtime every few of them so other ready tasks run in between. tokio's file utilities would send
 //! each read to the blocking pool, allocating a job and waking a thread for it. A held descriptor
 //! and a buffer sized once keep a read free of allocations. Device-backed sysfs attributes go
 //! through the hwmon repo's `DeviceIo` instead.
@@ -25,6 +25,13 @@ use crate::rt;
 /// step past a page works.
 const GROWTH_BYTES: usize = 16 * 1024;
 const _: () = assert!(GROWTH_BYTES > 4096);
+
+/// Positional reads between two yields to the runtime. procfs hands out about a page per read,
+/// which took about 20 us of `/proc/cpuinfo` on a 32-thread desktop, so four hold the thread for
+/// under 100 us, as long as the daemon's other work runs between awaits. A yield is not free: the
+/// runtime answers each with a turn of its own and an `epoll_wait`, one syscall per yield.
+const READS_PER_YIELD: u8 = 4;
+const _: () = assert!(READS_PER_YIELD > 0);
 
 /// Reads a signal may interrupt before a read of the file gives up.
 const MAX_INTERRUPTED_READS: u8 = 8;
@@ -97,7 +104,8 @@ impl ProcFile {
 }
 
 /// Reads an open file the kernel generates from memory into the caller's `buf`, and hands its text
-/// to `parse`. Yields to the runtime after each positional read, as `ProcFile` does.
+/// to `parse`. Yields to the runtime as `ProcFile` does, and once more after the file: these
+/// files are short, one read each, and a caller reads many in a row.
 ///
 /// For a caller holding many such files, such as other processes' fdinfo, that shares one buffer
 /// between them rather than keeping one per file. `buf` keeps its room between reads, so a read
@@ -116,14 +124,16 @@ pub async fn read_proc_held<T>(
     debug_assert!(buf.len() <= max_bytes);
     let filled = read_all(file, buf, max_bytes).await?;
     debug_assert!(filled <= buf.len());
+    rt::yield_now().await;
     let parsed = std::str::from_utf8(&buf[..filled]).map(parse);
     Ok(parsed?)
 }
 
-/// Reads `file` from its start into `buf`, yielding to the runtime after each read, and returns
-/// how many bytes the file held. Grows `buf` only when a read finds it full.
+/// Reads `file` from its start into `buf`, yielding to the runtime every `READS_PER_YIELD`
+/// reads, and returns how many bytes the file held. Grows `buf` only when a read finds it full.
 async fn read_all(file: &File, buf: &mut Vec<u8>, max_bytes: usize) -> io::Result<usize> {
     let mut filled = 0;
+    let mut reads_since_yield: u8 = 0;
     let mut interrupts_left = MAX_INTERRUPTED_READS;
     // Bounded: each pass returns, adds at least one byte to `filled` (capped by `max_bytes`), or
     // spends one of `MAX_INTERRUPTED_READS`.
@@ -143,7 +153,10 @@ async fn read_all(file: &File, buf: &mut Vec<u8>, max_bytes: usize) -> io::Resul
         // matters and every read of the file starts from the top.
         match file.read_at(&mut buf[filled..], filled as u64) {
             Ok(0) => return Ok(filled),
-            Ok(read) => filled += read,
+            Ok(read) => {
+                filled += read;
+                reads_since_yield += 1;
+            }
             Err(err) if err.kind() == ErrorKind::Interrupted => {
                 if interrupts_left > 0 {
                     interrupts_left -= 1;
@@ -153,7 +166,11 @@ async fn read_all(file: &File, buf: &mut Vec<u8>, max_bytes: usize) -> io::Resul
             }
             Err(err) => return Err(err),
         }
-        rt::yield_now().await;
+        debug_assert!(reads_since_yield <= READS_PER_YIELD);
+        if reads_since_yield == READS_PER_YIELD {
+            reads_since_yield = 0;
+            rt::yield_now().await;
+        }
     }
 }
 
@@ -192,23 +209,33 @@ mod tests {
         });
     }
 
-    /// Goal: the runtime gets a turn after every positional read, so a long file never holds the
-    /// thread for its whole read. Method: poll the read of a file that takes three reads into an
-    /// unsized buffer, and count the polls.
+    /// Goal: the runtime gets a turn every `READS_PER_YIELD` positional reads, so a long file
+    /// never holds the thread for its whole read, and a short one does not yield at all. Method:
+    /// poll the reads of a file that takes ten reads into an unsized buffer, and of one that
+    /// takes a single read, and count the polls.
     #[test]
-    fn a_read_yields_after_each_positional_read() {
+    fn a_read_yields_every_few_positional_reads() {
+        const LONG_BYTES: u32 = 150_000;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cpuinfo");
-        std::fs::write(&path, vec![b'x'; 40_000]).unwrap();
+        std::fs::write(&path, vec![b'x'; LONG_BYTES as usize]).unwrap();
         let file = ProcFile::new(&path, 1024 * 1024);
 
         let (read, polls) = poll_to_end(file.read_with(str::len));
 
-        assert_eq!(read.unwrap(), 40_000);
-        // One read per growth step the file fills, each followed by a yield, then the last poll
-        // finds the end.
-        let reads = 40_000_u32.div_ceil(u32::try_from(GROWTH_BYTES).unwrap());
-        assert_eq!(polls, reads + 1);
+        assert_eq!(read.unwrap(), LONG_BYTES as usize);
+        // One read per growth step the file fills, a yield after every full group of them, then
+        // the last poll finds the end.
+        let reads = LONG_BYTES.div_ceil(u32::try_from(GROWTH_BYTES).unwrap());
+        assert_eq!(reads, 10);
+        assert_eq!(polls, reads / u32::from(READS_PER_YIELD) + 1);
+
+        let short_path = dir.path().join("stat");
+        std::fs::write(&short_path, vec![b'x'; 100]).unwrap();
+        let short = ProcFile::new(&short_path, 1024 * 1024);
+        let (read, polls) = poll_to_end(short.read_with(str::len));
+        assert_eq!(read.unwrap(), 100);
+        assert_eq!(polls, 1);
     }
 
     /// Goal: once sized, reads allocate nothing, the first one's open included. Method: reserve
