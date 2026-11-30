@@ -1220,7 +1220,7 @@ export default {
             stallsValue: '{count} ({duration})',
             timeInRange: 'Zeit im Bereich',
             timeInRangeHelp:
-                'Die fünf Bänder, in denen diese Linie im Zeitraum die meiste Zeit verbrachte, und der Anteil aller übrigen Bänder. Ein Band ist etwa ein Zehntel der Spanne breit, in Schritten von 1, 2 oder 5.',
+                'Bis zu fünf benachbarte Bänder, in denen diese Linie den Großteil des aufgezeichneten Verlaufs verbrachte, und der Anteil aller übrigen Bänder. Die Bandbreite richtet sich nach der Streuung der Messwerte, in Schritten von 1, 2 oder 5.',
             line: 'Linie',
             band: '{from} bis {to}',
             otherBands: 'Übrige Bänder',

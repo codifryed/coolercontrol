@@ -111,7 +111,8 @@ const stallDutyMin = (deviceUID: UID, channelName: string): number => {
 }
 
 // The behaviour rows, keyed by line name. They read the device's status history over the same
-// window as the other stats, so they follow the time range and zoom.
+// window as the other stats, so they follow the time range and zoom. Time in range is the
+// exception: it covers the whole history.
 const details = computed((): Map<string, LineDetail> => {
     const result = new Map<string, LineDetail>()
     const payload = props.payload
@@ -251,6 +252,16 @@ const activeTimeInRange = computed((): TimeInRange | null =>
         ? null
         : (details.value.get(activeLine.value.lineName)?.timeInRange ?? null),
 )
+// How much history the bars cover: less than the full hour after a start or a wake.
+const timeInRangeLabel = computed((): string => {
+    const readings = activeTimeInRange.value?.readings ?? 0
+    const minutes = Math.round((readings * settingsStore.ccSettings.poll_rate) / 60)
+    return t('components.chartStats.lastMinutes', { minutes: Math.max(1, minutes) })
+})
+// The longest bar's share. At least one band holds a reading, so it is above zero.
+const peakShare = computed((): number =>
+    Math.max(...(activeTimeInRange.value?.bands ?? []).map((band) => band.share)),
+)
 const formatBand = (band: TimeInRangeBand, width: number, line: WindowLineStats): string => {
     const decimals = edgeDecimals(width)
     const range = t('components.statsPanel.band', {
@@ -376,6 +387,12 @@ const movePanel = (): void => {
             <div class="flex items-center gap-1 py-1 pl-3 pr-1">
                 <span class="font-semibold">{{ t('components.statsPanel.timeInRange') }}</span>
                 <HelpIcon :text="t('components.statsPanel.timeInRangeHelp')" :size="0.9" />
+                <span
+                    v-if="activeTimeInRange != null"
+                    class="ml-auto pr-2 text-text-color-secondary"
+                >
+                    {{ timeInRangeLabel }}
+                </span>
             </div>
             <div
                 v-if="activeTimeInRange != null"
@@ -386,9 +403,10 @@ const movePanel = (): void => {
                         {{ formatBand(band, activeTimeInRange.width, activeLine) }}
                     </span>
                     <span
-                        class="h-2 min-w-0.5 rounded-r-sm"
+                        class="h-2 rounded-r-sm"
+                        :class="{ 'min-w-0.5': band.share > 0 }"
                         :style="{
-                            width: `${(band.share / activeTimeInRange.bands[0].share) * 100}%`,
+                            width: `${(band.share / peakShare) * 100}%`,
                             backgroundColor: activeLine.color,
                             opacity: band.current ? 1 : 0.45,
                         }"

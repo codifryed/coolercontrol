@@ -1223,7 +1223,7 @@ export default {
             stallsValue: '{count} ({duration})',
             timeInRange: 'Temps par Plage',
             timeInRangeHelp:
-                "Les cinq plages où cette ligne a passé le plus de temps sur la fenêtre, et la part de toutes les autres. Chaque plage fait environ un dixième de l'écart, par pas de 1, 2 ou 5.",
+                "Jusqu'à cinq plages adjacentes où cette ligne a passé l'essentiel de l'historique enregistré, et la part de toutes les autres. La largeur des plages suit la dispersion des mesures, par pas de 1, 2 ou 5.",
             line: 'Ligne',
             band: '{from} à {to}',
             otherBands: 'Autres Plages',

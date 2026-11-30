@@ -1209,7 +1209,7 @@ export default {
             stallsValue: '{count} ({duration})',
             timeInRange: 'Tiempo en Rango',
             timeInRangeHelp:
-                'Las cinco bandas en las que esta línea pasó más tiempo durante la ventana, y la proporción de todas las demás. Cada banda mide cerca de una décima parte del rango, en pasos de 1, 2 o 5.',
+                'Hasta cinco bandas contiguas en las que esta línea pasó la mayor parte del historial registrado, y la proporción de todas las demás. El ancho de las bandas se ajusta a la dispersión de las lecturas, en pasos de 1, 2 o 5.',
             line: 'Línea',
             band: '{from} a {to}',
             otherBands: 'Otras Bandas',
