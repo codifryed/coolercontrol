@@ -313,9 +313,9 @@ was logged at a given level.
   on every captured value. `moro_local::Scope::spawn` only requires the future to outlive the scope,
   so spawned tasks can borrow `&Rc<T>` instead of cloning. The main loop carries a
   `&'s Scope<'s, 's, Result<()>>` through `engine.process_scheduled_speeds`,
-  `commander.update_speeds`, `fire_preloads`, `fire_lcd_update`, and similar paths. Use the scope
-  for top-level spawn sites (a sync function called from the scope's body before any await point)
-  like those listed above.
+  `commander.update_speeds`, `fire_lcd_update`, and similar paths. Use the scope for top-level spawn
+  sites (a sync function called from the scope's body before any await point) like those listed
+  above.
 - **Fixed fan-outs awaited in place use `join_all`:** when every task is known up front and awaited
   right there (one preload per device each tick), use `futures_util::future::join_all` or `join`
   instead of a scope. It borrows just as a scope does, but allocates once per call, where a scope

@@ -3,6 +3,7 @@
 
 use crate::api::actor::{run_api_actor, ApiActor};
 use crate::api::base::{HealthCheck, HealthDetails, SystemDetails};
+use crate::device::DeviceType;
 use crate::logger::LogLevelInfo;
 use crate::{Repos, VERSION};
 use anyhow::Result;
@@ -74,7 +75,8 @@ impl ApiActor<HealthMessage> for HealthActor {
                         ((p.memory() as f64 / 1024. / 1024.) * 100.).round() / 100.
                     });
                     let version = VERSION.to_string();
-                    let liquidctl_connected = self.repos.liquidctl.is_some();
+                    let liquidctl_connected =
+                        self.repos.get_by_type(DeviceType::Liquidctl).is_some();
                     let system_name = sysinfo::System::host_name().unwrap_or_default();
                     HealthCheck {
                         status,

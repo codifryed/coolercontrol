@@ -161,32 +161,20 @@ pub trait Repository {
     }
 }
 
+/// The device repositories, one optional slot per kind, while they are being initialized.
+/// `build` fixes the set for the daemon's lifetime.
 #[derive(Default)]
-pub struct Repositories {
+pub struct RepositoriesBuilder {
     pub cpu: Option<Rc<dyn Repository>>,
     pub gpu: Option<Rc<dyn Repository>>,
     pub liquidctl: Option<Rc<dyn Repository>>,
     pub hwmon: Option<Rc<dyn Repository>>,
     pub external: Option<Rc<dyn Repository>>,
     pub custom_sensors: Option<Rc<dyn Repository>>,
-    /// How long one tick's poll of every device takes, start to last device finished.
-    pub poll_time: TimeStats,
 }
 
-impl Repositories {
-    /// This is here to help with future refactorings and improvements.
-    #[allow(dead_code)]
-    pub fn get_by_type(&self, device_type: DeviceType) -> Option<Rc<dyn Repository>> {
-        match device_type {
-            DeviceType::CPU => Self::clone_rc(self.cpu.as_ref()),
-            DeviceType::GPU => Self::clone_rc(self.gpu.as_ref()),
-            DeviceType::Liquidctl => Self::clone_rc(self.liquidctl.as_ref()),
-            DeviceType::Hwmon => Self::clone_rc(self.hwmon.as_ref()),
-            DeviceType::ServicePlugin => Self::clone_rc(self.external.as_ref()),
-            DeviceType::CustomSensors => Self::clone_rc(self.custom_sensors.as_ref()),
-        }
-    }
-
+impl RepositoriesBuilder {
+    /// The repos set so far, in poll order.
     pub fn iter(&self) -> impl Iterator<Item = &Rc<dyn Repository>> {
         [
             // liquidctl device can take the longest, so they should be first
@@ -202,9 +190,39 @@ impl Repositories {
         .flatten()
     }
 
-    #[allow(dead_code)]
-    fn clone_rc(repo: Option<&Rc<dyn Repository>>) -> Option<Rc<dyn Repository>> {
-        repo.map(Rc::clone)
+    #[must_use]
+    pub fn build(self) -> Repositories {
+        let present: Box<[Rc<dyn Repository>]> = self.iter().map(Rc::clone).collect();
+        debug_assert!(present.len() <= 6, "one repo per slot at most");
+        Repositories {
+            present,
+            poll_time: TimeStats::default(),
+        }
+    }
+}
+
+/// The device repositories that initialized, fixed once built.
+#[derive(Default)]
+pub struct Repositories {
+    /// In poll order: liquidctl first, as it can take the longest, and custom sensors last, as
+    /// they read the other devices. A slice, so iterating knows its length, and a collection
+    /// built from it, such as `join_all`'s, is sized once.
+    present: Box<[Rc<dyn Repository>]>,
+    /// How long one tick's poll of every device takes, start to last device finished.
+    pub poll_time: TimeStats,
+}
+
+impl Repositories {
+    #[must_use]
+    pub fn get_by_type(&self, device_type: DeviceType) -> Option<Rc<dyn Repository>> {
+        self.iter()
+            .find(|repo| repo.device_type() == device_type)
+            .map(Rc::clone)
+    }
+
+    /// The repos that are present, in poll order.
+    pub fn iter(&self) -> std::slice::Iter<'_, Rc<dyn Repository>> {
+        self.present.iter()
     }
 }
 
@@ -356,15 +374,14 @@ mod tests {
         Some(Rc::new(StubRepo::new(device_type)))
     }
 
-    fn all_repos() -> Repositories {
-        Repositories {
+    fn all_repos() -> RepositoriesBuilder {
+        RepositoriesBuilder {
             cpu: stub(DeviceType::CPU),
             gpu: stub(DeviceType::GPU),
             liquidctl: stub(DeviceType::Liquidctl),
             hwmon: stub(DeviceType::Hwmon),
             external: stub(DeviceType::ServicePlugin),
             custom_sensors: stub(DeviceType::CustomSensors),
-            ..Default::default()
         }
     }
 
@@ -372,7 +389,11 @@ mod tests {
     fn liquidctl_comes_first_and_custom_sensors_last() {
         // Goal: iteration keeps the repo order the main loop relies on. Method: list the
         // device types of a full set.
-        let types: Vec<DeviceType> = all_repos().iter().map(|repo| repo.device_type()).collect();
+        let types: Vec<DeviceType> = all_repos()
+            .build()
+            .iter()
+            .map(|repo| repo.device_type())
+            .collect();
         assert_eq!(
             types,
             [
@@ -390,10 +411,11 @@ mod tests {
     fn a_missing_repo_is_skipped() {
         // Goal: an absent repo is left out of iteration. Method: drop the GPU repo and check
         // it is neither listed nor counted.
-        let repos = Repositories {
+        let repos = RepositoriesBuilder {
             gpu: None,
             ..all_repos()
-        };
+        }
+        .build();
         assert!(repos
             .iter()
             .all(|repo| repo.device_type() != DeviceType::GPU));
@@ -401,11 +423,52 @@ mod tests {
     }
 
     #[test]
+    fn a_repo_is_found_by_its_type_only_when_present() {
+        // Goal: lookup by type finds a built repo and nothing for an empty slot. Method:
+        // build a set without liquidctl and ask for a present and for the absent type.
+        let repos = RepositoriesBuilder {
+            liquidctl: None,
+            ..all_repos()
+        }
+        .build();
+        let hwmon = repos.get_by_type(DeviceType::Hwmon);
+        assert_eq!(
+            hwmon.map(|repo| repo.device_type()),
+            Some(DeviceType::Hwmon)
+        );
+        assert!(repos.get_by_type(DeviceType::Liquidctl).is_none());
+    }
+
+    #[test]
+    fn the_iterator_knows_how_many_repos_are_left() {
+        // Goal: the length is exact from the start and after each step, whichever slots are
+        // empty. Method: walk a full set, a set with gaps and an empty one.
+        let with_gaps = RepositoriesBuilder {
+            liquidctl: None,
+            hwmon: None,
+            ..all_repos()
+        }
+        .build();
+        for (repos, count) in [
+            (all_repos().build(), 6),
+            (with_gaps, 4),
+            (Repositories::default(), 0),
+        ] {
+            let mut iter = repos.iter();
+            for left in (0..=count).rev() {
+                assert_eq!(iter.len(), left);
+                assert_eq!(iter.size_hint(), (left, Some(left)));
+                assert_eq!(iter.next().is_some(), left > 0);
+            }
+        }
+    }
+
+    #[test]
     #[cfg(feature = "gated-tests")]
     fn iterating_allocates_nothing() {
         // Goal: iterating the repos each tick costs no allocation. Method: count the
         // allocations of a full iteration.
-        let repos = all_repos();
+        let repos = all_repos().build();
         let (count, allocations) = crate::alloc_count::count_allocations(|| repos.iter().count());
         assert_eq!(count, 6);
         assert_eq!(allocations, 0);
