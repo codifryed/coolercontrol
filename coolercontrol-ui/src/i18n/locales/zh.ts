@@ -630,6 +630,14 @@ export default {
             downloadCurrentLog: '下载当前日志',
             deviceHealth: '设备健康',
             deviceHealthOk: '所有传感器和通道均正常。',
+            pollTimes: '轮询耗时',
+            pollTimesDescription:
+                '自守护进程启动或上次重置统计以来，每个设备响应一次状态轮询所需的时间，最慢的排在最前。耗时是守护进程等待设备的时间。写入（例如风扇占空比变化）与轮询分开计时。',
+            pollTimesAllDevices: '所有设备合计：',
+            pollTimesRefresh: '刷新',
+            pollTimesEmpty: '暂无轮询耗时数据。',
+            pollTimeMs: '轮询耗时 (ms)',
+            writeTimeMs: '写入耗时 (ms)',
             detection: '芯片检测',
             detectionDescription:
                 '守护进程启动时 Super-I/O 芯片探测的结果。模块在启动时加载，因此这次运行可以解释未绑定驱动的芯片。',
@@ -1008,6 +1016,9 @@ export default {
             driverType: '驱动类型',
             driverVersion: '驱动版本',
             locations: '位置',
+            pollTime: '轮询耗时',
+            pollTimeValue: '平均 {avg} ms，最大 {max} ms',
+            writeTime: '写入耗时',
         },
         onboarding: {
             search: '搜索',

@@ -643,6 +643,9 @@ impl GpuNVidia {
                 None,
                 poll_rate,
             );
+            if let Some(io) = self.nvml_io.get(gpu_index) {
+                device_raw.write_time = io.write_time();
+            }
             let status = Status {
                 channels: channel_status,
                 temps: temp_status,
@@ -813,8 +816,11 @@ impl GpuNVidia {
         &self,
         gpu_index: GpuIndex,
         plan: NvmlReadPlan,
-    ) -> Option<NvmlReadings> {
-        let io = self.nvml_io.get(&gpu_index)?;
+    ) -> Result<NvmlReadings> {
+        let io = self
+            .nvml_io
+            .get(&gpu_index)
+            .with_context(|| format!("NVML device {gpu_index} should exist"))?;
         io.call("read", move |device| {
             Self::read_nvml_readings(device, &plan)
         })
@@ -822,7 +828,6 @@ impl GpuNVidia {
         // Unactionable and recurring while the GPU is wedged, so not a warning. Its readings
         // go stale until the driver answers again.
         .inspect_err(|err| debug!("NVML read for GPU {gpu_index} failed: {err}"))
-        .ok()
     }
 
     /// Runs one NVML fan-control write on the GPU's own thread, bounded.
@@ -838,12 +843,12 @@ impl GpuNVidia {
             .map_err(anyhow::Error::from)
     }
 
-    /// One GPU's NVML readings. `None` when the GPU did not answer: the caller keeps its
+    /// One GPU's NVML readings. An error when the GPU did not answer: the caller keeps its
     /// last-known-good values.
     pub async fn request_nvml_status(
         &self,
         nv_info: &Rc<NvidiaDeviceInfo>,
-    ) -> Option<NvmlReadings> {
+    ) -> Result<NvmlReadings> {
         let plan = self.read_plan(nv_info);
         self.read_nvml_bounded(nv_info.gpu_index, plan).await
     }
@@ -1592,6 +1597,12 @@ impl GpuNVidia {
     #[cfg(test)]
     pub fn insert_device_for_test(&mut self, type_index: TypeIndex, device: DeviceLock) {
         self.nvidia_devices.insert(type_index, device);
+    }
+
+    /// Adds `io` as the NVML handle of GPU `gpu_index`, for tests.
+    #[cfg(test)]
+    pub fn insert_nvml_io_for_test(&mut self, gpu_index: GpuIndex, io: NvmlIo) {
+        self.nvml_io.insert(gpu_index, io);
     }
 }
 

@@ -115,6 +115,18 @@ impl PreloadData {
     }
 }
 
+/// Times a write the plugin answered. A failed one only says how long the daemon waited.
+fn record_write_time<T, E>(
+    device_lock: &DeviceLock,
+    write_started: Instant,
+    result: &Result<T, E>,
+) {
+    if result.is_ok() {
+        let write_time = write_started.elapsed();
+        device_lock.borrow().write_time.record(write_time);
+    }
+}
+
 /// Replace-or-append a fresh channel reading into the upsert cache.
 fn upsert_channel(channels: &mut Vec<ChannelStatus>, fresh: ChannelStatus) {
     if let Some(entry) = channels.iter_mut().find(|c| c.name == fresh.name) {
@@ -884,7 +896,14 @@ impl ServicePluginRepo {
         service: &Rc<DeviceServiceConnection>,
     ) {
         let delay = self.device_delay(device_uid);
+        let read_started = Instant::now();
         let status = self.until_aborted(service.client.status(device_uid)).await;
+        if let Some((device_lock, _)) = self.devices.get(device_uid) {
+            device_lock
+                .borrow()
+                .poll_time
+                .record(read_started.elapsed());
+        }
         let Some(Ok((mut channel_statuses, mut temp_statuses))) = status else {
             self.note_status_failure(device_uid);
             apply_device_command_delay(delay).await;
@@ -1172,7 +1191,7 @@ impl Repository for ServicePluginRepo {
     }
 
     async fn apply_setting_reset(&self, device_uid: &UID, channel_name: &str) -> Result<()> {
-        let (_, device_service) = self
+        let (device_lock, device_service) = self
             .devices
             .get(device_uid)
             .with_context(|| format!("Device UID not found! {device_uid}"))?;
@@ -1181,11 +1200,13 @@ impl Repository for ServicePluginRepo {
             Resetting to Original fan control mode",
             device_service.id,
         );
+        let write_started = Instant::now();
         let result = device_service
             .client
             .reset_channel(device_uid, channel_name)
             .await
             .map_err(|status| anyhow!("Error resetting device channel: {status}"));
+        record_write_time(device_lock, write_started, &result);
         apply_device_command_delay(self.device_delay(device_uid)).await;
         result
     }
@@ -1216,6 +1237,7 @@ impl Repository for ServicePluginRepo {
                 ));
             }
         }
+        let write_started = Instant::now();
         let result = device_service
             .client
             .enable_manual_fan_control(device_uid, channel_name)
@@ -1223,6 +1245,7 @@ impl Repository for ServicePluginRepo {
             .map_err(|status| {
                 anyhow!("Error enabling manual control for device channel: {status}")
             });
+        record_write_time(device_lock, write_started, &result);
         apply_device_command_delay(self.device_delay(device_uid)).await;
         result
     }
@@ -1264,11 +1287,13 @@ impl Repository for ServicePluginRepo {
         let write = device_service
             .client
             .fixed_duty(device_uid, channel_name, speed_fixed);
+        let write_started = Instant::now();
         let Some(result) = self.until_aborted(write).await else {
             // A normal stop, with nothing for the user to act on.
             debug!("Stopped waiting for device: {device_uid} channel: {channel_name} duty write");
             return Ok(());
         };
+        record_write_time(device_lock, write_started, &result);
         let result = result
             .map_err(|status| anyhow!("Error applying fixed speed for device channel: {status}"));
         apply_device_command_delay(self.device_delay(device_uid)).await;
@@ -1332,11 +1357,13 @@ impl Repository for ServicePluginRepo {
             "Applying Service Plugin device: {device_uid} channel: {channel_name}; \
              Speed Profile (device duty): {speed_profile:?}"
         );
+        let write_started = Instant::now();
         let result = device_service
             .client
             .speed_profile(device_uid, channel_name, temp_source, speed_profile)
             .await
             .map_err(|status| anyhow!("Error applying speed profile for device channel: {status}"));
+        record_write_time(device_lock, write_started, &result);
         apply_device_command_delay(self.device_delay(device_uid)).await;
         result
     }
@@ -1367,6 +1394,7 @@ impl Repository for ServicePluginRepo {
         debug!(
             "Applying Service Plugin device: {device_uid} channel: {channel_name}; Lighting: {lighting:?}"
         );
+        let write_started = Instant::now();
         let result = device_service
             .client
             .lighting(device_uid, channel_name, lighting)
@@ -1374,6 +1402,7 @@ impl Repository for ServicePluginRepo {
             .map_err(|status| {
                 anyhow!("Error applying lighting settings for device channel: {status}")
             });
+        record_write_time(device_lock, write_started, &result);
         apply_device_command_delay(self.device_delay(device_uid)).await;
         result
     }
@@ -1406,6 +1435,7 @@ impl Repository for ServicePluginRepo {
         );
         let in_flight_at_abort = self.abort_token.is_cancelled().not();
         let call = device_service.client.lcd(device_uid, channel_name, lcd);
+        let write_started = Instant::now();
         let Some(result) = self.within_lcd_stop_budget(call).await else {
             if in_flight_at_abort {
                 // A normal stop, with nothing for the user to act on.
@@ -1418,6 +1448,7 @@ impl Repository for ServicePluginRepo {
         let result = result.map_err(|status| {
             anyhow!("Error applying lighting settings for device channel: {status}")
         });
+        record_write_time(device_lock, write_started, &result);
         apply_device_command_delay(self.device_delay(device_uid)).await;
         result
     }
@@ -1654,6 +1685,33 @@ mod tests {
                 assert!(refused.is_ok());
 
                 assert!(write.await.is_err());
+                assert_eq!(write_count(&repo, &device_uid), 0);
+            });
+        }
+
+        fn write_count(repo: &ServicePluginRepo, device_uid: &DeviceUID) -> u64 {
+            let (device_lock, _) = &repo.devices[device_uid];
+            device_lock.borrow().write_time.stats_ms().count
+        }
+
+        // Goal: a duty write the plugin answered is timed, so a slow plugin or network shows
+        // in the stats. Method: answer the write with success and count the recorded writes.
+        #[test]
+        fn an_answered_duty_write_is_timed() {
+            crate::rt::test_runtime(async {
+                let (repo, device_uid, mut requests) = repo_with_silent_device();
+                let mut write = pin!(repo.apply_setting_speed_fixed(&device_uid, FAN, 50));
+                assert!(poll_immediate(write.as_mut()).await.is_none());
+                assert_eq!(write_count(&repo, &device_uid), 0);
+
+                let sent = requests.try_recv().expect("the write reaches the plugin");
+                let DeviceServiceRequest::FixedDuty { respond_to, .. } = sent else {
+                    panic!("expected a fixed duty request");
+                };
+                assert!(respond_to.send(Ok(())).is_ok());
+
+                assert!(write.await.is_ok());
+                assert_eq!(write_count(&repo, &device_uid), 1);
             });
         }
 

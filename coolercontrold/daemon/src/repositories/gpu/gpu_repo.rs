@@ -29,7 +29,7 @@ use crate::repositories::gpu::amd::{AMDDriverInfo, GpuAMD, TEMP_FOR_FAN_CURVE};
 use crate::repositories::gpu::nvidia::{self, GpuNVidia, NvidiaPresence, NvmlInitResult};
 use crate::repositories::hwmon::attributes;
 use crate::repositories::repository::{DeviceList, DeviceLock, Repository};
-use crate::repositories::utils::apply_device_command_delay;
+use crate::repositories::utils::{apply_device_command_delay, is_timed_read};
 use crate::setting::{LcdSettings, LightingSettings, TempSource};
 use crate::ENV_NVML;
 
@@ -342,9 +342,11 @@ impl GpuRepo {
                             );
                         },
                         Ok(device_permit) = device_semaphore.acquire() => {
+                            let read_started = Instant::now();
                             self.gpus_amd
                                 .preload_amd_status(type_index, amd_driver)
                                 .await;
+                            self.record_poll_time(uid, read_started.elapsed());
                             apply_device_command_delay(delay).await;
                             drop(device_permit);
                         },
@@ -363,15 +365,22 @@ impl GpuRepo {
                 let type_index = self.devices.get(uid)?.borrow().type_index;
                 let delay = self.device_delay(uid);
                 Some(async move {
+                    let read_started = Instant::now();
+                    let readings = self.gpus_nvidia.request_nvml_status(nv_info).await;
+                    // A read that failed without waiting out its timeout, such as one refused
+                    // unsent, would average a GPU that is not answering down to a cheap one.
+                    if is_timed_read(&readings) {
+                        self.record_poll_time(uid, read_started.elapsed());
+                    }
                     // A GPU that did not answer keeps its last-known-good values until its
                     // failsafe takes over.
-                    match self.gpus_nvidia.request_nvml_status(nv_info).await {
-                        Some(readings) => {
+                    match readings {
+                        Ok(readings) => {
                             self.gpus_nvidia
                                 .store_nvml_status(type_index, nv_info, &readings)
                                 .await;
                         }
-                        None => self.gpus_nvidia.record_nvml_no_answer(type_index),
+                        Err(_) => self.gpus_nvidia.record_nvml_no_answer(type_index),
                     }
                     apply_device_command_delay(delay).await;
                 })
@@ -379,12 +388,22 @@ impl GpuRepo {
         join_all(reads).await;
     }
 
+    fn record_poll_time(&self, device_uid: &UID, elapsed: Duration) {
+        if let Some(device_lock) = self.devices.get(device_uid) {
+            device_lock.borrow().poll_time.record(elapsed);
+        }
+    }
+
     async fn load_nvidia_smi_status(&self) {
+        let read_started = Instant::now();
         let mut nv_status_map = HashMap::new();
         for nv_status in self.gpus_nvidia.try_request_nv_smi_statuses().await {
             nv_status_map.insert(nv_status.index, nv_status);
         }
+        // One command answers for every card, so each is charged the whole of it.
+        let elapsed = read_started.elapsed();
         for (uid, nv_info) in &self.gpus_nvidia.nvidia_device_infos {
+            self.record_poll_time(uid, elapsed);
             if let Some(device_lock) = self.devices.get(uid) {
                 let type_index = device_lock.borrow().type_index;
                 if let Some(nv_status) = nv_status_map.remove(&nv_info.gpu_index) {
@@ -889,6 +908,8 @@ mod nvml_status_tests {
         MISSING_DUTY_FAILSAFE, MISSING_RPM_FAILSAFE, MISSING_TEMP_FAILSAFE,
     };
     use crate::repositories::gpu::nvidia::{NvidiaDeviceInfo, StatusNvidiaDeviceSMI};
+    use crate::repositories::gpu::nvml_io::NvmlIo;
+    use crate::repositories::hwmon::device_io::UNREACHABLE_AFTER_TIMEOUTS;
     use serial_test::serial;
     use std::cell::RefCell;
 
@@ -1008,6 +1029,77 @@ mod nvml_status_tests {
             assert_eq!(fan.duty, Some(MISSING_DUTY_FAILSAFE));
             assert_eq!(fan.rpm, Some(MISSING_RPM_FAILSAFE));
             assert_eq!(repo.failsafing().len(), 2);
+        });
+    }
+
+    /// Goal: a GPU that stopped answering is charged every timeout it cost, and nothing for
+    /// the reads refused once it is out of rotation, or it would average down to a cheap
+    /// device. Method: a worker queue nobody drains; poll until the GPU is unreachable, then
+    /// once more.
+    #[test]
+    #[serial]
+    fn a_refused_nvml_read_adds_no_poll_time() {
+        cc_fs::test_runtime(async {
+            let mut repo = GpuRepo::new(Rc::new(Config::init_default_config().unwrap()), false);
+            let device = Device::new(
+                "Test GPU".to_string(),
+                DeviceType::GPU,
+                1,
+                None,
+                DeviceInfo::default(),
+                None,
+                1.0,
+            );
+            let uid = device.uid.clone();
+            let device = Rc::new(RefCell::new(device));
+            repo.devices.insert(uid.clone(), Rc::clone(&device));
+            repo.gpus_nvidia
+                .nvidia_device_infos
+                .insert(uid, Rc::new(NvidiaDeviceInfo::for_test(0)));
+            let (io, _rx) = NvmlIo::for_test("test-gpu");
+            repo.gpus_nvidia.insert_nvml_io_for_test(0, io);
+            let repo = Rc::new(repo);
+
+            for _ in 0..UNREACHABLE_AFTER_TIMEOUTS {
+                repo.load_nvml_status().await;
+            }
+            let timeouts = u64::from(UNREACHABLE_AFTER_TIMEOUTS);
+            assert_eq!(device.borrow().poll_time.stats_ms().count, timeouts);
+
+            repo.load_nvml_status().await;
+            assert_eq!(device.borrow().poll_time.stats_ms().count, timeouts);
+        });
+    }
+
+    /// Goal: a GPU whose worker thread is gone fails every read at once, and is charged
+    /// nothing for it. Method: drop the worker's end of the queue, then poll.
+    #[test]
+    #[serial]
+    fn an_nvml_read_with_no_worker_adds_no_poll_time() {
+        cc_fs::test_runtime(async {
+            let mut repo = GpuRepo::new(Rc::new(Config::init_default_config().unwrap()), false);
+            let device = Device::new(
+                "Test GPU".to_string(),
+                DeviceType::GPU,
+                1,
+                None,
+                DeviceInfo::default(),
+                None,
+                1.0,
+            );
+            let uid = device.uid.clone();
+            let device = Rc::new(RefCell::new(device));
+            repo.devices.insert(uid.clone(), Rc::clone(&device));
+            repo.gpus_nvidia
+                .nvidia_device_infos
+                .insert(uid, Rc::new(NvidiaDeviceInfo::for_test(0)));
+            let (io, rx) = NvmlIo::for_test("test-gpu");
+            drop(rx);
+            repo.gpus_nvidia.insert_nvml_io_for_test(0, io);
+
+            Rc::new(repo).load_nvml_status().await;
+
+            assert_eq!(device.borrow().poll_time.stats_ms().count, 0);
         });
     }
 }
@@ -1332,11 +1424,13 @@ mod amd_taken_channel_tests {
 mod channel_attributes_tests {
     use super::*;
     use crate::cc_fs;
+    use crate::device::{Device, DeviceInfo};
     use crate::repositories::gpu::amd::AMDDriverInfo;
     use crate::repositories::hwmon::hwmon_repo::{
         HwmonChannelInfo, HwmonChannelType, HwmonDriverInfo,
     };
     use serial_test::serial;
+    use std::cell::RefCell;
     use std::path::Path;
 
     /// amdgpu junction limits as reported on real hardware, hysteresis unset.
@@ -1374,6 +1468,39 @@ mod channel_attributes_tests {
         repo.device_permits
             .insert(uid.clone(), Semaphore::const_new(1));
         repo
+    }
+
+    /// Goal: each AMD GPU status poll is timed. Method: poll a hand-registered card twice.
+    /// It has no channels, so nothing is read from the host.
+    #[test]
+    #[serial]
+    fn an_amd_status_poll_is_timed() {
+        cc_fs::test_runtime(async {
+            let uid = "amd-gpu".to_string();
+            let mut repo = GpuRepo::new(Rc::new(Config::init_default_config().unwrap()), false);
+            let driver = AMDDriverInfo::for_test(HwmonDriverInfo::default());
+            repo.gpus_amd
+                .amd_driver_infos
+                .insert(uid.clone(), Rc::new(driver));
+            repo.device_permits
+                .insert(uid.clone(), Semaphore::const_new(1));
+            let device = Rc::new(RefCell::new(Device::new(
+                "Test GPU".to_string(),
+                DeviceType::GPU,
+                1,
+                None,
+                DeviceInfo::default(),
+                None,
+                1.0,
+            )));
+            repo.devices.insert(uid, Rc::clone(&device));
+
+            repo.load_amd_statuses().await;
+            repo.load_amd_statuses().await;
+
+            let device = device.borrow();
+            assert_eq!(device.poll_time.stats_ms().count, 2);
+        });
     }
 
     #[test]

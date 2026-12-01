@@ -672,6 +672,14 @@ export default {
             downloadCurrentLog: 'Aktuelle Logs herunterladen',
             deviceHealth: 'Gerätezustand',
             deviceHealthOk: 'Alle Sensoren und Kanäle sind fehlerfrei.',
+            pollTimes: 'Abfragezeiten',
+            pollTimesDescription:
+                'Wie lange jedes Gerät für die Antwort auf eine Statusabfrage braucht, das langsamste zuerst, seit dem Start des Daemons oder dem letzten Zurücksetzen der Statistik. Zeit ist die Wartezeit des Daemons auf das Gerät. Schreibzugriffe, etwa Änderungen der Lüfterleistung, werden getrennt von den Abfragen gemessen.',
+            pollTimesAllDevices: 'Alle Geräte zusammen:',
+            pollTimesRefresh: 'Aktualisieren',
+            pollTimesEmpty: 'Es liegen noch keine Abfragezeiten vor.',
+            pollTimeMs: 'Abfragezeit (ms)',
+            writeTimeMs: 'Schreibzeit (ms)',
             detection: 'Chip-Erkennung',
             detectionDescription:
                 'Was die Super-I/O-Chipsuche beim Start des Daemons gefunden hat. Module werden beim Start geladen, daher erklärt dieser Durchlauf einen nicht angebundenen Chip.',
@@ -1079,6 +1087,9 @@ export default {
             driverType: 'Treibertyp',
             driverVersion: 'Treiberversion',
             locations: 'Standorte',
+            pollTime: 'Abfragezeit',
+            pollTimeValue: 'Mittel {avg} ms, Max {max} ms',
+            writeTime: 'Schreibzeit',
         },
         onboarding: {
             search: 'Suche',

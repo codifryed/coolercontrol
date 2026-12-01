@@ -11,9 +11,10 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::io::{Error, ErrorKind};
 use std::ops::Not;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use log::{debug, trace};
@@ -22,6 +23,7 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::affinity;
+use crate::device::TimeStats;
 #[cfg(test)]
 use crate::repositories::hwmon::device_io::DeviceHealth;
 use crate::repositories::hwmon::device_io::{HealthState, QUEUE_DEPTH};
@@ -182,6 +184,8 @@ pub struct LiqctldIo {
     fixed_speed_replies: ReplyPool<Result<()>>,
     /// The device's channel names, each copied once, on its first duty write.
     channel_names: RefCell<Vec<Arc<str>>>,
+    /// How long duty writes take.
+    write_time: Rc<TimeStats>,
 }
 
 impl LiqctldIo {
@@ -209,6 +213,7 @@ impl LiqctldIo {
             status_replies: ReplyPool::default(),
             fixed_speed_replies: ReplyPool::default(),
             channel_names: RefCell::new(Vec::new()),
+            write_time: Rc::default(),
         })
     }
 
@@ -270,13 +275,28 @@ impl LiqctldIo {
             channel: self.shared_channel_name(channel_name),
             duty,
         };
-        self.dispatch(
+        self.timed_write(self.dispatch(
             "fixed speed",
             COMMAND_TIMEOUT,
             || self.fixed_speed_replies.channel(),
             |reply| Request::FixedSpeed { body, reply },
-        )
+        ))
         .await
+    }
+
+    /// Times a write that went through. A failed one only says how long the daemon waited.
+    async fn timed_write(&self, write: impl Future<Output = Result<()>>) -> Result<()> {
+        let write_started = Instant::now();
+        let result = write.await;
+        if result.is_ok() {
+            self.write_time.record(write_started.elapsed());
+        }
+        result
+    }
+
+    /// Where this device's writes are timed, for its `Device` to share.
+    pub fn write_time(&self) -> Rc<TimeStats> {
+        Rc::clone(&self.write_time)
     }
 
     /// `channel_name`, copied only the first time this device writes to it.
@@ -307,12 +327,12 @@ impl LiqctldIo {
             profile: profile.to_vec(),
             temperature_sensor,
         };
-        self.dispatch(
+        self.timed_write(self.dispatch(
             "speed profile",
             COMMAND_TIMEOUT,
             oneshot::channel,
             |reply| Request::SpeedProfile { body, reply },
-        )
+        ))
         .await
     }
 
@@ -321,16 +341,21 @@ impl LiqctldIo {
             channel: channel_name.to_owned(),
             desired_state: control_mode.to_owned(),
         };
-        self.dispatch("control mode", COMMAND_TIMEOUT, oneshot::channel, |reply| {
-            Request::ControlMode { body, reply }
-        })
+        self.timed_write(self.dispatch(
+            "control mode",
+            COMMAND_TIMEOUT,
+            oneshot::channel,
+            |reply| Request::ControlMode { body, reply },
+        ))
         .await
     }
 
     pub async fn put_color(&self, body: ColorRequest) -> Result<()> {
-        self.dispatch("color", COMMAND_TIMEOUT, oneshot::channel, |reply| {
-            Request::Color { body, reply }
-        })
+        self.timed_write(
+            self.dispatch("color", COMMAND_TIMEOUT, oneshot::channel, |reply| {
+                Request::Color { body, reply }
+            }),
+        )
         .await
     }
 
@@ -346,9 +371,11 @@ impl LiqctldIo {
             mode: mode.to_owned(),
             value,
         };
-        self.dispatch("screen", COMMAND_TIMEOUT, oneshot::channel, |reply| {
-            Request::Screen { body, reply }
-        })
+        self.timed_write(
+            self.dispatch("screen", COMMAND_TIMEOUT, oneshot::channel, |reply| {
+                Request::Screen { body, reply }
+            }),
+        )
         .await
     }
 
@@ -1016,6 +1043,29 @@ mod tests {
                 .filter(|event| *event == Event::Accepted)
                 .count();
             assert_eq!(accepted, 2, "the second request must have reconnected");
+        });
+    }
+
+    /// Goal: a write liqctld answered is timed, and one that failed is not, since that only
+    /// says how long the daemon waited. Method: one duty write against a stand-in that
+    /// answers, and one against a stand-in that never does.
+    #[test]
+    fn an_answered_write_is_timed_and_a_failed_one_is_not() {
+        rt::test_runtime(async {
+            let server = FakeLiqctld::start(|_| Action::Reply);
+            let io = worker(&server, LONG, LONG);
+            let write_time = io.write_time();
+
+            io.put_fixed_speed("fan1", 40).await.unwrap();
+
+            assert_eq!(write_time.stats_ms().count, 1);
+
+            let stalled = FakeLiqctld::start(|_| Action::Hold);
+            let io = worker(&stalled, LONG, Duration::from_millis(50));
+
+            assert!(io.put_fixed_speed("fan1", 40).await.is_err());
+
+            assert_eq!(io.write_time().stats_ms().count, 0);
         });
     }
 

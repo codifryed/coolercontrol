@@ -677,6 +677,14 @@ export default {
             downloadCurrentLog: 'Télécharger le Journal Actuel',
             deviceHealth: 'État des Périphériques',
             deviceHealthOk: 'Tous les capteurs et canaux fonctionnent correctement.',
+            pollTimes: "Temps d'interrogation",
+            pollTimesDescription:
+                "Temps que met chaque appareil à répondre à une interrogation d'état, le plus lent en premier, depuis le démarrage du daemon ou la dernière réinitialisation des statistiques. Le temps est la durée pendant laquelle le daemon attend l'appareil. Les écritures, comme les changements de vitesse des ventilateurs, sont mesurées séparément des interrogations.",
+            pollTimesAllDevices: 'Tous les appareils ensemble :',
+            pollTimesRefresh: 'Actualiser',
+            pollTimesEmpty: "Aucun temps d'interrogation n'est encore disponible.",
+            pollTimeMs: "Temps d'interrogation (ms)",
+            writeTimeMs: "Temps d'écriture (ms)",
             detection: 'Détection des puces',
             detectionDescription:
                 "Ce que la détection de puce Super-I/O a trouvé au démarrage du démon. Les modules sont chargés au démarrage, c'est donc cette exécution qui explique une puce non prise en charge.",
@@ -1082,6 +1090,9 @@ export default {
             driverType: 'Type de Pilote',
             driverVersion: 'Version du Pilote',
             locations: 'Emplacements',
+            pollTime: "Temps d'interrogation",
+            pollTimeValue: 'moy. {avg} ms, max. {max} ms',
+            writeTime: "Temps d'écriture",
         },
         onboarding: {
             search: 'Recherche',

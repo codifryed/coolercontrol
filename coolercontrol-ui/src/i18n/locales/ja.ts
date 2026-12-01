@@ -660,6 +660,14 @@ export default {
             downloadCurrentLog: '現在のログをダウンロード',
             deviceHealth: 'デバイスの状態',
             deviceHealthOk: 'すべてのセンサーとチャンネルは正常です。',
+            pollTimes: 'ポーリング時間',
+            pollTimesDescription:
+                'デーモンの起動後、または統計の最終リセット後に、各デバイスがステータスのポーリングに応答するまでの時間を遅い順に表示します。時間はデーモンがデバイスを待つ時間です。ファンのデューティ変更などの書き込みは、ポーリングとは別に計測されます。',
+            pollTimesAllDevices: 'すべてのデバイスの合計:',
+            pollTimesRefresh: '更新',
+            pollTimesEmpty: 'ポーリング時間はまだありません。',
+            pollTimeMs: 'ポーリング時間 (ms)',
+            writeTimeMs: '書き込み時間 (ms)',
             detection: 'チップ検出',
             detectionDescription:
                 'デーモン起動時の Super-I/O チップ検出の結果です。モジュールは起動時に読み込まれるため、この実行がドライバー未割り当てのチップを説明します。',
@@ -1059,6 +1067,9 @@ export default {
             driverType: 'ドライバータイプ',
             driverVersion: 'ドライバーバージョン',
             locations: '場所',
+            pollTime: 'ポーリング時間',
+            pollTimeValue: '平均 {avg} ms、最大 {max} ms',
+            writeTime: '書き込み時間',
         },
         onboarding: {
             search: '検索',

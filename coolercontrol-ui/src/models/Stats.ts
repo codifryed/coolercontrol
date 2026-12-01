@@ -16,12 +16,18 @@ export type ChannelStatField = 'DUTY' | 'RPM' | 'FREQ' | 'WATTS'
 
 export interface DeviceStatsDTO {
     uid: UID
+    // Milliseconds of wall time per status poll and per write. A zero count means not
+    // measured. Absent from an older daemon.
+    poll_time_ms?: ChannelStats
+    write_time_ms?: ChannelStats
     temps: Record<string, ChannelStats>
     channels: Record<string, Partial<Record<ChannelStatField, ChannelStats>>>
 }
 
 export interface StatsResponseDTO {
     devices: DeviceStatsDTO[]
+    // One tick's poll of every device, start to last device finished.
+    poll_time_ms?: ChannelStats
 }
 
 export function defaultStatsResponse(): StatsResponseDTO {

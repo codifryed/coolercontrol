@@ -35,7 +35,7 @@ use crate::repositories::liquidctl::liqctld_service;
 use crate::repositories::liquidctl::supported_devices::device_support;
 use crate::repositories::liquidctl::supported_devices::device_support::StatusMap;
 use crate::repositories::repository::{DeviceList, DeviceLock, InitError, Repository};
-use crate::repositories::utils::apply_device_command_delay;
+use crate::repositories::utils::{apply_device_command_delay, is_timed_read};
 use crate::rt::{sleep, timeout};
 use crate::setting::{
     LcdModeKind, LcdModeName, LcdSettings, LightingSettings, SettingKind, TempSource,
@@ -582,6 +582,7 @@ impl LiquidctlRepo {
             return Ok(false);
         }
         debug_assert!(self.liqctld_devices.contains_key(&device.type_index));
+        device.write_time = self.device_io(device.type_index)?.write_time();
         self.check_for_legacy_690(device).await?;
         self.rename_device_io(device);
         if direct_access {
@@ -865,7 +866,15 @@ impl LiquidctlRepo {
             .filter(|driver| self.device_mapper.is_device_supported(driver))
     }
 
-    async fn call_status(&self, device_id: &u8, delay_millis: u16) -> Result<LCStatus> {
+    /// Returns the status with how long the device took to answer: the permit wait and the
+    /// command delay are the daemon's own, so they are left out. No time for a read that failed
+    /// without waiting out its timeout, such as one refused unsent: it would average a device
+    /// that is not answering down to a cheap one.
+    async fn call_status(
+        &self,
+        device_id: &u8,
+        delay_millis: u16,
+    ) -> (Result<LCStatus>, Option<Duration>) {
         let _permit = self
             .device_permit(*device_id)
             .acquire()
@@ -876,15 +885,17 @@ impl LiquidctlRepo {
             .borrow_mut()
             .remove(device_id)
             .unwrap_or_default();
+        let read_started = Instant::now();
         let status_response = match self.device_io(*device_id) {
             Ok(io) => io.status(recycled).await,
             Err(err) => Err(err),
         };
+        let elapsed = is_timed_read(&status_response).then(|| read_started.elapsed());
         // Hold the permit through the command delay so the next request to this device observes the
         // gap, matching the write paths. Applied on success or failure (a failed read still spaces
         // the device's next command).
         apply_device_command_delay(delay_millis).await;
-        Ok(status_response?.status)
+        (status_response.map(|response| response.status), elapsed)
     }
 
     /// Reads each device's first status, retrying a failed read. Returns the devices that never
@@ -895,7 +906,7 @@ impl LiquidctlRepo {
             let device_id = device_lock.borrow().type_index;
             let delay_millis = self.device_delay(uid);
             let device_name = || overrides.log_device_name(uid, &device_lock.borrow().name);
-            let read = || self.call_status(&device_id, delay_millis);
+            let read = || async { self.call_status(&device_id, delay_millis).await.0 };
             match read_with_retries(&device_name, &self.run_token, retry_interval, read).await {
                 Ok(status) => {
                     self.store_status(device_id, status, device_name);
@@ -1061,8 +1072,15 @@ impl LiquidctlRepo {
     async fn call_initialize_concurrently(&self) -> Vec<DeviceUID> {
         let devices_to_remove = Rc::new(RefCell::new(vec![]));
         let mut futures = vec![];
-        for device in self.devices.values() {
-            futures.push(self.call_initialize_per_device(device).map_err(|err| {
+        for (uid, device) in &self.devices {
+            let delay_millis = self.device_delay(uid);
+            let initialize = async move {
+                let result = self.call_initialize_per_device(device).await;
+                // Awaited here, so the first reads start only after every device's delay.
+                apply_device_command_delay(delay_millis).await;
+                result
+            };
+            futures.push(initialize.map_err(|err| {
                 let devices_to_remove = Rc::clone(&devices_to_remove);
                 devices_to_remove
                     .borrow_mut()
@@ -1960,14 +1978,14 @@ impl Repository for LiquidctlRepo {
     async fn initialize_devices(&mut self) -> Result<()> {
         debug!("Starting Device Initialization");
         let start_initialization = Instant::now();
+        // Loaded first: the initialize calls and the first reads honor each device's delay.
+        self.load_device_delays();
         let failed_init_devices = self.call_initialize_concurrently().await;
         remove_failed_devices(
             &mut self.devices,
             &mut self.liqctld_devices,
             failed_init_devices,
         );
-        // Loaded before the first reads, which honor each device's delay.
-        self.load_device_delays();
         let poll_rate = self.config.get_settings()?.poll_rate;
         let unreadable_devices = self
             .read_first_statuses(Duration::from_secs_f64(poll_rate))
@@ -2022,7 +2040,10 @@ impl Repository for LiquidctlRepo {
             let delay = self.device_delay(uid);
             let self = &self;
             async move {
-                match self.call_status(&device_id, delay).await {
+                let (status, elapsed) = self.call_status(&device_id, delay).await;
+                // A failed poll counts too: a timeout is the cost this device had this tick.
+                device_lock.borrow().poll_time.record_some(elapsed);
+                match status {
                     Ok(status) => self.store_status(device_id, status, device_name),
                     Err(err) => {
                         let mut fsd_map = self.failsafe_statuses.borrow_mut();
@@ -2557,6 +2578,7 @@ mod tests {
     use crate::device::{ChannelInfo, DeviceInfo, DeviceType, LcdInfo, LcdMode, LcdModeType};
     use crate::repositories::hwmon::device_io::DeviceHealth;
     use crate::repositories::liquidctl::liqctld_schema::{DeviceProperties, LCStatus, SkippedUnit};
+    use crate::setting::CCDeviceSettings;
 
     const DEV_PROPS: DeviceProperties = DeviceProperties {
         speed_channels: Vec::new(),
@@ -2723,6 +2745,118 @@ mod tests {
 
     fn test_name() -> String {
         "Test Cooler".to_string()
+    }
+
+    /// A repository with no liqctld behind it, for tests that send it no request.
+    fn repo_without_service(run_token: CancellationToken) -> LiquidctlRepo {
+        LiquidctlRepo {
+            config: Rc::new(Config::init_default_config().unwrap()),
+            overrides: Rc::new(OverridesController::empty()),
+            liqctld_control: LiqctldControl::spawn(Endpoint::liqctld(1)).unwrap(),
+            liqctld_devices: HashMap::new(),
+            liqctld_service_running: Arc::default(),
+            liqctld_service_done: RefCell::new(None),
+            liqctld_stop_token: RefCell::new(CancellationToken::new()),
+            run_token,
+            device_mapper: DeviceMapper::new(),
+            devices: HashMap::new(),
+            hardware_support: None,
+            preloaded_statuses: RefCell::default(),
+            spare_statuses: RefCell::default(),
+            status_maps: RefCell::default(),
+            driver_statuses: RefCell::default(),
+            failsafe_statuses: RefCell::default(),
+            disabled_channels: RefCell::default(),
+            device_delays: HashMap::new(),
+            device_permits: HashMap::new(),
+            initial_descriptors: HashMap::new(),
+            unreadable_locations: Vec::new(),
+            recovery: RefCell::default(),
+            restart_in_progress: Cell::new(false),
+            catch_up_active: Cell::new(false),
+            service_restarts: ServiceRestarts::default(),
+        }
+    }
+
+    /// Registers a device served by `io`, as discovery would.
+    fn add_device(repo: &mut LiquidctlRepo, type_index: TypeIndex, io: LiqctldIo) -> DeviceLock {
+        let device = device_lock(type_index);
+        let uid = device.borrow().uid.clone();
+        repo.liqctld_devices.insert(type_index, io);
+        repo.device_permits.insert(type_index, Semaphore::new(1));
+        repo.devices.insert(uid, Rc::clone(&device));
+        device
+    }
+
+    /// Registers a device that is out of rotation, so every request to it is refused unsent
+    /// and the socket is never touched.
+    fn add_unreachable_device(repo: &mut LiquidctlRepo, type_index: TypeIndex) -> DeviceLock {
+        let io = unused_worker(type_index);
+        io.force_unreachable();
+        add_device(repo, type_index, io)
+    }
+
+    /// Goal: a device out of rotation adds nothing to its poll time, or the refused reads
+    /// would average a device that is not answering down to a cheap one. Method: poll a
+    /// device whose worker is unreachable, and check nothing was recorded.
+    #[test]
+    fn a_refused_status_read_adds_no_poll_time() {
+        crate::rt::test_runtime(async {
+            let mut repo = repo_without_service(CancellationToken::new());
+            let device = add_unreachable_device(&mut repo, 1);
+
+            Rc::new(repo).preload_statuses().await;
+
+            assert_eq!(device.borrow().poll_time.stats_ms().count, 0);
+        });
+    }
+
+    /// Goal: a status read that fails fast adds nothing to the poll time, or a device whose
+    /// reads cannot reach liqctld would average down to a cheap one. Method: poll a device
+    /// whose worker finds no liqctld on its socket, in a temporary directory.
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_status_read_that_fails_fast_adds_no_poll_time() {
+        crate::rt::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let endpoint = Endpoint {
+                socket_path: dir.path().join("liqctld.sock"),
+                connect_tries: 1,
+                connect_pause: Duration::from_millis(10),
+                io_timeout: Duration::from_secs(1),
+            };
+            let io = LiqctldIo::spawn(1, test_name(), endpoint, Duration::from_secs(5)).unwrap();
+            let mut repo = repo_without_service(CancellationToken::new());
+            let device = add_device(&mut repo, 1, io);
+
+            Rc::new(repo).preload_statuses().await;
+
+            assert_eq!(device.borrow().poll_time.stats_ms().count, 0);
+        });
+    }
+
+    /// Goal: startup holds each device through its command delay after initializing it, which
+    /// needs the delays loaded before the initialize calls. Method: initialize a device with
+    /// a saved delay whose request is refused unsent, and check the delay was waited out.
+    /// Shutting down, so the failed initialize is not retried.
+    #[test]
+    fn initialize_waits_out_each_device_command_delay() {
+        const DELAY_MILLIS: u16 = 40;
+        crate::rt::test_runtime(async {
+            let run_token = CancellationToken::new();
+            run_token.cancel();
+            let mut repo = repo_without_service(run_token);
+            let uid = add_unreachable_device(&mut repo, 1).borrow().uid.clone();
+            let mut settings = CCDeviceSettings::default();
+            settings.extensions.delay_millis = DELAY_MILLIS;
+            repo.config.set_cc_settings_for_device(&uid, &settings);
+            let started = Instant::now();
+
+            repo.initialize_devices().await.unwrap();
+
+            assert!(started.elapsed() >= Duration::from_millis(u64::from(DELAY_MILLIS)));
+            assert!(repo.devices.is_empty(), "a device that failed is left out");
+        });
     }
 
     /// Goal: a first read that succeeds is not repeated. Method: count the calls of a read that

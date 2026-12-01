@@ -656,6 +656,14 @@ export default {
             downloadCurrentLog: 'वर्तमान लॉग डाउनलोड करें',
             deviceHealth: 'डिवाइस स्वास्थ्य',
             deviceHealthOk: 'सभी सेंसर और चैनल सही स्थिति में हैं।',
+            pollTimes: 'पोलिंग समय',
+            pollTimesDescription:
+                'डेमन शुरू होने या आँकड़े पिछली बार रीसेट होने के बाद से, हर डिवाइस एक स्थिति पोल का जवाब देने में कितना समय लेता है, सबसे धीमा पहले। समय वह है जितनी देर डेमन डिवाइस की प्रतीक्षा करता है। राइट, जैसे फ़ैन ड्यूटी में बदलाव, पोल से अलग मापे जाते हैं।',
+            pollTimesAllDevices: 'सभी डिवाइस मिलाकर:',
+            pollTimesRefresh: 'रीफ़्रेश करें',
+            pollTimesEmpty: 'अभी कोई पोलिंग समय उपलब्ध नहीं है।',
+            pollTimeMs: 'पोलिंग समय (ms)',
+            writeTimeMs: 'राइट समय (ms)',
             detection: 'चिप पहचान',
             detectionDescription:
                 'डेमन शुरू होने पर Super-I/O चिप जाँच ने क्या पाया। मॉड्यूल स्टार्टअप पर लोड होते हैं, इसलिए यही रन बताता है कि कोई चिप ड्राइवर से क्यों नहीं जुड़ी।',
@@ -1050,6 +1058,9 @@ export default {
             driverType: 'ड्राइवर प्रकार',
             driverVersion: 'ड्राइवर संस्करण',
             locations: 'स्थान',
+            pollTime: 'पोलिंग समय',
+            pollTimeValue: 'औसत {avg} ms, अधिकतम {max} ms',
+            writeTime: 'राइट समय',
         },
         onboarding: {
             search: 'खोज',

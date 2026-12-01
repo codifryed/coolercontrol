@@ -9902,6 +9902,14 @@
               }
             }
           },
+          "poll_time_ms": {
+            "description": "Wall time in milliseconds of one status poll of this device. A zero `count` means it\n has not been polled yet, or is not polled at all.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChannelStats"
+              }
+            ]
+          },
           "temps": {
             "type": "object",
             "additionalProperties": {
@@ -9910,10 +9918,20 @@
           },
           "uid": {
             "type": "string"
+          },
+          "write_time_ms": {
+            "description": "Wall time in milliseconds of one write to this device, from sending it until the\n device answered. A zero `count` means no write was timed.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChannelStats"
+              }
+            ]
           }
         },
         "required": [
           "uid",
+          "poll_time_ms",
+          "write_time_ms",
           "temps",
           "channels"
         ]
@@ -12923,10 +12941,19 @@
             "items": {
               "$ref": "#/components/schemas/DeviceStatsDto"
             }
+          },
+          "poll_time_ms": {
+            "description": "Wall time in milliseconds of one tick's poll of every device, start to last device\n finished. A zero `count` means no tick has finished yet.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChannelStats"
+              }
+            ]
           }
         },
         "required": [
-          "devices"
+          "devices",
+          "poll_time_ms"
         ]
       },
       "Status": {

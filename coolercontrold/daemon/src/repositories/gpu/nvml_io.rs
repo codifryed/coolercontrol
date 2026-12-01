@@ -10,8 +10,9 @@
 //! same rules as a wedged sysfs device.
 use std::future::Future;
 use std::ops::Not;
+use std::rc::Rc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use log::{debug, error};
@@ -19,6 +20,7 @@ use nvml_wrapper::error::NvmlError;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::affinity;
+use crate::device::TimeStats;
 use crate::repositories::hwmon::device_io::{DeviceHealth, HealthState, QUEUE_DEPTH};
 use crate::rt;
 use crate::rt::reply::{ReplyPool, ReplySender};
@@ -44,6 +46,8 @@ pub struct NvmlIo {
     state: HealthState,
     /// Reply channels for fan duty writes, kept so a warm one allocates nothing.
     fan_speed_replies: ReplyPool<Result<(), NvmlError>>,
+    /// How long fan duty writes take.
+    write_time: Rc<TimeStats>,
 }
 
 impl NvmlIo {
@@ -71,6 +75,7 @@ impl NvmlIo {
             reply_timeout,
             state: HealthState::new(device_name),
             fan_speed_replies: ReplyPool::default(),
+            write_time: Rc::default(),
         })
     }
 
@@ -89,6 +94,7 @@ impl NvmlIo {
                 reply_timeout: Duration::from_millis(10),
                 state: HealthState::new(device_name.to_owned()),
                 fan_speed_replies: ReplyPool::default(),
+                write_time: Rc::default(),
             },
             rx,
         )
@@ -140,17 +146,29 @@ impl NvmlIo {
         duty_percent: u32,
     ) -> Result<Result<(), NvmlError>> {
         debug_assert!(duty_percent <= 100);
-        self.dispatch(
-            "fan duty",
-            self.reply_timeout,
-            || self.fan_speed_replies.channel(),
-            |reply| NvmlJob::SetFanSpeed {
-                fan_index,
-                duty_percent,
-                reply,
-            },
-        )
-        .await
+        let write_started = Instant::now();
+        let result = self
+            .dispatch(
+                "fan duty",
+                self.reply_timeout,
+                || self.fan_speed_replies.channel(),
+                |reply| NvmlJob::SetFanSpeed {
+                    fan_index,
+                    duty_percent,
+                    reply,
+                },
+            )
+            .await;
+        // Only a write the GPU answered: an unanswered one says how long the daemon waited.
+        if result.is_ok() {
+            self.write_time.record(write_started.elapsed());
+        }
+        result
+    }
+
+    /// Where this GPU's fan duty writes are timed, for its `Device` to share.
+    pub fn write_time(&self) -> Rc<TimeStats> {
+        Rc::clone(&self.write_time)
     }
 
     /// Queues one job and waits for its reply, within `budget`. `channel` makes the reply
@@ -190,10 +208,11 @@ impl NvmlIo {
             }
             Err(_elapsed) => {
                 self.state.record_timeout(&what);
-                Err(anyhow!(
+                let message = format!(
                     "NVML {what} for GPU {} did not complete within {budget:?}",
                     self.state.device_name(),
-                ))
+                );
+                Err(std::io::Error::new(std::io::ErrorKind::TimedOut, message).into())
             }
         }
     }
@@ -286,6 +305,27 @@ mod tests {
 
             assert_eq!(written.get(), Some((2, 55)));
             assert_eq!(io.fan_speed_replies.spare_count(), 1);
+        });
+    }
+
+    /// Goal: a fan duty write the GPU answered is timed, and one it never answered is not,
+    /// since that only says how long the daemon waited. Method: one write with the queue
+    /// answered, and one with nobody draining it.
+    #[test]
+    fn an_answered_fan_duty_write_is_timed_and_an_unanswered_one_is_not() {
+        rt::test_runtime(async {
+            let (io, rx) = NvmlIo::for_test("test-gpu");
+            rt::spawn(answer_fan_speed_jobs(rx, std::rc::Rc::default()));
+
+            io.set_fan_speed(0, 40).await.unwrap().unwrap();
+
+            assert_eq!(io.write_time().stats_ms().count, 1);
+
+            let (wedged, _rx) = NvmlIo::for_test("test-gpu");
+
+            assert!(wedged.set_fan_speed(0, 40).await.is_err());
+
+            assert_eq!(wedged.write_time().stats_ms().count, 0);
         });
     }
 

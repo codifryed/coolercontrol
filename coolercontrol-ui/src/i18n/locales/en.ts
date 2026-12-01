@@ -654,6 +654,14 @@ export default {
             downloadCurrentLog: 'Download Current Log',
             deviceHealth: 'Device Health',
             deviceHealthOk: 'All sensors and channels are healthy.',
+            pollTimes: 'Poll Times',
+            pollTimesDescription:
+                'How long each device takes to answer a status poll, slowest first, since the daemon started or the stats were last reset. Time is how long the daemon waits for the device. Writes, such as fan duty changes, are timed apart from polls.',
+            pollTimesAllDevices: 'All devices together:',
+            pollTimesRefresh: 'Refresh',
+            pollTimesEmpty: 'No poll times are available yet.',
+            pollTimeMs: 'Poll Time (ms)',
+            writeTimeMs: 'Write Time (ms)',
             detection: 'Chip Detection',
             detectionDescription:
                 'What the Super-I/O chip probe found when the daemon started. Module loading happens at startup, so this is the run that explains an unbound chip.',
@@ -1050,6 +1058,9 @@ export default {
             driverType: 'Driver Type',
             driverVersion: 'Driver Version',
             locations: 'Locations',
+            pollTime: 'Poll Time',
+            pollTimeValue: '{avg} ms avg, {max} ms max',
+            writeTime: 'Write Time',
         },
         onboarding: {
             search: 'Search',

@@ -631,6 +631,14 @@ export default {
             downloadCurrentLog: '下載目前日誌',
             deviceHealth: '裝置健康',
             deviceHealthOk: '所有感測器與通道均正常。',
+            pollTimes: '輪詢耗時',
+            pollTimesDescription:
+                '自常駐程式啟動或上次重設統計以來，每個裝置回應一次狀態輪詢所需的時間，最慢的排在最前。耗時是常駐程式等待裝置的時間。寫入（例如風扇工作週期變更）與輪詢分開計時。',
+            pollTimesAllDevices: '所有裝置合計：',
+            pollTimesRefresh: '重新整理',
+            pollTimesEmpty: '尚無輪詢耗時資料。',
+            pollTimeMs: '輪詢耗時 (ms)',
+            writeTimeMs: '寫入耗時 (ms)',
             detection: '晶片偵測',
             detectionDescription:
                 '守護行程啟動時 Super-I/O 晶片偵測的結果。模組在啟動時載入，因此這次執行可以解釋未繫結驅動程式的晶片。',
@@ -1011,6 +1019,9 @@ export default {
             driverType: '驅動類型',
             driverVersion: '驅動版本',
             locations: '位置',
+            pollTime: '輪詢耗時',
+            pollTimeValue: '平均 {avg} ms，最大 {max} ms',
+            writeTime: '寫入耗時',
         },
         onboarding: {
             search: '搜尋',

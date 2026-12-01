@@ -19,7 +19,7 @@ import {
     mdiOpenInNew,
     mdiSpeedometer,
 } from '@mdi/js'
-import { computed, inject, onMounted } from 'vue'
+import { computed, inject, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Emitter, EventType } from 'mitt'
 import type { RouteLocationRaw } from 'vue-router'
@@ -48,6 +48,7 @@ import { useShortcutsDialog } from '@/composables/useShortcutsDialog.ts'
 import { features } from '@/features'
 import StressTestsCard from '@/components/StressTestsCard.vue'
 import UiButton from '@/shell/ui/UiButton.vue'
+import PollTimesModal from '@/shell/devices/PollTimesModal.vue'
 import { detectionOpen, hardwareReportOpen } from '@/shell/hardware/hardwareModals.ts'
 import { actionableFindings } from '@/shell/hardware/findings.ts'
 import { useHardwareText } from '@/shell/hardware/useHardwareText.ts'
@@ -62,6 +63,7 @@ const { openCalibrationWizard, openGenerateWizard } = useToolWizards()
 const { openShortcutsDialog } = useShortcutsDialog()
 const { findingDetail } = useHardwareText()
 const { failsafeText, unreachableText } = useDeviceHealth()
+const pollTimesOpen = ref(false)
 
 // Read from the store rather than awaiting here: a top-level await makes this an
 // async-setup component behind Suspense, so a slow /health blocks navigation to Home
@@ -416,10 +418,16 @@ const shortcutClasses =
 
             <!-- Device health -->
             <div :class="cardClasses">
-                <span class="flex items-center gap-2" :class="cardTitleClasses">
-                    {{ t('views.appInfo.deviceHealth') }}
-                    <svg-icon type="mdi" :path="mdiCircle" :size="12" :class="healthDotColor" />
-                </span>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="flex items-center gap-2" :class="cardTitleClasses">
+                        {{ t('views.appInfo.deviceHealth') }}
+                        <svg-icon type="mdi" :path="mdiCircle" :size="12" :class="healthDotColor" />
+                    </span>
+                    <UiButton size="sm" variant="outline" @click="pollTimesOpen = true">
+                        {{ t('views.appInfo.pollTimes') }}
+                    </UiButton>
+                </div>
+                <PollTimesModal v-model:open="pollTimesOpen" />
                 <div
                     v-if="healthRows.length === 0"
                     class="pt-3 text-base text-text-color-secondary"
