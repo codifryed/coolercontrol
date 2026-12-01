@@ -157,7 +157,7 @@ impl FdInfoTracker {
 /// one fdinfo file per client.
 ///
 /// Every read is of `/proc`, with no device behind it, so this runs on the runtime thread under
-/// the `ProcFile` rule: positional reads into the caller's buffer, yielding after each read and
+/// the `ProcFile` rule: positional reads into the caller's buffer, yielding after each file and
 /// after each process a walk covers.
 #[derive(Default)]
 struct DrmClients {

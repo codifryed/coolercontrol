@@ -61,7 +61,7 @@ use crate::listeners::sleep::{SleepListener, SleepPhase};
 use crate::modes::ModeController;
 use crate::rt;
 use crate::watchdog::Watchdog;
-use crate::Repos;
+use crate::{AllDevices, Repos};
 use anyhow::Result;
 use chrono::Local;
 use futures_util::future::join_all;
@@ -96,6 +96,7 @@ pub async fn run(
     alert_controller: Rc<AlertController>,
     device_health_controller: Rc<DeviceHealthController>,
     status_handle: StatusHandle,
+    all_devices: AllDevices,
     watchdog: Rc<Watchdog>,
     run_token: CancellationToken,
 ) -> Result<()> {
@@ -115,22 +116,15 @@ pub async fn run(
             lcd_update_trigger.tick();
             let sleep_phase = sleep_listener.phase();
             if sleep_phase == SleepPhase::Awake {
-                let snapshot_timeout_token = CancellationToken::new();
-                fire_preloads(&repos, snapshot_timeout_token.clone(), scope);
-                tokio::select! {
-                    // Bounds the engine's reaction time. If the
-                    // sleep arm wins, at least one device is
-                    // taking longer than the snapshot budget and
-                    // we proceed with whatever the cache holds so
-                    // the snapshot/processor phase fires on time.
-                    // Late-arriving reads complete in the
-                    // background and land in the next tick's
-                    // snapshot. See the module-level doc for the
-                    // full timing model.
-                    () = rt::sleep(snapshot_timeout_duration) => trace!("Snapshot timeout triggered before preload finished"),
-                    () = snapshot_timeout_token.cancelled() => trace!("Preload finished before snapshot timeout"),
-                }
-                fire_snapshots_and_processes(&repos, &engine, &mut lcd_update_trigger, &status_handle, scope).await;
+                preload_statuses(&repos, snapshot_timeout_duration, scope).await;
+                fire_snapshots_and_processes(
+                    &repos,
+                    &engine,
+                    &mut lcd_update_trigger,
+                    &status_handle,
+                    &all_devices,
+                    scope,
+                );
                 alert_controller.process_alerts();
                 device_health_controller.process().await;
                 // At the foot of the working arm: a heartbeat asserts the tick
@@ -217,25 +211,37 @@ async fn align_loop_timing_with_clock() {
     rt::sleep(Duration::from_millis(wait_duration)).await;
 }
 
-/// Initiates the preload process for all repositories.
+/// Runs the `preload_statuses` of every repository concurrently, for at most `snapshot_timeout`.
 ///
-/// This function spawns one task that runs the `preload_statuses` method of every
-/// repository in the given `repos` concurrently. It ensures that all preloads have
-/// completed before cancelling the snapshot timeout token to trigger snapshots
-/// if completed before the `snapshot_timeout`.
-fn fire_preloads<'s>(
+/// The timeout bounds the engine's reaction time. If it wins, at least one device is taking
+/// longer than the snapshot budget, and the tick goes on with whatever the cache holds so the
+/// snapshot/processor phase fires on time. The late reads finish on the scope, in the
+/// background, and land in the next tick's snapshot. See the module-level doc for the full
+/// timing model.
+///
+/// The preloads are awaited here, and spawned only once they are late. A scope polls its tasks
+/// through a `FuturesUnordered`, which wakes its parent again whenever it has polled every task
+/// it holds. As the scope's only task, the preloads did that on every device reply, and each
+/// time cost the runtime an empty turn and an `epoll_wait` that found nothing.
+async fn preload_statuses<'s>(
     repos: &'s Repos,
-    snapshot_timeout_token: CancellationToken,
+    snapshot_timeout: Duration,
     scope: &'s Scope<'s, 's, Result<()>>,
 ) {
-    scope.spawn(async move {
-        // Waits for every concurrent preload to complete.
+    debug_assert!(snapshot_timeout.is_zero().not());
+    let mut preloads = Box::pin(async move {
         let poll_started = Instant::now();
         join_all(repos.iter().map(|repo| Rc::clone(repo).preload_statuses())).await;
         // Recorded in full even when the snapshot timeout has already let the tick go on.
         repos.poll_time.record(poll_started.elapsed());
-        snapshot_timeout_token.cancel();
     });
+    tokio::select! {
+        () = &mut preloads => trace!("Preload finished before snapshot timeout"),
+        () = rt::sleep(snapshot_timeout) => {
+            trace!("Snapshot timeout triggered before preload finished");
+            scope.spawn(preloads);
+        }
+    }
 }
 
 /// Fires the status snapshot tasks for all repositories and processes scheduled speeds.
@@ -243,11 +249,12 @@ fn fire_preloads<'s>(
 /// This function triggers all repository status updates concurrently, ensuring that snapshots
 /// for all devices are taken simultaneously. It subsequently calls `fire_lcd_update` to manage
 /// LCD updates and `process_scheduled_speeds` to apply any scheduled speed settings.
-async fn fire_snapshots_and_processes<'s>(
+fn fire_snapshots_and_processes<'s>(
     repos: &'s Repos,
     engine: &'s Rc<Engine>,
     lcd_update_trigger: &mut LCDUpdateTrigger,
-    status_handle: &'s StatusHandle,
+    status_handle: &StatusHandle,
+    all_devices: &AllDevices,
     scope: &'s Scope<'s, 's, Result<()>>,
 ) {
     // snapshots for all devices should be done at the same time. (this is very fast)
@@ -260,7 +267,7 @@ async fn fire_snapshots_and_processes<'s>(
     }
     fire_lcd_update(engine, lcd_update_trigger, scope);
     engine.process_scheduled_speeds(scope);
-    status_handle.broadcast_status().await;
+    status_handle.broadcast_status(all_devices);
 }
 
 /// This function will fire off the LCD Update job which often takes a long time (>1.0s, <2.0s)
@@ -458,63 +465,166 @@ impl LCDUpdateTrigger {
 mod tests {
     use super::*;
     use crate::device::DeviceType;
-    use crate::repositories::repository::{Repositories, Repository, StubRepo};
+    use crate::repositories::repository::{RepositoriesBuilder, Repository, StubRepo};
     use std::cell::Cell;
     use tokio::sync::Barrier;
 
-    /// Run one after another, the first preload would wait for the second forever.
-    #[test]
-    fn every_repo_preloads_at_the_same_time() {
-        let meeting = Rc::new(Barrier::new(2));
-        let finished = Rc::new(Cell::new(0));
+    /// Two repos whose preloads each wait for the other at `meeting`.
+    fn meeting_repos(meeting: &Rc<Barrier>, finished: &Rc<Cell<u8>>) -> Repos {
         let repo = |device_type| -> Option<Rc<dyn Repository>> {
             Some(Rc::new(StubRepo {
-                meeting: Some(Rc::clone(&meeting)),
-                finished: Rc::clone(&finished),
+                meeting: Some(Rc::clone(meeting)),
+                finished: Rc::clone(finished),
                 ..StubRepo::new(device_type)
             }))
         };
-        let repos: Repos = Rc::new(Repositories {
-            cpu: repo(DeviceType::CPU),
-            hwmon: repo(DeviceType::Hwmon),
-            ..Default::default()
-        });
-        let token = CancellationToken::new();
-        let preloads = moro_local::async_scope!(|scope| -> Result<()> {
-            fire_preloads(&repos, token.clone(), scope);
-            Ok(())
-        });
-
-        // Run in sequence, the scope never finishes and poll_to_end panics.
-        let (outcome, _) = rt::poll_to_end(preloads);
-
-        assert!(outcome.is_ok());
-        assert_eq!(finished.get(), 2);
-        assert!(token.is_cancelled());
+        Rc::new(
+            RepositoriesBuilder {
+                cpu: repo(DeviceType::CPU),
+                hwmon: repo(DeviceType::Hwmon),
+                ..Default::default()
+            }
+            .build(),
+        )
     }
 
-    /// Goal: each tick's poll of every device is timed once. Method: fire the preloads of two
+    /// Run one after another, the first preload would wait for the second forever, and the
+    /// snapshot timeout would have to end the wait.
+    #[test]
+    fn every_repo_preloads_at_the_same_time() {
+        let finished = Rc::new(Cell::new(0));
+        let repos = meeting_repos(&Rc::new(Barrier::new(2)), &finished);
+        rt::test_runtime(async {
+            let finished_in_time = Cell::new(0);
+            let outcome = moro_local::async_scope!(|scope| -> Result<()> {
+                preload_statuses(&repos, Duration::from_secs(30), scope).await;
+                finished_in_time.set(finished.get());
+                Ok(())
+            })
+            .await;
+
+            assert!(outcome.is_ok());
+            assert_eq!(finished_in_time.get(), 2);
+        });
+    }
+
+    /// Goal: a preload slower than the snapshot timeout does not hold the tick, and still
+    /// finishes in the background. Method: preloads that wait for a third party, who shows up
+    /// only after the timeout has let the tick go on.
+    #[test]
+    fn a_late_preload_finishes_in_the_background() {
+        let meeting = Rc::new(Barrier::new(3));
+        let finished = Rc::new(Cell::new(0));
+        let repos = meeting_repos(&meeting, &finished);
+        rt::test_runtime(async {
+            let finished_at_timeout = Cell::new(u8::MAX);
+            let outcome = moro_local::async_scope!(|scope| -> Result<()> {
+                preload_statuses(&repos, Duration::from_millis(20), scope).await;
+                finished_at_timeout.set(finished.get());
+                meeting.wait().await;
+                Ok(())
+            })
+            .await;
+
+            assert!(outcome.is_ok());
+            assert_eq!(finished_at_timeout.get(), 0);
+            // The scope ends only once its tasks have.
+            assert_eq!(finished.get(), 2);
+            // The late poll is still timed, in full.
+            assert_eq!(repos.poll_time.stats_ms().count, 1);
+        });
+    }
+
+    /// Goal: each tick's poll of every device is timed once. Method: run the preloads of two
     /// ticks and count the recorded polls.
     #[test]
     fn each_tick_records_one_whole_poll_time() {
-        let repos: Repos = Rc::new(Repositories {
-            cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
-            ..Default::default()
-        });
+        let repos: Repos = Rc::new(
+            RepositoriesBuilder {
+                cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
+                ..Default::default()
+            }
+            .build(),
+        );
         assert_eq!(repos.poll_time.stats_ms().count, 0);
-        for _ in 0..2 {
-            let preloads = moro_local::async_scope!(|scope| -> Result<()> {
-                fire_preloads(&repos, CancellationToken::new(), scope);
-                Ok(())
-            });
-            let (outcome, _) = rt::poll_to_end(preloads);
-            assert!(outcome.is_ok());
-        }
+        rt::test_runtime(async {
+            for _ in 0..2 {
+                let outcome = moro_local::async_scope!(|scope| -> Result<()> {
+                    preload_statuses(&repos, Duration::from_secs(30), scope).await;
+                    Ok(())
+                })
+                .await;
+                assert!(outcome.is_ok());
+            }
+        });
 
         let poll_time_ms = repos.poll_time.stats_ms();
         assert_eq!(poll_time_ms.count, 2);
         assert!(poll_time_ms.min >= 0.0);
         assert!(poll_time_ms.min <= poll_time_ms.max);
+    }
+
+    /// The allocations of one warm `preload_statuses` over `repos` that finishes in time.
+    #[cfg(feature = "gated-tests")]
+    fn warm_preload_allocations(repos: &Repos) -> u64 {
+        rt::test_runtime(async {
+            let allocations = Cell::new(u64::MAX);
+            let outcome = moro_local::async_scope!(|scope| -> Result<()> {
+                let timeout = Duration::from_secs(30);
+                preload_statuses(repos, timeout, scope).await;
+                let preload = preload_statuses(repos, timeout, scope);
+                let ((), counted) = crate::alloc_count::count_allocations_async(preload).await;
+                allocations.set(counted);
+                Ok(())
+            })
+            .await;
+            assert!(outcome.is_ok());
+            allocations.get()
+        })
+    }
+
+    /// Goal: a tick's preload that finishes in time allocates a fixed two times, plus once
+    /// per repo, and never what a spawn on the scope costs. Method: count a warm preload over
+    /// one stub repo, over two and over all six.
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn an_in_time_preload_allocates_twice_plus_once_per_repo() {
+        let one_repo: Repos = Rc::new(
+            RepositoriesBuilder {
+                cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
+                ..Default::default()
+            }
+            .build(),
+        );
+        let two_repos: Repos = Rc::new(
+            RepositoriesBuilder {
+                cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
+                hwmon: Some(Rc::new(StubRepo::new(DeviceType::Hwmon))),
+                ..Default::default()
+            }
+            .build(),
+        );
+
+        let repo = |device_type| -> Option<Rc<dyn Repository>> {
+            Some(Rc::new(StubRepo::new(device_type)))
+        };
+        let six_repos: Repos = Rc::new(
+            RepositoriesBuilder {
+                liquidctl: repo(DeviceType::Liquidctl),
+                cpu: repo(DeviceType::CPU),
+                gpu: repo(DeviceType::GPU),
+                hwmon: repo(DeviceType::Hwmon),
+                external: repo(DeviceType::ServicePlugin),
+                custom_sensors: repo(DeviceType::CustomSensors),
+            }
+            .build(),
+        );
+
+        // The pinned preloads, then `join_all`'s slice, sized once as the repo iterator knows
+        // its length. Then each repo's boxed preload future.
+        assert_eq!(warm_preload_allocations(&one_repo), 3);
+        assert_eq!(warm_preload_allocations(&two_repos), 4);
+        assert_eq!(warm_preload_allocations(&six_repos), 8);
     }
 
     /// A repo with a slow sleep preparation must already be covered by the widened deadline,
@@ -534,10 +644,13 @@ mod tests {
             ..StubRepo::new(DeviceType::Hwmon)
         };
         let prepared = Rc::clone(&stub.prepared);
-        let repos: Repos = Rc::new(Repositories {
-            hwmon: Some(Rc::new(stub)),
-            ..Default::default()
-        });
+        let repos: Repos = Rc::new(
+            RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            }
+            .build(),
+        );
         let sleep_listener = SleepListener::deaf();
         let mut sleep_prepared = false;
         let poll_period = Duration::from_secs(1);
@@ -583,13 +696,16 @@ mod tests {
             let held_at_prepare = Rc::clone(&held_at_prepare);
             Rc::new(move || held_at_prepare.set(sleep_listener.holds_inhibitor()))
         };
-        let repos: Repos = Rc::new(Repositories {
-            hwmon: Some(Rc::new(StubRepo {
-                on_prepare: Some(on_prepare),
-                ..StubRepo::new(DeviceType::Hwmon)
-            })),
-            ..Default::default()
-        });
+        let repos: Repos = Rc::new(
+            RepositoriesBuilder {
+                hwmon: Some(Rc::new(StubRepo {
+                    on_prepare: Some(on_prepare),
+                    ..StubRepo::new(DeviceType::Hwmon)
+                })),
+                ..Default::default()
+            }
+            .build(),
+        );
         let watchdog = Watchdog::disabled();
         let mut sleep_prepared = false;
 
@@ -621,7 +737,7 @@ mod tests {
         let sleep_listener = SleepListener::deaf();
         let (reader, _writer) = std::io::pipe().unwrap();
         sleep_listener.hold_inhibitor(reader.into());
-        let repos: Repos = Rc::new(Repositories::default());
+        let repos: Repos = Rc::default();
         let mut sleep_prepared = false;
 
         rt::test_runtime(async {

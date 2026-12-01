@@ -16,7 +16,7 @@ mod engine_tests {
     };
     use crate::engine::main::Engine;
     use crate::repositories::repository::{
-        DeviceList, DeviceLock, Repositories, Repository, StubRepo,
+        DeviceList, DeviceLock, Repositories, RepositoriesBuilder, Repository, StubRepo,
     };
     use crate::setting::{
         Function, FunctionKind, FunctionUID, LcdModeKind, LcdSettings, LightingSettings, Profile,
@@ -164,7 +164,7 @@ mod engine_tests {
 
     fn setup_harness() -> MockHarness {
         let mut devices: HashMap<DeviceUID, DeviceLock> = HashMap::new();
-        let mut repos = Repositories::default();
+        let mut repos = RepositoriesBuilder::default();
         let set_speeds = Rc::new(RefCell::new(Vec::new()));
         let applied_profiles = Rc::new(RefCell::new(Vec::new()));
         let should_fail = Rc::new(Cell::new(false));
@@ -195,7 +195,7 @@ mod engine_tests {
         devices.insert(device_uid.clone(), Rc::clone(&device));
 
         let all_devices = Rc::new(devices);
-        let all_repos = Rc::new(repos);
+        let all_repos = Rc::new(repos.build());
         let config = Rc::new(Config::init_default_config().unwrap());
         config.create_device_list(&all_devices);
         // Empty store + empty state map means every channel is uncalibrated,
@@ -509,7 +509,7 @@ mod engine_tests {
             kind,
             value,
         };
-        Repositories {
+        RepositoriesBuilder {
             hwmon: Some(Rc::new(MockRepository {
                 device_type: DeviceType::Hwmon,
                 set_speeds: Rc::new(RefCell::new(Vec::new())),
@@ -524,6 +524,7 @@ mod engine_tests {
             })),
             ..Default::default()
         }
+        .build()
     }
 
     /// A config holding two RPM sensors of `fan1`: "pressure" scaling by 0.001, and "mix".
@@ -609,11 +610,12 @@ mod engine_tests {
             let custom_sensors = Rc::new(StubRepo::new(DeviceType::CustomSensors));
             let hwmon_zeroed = Rc::clone(&hwmon.zeroed);
             let custom_sensors_zeroed = Rc::clone(&custom_sensors.zeroed);
-            let repos = Repositories {
+            let repos = RepositoriesBuilder {
                 hwmon: Some(hwmon),
                 custom_sensors: Some(custom_sensors),
                 ..Default::default()
-            };
+            }
+            .build();
             let engine = Engine::new(
                 Rc::new(HashMap::new()),
                 &Rc::new(repos),
@@ -643,11 +645,12 @@ mod engine_tests {
             let custom_sensors = Rc::new(StubRepo::new(DeviceType::CustomSensors));
             let hwmon_restored = Rc::clone(&hwmon.restored);
             let custom_sensors_restored = Rc::clone(&custom_sensors.restored);
-            let repos = Repositories {
+            let repos = RepositoriesBuilder {
                 hwmon: Some(hwmon),
                 custom_sensors: Some(custom_sensors),
                 ..Default::default()
-            };
+            }
+            .build();
             let engine = Engine::new(
                 Rc::new(HashMap::new()),
                 &Rc::new(repos),
@@ -3381,7 +3384,9 @@ mod lcd_shutdown_tests {
     };
     use crate::engine::main::Engine;
     use crate::paths;
-    use crate::repositories::repository::{DeviceList, DeviceLock, Repositories, Repository};
+    use crate::repositories::repository::{
+        DeviceList, DeviceLock, RepositoriesBuilder, Repository,
+    };
     use crate::setting::{LcdModeKind, LcdSettings, Setting, SettingKind};
     use anyhow::Result;
     use async_trait::async_trait;
@@ -3455,12 +3460,13 @@ mod lcd_shutdown_tests {
 
     fn setup_lcd_engine() -> (Engine, Rc<Config>, DeviceUID, Rc<RefCell<Vec<LcdSettings>>>) {
         let applied = Rc::new(RefCell::new(Vec::new()));
-        let repos = Repositories {
+        let repos = RepositoriesBuilder {
             liquidctl: Some(Rc::new(LcdRecorder {
                 applied: Rc::clone(&applied),
             })),
             ..Default::default()
-        };
+        }
+        .build();
 
         let mut info = DeviceInfo::default();
         info.channels.insert(

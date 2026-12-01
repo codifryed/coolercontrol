@@ -17,7 +17,9 @@ use crate::repositories::cpu::cpu_repo::CpuRepo;
 use crate::repositories::gpu::gpu_repo::GpuRepo;
 use crate::repositories::hwmon::hwmon_repo::HwmonRepo;
 use crate::repositories::liquidctl::liquidctl_repo::LiquidctlRepo;
-use crate::repositories::repository::{DeviceList, DeviceLock, InitError, Repositories};
+use crate::repositories::repository::{
+    DeviceList, DeviceLock, InitError, Repositories, RepositoriesBuilder,
+};
 use crate::repositories::service_plugin::plugin_controller::PluginController;
 use crate::repositories::service_plugin::service_plugin_repo::ServicePluginRepo;
 use anyhow::{anyhow, Error, Result};
@@ -522,6 +524,7 @@ fn main() -> Result<()> {
                     alert_controller,
                     device_health_controller,
                     status_handle,
+                    Rc::clone(&all_devices),
                     Rc::clone(&watchdog),
                     run_token.clone(),
                 )
@@ -917,7 +920,7 @@ async fn initialize_device_repos(
     Option<Rc<LiquidctlRepo>>,
 )> {
     info!("Initializing Devices...");
-    let mut repos = Repositories::default();
+    let mut repos = RepositoriesBuilder::default();
     let mut lc_locations = Vec::new();
     let mut lc_repo_typed: Option<Rc<LiquidctlRepo>> = None;
     // liquidctl should be first
@@ -1007,7 +1010,7 @@ async fn initialize_device_repos(
     );
     repos.custom_sensors = Some(custom_sensors_repo.clone());
     Ok((
-        Rc::new(repos),
+        Rc::new(repos.build()),
         custom_sensors_repo,
         Rc::new(plugin_controller),
         api_up_token,
@@ -1107,7 +1110,7 @@ async fn init_custom_sensors_repo(
 }
 
 /// Create separate list of devices to be used in the custom sensors repository
-async fn collect_all_devices(repos: &Repositories) -> DeviceList {
+async fn collect_all_devices(repos: &RepositoriesBuilder) -> DeviceList {
     let mut devices_for_composite = Vec::new();
     for repo in repos.iter() {
         if repo.device_type() != DeviceType::CustomSensors {
