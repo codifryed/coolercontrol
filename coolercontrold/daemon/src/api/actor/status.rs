@@ -257,13 +257,20 @@ impl StatusHandle {
         &self.broadcaster
     }
 
-    pub async fn broadcast_status(&self) {
+    /// Sends every device's most recent status to the SSE subscribers.
+    ///
+    /// For the main loop, once a tick, so the devices are read here. The actor is a task on
+    /// the same thread: asking it would cost the runtime two more turns a tick, one for the
+    /// request and one for the reply, each with an `epoll_wait` that finds nothing.
+    pub fn broadcast_status(&self, all_devices: &AllDevices) {
         // only collect statuses if we have listeners:
         if self.broadcaster.receiver_count() == 0 {
             return;
         }
-        let recent_status = self.recent().await.unwrap_or_default();
-        let _ = self.broadcaster.send(Arc::from(recent_status));
+        let recent_status: Arc<[DeviceStatusDto]> =
+            all_devices.values().map(get_most_recent_status).collect();
+        debug_assert_eq!(recent_status.len(), all_devices.len());
+        let _ = self.broadcaster.send(recent_status);
     }
 
     pub fn cancel_token(&self) -> CancellationToken {
@@ -328,5 +335,55 @@ impl StatusHandle {
         };
         let _ = self.sender.send(msg).await;
         rx.await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::{Device, DeviceInfo, DeviceType};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    /// Goal: a tick's broadcast reaches a subscriber without a turn of the actor. Method:
+    /// broadcast before the scope has polled the actor once, and read the channel at once.
+    #[test]
+    fn a_broadcast_reaches_subscribers_without_the_actor() {
+        let device = Device::new(
+            "Test Device".to_string(),
+            DeviceType::Hwmon,
+            1,
+            None,
+            DeviceInfo::default(),
+            None,
+            1.0,
+        );
+        let uid = device.uid.clone();
+        let all_devices: AllDevices = Rc::new(HashMap::from([(
+            uid.clone(),
+            Rc::new(RefCell::new(device)),
+        )]));
+        crate::rt::test_runtime(async {
+            let cancel_token = CancellationToken::new();
+            moro_local::async_scope!(|main_scope| -> Result<()> {
+                let handle =
+                    StatusHandle::new(Rc::clone(&all_devices), cancel_token.clone(), main_scope);
+
+                // Nobody listens, so nothing is sent for a later subscriber to find.
+                handle.broadcast_status(&all_devices);
+                let mut subscriber = handle.broadcaster().subscribe();
+                assert!(subscriber.try_recv().is_err());
+
+                handle.broadcast_status(&all_devices);
+                let statuses = subscriber.try_recv()?;
+                assert_eq!(statuses.len(), 1);
+                assert_eq!(statuses[0].uid, uid);
+                cancel_token.cancel();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        });
     }
 }

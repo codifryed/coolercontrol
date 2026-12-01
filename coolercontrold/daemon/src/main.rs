@@ -522,6 +522,7 @@ fn main() -> Result<()> {
                     alert_controller,
                     device_health_controller,
                     status_handle,
+                    Rc::clone(&all_devices),
                     Rc::clone(&watchdog),
                     run_token.clone(),
                 )

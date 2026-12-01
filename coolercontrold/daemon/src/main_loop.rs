@@ -61,7 +61,7 @@ use crate::listeners::sleep::{SleepListener, SleepPhase};
 use crate::modes::ModeController;
 use crate::rt;
 use crate::watchdog::Watchdog;
-use crate::Repos;
+use crate::{AllDevices, Repos};
 use anyhow::Result;
 use chrono::Local;
 use futures_util::future::join_all;
@@ -96,6 +96,7 @@ pub async fn run(
     alert_controller: Rc<AlertController>,
     device_health_controller: Rc<DeviceHealthController>,
     status_handle: StatusHandle,
+    all_devices: AllDevices,
     watchdog: Rc<Watchdog>,
     run_token: CancellationToken,
 ) -> Result<()> {
@@ -121,9 +122,9 @@ pub async fn run(
                     &engine,
                     &mut lcd_update_trigger,
                     &status_handle,
+                    &all_devices,
                     scope,
-                )
-                .await;
+                );
                 alert_controller.process_alerts();
                 device_health_controller.process().await;
                 // At the foot of the working arm: a heartbeat asserts the tick
@@ -248,11 +249,12 @@ async fn preload_statuses<'s>(
 /// This function triggers all repository status updates concurrently, ensuring that snapshots
 /// for all devices are taken simultaneously. It subsequently calls `fire_lcd_update` to manage
 /// LCD updates and `process_scheduled_speeds` to apply any scheduled speed settings.
-async fn fire_snapshots_and_processes<'s>(
+fn fire_snapshots_and_processes<'s>(
     repos: &'s Repos,
     engine: &'s Rc<Engine>,
     lcd_update_trigger: &mut LCDUpdateTrigger,
-    status_handle: &'s StatusHandle,
+    status_handle: &StatusHandle,
+    all_devices: &AllDevices,
     scope: &'s Scope<'s, 's, Result<()>>,
 ) {
     // snapshots for all devices should be done at the same time. (this is very fast)
@@ -265,7 +267,7 @@ async fn fire_snapshots_and_processes<'s>(
     }
     fire_lcd_update(engine, lcd_update_trigger, scope);
     engine.process_scheduled_speeds(scope);
-    status_handle.broadcast_status().await;
+    status_handle.broadcast_status(all_devices);
 }
 
 /// This function will fire off the LCD Update job which often takes a long time (>1.0s, <2.0s)
