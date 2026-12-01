@@ -287,6 +287,24 @@ mod tests {
         assert_eq!(allocations, 0);
     }
 
+    /// Goal: a held read yields once after its file, so a caller reading many short files in a
+    /// row lets the runtime in between them. Method: poll the held read of a file that takes a
+    /// single read, which alone would not yield, and count the polls.
+    #[test]
+    fn a_held_read_yields_once_after_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fdinfo");
+        std::fs::write(&path, "drm-client-id:\t1\n").unwrap();
+        let file = File::open(&path).unwrap();
+        let mut buf = Vec::new();
+
+        let (read, polls) = poll_to_end(read_proc_held(&file, &mut buf, 64 * 1024, str::len));
+
+        assert_eq!(read.unwrap(), 17);
+        // The yield after the file, then the poll that finishes the read.
+        assert_eq!(polls, 2);
+    }
+
     /// Goal: a held read that fails is an error, and the shared buffer survives it. Method: read a
     /// directory, which opens but cannot be read, through a buffer with room.
     #[test]
