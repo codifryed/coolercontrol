@@ -558,6 +558,48 @@ mod tests {
         assert!(poll_time_ms.min <= poll_time_ms.max);
     }
 
+    /// The allocations of one warm `preload_statuses` over `repos` that finishes in time.
+    #[cfg(feature = "gated-tests")]
+    fn warm_preload_allocations(repos: &Repos) -> u64 {
+        rt::test_runtime(async {
+            let allocations = Cell::new(u64::MAX);
+            let outcome = moro_local::async_scope!(|scope| -> Result<()> {
+                let timeout = Duration::from_secs(30);
+                preload_statuses(repos, timeout, scope).await;
+                let preload = preload_statuses(repos, timeout, scope);
+                let ((), counted) = crate::alloc_count::count_allocations_async(preload).await;
+                allocations.set(counted);
+                Ok(())
+            })
+            .await;
+            assert!(outcome.is_ok());
+            allocations.get()
+        })
+    }
+
+    /// Goal: a tick's preload that finishes in time allocates a fixed three times, plus once
+    /// per repo, and never what a spawn on the scope costs. Method: count a warm preload over
+    /// one stub repo and over two.
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn an_in_time_preload_allocates_thrice_plus_once_per_repo() {
+        let one_repo: Repos = Rc::new(Repositories {
+            cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
+            ..Default::default()
+        });
+        let two_repos: Repos = Rc::new(Repositories {
+            cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
+            hwmon: Some(Rc::new(StubRepo::new(DeviceType::Hwmon))),
+            ..Default::default()
+        });
+
+        // The pinned preloads, then `join_all`'s `Vec` and its shrink to a slice: the repo
+        // iterator flattens, so its length is not known up front. Then each repo's boxed
+        // preload future.
+        assert_eq!(warm_preload_allocations(&one_repo), 4);
+        assert_eq!(warm_preload_allocations(&two_repos), 5);
+    }
+
     /// A repo with a slow sleep preparation must already be covered by the widened deadline,
     /// and a sleep is prepared once however many ticks it lasts. Record the budget state from
     /// inside the preparation, then tick the sleep arm twice.
