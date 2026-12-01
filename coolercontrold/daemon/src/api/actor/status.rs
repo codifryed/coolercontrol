@@ -386,4 +386,73 @@ mod tests {
             .unwrap();
         });
     }
+
+    /// `count` devices, each with a history of one temp.
+    #[cfg(feature = "gated-tests")]
+    fn devices_with_history(count: u8) -> AllDevices {
+        use crate::device::{Status, TempStatus};
+        let devices = (1..=count).map(|type_index| {
+            let mut device = Device::new(
+                "Test Device".to_string(),
+                DeviceType::Hwmon,
+                type_index,
+                None,
+                DeviceInfo::default(),
+                None,
+                1.0,
+            );
+            let status = Status {
+                temps: vec![TempStatus {
+                    name: "temp1".to_string(),
+                    temp: 40.0,
+                }],
+                ..Default::default()
+            };
+            device.initialize_status_history_with(status, 1.0);
+            (device.uid.clone(), Rc::new(RefCell::new(device)))
+        });
+        let all_devices: AllDevices = Rc::new(devices.collect());
+        assert_eq!(all_devices.len(), usize::from(count));
+        all_devices
+    }
+
+    /// The allocations of one warm broadcast of `all_devices`, with or without a subscriber.
+    #[cfg(feature = "gated-tests")]
+    fn warm_broadcast_allocations(all_devices: &AllDevices, subscribed: bool) -> u64 {
+        crate::rt::test_runtime(async {
+            let cancel_token = CancellationToken::new();
+            let allocations = std::cell::Cell::new(u64::MAX);
+            moro_local::async_scope!(|main_scope| -> Result<()> {
+                let handle =
+                    StatusHandle::new(Rc::clone(all_devices), cancel_token.clone(), main_scope);
+                let subscriber = subscribed.then(|| handle.broadcaster().subscribe());
+                handle.broadcast_status(all_devices);
+                let ((), counted) =
+                    crate::alloc_count::count_allocations(|| handle.broadcast_status(all_devices));
+                allocations.set(counted);
+                drop(subscriber);
+                cancel_token.cancel();
+                Ok(())
+            })
+            .await
+            .unwrap();
+            allocations.get()
+        })
+    }
+
+    /// Goal: a tick's broadcast allocates nothing while nobody listens, and with a subscriber
+    /// a fixed two times plus twice per device. Method: count a warm broadcast of one device
+    /// and of three, without and with a subscriber.
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_broadcast_allocates_only_for_subscribers_and_per_device() {
+        let one_device = devices_with_history(1);
+        let three_devices = devices_with_history(3);
+
+        assert_eq!(warm_broadcast_allocations(&one_device, false), 0);
+        assert_eq!(warm_broadcast_allocations(&three_devices, false), 0);
+        // The collected `Vec` and its `Arc`, then each device's uid and status copy.
+        assert_eq!(warm_broadcast_allocations(&one_device, true), 4);
+        assert_eq!(warm_broadcast_allocations(&three_devices, true), 8);
+    }
 }
