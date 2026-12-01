@@ -465,7 +465,7 @@ impl LCDUpdateTrigger {
 mod tests {
     use super::*;
     use crate::device::DeviceType;
-    use crate::repositories::repository::{Repositories, Repository, StubRepo};
+    use crate::repositories::repository::{RepositoriesBuilder, Repository, StubRepo};
     use std::cell::Cell;
     use tokio::sync::Barrier;
 
@@ -478,11 +478,14 @@ mod tests {
                 ..StubRepo::new(device_type)
             }))
         };
-        Rc::new(Repositories {
-            cpu: repo(DeviceType::CPU),
-            hwmon: repo(DeviceType::Hwmon),
-            ..Default::default()
-        })
+        Rc::new(
+            RepositoriesBuilder {
+                cpu: repo(DeviceType::CPU),
+                hwmon: repo(DeviceType::Hwmon),
+                ..Default::default()
+            }
+            .build(),
+        )
     }
 
     /// Run one after another, the first preload would wait for the second forever, and the
@@ -536,10 +539,13 @@ mod tests {
     /// ticks and count the recorded polls.
     #[test]
     fn each_tick_records_one_whole_poll_time() {
-        let repos: Repos = Rc::new(Repositories {
-            cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
-            ..Default::default()
-        });
+        let repos: Repos = Rc::new(
+            RepositoriesBuilder {
+                cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
+                ..Default::default()
+            }
+            .build(),
+        );
         assert_eq!(repos.poll_time.stats_ms().count, 0);
         rt::test_runtime(async {
             for _ in 0..2 {
@@ -577,27 +583,48 @@ mod tests {
         })
     }
 
-    /// Goal: a tick's preload that finishes in time allocates a fixed three times, plus once
+    /// Goal: a tick's preload that finishes in time allocates a fixed two times, plus once
     /// per repo, and never what a spawn on the scope costs. Method: count a warm preload over
-    /// one stub repo and over two.
+    /// one stub repo, over two and over all six.
     #[test]
     #[cfg(feature = "gated-tests")]
-    fn an_in_time_preload_allocates_thrice_plus_once_per_repo() {
-        let one_repo: Repos = Rc::new(Repositories {
-            cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
-            ..Default::default()
-        });
-        let two_repos: Repos = Rc::new(Repositories {
-            cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
-            hwmon: Some(Rc::new(StubRepo::new(DeviceType::Hwmon))),
-            ..Default::default()
-        });
+    fn an_in_time_preload_allocates_twice_plus_once_per_repo() {
+        let one_repo: Repos = Rc::new(
+            RepositoriesBuilder {
+                cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
+                ..Default::default()
+            }
+            .build(),
+        );
+        let two_repos: Repos = Rc::new(
+            RepositoriesBuilder {
+                cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
+                hwmon: Some(Rc::new(StubRepo::new(DeviceType::Hwmon))),
+                ..Default::default()
+            }
+            .build(),
+        );
 
-        // The pinned preloads, then `join_all`'s `Vec` and its shrink to a slice: the repo
-        // iterator flattens, so its length is not known up front. Then each repo's boxed
-        // preload future.
-        assert_eq!(warm_preload_allocations(&one_repo), 4);
-        assert_eq!(warm_preload_allocations(&two_repos), 5);
+        let repo = |device_type| -> Option<Rc<dyn Repository>> {
+            Some(Rc::new(StubRepo::new(device_type)))
+        };
+        let six_repos: Repos = Rc::new(
+            RepositoriesBuilder {
+                liquidctl: repo(DeviceType::Liquidctl),
+                cpu: repo(DeviceType::CPU),
+                gpu: repo(DeviceType::GPU),
+                hwmon: repo(DeviceType::Hwmon),
+                external: repo(DeviceType::ServicePlugin),
+                custom_sensors: repo(DeviceType::CustomSensors),
+            }
+            .build(),
+        );
+
+        // The pinned preloads, then `join_all`'s slice, sized once as the repo iterator knows
+        // its length. Then each repo's boxed preload future.
+        assert_eq!(warm_preload_allocations(&one_repo), 3);
+        assert_eq!(warm_preload_allocations(&two_repos), 4);
+        assert_eq!(warm_preload_allocations(&six_repos), 8);
     }
 
     /// A repo with a slow sleep preparation must already be covered by the widened deadline,
@@ -617,10 +644,13 @@ mod tests {
             ..StubRepo::new(DeviceType::Hwmon)
         };
         let prepared = Rc::clone(&stub.prepared);
-        let repos: Repos = Rc::new(Repositories {
-            hwmon: Some(Rc::new(stub)),
-            ..Default::default()
-        });
+        let repos: Repos = Rc::new(
+            RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            }
+            .build(),
+        );
         let sleep_listener = SleepListener::deaf();
         let mut sleep_prepared = false;
         let poll_period = Duration::from_secs(1);
@@ -666,13 +696,16 @@ mod tests {
             let held_at_prepare = Rc::clone(&held_at_prepare);
             Rc::new(move || held_at_prepare.set(sleep_listener.holds_inhibitor()))
         };
-        let repos: Repos = Rc::new(Repositories {
-            hwmon: Some(Rc::new(StubRepo {
-                on_prepare: Some(on_prepare),
-                ..StubRepo::new(DeviceType::Hwmon)
-            })),
-            ..Default::default()
-        });
+        let repos: Repos = Rc::new(
+            RepositoriesBuilder {
+                hwmon: Some(Rc::new(StubRepo {
+                    on_prepare: Some(on_prepare),
+                    ..StubRepo::new(DeviceType::Hwmon)
+                })),
+                ..Default::default()
+            }
+            .build(),
+        );
         let watchdog = Watchdog::disabled();
         let mut sleep_prepared = false;
 
@@ -704,7 +737,7 @@ mod tests {
         let sleep_listener = SleepListener::deaf();
         let (reader, _writer) = std::io::pipe().unwrap();
         sleep_listener.hold_inhibitor(reader.into());
-        let repos: Repos = Rc::new(Repositories::default());
+        let repos: Repos = Rc::default();
         let mut sleep_prepared = false;
 
         rt::test_runtime(async {
