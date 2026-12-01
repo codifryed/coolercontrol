@@ -6,6 +6,7 @@ mod status_refill;
 mod status_ring;
 pub mod uid;
 
+use std::cell::Cell;
 use std::fmt::Debug;
 use std::ops::Not;
 use std::rc::Rc;
@@ -116,6 +117,39 @@ impl ChannelStats {
             self.avg = (self.avg * self.count as f64 + value) / new_count as f64;
         }
         self.count = new_count;
+    }
+}
+
+/// Running stats of how long something takes, in milliseconds. A `Cell`, since a poll records
+/// through a shared borrow while other polls are in flight.
+#[derive(Debug, Clone, Default)]
+pub struct TimeStats(Cell<ChannelStats>);
+
+impl TimeStats {
+    /// Folds one duration into the running stats.
+    pub fn record(&self, elapsed: Duration) {
+        let mut stats_ms = self.0.get();
+        stats_ms.fold(elapsed.as_secs_f64() * 1000.);
+        debug_assert!(stats_ms.count > 0);
+        debug_assert!(stats_ms.min >= 0.);
+        self.0.set(stats_ms);
+    }
+
+    /// The running stats in milliseconds. A zero `count` means nothing was recorded yet.
+    pub fn stats_ms(&self) -> ChannelStats {
+        self.0.get()
+    }
+
+    /// `record`, for a time that is not always measured.
+    pub fn record_some(&self, elapsed: Option<Duration>) {
+        if let Some(elapsed) = elapsed {
+            self.record(elapsed);
+        }
+    }
+
+    /// Starts over at the next recording: there is no latest reading to reseed from.
+    pub fn reset(&self) {
+        self.0.set(ChannelStats::default());
     }
 }
 
@@ -263,6 +297,15 @@ pub struct Device {
     /// feed stats, not the pre-rewrite values).
     stats: DeviceStats,
 
+    /// How long this device's status poll takes. Wall time, so a read that sleeps in its
+    /// driver counts in full although it costs little CPU. Repositories leave out waits the
+    /// daemon adds itself, such as the command delay.
+    pub poll_time: TimeStats,
+
+    /// How long this device's writes take. Empty until whatever does its IO shares its own
+    /// here, and for a device that is never written.
+    pub write_time: Rc<TimeStats>,
+
     /// Whether a name the history could not keep was logged. See [`MAX_NAMES`].
     refused_name_logged: bool,
 }
@@ -315,6 +358,8 @@ impl Device {
             info,
             status_augmenter: None,
             stats: DeviceStats::default(),
+            poll_time: TimeStats::default(),
+            write_time: Rc::default(),
             refused_name_logged: false,
         }
     }
@@ -655,6 +700,8 @@ impl Device {
     /// reset. Channels absent from the most recent status get no entry
     /// and will reseed naturally on their next observation.
     pub fn reset_stats(&mut self) {
+        self.poll_time.reset();
+        self.write_time.reset();
         self.stats.temps.clear();
         self.stats.channels.clear();
         let Some(latest) = self.history_len().checked_sub(1) else {
@@ -1880,6 +1927,27 @@ mod tests {
         let duty = fan1.get(&ChannelDataType::Duty).unwrap();
         assert_eq!(duty.count, 1);
         assert_eq!(duty.min, 90.0);
+    }
+
+    /// Goal: poll time folds each poll as milliseconds, and a stats reset starts it over
+    /// rather than reseeding. Method: record two known durations, check the running
+    /// min/max/avg, then reset the device's stats.
+    #[test]
+    fn poll_time_folds_milliseconds_and_resets_with_the_stats() {
+        let mut device = make_test_device();
+        assert_eq!(device.poll_time.stats_ms().count, 0);
+
+        device.poll_time.record(Duration::from_millis(2));
+        device.poll_time.record(Duration::from_millis(4));
+
+        let poll_time_ms = device.poll_time.stats_ms();
+        assert_eq!(poll_time_ms.count, 2);
+        assert_eq!(poll_time_ms.min, 2.0);
+        assert_eq!(poll_time_ms.max, 4.0);
+        assert_eq!(poll_time_ms.avg, 3.0);
+
+        device.reset_stats();
+        assert_eq!(device.poll_time.stats_ms(), ChannelStats::default());
     }
 
     /// A channel absent from the most-recent status must NOT carry

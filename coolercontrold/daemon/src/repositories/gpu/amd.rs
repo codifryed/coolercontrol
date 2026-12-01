@@ -817,6 +817,9 @@ impl GpuAMD {
                 Some(amd_driver.hwmon.u_id.clone()),
                 poll_rate,
             );
+            if let Some(write_time) = amd_driver.hwmon.io.write_time() {
+                device.write_time = write_time;
+            }
             let status = Status {
                 channels: amd_status.0,
                 temps: amd_status.1,

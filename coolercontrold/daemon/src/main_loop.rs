@@ -69,7 +69,7 @@ use log::{debug, error, info, trace, warn};
 use moro_local::Scope;
 use std::ops::Not;
 use std::rc::Rc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio_util::sync::CancellationToken;
 
 /// Hard cap on how long the main loop waits for device preloads
@@ -230,7 +230,10 @@ fn fire_preloads<'s>(
 ) {
     scope.spawn(async move {
         // Waits for every concurrent preload to complete.
+        let poll_started = Instant::now();
         join_all(repos.iter().map(|repo| Rc::clone(repo).preload_statuses())).await;
+        // Recorded in full even when the snapshot timeout has already let the tick go on.
+        repos.poll_time.record(poll_started.elapsed());
         snapshot_timeout_token.cancel();
     });
 }
@@ -488,6 +491,30 @@ mod tests {
         assert!(outcome.is_ok());
         assert_eq!(finished.get(), 2);
         assert!(token.is_cancelled());
+    }
+
+    /// Goal: each tick's poll of every device is timed once. Method: fire the preloads of two
+    /// ticks and count the recorded polls.
+    #[test]
+    fn each_tick_records_one_whole_poll_time() {
+        let repos: Repos = Rc::new(Repositories {
+            cpu: Some(Rc::new(StubRepo::new(DeviceType::CPU))),
+            ..Default::default()
+        });
+        assert_eq!(repos.poll_time.stats_ms().count, 0);
+        for _ in 0..2 {
+            let preloads = moro_local::async_scope!(|scope| -> Result<()> {
+                fire_preloads(&repos, CancellationToken::new(), scope);
+                Ok(())
+            });
+            let (outcome, _) = rt::poll_to_end(preloads);
+            assert!(outcome.is_ok());
+        }
+
+        let poll_time_ms = repos.poll_time.stats_ms();
+        assert_eq!(poll_time_ms.count, 2);
+        assert!(poll_time_ms.min >= 0.0);
+        assert!(poll_time_ms.min <= poll_time_ms.max);
     }
 
     /// A repo with a slow sleep preparation must already be covered by the widened deadline,

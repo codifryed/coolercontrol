@@ -663,6 +663,14 @@ export default {
             downloadCurrentLog: 'Baixar Log Atual',
             deviceHealth: 'Estado dos Dispositivos',
             deviceHealthOk: 'Todos os sensores e canais estão funcionando corretamente.',
+            pollTimes: 'Tempos de sondagem',
+            pollTimesDescription:
+                'Quanto tempo cada dispositivo leva para responder a uma sondagem de status, o mais lento primeiro, desde que o daemon iniciou ou as estatísticas foram redefinidas. Tempo é quanto o daemon espera pelo dispositivo. As escritas, como mudanças de potência das ventoinhas, são medidas à parte das sondagens.',
+            pollTimesAllDevices: 'Todos os dispositivos juntos:',
+            pollTimesRefresh: 'Atualizar',
+            pollTimesEmpty: 'Ainda não há tempos de sondagem disponíveis.',
+            pollTimeMs: 'Tempo de sondagem (ms)',
+            writeTimeMs: 'Tempo de escrita (ms)',
             detection: 'Detecção de chips',
             detectionDescription:
                 'O que a sondagem do chip Super-I/O encontrou quando o daemon iniciou. Os módulos são carregados na inicialização, então é esta execução que explica um chip sem driver.',
@@ -1067,6 +1075,9 @@ export default {
             driverType: 'Tipo de Driver',
             driverVersion: 'Versão do Driver',
             locations: 'Localizações',
+            pollTime: 'Tempo de sondagem',
+            pollTimeValue: 'méd. {avg} ms, máx. {max} ms',
+            writeTime: 'Tempo de escrita',
         },
         onboarding: {
             search: 'Pesquisa',

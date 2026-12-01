@@ -27,6 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::affinity;
 use crate::cc_fs::{self, ReadIndex, SysfsValue};
 use crate::config::Config;
+use crate::device::TimeStats;
 use crate::repositories::failsafe::MISSING_STATUS_THRESHOLD;
 use crate::rt;
 use crate::rt::reply::{ReplyPool, ReplySender};
@@ -159,6 +160,7 @@ impl DeviceIo {
             batch_replies: ReplyPool::default(),
             write_replies: ReplyPool::default(),
             liveness,
+            write_time: Rc::default(),
         })))
     }
 
@@ -343,13 +345,16 @@ impl DeviceIo {
             Self::Inline(_) => cc_fs::write(path, data).await,
             Self::Threaded(worker) => {
                 worker
-                    .dispatch("writing", &path.display(), oneshot::channel, |reply| {
-                        Request::Write {
+                    .timed_write(worker.dispatch(
+                        "writing",
+                        &path.display(),
+                        oneshot::channel,
+                        |reply| Request::Write {
                             path: path.to_path_buf(),
                             data,
                             reply,
-                        }
-                    })
+                        },
+                    ))
                     .await
             }
         }
@@ -433,6 +438,7 @@ impl DeviceIo {
             batch_replies: ReplyPool::default(),
             write_replies: ReplyPool::default(),
             liveness: WorkerLiveness(Arc::downgrade(&running)),
+            write_time: Rc::default(),
         };
         (Self::Threaded(Rc::new(worker)), rx, running)
     }
@@ -501,6 +507,16 @@ impl DeviceIo {
                 })
                 .await
                 .unwrap_or_default(),
+        }
+    }
+
+    /// Where this device's writes are timed, for its `Device` to share. `None` when not
+    /// isolated: inline writes are not timed.
+    #[must_use]
+    pub fn write_time(&self) -> Option<Rc<TimeStats>> {
+        match self {
+            Self::Inline(_) => None,
+            Self::Threaded(worker) => Some(Rc::clone(&worker.write_time)),
         }
     }
 
@@ -677,6 +693,7 @@ pub struct Worker {
     batch_replies: ReplyPool<Result<BatchBuffers>>,
     write_replies: ReplyPool<Result<()>>,
     liveness: WorkerLiveness,
+    write_time: Rc<TimeStats>,
 }
 
 /// Whether a worker thread still runs.
@@ -806,7 +823,7 @@ impl Worker {
             "write slot {index} is outside the read table"
         );
         self.ensure_registry().await;
-        self.dispatch(
+        self.timed_write(self.dispatch(
             "writing",
             &SlotLabel(index),
             || self.write_replies.channel(),
@@ -815,8 +832,21 @@ impl Worker {
                 value,
                 reply,
             },
-        )
+        ))
         .await
+    }
+
+    /// Times one write, for the device's `write_time`. Only a write the device answered counts:
+    /// one refused for an unreachable device took no time, and a timed out one says how long
+    /// the daemon waited, not how long a write takes.
+    async fn timed_write(&self, write: impl Future<Output = Result<()>>) -> Result<()> {
+        let write_started = Instant::now();
+        let result = write.await;
+        if result.as_ref().is_err_and(is_unanswered) {
+            return result;
+        }
+        self.write_time.record(write_started.elapsed());
+        result
     }
 
     fn health(&self) -> DeviceHealth {
@@ -1014,8 +1044,7 @@ fn serve_one(fds: &cc_fs::SysfsFdCache, request: Request) {
             let _ = reply.send(Ok(fds.len()));
         }
         Request::Write { path, data, reply } => {
-            let result = cc_fs::write_blocking(&path, &data);
-            let _ = reply.send(result);
+            let _ = reply.send(cc_fs::write_blocking(&path, &data));
         }
         Request::WriteIndex {
             index,
@@ -1164,6 +1193,28 @@ mod tests {
         config.set_settings(&settings);
         assert_eq!(reply_timeout_from(&config), reply_timeout_for(2.5));
         assert_ne!(reply_timeout_for(2.5), reply_timeout_for(1.0));
+    }
+
+    /// Goal: a write a real worker answers is timed, and one the device never
+    /// answered is not. Method: write through a worker, then through a wedged one.
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn an_answered_write_is_timed_and_an_unanswered_one_is_not() {
+        crate::rt::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("pwm1");
+            std::fs::write(&path, "0\n").unwrap();
+            let io = DeviceIo::threaded("testdev", WORKER_TIMEOUT).unwrap();
+            let write_time = io.write_time().unwrap();
+
+            io.write_value(&path, b"64".to_vec()).await.unwrap();
+            assert_eq!(write_time.stats_ms().count, 1);
+
+            let (wedged, _rx) = DeviceIo::wedged_for_test(TEST_TIMEOUT);
+            let wedged_time = wedged.write_time().unwrap();
+            assert!(wedged.write_value(&path, b"1".to_vec()).await.is_err());
+            assert_eq!(wedged_time.stats_ms().count, 0);
+        });
     }
 
     /// Goal: the descriptor cache is the reason a device thread is cheaper than a pool, but it

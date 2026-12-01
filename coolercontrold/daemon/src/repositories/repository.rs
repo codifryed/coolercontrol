@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::device::health::{FailsafeRef, UnreachableRef};
-use crate::device::{ChannelAttribute, DeviceType, Duty, UID};
+use crate::device::{ChannelAttribute, DeviceType, Duty, TimeStats, UID};
 use crate::setting::{LcdSettings, LightingSettings, TempSource};
 use crate::Device;
 use anyhow::Result;
@@ -169,6 +169,8 @@ pub struct Repositories {
     pub hwmon: Option<Rc<dyn Repository>>,
     pub external: Option<Rc<dyn Repository>>,
     pub custom_sensors: Option<Rc<dyn Repository>>,
+    /// How long one tick's poll of every device takes, start to last device finished.
+    pub poll_time: TimeStats,
 }
 
 impl Repositories {
@@ -362,6 +364,7 @@ mod tests {
             hwmon: stub(DeviceType::Hwmon),
             external: stub(DeviceType::ServicePlugin),
             custom_sensors: stub(DeviceType::CustomSensors),
+            ..Default::default()
         }
     }
 

@@ -8,7 +8,7 @@
 import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import { mdiLoading, mdiPlus, mdiToggleSwitchOffOutline } from '@mdi/js'
 import HelpIcon from '@/components/info/HelpIcon.vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { type Color, DeviceType, getDeviceTypeDisplayName, type UID } from '@/models/Device.ts'
@@ -33,6 +33,8 @@ import {
     deviceSensorLinks,
 } from '@/shell/devices/devices.ts'
 import UiButton from '@/shell/ui/UiButton.vue'
+import { defaultStatsResponse, type ChannelStats } from '@/models/Stats.ts'
+import { formatMilliseconds, pollTimeOf } from '@/shell/devices/pollTimes.ts'
 import UiNumberInput from '@/shell/ui/UiNumberInput.vue'
 import UiSeparator from '@/shell/ui/UiSeparator.vue'
 import UiSwitch from '@/shell/ui/UiSwitch.vue'
@@ -68,6 +70,22 @@ const setDeviceColor = (newColor: Color): void => {
     if (uiSettings.value != null) uiSettings.value.userColor = newColor
 }
 
+// How long this device's status poll takes. Read once per device shown: the daemon's
+// running average barely moves between ticks.
+const stats = shallowRef(defaultStatsResponse())
+watch(
+    () => props.deviceUID,
+    async () => {
+        stats.value = await deviceStore.daemonClient.getStats()
+    },
+    { immediate: true },
+)
+const pollTimeText = (time: ChannelStats): string =>
+    t('components.deviceInfo.pollTimeValue', {
+        avg: formatMilliseconds(time.avg),
+        max: formatMilliseconds(time.max),
+    })
+
 // Info rows, mirroring the old device-info popover.
 const infoRows = computed((): Array<[string, string]> => {
     const dev = device.value
@@ -100,12 +118,21 @@ const infoRows = computed((): Array<[string, string]> => {
     if (dev.info != null && dev.info.driver_info.locations.length > 0) {
         rows.push([t('components.deviceInfo.locations'), dev.info.driver_info.locations.join('\n')])
     }
+    const pollTime = pollTimeOf(stats.value, dev.uid)
+    if (pollTime != null) {
+        rows.push([t('components.deviceInfo.pollTime'), pollTimeText(pollTime.pollTime)])
+        if (pollTime.writeTime != null) {
+            rows.push([t('components.deviceInfo.writeTime'), pollTimeText(pollTime.writeTime)])
+        }
+    }
     return rows
 })
 
 // Hardware settings, ported from the extension-settings popover.
 const isLiquidctl = computed(() => device.value?.type === DeviceType.LIQUIDCTL)
 const isCustomSensors = computed(() => device.value?.type === DeviceType.CUSTOM_SENSORS)
+// The daemon applies no command delay to CPU devices: they are never written.
+const hasCommandDelay = computed(() => device.value?.type !== DeviceType.CPU)
 const sensorNames = computed(() =>
     device.value != null ? customSensorNames(device.value, settingsStore.menuOrder) : [],
 )
@@ -350,7 +377,7 @@ const enableDevice = openManageSensors
                 </div>
             </template>
             <!-- Hardware settings -->
-            <template v-if="!isCustomSensors">
+            <template v-if="!isCustomSensors && (hasCommandDelay || hasPerThreadFreq)">
                 <h2 class="pb-2 pt-6 text-xs uppercase text-text-color-secondary">
                     {{ t('components.deviceExtensionSettings.title') }}
                 </h2>
@@ -503,10 +530,14 @@ const enableDevice = openManageSensors
                     </template>
                     <UiSeparator
                         v-if="
-                            isLiquidctl || isAmdGpuWithOverdrive || isThinkPad || hasPerThreadFreq
+                            hasCommandDelay &&
+                            (isLiquidctl || isAmdGpuWithOverdrive || isThinkPad || hasPerThreadFreq)
                         "
                     />
-                    <div class="flex items-center justify-between gap-8 px-4 py-3">
+                    <div
+                        v-if="hasCommandDelay"
+                        class="flex items-center justify-between gap-8 px-4 py-3"
+                    >
                         <span class="flex items-center gap-2 text-base text-text-color">
                             <HelpIcon
                                 :text="t('components.deviceExtensionSettings.commandDelayDesc')"

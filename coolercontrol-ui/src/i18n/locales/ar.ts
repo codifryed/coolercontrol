@@ -650,6 +650,14 @@ export default {
             downloadCurrentLog: 'تنزيل السجل الحالي',
             deviceHealth: 'سلامة الأجهزة',
             deviceHealthOk: 'جميع المستشعرات والقنوات تعمل بشكل سليم.',
+            pollTimes: 'أزمنة الاستطلاع',
+            pollTimesDescription:
+                'المدة التي يستغرقها كل جهاز للرد على استطلاع الحالة، الأبطأ أولاً، منذ بدء تشغيل الخدمة أو آخر إعادة تعيين للإحصاءات. الزمن هو مدة انتظار الخدمة للجهاز. عمليات الكتابة، مثل تغيير سرعة المراوح، تُقاس بمعزل عن الاستطلاعات.',
+            pollTimesAllDevices: 'جميع الأجهزة معاً:',
+            pollTimesRefresh: 'تحديث',
+            pollTimesEmpty: 'لا توجد أزمنة استطلاع متاحة بعد.',
+            pollTimeMs: 'زمن الاستطلاع (ms)',
+            writeTimeMs: 'زمن الكتابة (ms)',
             detection: 'اكتشاف الشرائح',
             detectionDescription:
                 'ما وجده فحص شريحة Super-I/O عند بدء الخدمة. تُحمَّل الوحدات عند الإقلاع، لذا يفسّر هذا التشغيل وجود شريحة بلا برنامج تشغيل.',
@@ -1041,6 +1049,9 @@ export default {
             driverType: 'نوع برنامج التشغيل',
             driverVersion: 'إصدار برنامج التشغيل',
             locations: 'المواقع',
+            pollTime: 'زمن الاستطلاع',
+            pollTimeValue: 'المتوسط {avg} ms، الأقصى {max} ms',
+            writeTime: 'زمن الكتابة',
         },
         onboarding: {
             search: 'البحث',

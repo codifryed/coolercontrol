@@ -15,11 +15,20 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 pub struct StatsResponse {
     pub devices: Vec<DeviceStatsDto>,
+    /// Wall time in milliseconds of one tick's poll of every device, start to last device
+    /// finished. A zero `count` means no tick has finished yet.
+    pub poll_time_ms: ChannelStats,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct DeviceStatsDto {
     pub uid: UID,
+    /// Wall time in milliseconds of one status poll of this device. A zero `count` means it
+    /// has not been polled yet, or is not polled at all.
+    pub poll_time_ms: ChannelStats,
+    /// Wall time in milliseconds of one write to this device, from sending it until the
+    /// device answered. A zero `count` means no write was timed.
+    pub write_time_ms: ChannelStats,
     pub temps: HashMap<TempName, ChannelStats>,
     pub channels: HashMap<ChannelName, HashMap<ChannelDataType, ChannelStats>>,
 }

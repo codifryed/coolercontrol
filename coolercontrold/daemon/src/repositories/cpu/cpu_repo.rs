@@ -1287,8 +1287,11 @@ impl Repository for CpuRepo {
                 .and_then(|physical_id| cpu_freqs.get(&physical_id));
             let self = &self;
             async move {
+                let read_started = Instant::now();
                 self.preload_status(association, &cpu_device.driver, freqs)
                     .await;
+                let device = cpu_device.device.borrow();
+                device.poll_time.record(read_started.elapsed());
             }
         }))
         .await;
@@ -2430,6 +2433,45 @@ mod sensors_conf_tests {
 mod channel_attributes_tests {
     use super::*;
     use serial_test::serial;
+
+    /// Goal: each CPU status poll is timed. Method: poll a hand-registered device twice.
+    /// Gated: a poll also reads the host's processor files.
+    #[test]
+    #[serial]
+    #[cfg(feature = "gated-tests")]
+    fn a_cpu_status_poll_is_timed() {
+        cc_fs::test_runtime(async {
+            let config = Rc::new(Config::init_default_config().unwrap());
+            let mut repo = CpuRepo::new(config, Rc::new(OverridesController::empty())).unwrap();
+            let driver = HwmonDriverInfo::default();
+            let device = Rc::new(RefCell::new(Device::new(
+                "cpu".to_string(),
+                DeviceType::CPU,
+                1,
+                None,
+                DeviceInfo::default(),
+                None,
+                1.0,
+            )));
+            let uid = device.borrow().uid.clone();
+            repo.devices.insert(
+                uid,
+                CpuDevice {
+                    association: CpuAssociation::Socket(0),
+                    type_index: 1,
+                    device: Rc::clone(&device),
+                    driver: Rc::new(driver),
+                },
+            );
+            let repo = Rc::new(repo);
+
+            Rc::clone(&repo).preload_statuses().await;
+            repo.preload_statuses().await;
+
+            let device = device.borrow();
+            assert_eq!(device.poll_time.stats_ms().count, 2);
+        });
+    }
 
     #[test]
     #[serial]

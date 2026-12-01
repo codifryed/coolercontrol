@@ -3,7 +3,7 @@
 
 use crate::api::actor::{run_api_actor, ApiActor};
 use crate::api::stats::{DeviceStatsDto, StatsResponse};
-use crate::AllDevices;
+use crate::{AllDevices, Repos};
 use anyhow::Result;
 use moro_local::Scope;
 use tokio::sync::{mpsc, oneshot};
@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 struct StatsActor {
     receiver: mpsc::Receiver<StatsMessage>,
     all_devices: AllDevices,
+    repos: Repos,
 }
 
 enum StatsMessage {
@@ -24,10 +25,15 @@ enum StatsMessage {
 }
 
 impl StatsActor {
-    pub fn new(receiver: mpsc::Receiver<StatsMessage>, all_devices: AllDevices) -> Self {
+    pub fn new(
+        receiver: mpsc::Receiver<StatsMessage>,
+        all_devices: AllDevices,
+        repos: Repos,
+    ) -> Self {
         Self {
             receiver,
             all_devices,
+            repos,
         }
     }
 
@@ -37,11 +43,16 @@ impl StatsActor {
             let device = device_lock.borrow();
             devices.push(DeviceStatsDto {
                 uid: device.uid.clone(),
+                poll_time_ms: device.poll_time.stats_ms(),
+                write_time_ms: device.write_time.stats_ms(),
                 temps: device.stats().temps.clone(),
                 channels: device.stats().channels.clone(),
             });
         }
-        StatsResponse { devices }
+        StatsResponse {
+            devices,
+            poll_time_ms: self.repos.poll_time.stats_ms(),
+        }
     }
 }
 
@@ -65,6 +76,7 @@ impl ApiActor<StatsMessage> for StatsActor {
                 for device_lock in self.all_devices.values() {
                     device_lock.borrow_mut().reset_stats();
                 }
+                self.repos.poll_time.reset();
                 let _ = respond_to.send(self.snapshot());
             }
         }
@@ -79,11 +91,12 @@ pub struct StatsHandle {
 impl StatsHandle {
     pub fn new<'s>(
         all_devices: AllDevices,
+        repos: Repos,
         cancel_token: CancellationToken,
         main_scope: &'s Scope<'s, 's, Result<()>>,
     ) -> Self {
         let (sender, receiver) = mpsc::channel(10);
-        let actor = StatsActor::new(receiver, all_devices);
+        let actor = StatsActor::new(receiver, all_devices, repos);
         main_scope.spawn(run_api_actor(actor, cancel_token));
         Self { sender }
     }
@@ -118,6 +131,7 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
+    use std::time::Duration;
 
     fn make_status(temp: f64, duty: f64, rpm: u32) -> Status {
         Status {
@@ -163,7 +177,7 @@ mod tests {
     fn snapshot_returns_one_dto_per_device() {
         let all_devices = make_all_devices();
         let (_tx, rx) = mpsc::channel(1);
-        let actor = StatsActor::new(rx, all_devices.clone());
+        let actor = StatsActor::new(rx, all_devices.clone(), Repos::default());
         let snap = actor.snapshot();
         assert_eq!(snap.devices.len(), 1);
         let dto = &snap.devices[0];
@@ -187,6 +201,34 @@ mod tests {
         );
     }
 
+    /// Goal: `/stats` carries each device's poll time and the whole tick's, and a reset
+    /// clears both. Method: record one poll on each, snapshot, then drive `ResetAll`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn poll_times_are_reported_and_reset() {
+        let all_devices = make_all_devices();
+        let repos = Repos::default();
+        for device in all_devices.values() {
+            device.borrow().poll_time.record(Duration::from_millis(3));
+        }
+        repos.poll_time.record(Duration::from_millis(5));
+        let (_tx, rx) = mpsc::channel(1);
+        let mut actor = StatsActor::new(rx, all_devices, Rc::clone(&repos));
+
+        let snap = actor.snapshot();
+        assert_eq!(snap.devices[0].poll_time_ms.count, 1);
+        assert_eq!(snap.devices[0].poll_time_ms.avg, 3.0);
+        assert_eq!(snap.poll_time_ms.count, 1);
+        assert_eq!(snap.poll_time_ms.avg, 5.0);
+
+        let (respond_to, response) = oneshot::channel();
+        actor
+            .handle_message(StatsMessage::ResetAll { respond_to })
+            .await;
+        let snap = response.await.expect("respond_to should fire");
+        assert_eq!(snap.devices[0].poll_time_ms.count, 0);
+        assert_eq!(snap.poll_time_ms.count, 0);
+    }
+
     /// Driving the actor's `ResetAll` handler must reset each device's
     /// stats and the returned snapshot reflects the post-reset state
     /// (count=1, min=max=avg=most-recent-value).
@@ -198,7 +240,7 @@ mod tests {
             dev.borrow_mut().set_status(make_status(80.0, 90.0, 2400));
         }
         let (_tx, rx) = mpsc::channel(1);
-        let mut actor = StatsActor::new(rx, all_devices.clone());
+        let mut actor = StatsActor::new(rx, all_devices.clone(), Repos::default());
         let (respond_to, response) = oneshot::channel();
         actor
             .handle_message(StatsMessage::ResetAll { respond_to })

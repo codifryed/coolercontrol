@@ -402,6 +402,19 @@ pub fn find_xauthority_path() -> Option<String> {
 /// Enforces a minimum delay after a device command completes.
 /// Called at the end of each `apply_setting_*` method to guarantee the
 /// configured minimum time gap before the next command can start.
+/// Whether a device read cost the wait it took: it was answered, or it ran out its timeout.
+/// A read that failed any other way, such as one refused unsent, says nothing of the device.
+pub fn is_timed_read<T>(read: &Result<T>) -> bool {
+    match read {
+        Ok(_) => true,
+        Err(err) => err.chain().any(|cause| {
+            cause
+                .downcast_ref::<io::Error>()
+                .is_some_and(|io_err| io_err.kind() == io::ErrorKind::TimedOut)
+        }),
+    }
+}
+
 pub async fn apply_device_command_delay(delay_millis: u16) {
     if delay_millis > 0 {
         crate::rt::sleep(Duration::from_millis(u64::from(delay_millis))).await;

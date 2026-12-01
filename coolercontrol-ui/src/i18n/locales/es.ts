@@ -664,6 +664,14 @@ export default {
             downloadCurrentLog: 'Descargar Registro Actual',
             deviceHealth: 'Estado de los Dispositivos',
             deviceHealthOk: 'Todos los sensores y canales funcionan correctamente.',
+            pollTimes: 'Tiempos de sondeo',
+            pollTimesDescription:
+                'Cuánto tarda cada dispositivo en responder a un sondeo de estado, el más lento primero, desde que se inició el daemon o se restablecieron las estadísticas. Tiempo es lo que el daemon espera al dispositivo. Las escrituras, como los cambios de potencia de los ventiladores, se miden aparte de los sondeos.',
+            pollTimesAllDevices: 'Todos los dispositivos juntos:',
+            pollTimesRefresh: 'Actualizar',
+            pollTimesEmpty: 'Aún no hay tiempos de sondeo disponibles.',
+            pollTimeMs: 'Tiempo de sondeo (ms)',
+            writeTimeMs: 'Tiempo de escritura (ms)',
             detection: 'Detección de chips',
             detectionDescription:
                 'Lo que encontró el sondeo del chip Super-I/O al iniciarse el demonio. Los módulos se cargan al arrancar, así que esta es la ejecución que explica un chip sin controlador.',
@@ -1067,6 +1075,9 @@ export default {
             driverType: 'Tipo de Controlador',
             driverVersion: 'Versión del Controlador',
             locations: 'Ubicaciones',
+            pollTime: 'Tiempo de sondeo',
+            pollTimeValue: 'prom. {avg} ms, máx. {max} ms',
+            writeTime: 'Tiempo de escritura',
         },
         onboarding: {
             search: 'Búsqueda',

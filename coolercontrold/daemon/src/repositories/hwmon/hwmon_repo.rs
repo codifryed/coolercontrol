@@ -904,6 +904,9 @@ impl HwmonRepo {
                 Some(driver.u_id.clone()),
                 poll_rate,
             );
+            if let Some(write_time) = driver.io.write_time() {
+                device.write_time = write_time;
+            }
             let status = Status {
                 channels: channel_statuses,
                 temps: temp_statuses,
@@ -1131,9 +1134,16 @@ impl HwmonRepo {
     /// the device permit across the whole pass. Coalesces overlapping
     /// invocations (skip-the-tick). Channel order power → temp → fan
     /// puts faster + more critical channels first.
-    async fn preload_device_statuses(&self, type_index: TypeIndex, driver: &Rc<HwmonDriverInfo>) {
+    ///
+    /// Returns how long the reads took once the permit was held, or `None` when none ran. After
+    /// a pass that read, the caller owes the device its command delay.
+    async fn preload_device_statuses(
+        &self,
+        type_index: TypeIndex,
+        driver: &Rc<HwmonDriverInfo>,
+    ) -> Option<Duration> {
         if self.shutdown_token.is_cancelled() {
-            return;
+            return None;
         }
         // Skip-the-tick coalesce. RAII guard clears the flag on every
         // exit so a panic / cancellation cannot wedge subsequent ticks.
@@ -1142,7 +1152,7 @@ impl HwmonRepo {
         );
         if flag.replace(true) {
             self.tick_staleness_and_log(type_index, &driver.name);
-            return;
+            return None;
         }
         let _coalesce_guard = PreloadInFlightGuard {
             flag: Rc::clone(flag),
@@ -1153,7 +1163,7 @@ impl HwmonRepo {
         // `preload_in_flight` is left set with nothing to clear it.
         if driver.io.is_unreachable() {
             self.tick_staleness_and_log(type_index, &driver.name);
-            return;
+            return None;
         }
 
         // `is_failsafed` and `stale_ticks` persist across preloads;
@@ -1167,7 +1177,7 @@ impl HwmonRepo {
             "invariant: device_permits entry exists for every registered device type_index",
         );
         let permit_acquire = tokio::select! {
-            () = self.shutdown_token.cancelled() => return,
+            () = self.shutdown_token.cancelled() => return None,
             () = rt::sleep(self.device_read_permit_timeout) => None,
             permit = semaphore.acquire() => permit.ok(),
         };
@@ -1177,9 +1187,11 @@ impl HwmonRepo {
             // delay holder since no reads ran.
             self.log_slow_device(type_index, &driver.name);
             self.tick_staleness_and_log(type_index, &driver.name);
-            return;
+            return None;
         };
 
+        // Started with the permit in hand, so a write holding it does not count as poll time.
+        let read_started = Instant::now();
         let tick = self.tick_count.get();
         for ch_type in [
             HwmonChannelType::Power,
@@ -1204,13 +1216,13 @@ impl HwmonRepo {
             // one channel at a time.
             let typed_channels = typed().skip(start).chain(typed().take(start));
             if self.shutdown_token.is_cancelled() {
-                return;
+                return None;
             }
             // Apple SMC reads through its own driver quirks, so it stays one channel at a time.
             if driver.apple_fans.is_some() {
                 for channel in typed_channels {
                     if self.shutdown_token.is_cancelled() {
-                        return;
+                        return None;
                     }
                     self.read_one_channel(
                         type_index,
@@ -1233,11 +1245,12 @@ impl HwmonRepo {
             .await;
         }
 
-        // Drop before spawning the delay holder so any queued waiter
-        // grabs the permit first; the holder queues behind them.
+        let read_elapsed = read_started.elapsed();
+        // Dropped before the caller spawns the delay holder, so any queued waiter grabs the
+        // permit first; the holder queues behind them.
         drop(permit);
-        self.spawn_command_delay_holder(type_index, self.device_delay(&driver.u_id));
         self.tick_staleness_and_log(type_index, &driver.name);
+        Some(read_elapsed)
     }
 
     /// Caller holds the device permit; we just do the read + upsert.
@@ -2628,10 +2641,29 @@ impl Repository for HwmonRepo {
         self.tick_count.set(self.tick_count.get().wrapping_add(1));
         // preload_device_statuses self-coalesces and
         // owns its slow-device + staleness logging.
-        join_all(self.devices.values().map(|(device_lock, driver)| {
-            let type_index = device_lock.borrow().type_index;
-            self.preload_device_statuses(type_index, driver)
-        }))
+        join_all(
+            self.devices
+                .iter()
+                .map(|(device_uid, (device_lock, driver))| {
+                    let type_index = device_lock.borrow().type_index;
+                    let self = &self;
+                    async move {
+                        if let Some(read_elapsed) =
+                            self.preload_device_statuses(type_index, driver).await
+                        {
+                            let device = device_lock.borrow();
+                            device.poll_time.record(read_elapsed);
+                            // Looked up here, where the device's UID is known: delays are keyed
+                            // by it, and a driver carries only the identifier it was hashed
+                            // from.
+                            self.spawn_command_delay_holder(
+                                type_index,
+                                self.device_delay(device_uid),
+                            );
+                        }
+                    }
+                }),
+        )
         .await;
         trace!(
             "STATUS PRELOAD Time taken for all HWMON devices: {:?}",
@@ -4227,6 +4259,35 @@ mod preload_tests {
 
     #[test]
     #[serial]
+    fn preload_device_statuses_reports_a_read_time_only_when_it_read() {
+        // Goal: a poll time is reported for a pass that read the device, and none for a
+        // pass that bailed, so a skipped tick never folds a zero into the device's poll
+        // time. Method: one normal preload, then one after shutdown.
+        cc_fs::test_runtime(async {
+            let ctx = setup();
+            let base = &ctx.test_base_path;
+            cc_fs::write(base.join("pwm1"), b"128".to_vec())
+                .await
+                .unwrap();
+            cc_fs::write(base.join("fan1_input"), b"1200".to_vec())
+                .await
+                .unwrap();
+            let driver =
+                driver_with_channels(base, vec![fan_channel_with_paths(1, "fan1", base)]).await;
+            let repo = new_test_repo();
+            seed_failsafe(&repo, TEST_TYPE_INDEX, &[], &[]);
+
+            let read = repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
+            assert!(read.is_some());
+
+            repo.abort_pending().await;
+            let bailed = repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
+            assert!(bailed.is_none());
+        });
+    }
+
+    #[test]
+    #[serial]
     fn preload_device_statuses_bails_after_seeded_cache_when_cancelled() {
         // Verifies that once the cache has been seeded by an earlier
         // tick, a subsequent preload after shutdown_token is
@@ -4695,6 +4756,41 @@ mod coalescer_tests {
             let pwm = cc_fs::read_sysfs(&dir.join("pwm1")).await.unwrap();
             assert_eq!(pwm.trim(), duty_to_pwm_value(60).to_string());
             assert_eq!(allocations, 1);
+            repo.shutdown_token.cancel();
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_status_poll_holds_the_permit_for_the_command_delay() {
+        // Goal: a device's configured command delay follows its status poll too, not only
+        // its writes. Method: poll a device with a long delay, give the holder a moment to
+        // take the permit, and find it taken.
+        const DELAY_MS: u16 = 5_000;
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("dev");
+            seed_fan_files(&dir, &[1]).await;
+            let mut repo = empty_repo();
+            install_device_and_spawn_writer(
+                &mut repo,
+                1,
+                "dev",
+                dir.clone(),
+                vec![fan_channel(1, "fan1", &dir)],
+                DELAY_MS,
+            )
+            .await;
+            let repo = Rc::new(repo);
+
+            Rc::clone(&repo).preload_statuses().await;
+            sleep(Duration::from_millis(20)).await;
+
+            let permit = repo.device_permits.get(&1).unwrap();
+            assert!(
+                permit.try_acquire().is_err(),
+                "the command delay must hold the permit after a status poll"
+            );
             repo.shutdown_token.cancel();
         });
     }

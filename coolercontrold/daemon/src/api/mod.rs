@@ -740,7 +740,7 @@ async fn create_app_state<'s>(
     cancel_token: &CancellationToken,
     main_scope: &'s Scope<'s, 's, Result<()>>,
 ) -> AppState {
-    let health = HealthHandle::new(repos, cancel_token.clone(), main_scope);
+    let health = HealthHandle::new(repos.clone(), cancel_token.clone(), main_scope);
     let detect_handle = DetectHandle::new(
         paths::detect_override_file().to_path_buf(),
         cancel_token.clone(),
@@ -788,7 +788,8 @@ async fn create_app_state<'s>(
         main_scope,
     );
     let mode_handle = ModeHandle::new(modes_controller.clone(), cancel_token.clone(), main_scope);
-    let stats_handle = StatsHandle::new(all_devices.clone(), cancel_token.clone(), main_scope);
+    let stats_handle =
+        StatsHandle::new(all_devices.clone(), repos, cancel_token.clone(), main_scope);
     let setting_handle = SettingHandle::new(
         all_devices,
         config,

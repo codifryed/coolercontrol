@@ -651,6 +651,14 @@ export default {
             downloadCurrentLog: '현재 로그 다운로드',
             deviceHealth: '장치 상태',
             deviceHealthOk: '모든 센서와 채널이 정상입니다.',
+            pollTimes: '폴링 시간',
+            pollTimesDescription:
+                '데몬이 시작된 이후 또는 통계를 마지막으로 초기화한 이후, 각 장치가 상태 폴링에 응답하는 데 걸리는 시간을 느린 순서로 표시합니다. 시간은 데몬이 장치를 기다리는 시간입니다. 팬 듀티 변경과 같은 쓰기는 폴링과 별도로 측정됩니다.',
+            pollTimesAllDevices: '모든 장치 합계:',
+            pollTimesRefresh: '새로 고침',
+            pollTimesEmpty: '아직 폴링 시간이 없습니다.',
+            pollTimeMs: '폴링 시간 (ms)',
+            writeTimeMs: '쓰기 시간 (ms)',
             detection: '칩 감지',
             detectionDescription:
                 '데몬이 시작될 때 Super-I/O 칩 탐지가 찾아낸 결과입니다. 모듈은 시작 시 로드되므로 이 실행이 드라이버가 연결되지 않은 칩을 설명합니다.',
@@ -1042,6 +1050,9 @@ export default {
             driverType: '드라이버 유형',
             driverVersion: '드라이버 버전',
             locations: '위치',
+            pollTime: '폴링 시간',
+            pollTimeValue: '평균 {avg} ms, 최대 {max} ms',
+            writeTime: '쓰기 시간',
         },
         onboarding: {
             search: '검색',
