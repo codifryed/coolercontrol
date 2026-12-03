@@ -3,7 +3,7 @@
   "info": {
     "title": "CoolerControl Daemon API",
     "summary": "CoolerControl Rest Endpoints",
-    "description": "Basic OpenAPI documentation for the CoolerControl Daemon API",
+    "description": "The REST API of the CoolerControl daemon.\n\nThe daemon also has a command line. `coolercontrold --help` lists its commands and options, among them backups, a configuration check and hardware detection.\n\nAI agents setting up or tuning a user's cooling: run `coolercontrold agent-guide` and follow it before calling this API. The guide is in beta.",
     "contact": {
       "name": "CoolerControl",
       "url": "https://coolercontrol.org"
@@ -4282,6 +4282,68 @@
         ]
       }
     },
+    "/dashboards": {
+      "post": {
+        "tags": [
+          "setting"
+        ],
+        "summary": "Save Dashboard",
+        "description": "Saves one Dashboard into the UI settings and leaves every other UI setting as it is. A Dashboard of the same name is replaced and keeps its uid. An open UI holds its own copy of the settings and saves over this one, so the UI should be closed, or reloaded right after.",
+        "operationId": "saveDashboard",
+        "requestBody": {
+          "description": "Body for `POST /dashboards`.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardSaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardSaveResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. The request is invalid"
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "404": {
+            "description": "Whatever you're looking for, it's not here."
+          },
+          "500": {
+            "description": "An internal error has occurred."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
+          },
+          "502": {
+            "description": "Bad Gateway. An error has occurred with an external library."
+          }
+        },
+        "security": [
+          {
+            "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
     "/plugins": {
       "get": {
         "tags": [
@@ -6098,6 +6160,9 @@
         "security": [
           {
             "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
           }
         ]
       },
@@ -6144,6 +6209,9 @@
         "security": [
           {
             "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
           }
         ]
       }
@@ -6202,6 +6270,9 @@
         "security": [
           {
             "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
           }
         ]
       },
@@ -6248,6 +6319,9 @@
         "security": [
           {
             "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
           }
         ]
       }
@@ -6278,6 +6352,9 @@
         "security": [
           {
             "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
           }
         ]
       }
@@ -6336,6 +6413,9 @@
         "security": [
           {
             "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
           }
         ]
       },
@@ -6382,6 +6462,9 @@
         "security": [
           {
             "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
           }
         ]
       }
@@ -6440,6 +6523,9 @@
         "security": [
           {
             "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
           }
         ]
       },
@@ -6486,6 +6572,9 @@
         "security": [
           {
             "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
           }
         ]
       }
@@ -6516,6 +6605,9 @@
         "security": [
           {
             "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
           }
         ]
       }
@@ -6543,6 +6635,9 @@
         "security": [
           {
             "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
           }
         ]
       },
@@ -6589,6 +6684,9 @@
         "security": [
           {
             "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
           }
         ]
       }
@@ -8058,6 +8156,26 @@
           "calibrations"
         ]
       },
+      "CasePressure": {
+        "description": "Which way the case fans are biased against each other. Both roles share one thermal demand;\n the slowed role runs a fixed step below it.",
+        "oneOf": [
+          {
+            "description": "Exhaust runs below intake, so more air is pushed in than pulled out. Keeps dust out.",
+            "type": "string",
+            "const": "Positive"
+          },
+          {
+            "description": "Intake runs below exhaust, so more air is pulled out than pushed in.",
+            "type": "string",
+            "const": "Negative"
+          },
+          {
+            "description": "Intake and exhaust run alike.",
+            "type": "string",
+            "const": "Neutral"
+          }
+        ]
+      },
       "ChannelAssignment": {
         "description": "A fan-to-profile assignment the run proposes. `replaces_profile_name` is set when the\n channel already has a non-default profile that Create & Apply would replace, so the UI\n can warn the user before overwriting it.",
         "type": "object",
@@ -9406,6 +9524,79 @@
           "custom_sensors"
         ]
       },
+      "DashboardChannelDto": {
+        "type": "object",
+        "properties": {
+          "channel_name": {
+            "description": "The internal name of a temp or a channel. NOT the label.",
+            "type": "string"
+          },
+          "device_uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_uid",
+          "channel_name"
+        ]
+      },
+      "DashboardDataType": {
+        "description": "The kinds of reading a Dashboard draws. Serialized as the UI names them.",
+        "type": "string",
+        "enum": [
+          "Temp",
+          "Duty",
+          "Load",
+          "RPM",
+          "Freq",
+          "Watts"
+        ]
+      },
+      "DashboardSaveRequest": {
+        "description": "Body for `POST /dashboards`.",
+        "type": "object",
+        "properties": {
+          "channels": {
+            "description": "The temps and channels to show.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DashboardChannelDto"
+            }
+          },
+          "data_types": {
+            "description": "The kinds of reading to draw. Empty draws every kind.",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DashboardDataType"
+            }
+          },
+          "home": {
+            "description": "Make this the Dashboard shown on the Home page.",
+            "type": "boolean",
+            "default": false
+          },
+          "name": {
+            "description": "A Dashboard with this name is replaced, and keeps its uid.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "channels"
+        ]
+      },
+      "DashboardSaveResponse": {
+        "type": "object",
+        "properties": {
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid"
+        ]
+      },
       "DesktopNotification": {
         "description": "A desktop notification event broadcast to connected clients via SSE.\n The daemon decides when to notify; clients decide how to display.",
         "type": "object",
@@ -10502,6 +10693,15 @@
             "items": {
               "$ref": "#/components/schemas/FanAssignment"
             }
+          },
+          "case_pressure": {
+            "description": "The case-fan pressure bias. Omitted means `Positive`.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CasePressure"
+              }
+            ],
+            "default": "Positive"
           },
           "global_preset": {
             "$ref": "#/components/schemas/Preset"

@@ -44,6 +44,8 @@ override_dh_auto_install:
 	@install -Dm 644 packaging/metadata/$(APP_ID)-alert.png -t $(DESTDIR)/usr/share/icons/hicolor/256x256/apps/
 	@install -Dm 644 packaging/metadata/$(APP_ID).metainfo.xml -t  $(DESTDIR)/usr/share/metainfo/
 	@install -Dm 644 packaging/systemd/coolercontrold.service -t $(DESTDIR)/lib/systemd/system/
+	@install -Dm 644 packaging/man/coolercontrold.8 -t $(DESTDIR)/usr/share/man/man8/
+	@install -Dm 644 packaging/man/coolercontrol.1 -t $(DESTDIR)/usr/share/man/man1/
 	@install -Dm 644 packaging/apt-repo/keys/coolercontrol-archive-keyring.gpg -t $(DESTDIR)/usr/share/coolercontrold/
 
 override_dh_installsystemd:

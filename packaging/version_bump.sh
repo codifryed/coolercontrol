@@ -98,4 +98,7 @@ done
 # cheap file substitutions above. Needs no running daemon and no root.
 make -C "${REPO_ROOT}" openapi
 
+# Man pages: both carry the version, and a daemon test fails when its page is stale.
+make -C "${REPO_ROOT}" man
+
 echo "New version successfully set: ${NEW_VER} (rc1 specs at ${NEW_RC_VER})"

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::api::actor::{run_api_actor, ApiActor};
+use crate::api::dashboards::{self, DashboardSaveRequest};
 use crate::api::settings::{CoolerControlDeviceSettingsDto, CoolerControlSettingsDto};
 use crate::api::CCError;
 use crate::config::Config;
@@ -59,6 +60,10 @@ enum SettingMessage {
     UpdateUI {
         settings: String,
         respond_to: oneshot::Sender<Result<()>>,
+    },
+    SaveDashboard {
+        request: DashboardSaveRequest,
+        respond_to: oneshot::Sender<Result<UID>>,
     },
     GetOverrides {
         respond_to: oneshot::Sender<Result<OverridesDocument>>,
@@ -422,6 +427,20 @@ impl ApiActor<SettingMessage> for SettingActor {
                 let result = self.config.save_ui_config_file(settings).await;
                 let _ = respond_to.send(result);
             }
+            SettingMessage::SaveDashboard {
+                request,
+                respond_to,
+            } => {
+                // Read and write in one message, so no other save lands in between.
+                let result = async {
+                    let document = self.config.load_ui_config_file().await?;
+                    let (saved, uid) = dashboards::save_into(&document, &request)?;
+                    self.config.save_ui_config_file(saved).await?;
+                    Ok(uid)
+                }
+                .await;
+                let _ = respond_to.send(result);
+            }
             SettingMessage::GetOverrides { respond_to } => {
                 let mut document = self.overrides.document();
                 refresh_channel_label_hints(&mut document, &self.all_devices);
@@ -536,6 +555,16 @@ impl SettingHandle {
     pub async fn get_ui(&self) -> Result<String> {
         let (tx, rx) = oneshot::channel();
         let msg = SettingMessage::GetUI { respond_to: tx };
+        let _ = self.sender.send(msg).await;
+        rx.await?
+    }
+
+    pub async fn save_dashboard(&self, request: DashboardSaveRequest) -> Result<UID> {
+        let (tx, rx) = oneshot::channel();
+        let msg = SettingMessage::SaveDashboard {
+            request,
+            respond_to: tx,
+        };
         let _ = self.sender.send(msg).await;
         rx.await?
     }

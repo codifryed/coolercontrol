@@ -15,6 +15,8 @@ RUN pacman -Syu --noconfirm --needed \
         cmake qt6-base qt6-webengine qt6-webchannel \
         # make validate-metadata runs these (reuse is the REUSE-spec linter):
         desktop-file-utils appstream-glib reuse \
+        # make man reads the desktop app's --help with it, as does a version bump:
+        help2man \
         # daemon development: runtime libdrm, lm_sensors for the sensors CLI, and
         # liquidctl for the liqctld test-suite (pulls python, python-pillow and
         # the usb/hid/i2c stacks):

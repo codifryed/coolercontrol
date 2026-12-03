@@ -166,20 +166,21 @@ pub struct RadiatorBands {
     pub liquid: PresetMap,
 }
 
-/// Case-fan tuning: the shared Mix member curve plus the positive-pressure parameters.
+/// Case-fan tuning: the shared Mix member curve plus the case pressure parameters.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaseTuning {
     pub member: PresetMap,
-    pub pressure: CasePressure,
+    pub pressure: PressureTuning,
 }
 
-/// Positive-pressure parameter: exhaust runs `exhaust_bias_percent` below the shared thermal
-/// demand, which the parent module turns into a static overlay offset.
+/// Case pressure parameter: the slowed role runs `bias_percent` below the shared thermal demand,
+/// which the parent module turns into an overlay offset graph. The request picks the role:
+/// exhaust for positive pressure, intake for negative.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CasePressure {
-    pub exhaust_bias_percent: Duty,
+pub struct PressureTuning {
+    pub bias_percent: Duty,
 }
 
 impl TuningConfig {
@@ -204,8 +205,8 @@ impl TuningConfig {
             validate_function(name, spec)?;
         }
         validate_percent(
-            "case.pressure.exhaust_bias_percent",
-            self.case.pressure.exhaust_bias_percent,
+            "case.pressure.bias_percent",
+            self.case.pressure.bias_percent,
         )?;
         if self.scale.nominal_dead_zone_percent >= 100 {
             return Err(format!(

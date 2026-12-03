@@ -245,9 +245,10 @@ function = "performance"
 # ---------------------------------------------------------------------------
 # Case fans. Both intake and exhaust share one base built from the member curve below (a Mix of the
 # CPU and GPU members when a GPU temp exists, else the CPU member alone). Intake is given that base
-# as it stands, since it is the airflow demand; only exhaust gets an overlay, a static
-# `exhaust_bias_percent` below the base for positive case pressure. A base below the bias stops the
-# exhaust fan, which the member curves keep well clear of.
+# as it stands, since it is the airflow demand; only exhaust gets an overlay, `bias_percent` below
+# the base for positive case pressure. A request for negative pressure swaps the roles (intake gets
+# the overlay), and a neutral one gives both the base. The overlay is an offset graph that holds
+# the slowed fan at 1% where the bias would stop it: a calibrated fan idles below the bias.
 # ---------------------------------------------------------------------------
 [case.member.silent]
 type = "graph"
@@ -266,7 +267,7 @@ curve = [[40.0, 40], [60.0, 80], [72.0, 100]]
 function = "performance"
 
 [case.pressure]
-exhaust_bias_percent = 15
+bias_percent = 15
 
 # ---------------------------------------------------------------------------
 # Laptop fan. Follows an EMA of the CPU temp by default (the runtime strategy can override the

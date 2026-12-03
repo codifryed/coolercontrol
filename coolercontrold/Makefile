@@ -16,7 +16,7 @@ CC_TARGET_DIR ?= target
 # Extra cargo feature flags for build/test/clippy, e.g. FEATURES=--features gated-tests
 FEATURES :=
 
-.PHONY: build sync-app test test-liqctld clippy clippy-tests ci-test ci-test-build ci-lint dev-run openapi vendor clean clean-app install uninstall
+.PHONY: build sync-app test test-liqctld clippy clippy-tests ci-test ci-test-build ci-lint dev-run openapi man vendor clean clean-app install uninstall
 
 # Mirror the UI build into the embedded asset dir: include_dir! compiles the whole
 # directory in, so stale hashed assets must go first (the glob keeps .gitignore).
@@ -56,6 +56,12 @@ test-liqctld:
 openapi:
 	@$(CARGO) run --offline --quiet $(FEATURES) -- openapi > ../openapi/openapi.json
 	@echo "Wrote openapi/openapi.json"
+
+# Regenerate the checked-in man page from the clap definition. A daemon test fails when the
+# file is stale. `--offline` for the same reason as `openapi`.
+man:
+	@$(CARGO) run --offline --quiet $(FEATURES) -- man > ../packaging/man/coolercontrold.8
+	@echo "Wrote packaging/man/coolercontrold.8"
 
 
 clippy: release += --release

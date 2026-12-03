@@ -19,7 +19,7 @@ CARGO := $(shell command -v cargo || command -v cargo-1.91 || command -v cargo-1
 	ci-install ci-test ci-test-ui ci-test-daemon ci-test-qt \
 	ci-check ci-fmt ci-local pr-check validate-metadata \
 	copyright-check copyright-fix \
-	clean clean-ui install install-data install-source uninstall dev-run dev-install openapi \
+	clean clean-ui install install-data install-source uninstall dev-run dev-install openapi man \
 	openapi-check dev-setup dev-purge dev-shell dev-gui
 
 # Run `make help` for the common developer targets.
@@ -41,6 +41,7 @@ help:
 	@printf '    make ci-check         Run formatting/lint checks (trunk)\n'
 	@printf '    make openapi          Regenerate openapi/openapi.json (no daemon needed)\n'
 	@printf '    make openapi-check    Validate openapi/openapi.json as OpenAPI 3.1, as CI does\n'
+	@printf '    make man              Regenerate the man pages in packaging/man (needs help2man)\n'
 	@printf '    make copyright-check  Verify SPDX headers (REUSE), as CI does\n'
 	@printf '    make copyright-fix    Add missing SPDX headers, then re-check\n\n'
 	@printf '  \033[1mRun & install\033[0m\n'
@@ -89,6 +90,21 @@ test-daemon:
 # built from the daemon's route table. A test fails when the checked-in file is stale.
 openapi:
 	@$(MAKE) -C $(daemon_dir) openapi
+
+# Regenerate the checked-in man pages, which distro packages install from packaging/man.
+# The daemon's comes from its clap definition. Qt has no generator, so the desktop app's is
+# read off its --help by help2man, which needs the built binary but no display.
+man_see_also = [see also]\ncoolercontrold(8), https://docs.coolercontrol.org
+man:
+	@command -v help2man >/dev/null || { \
+		echo 'help2man not found. Install it with your package manager.'; exit 1; }
+	@$(MAKE) -C $(daemon_dir) $@
+	@$(MAKE) build-qt
+	@printf '$(man_see_also)\n' | QT_QPA_PLATFORM=offscreen LC_ALL=C help2man --no-info \
+		--no-discard-stderr --section=1 --name='desktop window for the CoolerControl daemon' \
+		--include=/dev/stdin --output=packaging/man/coolercontrol.1 \
+		$(qt_dir)/build/coolercontrol
+	@echo "Wrote packaging/man/coolercontrol.1"
 
 # Pinned so a validator release cannot fail an unchanged spec. Keep test_openapi's pin equal.
 openapi_validator_version = 0.9.0
@@ -181,6 +197,8 @@ install-data:
 	@install -Dm644 packaging/metadata/$(ap_id)-symbolic.svg -t $(DESTDIR)/usr/share/icons/hicolor/symbolic/apps/
 	@install -Dm644 packaging/metadata/$(ap_id)-alert-symbolic.svg -t $(DESTDIR)/usr/share/icons/hicolor/symbolic/apps/
 	@install -Dm644 packaging/systemd/coolercontrold.service -t $(DESTDIR)/etc/systemd/system/
+	@install -Dm644 packaging/man/coolercontrold.8 -t $(DESTDIR)/usr/share/man/man8/
+	@install -Dm644 packaging/man/coolercontrol.1 -t $(DESTDIR)/usr/share/man/man1/
 # Distro packages refresh these from a post-install hook. Without it a panel keeps
 # resolving the stale cache and a newly added icon name never appears. The stale
 # entry is from source installs before the desktop file moved out of /usr/local;
@@ -227,6 +245,8 @@ uninstall:
 	@-$(RM) -f $(DESTDIR)/usr/share/icons/hicolor/scalable/apps/$(ap_id)*
 	@-$(RM) -f $(DESTDIR)/usr/share/icons/hicolor/symbolic/apps/$(ap_id)*
 	@-$(RM) -f $(DESTDIR)/etc/systemd/system/coolercontrold.service
+	@-$(RM) -f $(DESTDIR)/usr/share/man/man8/coolercontrold.8
+	@-$(RM) -f $(DESTDIR)/usr/share/man/man1/coolercontrol.1
 
 # helpful std development & testing targets
 # For testing these make targets require that a system package is already installed

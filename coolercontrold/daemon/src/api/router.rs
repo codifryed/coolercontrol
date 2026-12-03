@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::api::{
-    alerts, auth, auth_throttle, base, calibration, connection, custom_sensors, detect,
+    alerts, auth, auth_throttle, base, calibration, connection, custom_sensors, dashboards, detect,
     device_health, functions, hardware_report, metrics, modes, plugins, power_profiles,
     profile_generation, profiles, settings, sse, stats, status, stress_test, tokens,
 };
@@ -1176,6 +1176,24 @@ fn settings_routes() -> ApiRouter<AppState> {
             })
             .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
         )
+        .api_route(
+            "/dashboards",
+            // The one part of the UI settings a token may write, and only one Dashboard at a
+            // time: the rest of the document is the UI's alone.
+            post_with(dashboards::save, |o| {
+                o.id("saveDashboard").summary("Save Dashboard")
+                    .description(
+                        "Saves one Dashboard into the UI settings and leaves every other UI \
+                        setting as it is. A Dashboard of the same name is replaced and keeps \
+                        its uid. An open UI holds its own copy of the settings and saves over \
+                        this one, so the UI should be closed, or reloaded right after.",
+                    )
+                    .tag("setting")
+                    .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
+            })
+            .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
+        )
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1649,6 +1667,8 @@ fn hardware_report_routes() -> ApiRouter<AppState> {
     )
 }
 
+/// Every stress route takes write access, the status and the lists included: a read-only
+/// token is for monitoring and must not be able to put load on the system.
 #[allow(clippy::too_many_lines)] // Declarative route registration; splitting hurts readability.
 fn stress_test_routes() -> ApiRouter<AppState> {
     ApiRouter::new()
@@ -1663,6 +1683,7 @@ fn stress_test_routes() -> ApiRouter<AppState> {
                     )
                     .tag("stress-test")
                     .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
             })
             .delete_with(stress_test::stop_cpu, |o| {
                 o.id("stopCpuStressTest")
@@ -1670,8 +1691,9 @@ fn stress_test_routes() -> ApiRouter<AppState> {
                     .description("Stops the running CPU stress test.")
                     .tag("stress-test")
                     .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
             })
-            .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
+            .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
         )
         .api_route(
             "/stress-test/gpu",
@@ -1684,6 +1706,7 @@ fn stress_test_routes() -> ApiRouter<AppState> {
                     )
                     .tag("stress-test")
                     .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
             })
             .delete_with(stress_test::stop_gpu, |o| {
                 o.id("stopGpuStressTest")
@@ -1691,8 +1714,9 @@ fn stress_test_routes() -> ApiRouter<AppState> {
                     .description("Stops the running GPU stress test.")
                     .tag("stress-test")
                     .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
             })
-            .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
+            .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
         )
         .api_route(
             "/stress-test/gpus",
@@ -1705,8 +1729,9 @@ fn stress_test_routes() -> ApiRouter<AppState> {
                     )
                     .tag("stress-test")
                     .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
             })
-            .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
+            .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
         )
         .api_route(
             "/stress-test/ram",
@@ -1719,6 +1744,7 @@ fn stress_test_routes() -> ApiRouter<AppState> {
                     )
                     .tag("stress-test")
                     .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
             })
             .delete_with(stress_test::stop_ram, |o| {
                 o.id("stopRamStressTest")
@@ -1726,8 +1752,9 @@ fn stress_test_routes() -> ApiRouter<AppState> {
                     .description("Stops the running RAM stress test.")
                     .tag("stress-test")
                     .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
             })
-            .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
+            .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
         )
         .api_route(
             "/stress-test/drive",
@@ -1740,6 +1767,7 @@ fn stress_test_routes() -> ApiRouter<AppState> {
                     )
                     .tag("stress-test")
                     .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
             })
             .delete_with(stress_test::stop_drive, |o| {
                 o.id("stopDriveStressTest")
@@ -1747,8 +1775,9 @@ fn stress_test_routes() -> ApiRouter<AppState> {
                     .description("Stops the running drive stress test.")
                     .tag("stress-test")
                     .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
             })
-            .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
+            .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
         )
         .api_route(
             "/stress-test/drives",
@@ -1758,8 +1787,9 @@ fn stress_test_routes() -> ApiRouter<AppState> {
                     .description("Returns block devices available for drive stress testing.")
                     .tag("stress-test")
                     .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
             })
-            .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
+            .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
         )
         .api_route(
             "/stress-test",
@@ -1771,6 +1801,7 @@ fn stress_test_routes() -> ApiRouter<AppState> {
                     )
                     .tag("stress-test")
                     .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
             })
             .delete_with(stress_test::stop_all, |o| {
                 o.id("stopAllStressTests")
@@ -1778,8 +1809,9 @@ fn stress_test_routes() -> ApiRouter<AppState> {
                     .description("Stops all running stress tests (CPU, GPU, RAM, and Drive).")
                     .tag("stress-test")
                     .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
             })
-            .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
+            .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
         )
 }
 
