@@ -23,7 +23,7 @@ use crate::repositories::repository::{
 use crate::repositories::service_plugin::plugin_controller::PluginController;
 use crate::repositories::service_plugin::service_plugin_repo::ServicePluginRepo;
 use anyhow::{anyhow, Error, Result};
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 #[cfg(target_arch = "x86_64")]
 use log::debug;
 use log::{error, info, warn};
@@ -33,6 +33,7 @@ use repositories::repository::Repository;
 use tokio_util::sync::CancellationToken;
 
 mod affinity;
+mod agent_guide;
 mod alerts;
 // Gated: allocation counts depend on the toolchain and optimizer.
 #[cfg(all(test, feature = "gated-tests"))]
@@ -56,6 +57,7 @@ mod log_writer;
 mod logger;
 mod main_loop;
 mod malloc_threshold;
+mod man_page;
 mod modes;
 mod open_files;
 mod overrides;
@@ -620,10 +622,16 @@ enum SubCommands {
     Check,
     /// Print the environment variables the daemon reads
     Env,
-    /// Print the `OpenAPI` spec to stdout. Generated from the route table, so it needs
-    /// neither root nor a running daemon. See `make openapi`.
-    #[command(name = "openapi", hide = true)]
+    /// Print the REST API specification as JSON
+    // Generated from the route table, so it needs neither root nor a running daemon. See
+    // `make openapi`.
+    #[command(name = "openapi")]
     OpenApi,
+    /// Print the guide for AI agents that set up cooling through the REST API (beta)
+    AgentGuide,
+    /// Print the man page. See `make man`.
+    #[command(hide = true)]
+    Man,
     #[command(hide = true)]
     StressCpu {
         #[arg(long)]
@@ -679,6 +687,14 @@ fn handle_non_root_commands(args: &Args) -> Result<()> {
         // Pretty-printed: the file is checked in, so a merge request diff has to be
         // readable. Whitespace compresses away to a couple of KB on the wire.
         println!("{}", serde_json::to_string_pretty(&api::openapi_spec())?);
+        exit_successfully();
+    }
+    if let Some(SubCommands::AgentGuide) = &args.command {
+        agent_guide::print();
+        exit_successfully();
+    }
+    if let Some(SubCommands::Man) = &args.command {
+        man_page::print(Args::command());
         exit_successfully();
     }
     if let Some(SubCommands::Env) = &args.command {

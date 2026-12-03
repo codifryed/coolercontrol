@@ -69,6 +69,32 @@ pub enum FanPosition {
     Bottom,
 }
 
+/// Which way the case fans are biased against each other. Both roles share one thermal demand;
+/// the slowed role runs a fixed step below it.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Display,
+    EnumString,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+)]
+pub enum CasePressure {
+    /// Exhaust runs below intake, so more air is pushed in than pulled out. Keeps dust out.
+    #[default]
+    Positive,
+    /// Intake runs below exhaust, so more air is pulled out than pushed in.
+    Negative,
+    /// Intake and exhaust run alike.
+    Neutral,
+}
+
 /// Which temperature a laptop fan should follow. Honored only when the fan's kind is
 /// `LaptopFan`.
 #[derive(
@@ -127,6 +153,10 @@ pub struct GenerateProfilesRequest {
 
     #[serde(default)]
     pub preset_overrides: Vec<PresetOverride>,
+
+    /// The case-fan pressure bias. Omitted means `Positive`.
+    #[serde(default)]
+    pub case_pressure: CasePressure,
 }
 
 impl GenerateProfilesRequest {
@@ -201,13 +231,7 @@ fn generate_proposal(
     let mut proposal = Proposal::with_capacity(request.assignments.len(), existing);
     for assignment in &request.assignments {
         let preset = request.effective_preset(assignment.kind);
-        add_assignment(
-            &mut proposal,
-            context,
-            &request.key_temps,
-            assignment,
-            preset,
-        )?;
+        add_assignment(&mut proposal, context, request, assignment, preset)?;
     }
     Ok(proposal.into_response())
 }
@@ -249,22 +273,23 @@ fn profile_name(label: &str, preset: Preset, duty: ChannelDuty) -> String {
 fn add_assignment(
     proposal: &mut Proposal,
     context: &DeviceContext,
-    key_temps: &KeyTemps,
+    request: &GenerateProfilesRequest,
     assignment: &FanAssignment,
     preset: Preset,
 ) -> Result<(), CCError> {
+    let key_temps = &request.key_temps;
     match assignment.kind {
         FanKind::CpuCooler => {
             let cpu_temp = key_temps.cpu.as_ref().ok_or_else(|| CCError::UserError {
                 msg: "A CPU air cooler was assigned but no CPU temp was selected".to_string(),
             })?;
-            add_cpu_cooler(proposal, context, assignment, cpu_temp, preset);
+            add_cpu_cooler(proposal, context, assignment, cpu_temp, preset)?;
         }
         FanKind::GpuFan => {
             let gpu_temp = key_temps.gpu.as_ref().ok_or_else(|| CCError::UserError {
                 msg: "A GPU fan was assigned but no GPU temp was selected".to_string(),
             })?;
-            add_gpu_fan(proposal, context, assignment, gpu_temp, preset);
+            add_gpu_fan(proposal, context, assignment, gpu_temp, preset)?;
         }
         FanKind::CaseIntake => {
             add_case_fan(
@@ -273,7 +298,7 @@ fn add_assignment(
                 key_temps,
                 assignment,
                 preset,
-                CaseRole::Intake,
+                CaseRole::Intake.airflow(request.case_pressure),
             )?;
         }
         FanKind::CaseExhaust => {
@@ -283,7 +308,7 @@ fn add_assignment(
                 key_temps,
                 assignment,
                 preset,
-                CaseRole::Exhaust,
+                CaseRole::Exhaust.airflow(request.case_pressure),
             )?;
         }
         FanKind::AioPump => add_aio_pump(proposal, context, key_temps, assignment, preset)?,
@@ -302,7 +327,7 @@ fn add_cpu_cooler(
     assignment: &FanAssignment,
     cpu_temp: &TempSource,
     preset: Preset,
-) {
+) -> Result<(), CCError> {
     let entry = TUNING.cpu_cooler.get(preset);
     let duty = context.duty_for(assignment, true);
     let profile_uid = build_from_entry(
@@ -312,8 +337,9 @@ fn add_cpu_cooler(
         cpu_temp,
         &profile_name("CPU Cooler", preset, duty),
         duty,
-    );
+    )?;
     proposal.assign(assignment, profile_uid);
+    Ok(())
 }
 
 /// GPU fan: a Graph off the GPU temp. The curve may idle at 0% to preserve the card's
@@ -324,7 +350,7 @@ fn add_gpu_fan(
     assignment: &FanAssignment,
     gpu_temp: &TempSource,
     preset: Preset,
-) {
+) -> Result<(), CCError> {
     let entry = TUNING.gpu_fan.get(preset);
     let duty = context.duty_for(assignment, false);
     let profile_uid = build_from_entry(
@@ -334,46 +360,81 @@ fn add_gpu_fan(
         gpu_temp,
         &profile_name("GPU Fan", preset, duty),
         duty,
-    );
+    )?;
     proposal.assign(assignment, profile_uid);
+    Ok(())
 }
 
-/// One of the two case-fan roles. They share a base profile and differ only by the overlay
-/// offset applied for positive-pressure bias.
+/// One of the two case-fan roles. They share a base profile and differ only by which one the
+/// pressure bias slows.
 #[derive(Debug, Clone, Copy)]
 enum CaseRole {
     Intake,
     Exhaust,
 }
 
+impl CaseRole {
+    /// How this role runs under the requested pressure: positive slows exhaust, negative slows
+    /// intake, neutral slows neither.
+    fn airflow(self, pressure: CasePressure) -> CaseAirflow {
+        match (pressure, self) {
+            (CasePressure::Positive, CaseRole::Exhaust) => CaseAirflow::Slowed {
+                label: EXHAUST_LABEL,
+                rival_label: INTAKE_LABEL,
+            },
+            (CasePressure::Negative, CaseRole::Intake) => CaseAirflow::Slowed {
+                label: INTAKE_LABEL,
+                rival_label: EXHAUST_LABEL,
+            },
+            (CasePressure::Positive, CaseRole::Intake)
+            | (CasePressure::Negative, CaseRole::Exhaust)
+            | (CasePressure::Neutral, CaseRole::Intake | CaseRole::Exhaust) => CaseAirflow::Demand,
+        }
+    }
+}
+
+const INTAKE_LABEL: &str = "Case Intake";
+const EXHAUST_LABEL: &str = "Case Exhaust";
+
+/// How one case fan follows the shared base profile.
+#[derive(Debug, Clone, Copy)]
+enum CaseAirflow {
+    /// The base as it stands: this fan is the airflow demand.
+    Demand,
+    /// An Overlay running the `[case.pressure]` bias below the base, named by `label`. The other
+    /// role's overlay, named by `rival_label`, has the same definition and must not stand in.
+    Slowed {
+        label: &'static str,
+        rival_label: &'static str,
+    },
+}
+
 /// Case fan: the shared case base (Mix(CPU, GPU) Max, or a CPU graph when there is no GPU temp).
-/// Intake is assigned that base directly; exhaust gets an Overlay running a static
-/// `[case.pressure]` bias below it, for positive pressure. Both roles resolve to the same base via
-/// de-duplication.
+/// A fan carrying the demand is assigned that base directly; a slowed one gets an Overlay running
+/// the `[case.pressure]` bias below it. Both resolve to the same base via de-duplication.
 fn add_case_fan(
     proposal: &mut Proposal,
     context: &DeviceContext,
     key_temps: &KeyTemps,
     assignment: &FanAssignment,
     preset: Preset,
-    role: CaseRole,
+    airflow: CaseAirflow,
 ) -> Result<(), CCError> {
-    // Case members idle near stop, so the floor is the exhaust overlay's, not the channel's.
+    // Case members idle near stop, so the floor is the overlay's, not the channel's.
     let duty = context.duty_for(assignment, false);
     let base_uid = build_case_base(proposal, context, key_temps, preset, duty)?;
-    let profile_uid = match role {
-        // Intake IS the shared airflow demand, so it takes the base as it stands. Wrapping it in
-        // an overlay that only lifted a 0% base would add an entity the user has to look through
-        // to reach the curve, for a floor the member curves already sit well above.
-        CaseRole::Intake => base_uid,
-        CaseRole::Exhaust => {
-            let pressure = &TUNING.case.pressure;
+    let profile_uid = match airflow {
+        // Wrapping the demand in an overlay that only lifted a 0% base would add an entity the
+        // user has to look through to reach the curve, for a floor the member curves already sit
+        // well above.
+        CaseAirflow::Demand => base_uid,
+        CaseAirflow::Slowed { label, rival_label } => {
             let overlay = build_overlay_profile(
-                &profile_name("Case Exhaust", preset, duty),
+                &profile_name(label, preset, duty),
                 base_uid,
-                exhaust_offset_profile(pressure.exhaust_bias_percent),
+                bias_offset_profile(TUNING.case.pressure.bias_percent),
             );
-            proposal.intern_profile(overlay)
+            proposal.intern_profile_apart_from(overlay, &profile_name(rival_label, preset, duty))
         }
     };
     proposal.assign(assignment, profile_uid);
@@ -393,11 +454,11 @@ fn build_case_base(
     let cpu_temp = key_temps.cpu.as_ref().ok_or_else(|| CCError::UserError {
         msg: "Case fans were assigned but no CPU temp was selected".to_string(),
     })?;
-    let cpu_member_uid = build_case_member(proposal, context, cpu_temp, preset, "CPU", duty);
+    let cpu_member_uid = build_case_member(proposal, context, cpu_temp, preset, "CPU", duty)?;
     let Some(gpu_temp) = key_temps.gpu.as_ref() else {
         return Ok(cpu_member_uid);
     };
-    let gpu_member_uid = build_case_member(proposal, context, gpu_temp, preset, "GPU", duty);
+    let gpu_member_uid = build_case_member(proposal, context, gpu_temp, preset, "GPU", duty)?;
     let mix = build_mix_profile(
         &profile_name("Case Airflow", preset, duty),
         vec![cpu_member_uid, gpu_member_uid],
@@ -416,7 +477,7 @@ fn build_case_member(
     preset: Preset,
     label: &str,
     duty: ChannelDuty,
-) -> ProfileUID {
+) -> Result<ProfileUID, CCError> {
     let entry = TUNING.case.member.get(preset);
     build_from_entry(
         proposal,
@@ -428,21 +489,36 @@ fn build_case_member(
     )
 }
 
-/// Exhaust overlay offset: output = base - bias%. Running `bias` below the shared thermal demand
-/// biases the case toward positive pressure (more intake than exhaust). A single pair is the
-/// static-offset encoding: the engine returns that offset for any duty, and the editor shows it as
-/// one knob rather than a curve to decode. The engine clamps the sum, so a base below the bias
-/// stops the fan rather than going negative.
-fn exhaust_offset_profile(bias: Duty) -> Vec<(Duty, Offset)> {
-    let bias_offset =
-        Offset::try_from(bias).expect("exhaust_bias_percent is validated <= 100, fits i8");
-    vec![(STATIC_OFFSET_DUTY, -bias_offset)]
+/// Slowed-role overlay offset: output = base - bias%, and never below `SLOWED_DUTY_MIN` while
+/// the base is running. Running one role `bias` below the shared thermal demand tilts the case
+/// pressure toward the other role.
+///
+/// A graph offset, since a static one stops the slowed fan whenever the base is at or below the
+/// bias, which a calibrated fan's low idle is. The offset grows with the base, one for one, until
+/// it reaches the bias at the knee, so the output holds the minimum up to there and follows the
+/// base from then on:
+///
+/// ```text
+/// base    0   1   1 + bias   100
+/// offset  0   0    -bias    -bias
+/// ```
+fn bias_offset_profile(bias: Duty) -> Vec<(Duty, Offset)> {
+    assert!(bias <= 100, "bias_percent is validated");
+    let knee = (SLOWED_DUTY_MIN + bias).min(100);
+    let knee_offset = -Offset::try_from(knee - SLOWED_DUTY_MIN).expect("at most 99, fits i8");
+    let mut profile = vec![
+        (0, 0),
+        (SLOWED_DUTY_MIN, 0),
+        (knee, knee_offset),
+        (100, knee_offset),
+    ];
+    // A bias of 0 or of 99 and more puts two points on one duty.
+    profile.dedup_by_key(|(duty, _)| *duty);
+    profile
 }
 
-/// The duty coordinate a static overlay offset is stored at. Any value works, since a one-pair
-/// profile returns its offset for every duty; the UI writes 50, so generated profiles match what
-/// the editor produces.
-const STATIC_OFFSET_DUTY: Duty = 50;
+/// The lowest duty a slowed case fan gets while its base is running.
+const SLOWED_DUTY_MIN: Duty = 1;
 
 /// A Mix profile combining member profiles with the given function. Its own function is the
 /// default identity: the members already carry their curves and smoothing.
@@ -506,7 +582,7 @@ fn add_aio_pump(
                     msg: "An AIO pump was assigned but no CPU or liquid temp was selected"
                         .to_string(),
                 })?;
-            build_from_entry(proposal, context, entry, base, &name, duty)
+            build_from_entry(proposal, context, entry, base, &name, duty)?
         }
     };
     proposal.assign(assignment, profile_uid);
@@ -557,7 +633,7 @@ fn add_aio_radiator(
         gpu_temp.is_some(),
     )?;
     let profile_uid = match gpu_temp {
-        Some(gpu_temp) => build_radiator_mix(proposal, context, gpu_temp, preset, duty, loop_uid),
+        Some(gpu_temp) => build_radiator_mix(proposal, context, gpu_temp, preset, duty, loop_uid)?,
         None => loop_uid,
     };
     proposal.assign(assignment, profile_uid);
@@ -606,7 +682,7 @@ fn build_radiator_mix(
     preset: Preset,
     duty: ChannelDuty,
     loop_uid: ProfileUID,
-) -> ProfileUID {
+) -> Result<ProfileUID, CCError> {
     // The member must be able to idle below the loop curve, so it does not take the channel floor.
     let member_duty = ChannelDuty {
         floor: None,
@@ -619,13 +695,13 @@ fn build_radiator_mix(
         gpu_temp,
         &profile_name("AIO Radiator GPU", preset, member_duty),
         member_duty,
-    );
+    )?;
     let mix = build_mix_profile(
         &profile_name("AIO Radiator", preset, duty),
         vec![loop_uid, gpu_uid],
         ProfileMixFunctionType::Max,
     );
-    proposal.intern_profile(mix)
+    Ok(proposal.intern_profile(mix))
 }
 
 /// Chooses the radiator's temp source and matching curve band. A Delta custom sensor is created
@@ -642,7 +718,7 @@ fn resolve_radiator_source(
         context.custom_sensors_device_uid.as_ref(),
     ) {
         let sensor_id =
-            proposal.intern_custom_sensor(build_delta_sensor(liquid.clone(), ambient.clone()));
+            proposal.intern_custom_sensor(build_delta_sensor(liquid.clone(), ambient.clone()))?;
         let source = TempSource {
             temp_name: sensor_id,
             device_uid: custom_sensors_device_uid.clone(),
@@ -745,7 +821,7 @@ fn build_laptop_graph(
     let entry = TUNING.laptop.get(preset);
     let name = profile_name("Laptop Fan", preset, duty);
     let profile_uid = if smooth {
-        build_from_entry(proposal, context, entry, cpu, &name, duty)
+        build_from_entry(proposal, context, entry, cpu, &name, duty)?
     } else {
         build_entry_with_source(proposal, entry, cpu.clone(), &name, duty)
     };
@@ -767,8 +843,8 @@ fn build_laptop_mix(
     let gpu = key_temps.gpu.as_ref().ok_or_else(|| CCError::UserError {
         msg: "A laptop Mix source needs a GPU temp".to_string(),
     })?;
-    let cpu_member = build_laptop_member(proposal, context, cpu, preset, duty);
-    let gpu_member = build_laptop_member(proposal, context, gpu, preset, duty);
+    let cpu_member = build_laptop_member(proposal, context, cpu, preset, duty)?;
+    let gpu_member = build_laptop_member(proposal, context, gpu, preset, duty)?;
     let mix = build_mix_profile(
         &profile_name("Laptop Mix", preset, duty),
         vec![cpu_member, gpu_member],
@@ -784,7 +860,7 @@ fn build_laptop_member(
     temp: &TempSource,
     preset: Preset,
     duty: ChannelDuty,
-) -> ProfileUID {
+) -> Result<ProfileUID, CCError> {
     let entry = TUNING.laptop.get(preset);
     build_from_entry(
         proposal,
@@ -834,14 +910,14 @@ fn build_from_entry(
     base_temp: &TempSource,
     name: &str,
     duty: ChannelDuty,
-) -> ProfileUID {
+) -> Result<ProfileUID, CCError> {
     let source = match entry {
         SetupEntry::Graph { smoothing, .. } => {
-            resolve_entry_source(proposal, context, base_temp, smoothing.as_ref())
+            resolve_entry_source(proposal, context, base_temp, smoothing.as_ref())?
         }
         SetupEntry::Fixed { .. } => base_temp.clone(),
     };
-    build_entry_with_source(proposal, entry, source, name, duty)
+    Ok(build_entry_with_source(proposal, entry, source, name, duty))
 }
 
 /// Resolves the temp source for a graph entry: the raw temp, or (when the entry sets smoothing and
@@ -852,19 +928,19 @@ fn resolve_entry_source(
     context: &DeviceContext,
     base: &TempSource,
     smoothing: Option<&SmoothingSpec>,
-) -> TempSource {
+) -> Result<TempSource, CCError> {
     let Some(smoothing) = smoothing else {
-        return base.clone();
+        return Ok(base.clone());
     };
     let Some(custom_sensors_device_uid) = context.custom_sensors_device_uid.clone() else {
-        return base.clone();
+        return Ok(base.clone());
     };
-    let sensor_id =
-        proposal.intern_custom_sensor(build_ema_sensor(base.clone(), smoothing.ema_window_seconds));
-    TempSource {
+    let sensor_id = proposal
+        .intern_custom_sensor(build_ema_sensor(base.clone(), smoothing.ema_window_seconds))?;
+    Ok(TempSource {
         temp_name: sensor_id,
         device_uid: custom_sensors_device_uid,
-    }
+    })
 }
 
 /// Builds a Function from a named spec in the tuning data. A spec with no Standard fields is a
@@ -1069,7 +1145,7 @@ struct Existing<'a> {
     profile_uid_by_signature: HashMap<String, &'a ProfileUID>,
     function_uid_by_name: HashMap<&'a str, &'a FunctionUID>,
     function_uid_by_signature: HashMap<String, &'a FunctionUID>,
-    custom_sensor_ids: HashSet<&'a str>,
+    custom_sensor_by_id: HashMap<&'a str, &'a CustomSensor>,
 }
 
 impl<'a> Existing<'a> {
@@ -1095,9 +1171,9 @@ impl<'a> Existing<'a> {
                 .iter()
                 .map(|function| (function_signature(function), &function.uid))
                 .collect(),
-            custom_sensor_ids: custom_sensors
+            custom_sensor_by_id: custom_sensors
                 .iter()
-                .map(|sensor| sensor.id.as_str())
+                .map(|sensor| (sensor.id.as_str(), sensor))
                 .collect(),
         }
     }
@@ -1110,7 +1186,7 @@ impl<'a> Existing<'a> {
             profile_uid_by_signature: HashMap::new(),
             function_uid_by_name: HashMap::new(),
             function_uid_by_signature: HashMap::new(),
-            custom_sensor_ids: HashSet::new(),
+            custom_sensor_by_id: HashMap::new(),
         }
     }
 }
@@ -1146,19 +1222,54 @@ impl<'a> Proposal<'a> {
 
     /// Returns the id of an existing or already-proposed identical custom sensor, or stores this
     /// one and returns its id. A sensor's id is its name, so an existing id is a reuse.
-    fn intern_custom_sensor(&mut self, sensor: CustomSensor) -> TempName {
-        if self.existing.custom_sensor_ids.contains(sensor.id.as_str()) {
-            return sensor.id;
+    ///
+    /// The generated id names only the temp, and two devices can each have a `temp1`. An id held
+    /// by a sensor that reads something else is therefore a different sensor: this one then
+    /// takes an id that also names its device.
+    ///
+    /// That id can be taken too: the sources of a saved sensor are the user's to edit, and
+    /// device uids can share their first characters. The request is then refused.
+    fn intern_custom_sensor(&mut self, mut sensor: CustomSensor) -> Result<TempName, CCError> {
+        if self.id_reads_other_sources(&sensor) {
+            sensor.id = id_with_device(&sensor);
+            if self.id_reads_other_sources(&sensor) {
+                return Err(CCError::UserError {
+                    msg: format!(
+                        "The custom sensor '{}' already exists and reads other sources",
+                        sensor.id
+                    ),
+                });
+            }
+        }
+        if self
+            .existing
+            .custom_sensor_by_id
+            .contains_key(sensor.id.as_str())
+        {
+            return Ok(sensor.id);
         }
         let signature = custom_sensor_signature(&sensor);
         if let Some(existing_id) = self.custom_sensor_id_by_signature.get(&signature) {
-            return existing_id.clone();
+            return Ok(existing_id.clone());
         }
         let id = sensor.id.clone();
         self.custom_sensor_id_by_signature
             .insert(signature, id.clone());
         self.custom_sensors.push(sensor);
-        id
+        Ok(id)
+    }
+
+    /// Whether this sensor's id belongs to an existing or already-proposed sensor that reads
+    /// other sources. Only the sources are compared: a sensor the user has since edited, say to
+    /// another window, is still the same sensor.
+    fn id_reads_other_sources(&self, sensor: &CustomSensor) -> bool {
+        self.existing
+            .custom_sensor_by_id
+            .get(sensor.id.as_str())
+            .copied()
+            .into_iter()
+            .chain(self.custom_sensors.iter())
+            .any(|other| other.id == sensor.id && other.sources() != sensor.sources())
     }
 
     /// Returns the UID of an existing or already-proposed function, or stores this one and returns
@@ -1193,12 +1304,33 @@ impl<'a> Proposal<'a> {
     /// members collapse onto whichever kind was built first. Recording the signature of what would
     /// have been built lets the rest of this run collapse onto the reused entity too.
     fn intern_profile(&mut self, profile: Profile) -> ProfileUID {
+        self.intern_profile_unless(profile, None)
+    }
+
+    /// As `intern_profile`, but the existing profile named `rival_name` never matches by
+    /// definition. The intake and exhaust pressure overlays share one definition, and without
+    /// this a run that slows intake would hand those fans the profile named for exhaust.
+    fn intern_profile_apart_from(&mut self, profile: Profile, rival_name: &str) -> ProfileUID {
+        let rival_uid = self.existing.profile_uid_by_name.get(rival_name).copied();
+        self.intern_profile_unless(profile, rival_uid)
+    }
+
+    fn intern_profile_unless(
+        &mut self,
+        profile: Profile,
+        rival_uid: Option<&ProfileUID>,
+    ) -> ProfileUID {
         let signature = profile_signature(&profile);
+        let same_definition = self
+            .existing
+            .profile_uid_by_signature
+            .get(&signature)
+            .filter(|existing_uid| Some(**existing_uid) != rival_uid);
         if let Some(existing_uid) = self
             .existing
             .profile_uid_by_name
             .get(profile.name.as_str())
-            .or_else(|| self.existing.profile_uid_by_signature.get(&signature))
+            .or(same_definition)
         {
             let uid = (*existing_uid).clone();
             self.profile_uid_by_signature.insert(signature, uid.clone());
@@ -1231,6 +1363,24 @@ impl<'a> Proposal<'a> {
             assignments: self.assignments,
         }
     }
+}
+
+/// How much of a device uid goes into a sensor id: as much as the UI shows of one.
+const DEVICE_TAG_LEN: usize = 8;
+
+/// The sensor's id with the short uid of each device it reads, for when the plain id is
+/// taken by a sensor on another device.
+fn id_with_device(sensor: &CustomSensor) -> TempName {
+    let devices: Vec<&str> = sensor
+        .sources()
+        .iter()
+        .map(|source| {
+            let uid = source.device_uid.as_str();
+            uid.get(..DEVICE_TAG_LEN).unwrap_or(uid)
+        })
+        .collect();
+    assert!(devices.is_empty().not(), "generated sensors read a source");
+    format!("{} {}", sensor.id, devices.join(" "))
 }
 
 /// A definition fingerprint of a custom sensor, including its id and kind, so duplicate
@@ -1299,6 +1449,7 @@ mod tests {
                 kind: FanKind::CpuCooler,
                 preset: Preset::Performance,
             }],
+            case_pressure: CasePressure::Negative,
         }
     }
 
@@ -1327,6 +1478,11 @@ mod tests {
             serde_json::from_str(json).expect("request without overrides deserializes");
         assert!(parsed.preset_overrides.is_empty());
         assert_eq!(parsed.global_preset, Preset::Silent);
+        assert_eq!(
+            parsed.case_pressure,
+            CasePressure::Positive,
+            "an older client that omits the field keeps the positive bias"
+        );
     }
 
     /// Goal: the enum wire strings are stable, because the UI sends and matches these exact
@@ -1352,6 +1508,14 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&FanPosition::Bottom).unwrap(),
             "\"Bottom\""
+        );
+        assert_eq!(
+            serde_json::to_string(&CasePressure::Negative).unwrap(),
+            "\"Negative\""
+        );
+        assert_eq!(
+            serde_json::to_string(&CasePressure::Neutral).unwrap(),
+            "\"Neutral\""
         );
     }
 
@@ -1383,6 +1547,7 @@ mod tests {
             },
             global_preset: preset,
             preset_overrides: Vec::new(),
+            case_pressure: CasePressure::Positive,
         }
     }
 
@@ -1414,6 +1579,7 @@ mod tests {
             },
             global_preset: preset,
             preset_overrides: Vec::new(),
+            case_pressure: CasePressure::Positive,
         }
     }
 
@@ -1539,6 +1705,7 @@ mod tests {
             },
             global_preset: Preset::Silent,
             preset_overrides: Vec::new(),
+            case_pressure: CasePressure::Positive,
         };
         let response = propose(&request, &test_context()).expect("generates");
         assert!(response.profiles.is_empty());
@@ -1762,6 +1929,7 @@ mod tests {
             },
             global_preset: preset,
             preset_overrides: Vec::new(),
+            case_pressure: CasePressure::Positive,
         }
     }
 
@@ -1829,15 +1997,12 @@ mod tests {
             .iter()
             .find(|p| p.name.contains("Exhaust"))
             .expect("has exhaust");
+        let bias = TUNING.case.pressure.bias_percent;
         let offsets = exhaust.offset_profile().expect("has an offset");
+        assert_eq!(offsets, bias_offset_profile(bias).as_slice());
         assert_eq!(
-            offsets.len(),
-            1,
-            "a static offset, not a curve the user has to decode"
-        );
-        assert_eq!(
-            offsets[0].1,
-            -Offset::try_from(TUNING.case.pressure.exhaust_bias_percent).expect("fits"),
+            offsets.last().expect("has points").1,
+            -Offset::try_from(bias).expect("fits"),
             "exhaust runs the configured bias below the base for positive pressure"
         );
         let intake = response
@@ -1849,6 +2014,158 @@ mod tests {
             intake.profile_uid, mix.uid,
             "intake follows the airflow demand itself, with nothing wrapped around it"
         );
+    }
+
+    /// The profile UID the run assigned to a channel.
+    fn assigned_uid<'a>(response: &'a GenerateProfilesResponse, channel_name: &str) -> &'a str {
+        response
+            .assignments
+            .iter()
+            .find(|assignment| assignment.channel_name == channel_name)
+            .map(|assignment| assignment.profile_uid.as_str())
+            .expect("the channel is assigned")
+    }
+
+    /// Goal: a slowed case fan keeps turning while its base runs. With a static offset it stopped
+    /// whenever the base sat at or below the bias, which a calibrated fan's idle does.
+    /// Method: run every base duty through the offset as the engine does.
+    #[test]
+    fn slowed_case_fan_never_stops_while_the_base_runs() {
+        let bias = TUNING.case.pressure.bias_percent;
+        let profile = crate::engine::utils::normalize_offset_profile(&bias_offset_profile(bias));
+        let slowed = |base: Duty| {
+            let offset = crate::engine::utils::interpolate_offset_profile(&profile, base);
+            Duty::try_from((i16::from(base) + i16::from(offset)).clamp(0, 100)).unwrap()
+        };
+        assert_eq!(slowed(0), 0, "a stopped base stays stopped");
+        let mut previous = 0;
+        for base in 1..=100 {
+            let duty = slowed(base);
+            assert_eq!(
+                duty,
+                base.saturating_sub(bias).max(SLOWED_DUTY_MIN),
+                "base {base}"
+            );
+            assert!(duty >= previous, "output never falls as the base rises");
+            previous = duty;
+        }
+    }
+
+    /// Goal: the offset stays a valid graph at the edges of the allowed bias.
+    /// Method: build it for 0, 99 and 100 and check the duties strictly increase.
+    #[test]
+    fn bias_offset_profile_has_distinct_duties_at_the_edges() {
+        for bias in [0, 99, 100] {
+            let profile = bias_offset_profile(bias);
+            assert!(
+                profile.windows(2).all(|pair| pair[0].0 < pair[1].0),
+                "{profile:?}"
+            );
+        }
+    }
+
+    /// Goal: negative pressure swaps the roles, so exhaust carries the demand and intake runs the
+    /// bias below it. Method: generate with `Negative`, then assert the exhaust fan is assigned
+    /// the Mix itself while the one Overlay is the intake's, references the Mix and carries the
+    /// same bias the positive case gives exhaust.
+    #[test]
+    fn negative_pressure_slows_intake_instead_of_exhaust() {
+        let mut request = case_request(Preset::Balanced, true);
+        request.case_pressure = CasePressure::Negative;
+        let response = propose(&request, &test_context()).expect("generates");
+        assert_eq!(count_p_type(&response.profiles, &ProfileType::Overlay), 1);
+        let mix = response
+            .profiles
+            .iter()
+            .find(|p| p.p_type() == ProfileType::Mix)
+            .expect("has a mix base");
+        assert_eq!(
+            assigned_uid(&response, "fan3"),
+            mix.uid,
+            "exhaust is the demand"
+        );
+        let intake = find_profile(&response.profiles, assigned_uid(&response, "fan2"));
+        assert_eq!(intake.p_type(), ProfileType::Overlay);
+        assert!(intake.name.contains("Intake"));
+        assert!(
+            response
+                .profiles
+                .iter()
+                .all(|p| p.name.contains("Exhaust").not()),
+            "exhaust gets no profile of its own"
+        );
+        assert_eq!(intake.member_profile_uids(), [mix.uid.clone()].as_slice());
+        let bias = TUNING.case.pressure.bias_percent;
+        let offsets = intake.offset_profile().expect("has an offset");
+        assert_eq!(offsets, bias_offset_profile(bias).as_slice());
+        assert_eq!(
+            offsets.last().expect("has points").1,
+            -Offset::try_from(bias).expect("fits")
+        );
+    }
+
+    /// Goal: neutral pressure slows neither role. Method: generate with `Neutral` and assert no
+    /// Overlay is proposed and both fans are assigned the one Mix base.
+    #[test]
+    fn neutral_pressure_gives_both_roles_the_base() {
+        let mut request = case_request(Preset::Balanced, true);
+        request.case_pressure = CasePressure::Neutral;
+        let response = propose(&request, &test_context()).expect("generates");
+        assert_eq!(count_p_type(&response.profiles, &ProfileType::Overlay), 0);
+        let mix = response
+            .profiles
+            .iter()
+            .find(|p| p.p_type() == ProfileType::Mix)
+            .expect("has a mix base");
+        assert_eq!(assigned_uid(&response, "fan2"), mix.uid);
+        assert_eq!(assigned_uid(&response, "fan3"), mix.uid);
+    }
+
+    /// Goal: the positive and negative variants can sit side by side, so both can be kept as
+    /// Modes and compared. Method: generate positive, feed its profiles back in as existing, then
+    /// generate negative and assert it reuses the base and proposes only the intake overlay, under
+    /// its own name even though the exhaust overlay has the same definition.
+    #[test]
+    fn a_negative_run_after_a_positive_one_reuses_the_base() {
+        let context = test_context();
+        let positive = propose(&case_request(Preset::Balanced, true), &context).expect("generates");
+        let existing = Existing::from_entities(
+            &positive.profiles,
+            &positive.functions,
+            &positive.custom_sensors,
+        );
+        let mut request = case_request(Preset::Balanced, true);
+        request.case_pressure = CasePressure::Negative;
+        let negative = generate_proposal(&request, &context, &existing).expect("generates");
+        assert_eq!(negative.profiles.len(), 1, "only the intake overlay is new");
+        assert!(negative.profiles[0].name.contains("Intake"));
+        assert_eq!(
+            assigned_uid(&negative, "fan3"),
+            assigned_uid(&positive, "fan2"),
+            "exhaust now takes the base that intake had"
+        );
+    }
+
+    /// Goal: a pressure overlay the user renamed is still reused, so a re-run does not add a
+    /// copy beside it. Method: generate positive, rename its exhaust overlay, feed that back in
+    /// as existing, and assert a second positive run proposes nothing and assigns the renamed one.
+    #[test]
+    fn a_renamed_pressure_overlay_is_reused() {
+        let context = test_context();
+        let request = case_request(Preset::Balanced, true);
+        let mut first = propose(&request, &context).expect("generates");
+        let renamed_uid = assigned_uid(&first, "fan3").to_string();
+        first
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.uid == renamed_uid)
+            .expect("the exhaust overlay was proposed")
+            .name = "Rear fans".to_string();
+        let existing =
+            Existing::from_entities(&first.profiles, &first.functions, &first.custom_sensors);
+        let second = generate_proposal(&request, &context, &existing).expect("generates");
+        assert!(second.profiles.is_empty(), "nothing new is proposed");
+        assert_eq!(assigned_uid(&second, "fan3"), renamed_uid);
     }
 
     /// Goal: without a GPU temp, the base degrades to a single CPU graph (no Mix), still with one
@@ -1934,6 +2251,93 @@ mod tests {
             .all(|s| matches!(s.kind, CustomSensorKind::ExponentialMovingAvg { .. })));
     }
 
+    /// Goal: a CPU and a GPU whose temps are both named `temp1` each keep their own smoothing
+    /// sensor. They used to share one id, so one of the two was lost on saving and its profiles
+    /// followed the other device's temp.
+    /// Method: generate Silent with two same-named temps on different devices.
+    #[test]
+    fn same_named_temps_on_two_devices_get_distinct_ema_sensors() {
+        let mut request = case_request(Preset::Silent, true);
+        request.key_temps.cpu.as_mut().unwrap().temp_name = "temp1".to_string();
+        request.key_temps.gpu.as_mut().unwrap().temp_name = "temp1".to_string();
+        let response = propose(&request, &test_context()).expect("generates");
+        let ids: HashSet<&str> = response
+            .custom_sensors
+            .iter()
+            .map(|sensor| sensor.id.as_str())
+            .collect();
+        assert_eq!(response.custom_sensors.len(), 2);
+        assert_eq!(ids.len(), 2, "ids collide: {ids:?}");
+        let devices: HashSet<&str> = response
+            .custom_sensors
+            .iter()
+            .map(|sensor| sensor.sources()[0].device_uid.as_str())
+            .collect();
+        assert_eq!(devices.len(), 2, "each sensor reads its own device");
+    }
+
+    /// Goal: the same holds across runs, where the plain id was saved by an earlier run for
+    /// another device, and a later run still finds its own sensor again without a third copy.
+    /// Method: save a CPU-only run, then generate for a GPU with the same temp name, twice.
+    #[test]
+    fn a_saved_sensor_of_another_device_is_not_reused() {
+        let mut cpu_only = case_request(Preset::Silent, false);
+        cpu_only.key_temps.cpu.as_mut().unwrap().temp_name = "temp1".to_string();
+        let first = propose(&cpu_only, &test_context()).expect("generates");
+        assert_eq!(first.custom_sensors.len(), 1);
+
+        let mut both = case_request(Preset::Silent, true);
+        both.key_temps.cpu.as_mut().unwrap().temp_name = "temp1".to_string();
+        both.key_temps.gpu.as_mut().unwrap().temp_name = "temp1".to_string();
+        let existing =
+            Existing::from_entities(&first.profiles, &first.functions, &first.custom_sensors);
+        let second = generate_proposal(&both, &test_context(), &existing).expect("generates");
+        assert_eq!(second.custom_sensors.len(), 1, "only the GPU's is new");
+        assert_ne!(second.custom_sensors[0].id, first.custom_sensors[0].id);
+        assert_eq!(
+            second.custom_sensors[0].sources()[0].device_uid,
+            "dev-gpu-1"
+        );
+
+        let saved: Vec<CustomSensor> = first
+            .custom_sensors
+            .iter()
+            .chain(second.custom_sensors.iter())
+            .cloned()
+            .collect();
+        let existing = Existing::from_entities(&first.profiles, &first.functions, &saved);
+        let third = generate_proposal(&both, &test_context(), &existing).expect("generates");
+        assert!(third.custom_sensors.is_empty(), "both are reused");
+    }
+
+    /// Goal: a device-qualified id held by a sensor that reads something else is refused with
+    /// an error naming it. The sources of a saved sensor are editable, so this is user data
+    /// and must not panic.
+    /// Method: save both same-named sensors, point the qualified one at another temp, and
+    /// generate again.
+    #[test]
+    fn a_qualified_sensor_with_edited_sources_is_refused() {
+        let mut both = case_request(Preset::Silent, true);
+        both.key_temps.cpu.as_mut().unwrap().temp_name = "temp1".to_string();
+        both.key_temps.gpu.as_mut().unwrap().temp_name = "temp1".to_string();
+        let first = propose(&both, &test_context()).expect("generates");
+        let mut saved = first.custom_sensors.clone();
+        assert_eq!(saved.len(), 2);
+        let qualified = saved
+            .iter_mut()
+            .max_by_key(|sensor| sensor.id.len())
+            .expect("has sensors");
+        let qualified_id = qualified.id.clone();
+        qualified.sources_mut().expect("reads sources")[0].name = "temp2".to_string();
+
+        let existing = Existing::from_entities(&first.profiles, &first.functions, &saved);
+        let Err(CCError::UserError { msg }) = generate_proposal(&both, &test_context(), &existing)
+        else {
+            panic!("the taken id is refused as a user error");
+        };
+        assert!(msg.contains(&qualified_id), "{msg}");
+    }
+
     fn liquid_temp() -> TempSource {
         TempSource {
             temp_name: "Liquid".to_string(),
@@ -1960,6 +2364,7 @@ mod tests {
             key_temps,
             global_preset: preset,
             preset_overrides: Vec::new(),
+            case_pressure: CasePressure::Positive,
         }
     }
 
@@ -2229,6 +2634,7 @@ mod tests {
             key_temps,
             global_preset: preset,
             preset_overrides: Vec::new(),
+            case_pressure: CasePressure::Positive,
         }
     }
 
@@ -2660,6 +3066,7 @@ mod tests {
             },
             global_preset: Preset::Balanced,
             preset_overrides: Vec::new(),
+            case_pressure: CasePressure::Positive,
         }
     }
 

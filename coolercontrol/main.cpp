@@ -73,7 +73,10 @@ bool g_discardEnabled = true;
 // Returns an exit code if the app should exit immediately, or std::nullopt to continue launching.
 std::optional<int> parseCLIOptions(const QApplication& a) {
   QCommandLineParser parser;
-  parser.setApplicationDescription("CoolerControl GUI Desktop Application");
+  parser.setApplicationDescription(
+      "CoolerControl GUI Desktop Application\n\n"
+      "This is the desktop window only. The daemon has its own command line with many more\n"
+      "commands and options, see: coolercontrold --help");
   parser.addHelpOption();
   parser.addVersionOption();
   const QCommandLineOption debugOption(QStringList() << "d"

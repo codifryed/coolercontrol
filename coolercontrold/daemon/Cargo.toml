@@ -187,6 +187,12 @@ tonic-health = "0.14.9"
 # Pure Rust (libc only, no libsystemd C dependency). 0.5 for
 # `watchdog_enabled() -> Option<Duration>`; 0.4 used an out-parameter.
 sd-notify = "0.5.0"
+# The `man` subcommand: `clap_mangen` renders the page from the CLI definition and `roff`
+# writes the sections added to it. `roff` is `clap_mangen`'s own dependency, so it adds no
+# crate to the tree. These are the versions the page was written and tested with; no older
+# floor was tried.
+clap_mangen = "0.3.4"
+roff = "1.1"
 
 [dev-dependencies]
 serial_test = "4.0.1"

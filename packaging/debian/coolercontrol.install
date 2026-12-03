@@ -1,4 +1,5 @@
 usr/bin/coolercontrol
+usr/share/man/man1/coolercontrol.1
 usr/share/applications/org.coolercontrol.CoolerControl.*
 usr/share/icons/hicolor/scalable/apps/org.coolercontrol.CoolerControl*
 usr/share/icons/hicolor/symbolic/apps/org.coolercontrol.CoolerControl*

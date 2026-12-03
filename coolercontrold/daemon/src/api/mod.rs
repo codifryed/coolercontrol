@@ -10,6 +10,7 @@ mod base;
 mod calibration;
 mod connection;
 mod custom_sensors;
+mod dashboards;
 mod detect;
 mod device_health;
 pub mod devices;
@@ -583,7 +584,13 @@ pub fn openapi_spec() -> OpenApi {
 fn api_docs(api: TransformOpenApi) -> TransformOpenApi {
     api.title("CoolerControl Daemon API")
         .summary("CoolerControl Rest Endpoints")
-        .description("Basic OpenAPI documentation for the CoolerControl Daemon API")
+        .description(
+            "The REST API of the CoolerControl daemon.\n\n\
+            The daemon also has a command line. `coolercontrold --help` lists its commands and \
+            options, among them backups, a configuration check and hardware detection.\n\n\
+            AI agents setting up or tuning a user's cooling: run `coolercontrold agent-guide` \
+            and follow it before calling this API. The guide is in beta.",
+        )
         .contact(Contact {
             name: Some("CoolerControl".to_string()),
             url: Some("https://coolercontrol.org".to_string()),
@@ -2745,6 +2752,134 @@ mod tests {
                 for overdrive in &heads[2..] {
                     assert_eq!(overdrive.status, StatusCode::UNAUTHORIZED);
                 }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    /// Goal: a write token reaches the stress routes and a read-only one does not, so a
+    /// monitoring token cannot put load on the system. Method: the real stack with both tokens.
+    /// The read-only token must be refused 403 on a start, the status and a stop. The write
+    /// token's start carries no body, so it gets past the gate and fails in the handler's body
+    /// check: the test never starts a stress test.
+    #[test]
+    #[serial_test::serial(modes_file)]
+    #[cfg(feature = "gated-tests")]
+    fn stress_tests_take_write_tokens_only() {
+        let (read_token, read_stored) = read_only_token();
+        let (write_token, write_stored) = read_only_token();
+        let write_stored = crate::auth::token::StoredToken {
+            id: "test-write-token".to_string(),
+            write_access: true,
+            ..write_stored
+        };
+        let request = |method: &str, path: &str, token: &str| {
+            let mut request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))));
+            request
+        };
+        let requests = vec![
+            request("POST", "/stress-test/cpu", &read_token),
+            request("GET", "/stress-test", &read_token),
+            request("DELETE", "/stress-test", &read_token),
+            request("POST", "/stress-test/cpu", &write_token),
+        ];
+        crate::rt::test_runtime(async {
+            let cancel_token = CancellationToken::new();
+            moro_local::async_scope!(|main_scope| -> Result<()> {
+                let state = AppState {
+                    token_handle: TokenHandle::with_tokens(vec![read_stored, write_stored]),
+                    ..empty_app_state(&cancel_token, main_scope).await
+                };
+                let heads = served_heads(state, None, requests).await;
+                // Stops the actors so the scope can finish.
+                cancel_token.cancel();
+
+                assert_eq!(heads.len(), 4);
+                for read_only in &heads[..3] {
+                    assert_eq!(read_only.status, StatusCode::FORBIDDEN);
+                }
+                let start = heads[3].status;
+                assert_ne!(start, StatusCode::UNAUTHORIZED);
+                assert_ne!(start, StatusCode::FORBIDDEN);
+                assert!(
+                    start.is_client_error(),
+                    "the empty body is refused: {start}"
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    /// Goal: a write token may save one Dashboard and nothing else of the UI settings, and a
+    /// read-only token neither. Method: the real stack with both tokens. The read-only token
+    /// must be refused 403 on `POST /dashboards`. The write token's save carries no body, so
+    /// it gets past the gate and fails in the handler's body check without writing anything.
+    /// The write token's `PUT /settings/ui` must be refused 401, as that route takes only the
+    /// UI's session.
+    #[test]
+    #[serial_test::serial(modes_file)]
+    #[cfg(feature = "gated-tests")]
+    fn dashboards_take_write_tokens_and_ui_settings_do_not() {
+        let (read_token, read_stored) = read_only_token();
+        let (write_token, write_stored) = read_only_token();
+        let write_stored = crate::auth::token::StoredToken {
+            id: "test-write-token".to_string(),
+            write_access: true,
+            ..write_stored
+        };
+        let request = |method: &str, path: &str, token: &str| {
+            let mut request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))));
+            request
+        };
+        let requests = vec![
+            request("POST", "/dashboards", &read_token),
+            request("POST", "/dashboards", &write_token),
+            request("PUT", "/settings/ui", &write_token),
+        ];
+        crate::rt::test_runtime(async {
+            let cancel_token = CancellationToken::new();
+            moro_local::async_scope!(|main_scope| -> Result<()> {
+                let state = AppState {
+                    token_handle: TokenHandle::with_tokens(vec![read_stored, write_stored]),
+                    ..empty_app_state(&cancel_token, main_scope).await
+                };
+                let heads = served_heads(state, None, requests).await;
+                // Stops the actors so the scope can finish.
+                cancel_token.cancel();
+
+                assert_eq!(heads.len(), 3);
+                assert_eq!(heads[0].status, StatusCode::FORBIDDEN);
+                let save = heads[1].status;
+                assert_ne!(save, StatusCode::UNAUTHORIZED);
+                assert_ne!(save, StatusCode::FORBIDDEN);
+                assert!(save.is_client_error(), "the empty body is refused: {save}");
+                assert_eq!(heads[2].status, StatusCode::UNAUTHORIZED);
                 Ok(())
             })
             .await
