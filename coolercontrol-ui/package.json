@@ -76,10 +76,10 @@
     ],
     "overrides": {
         "editorconfig": {
-            "minimatch": "^11.0.5"
+            "minimatch": "^11.0.8"
         },
         "js-beautify": {
-            "glob": "^14.0.4"
+            "glob": "^14.0.6"
         },
         "postcss-selector-parser": "^7.1.6"
     },
