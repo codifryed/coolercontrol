@@ -24,10 +24,29 @@ const section = computed(() => {
     return id != null ? sectionById(id) : undefined
 })
 
-// Every section shares this one scroll area, so arriving from another section
-// (Monitoring -> Cooling, or a Full chart link back) leaves the list sitting at
-// the previous section's offset, with the page you just opened off-screen.
 const panelRef = ref<HTMLElement>()
+const scrollAreaRef = ref<InstanceType<typeof UiScrollArea>>()
+
+// Every section shares this one scroll area, so each section's offset is kept
+// here for the session: saved on leaving, restored on return, top when new.
+const sectionOffsets = new Map<SectionId, number>()
+let shownSection = section.value?.id
+
+// Runs before the panel re-renders, so the viewport still holds the outgoing
+// section's offset when it is saved.
+const followSection = async (): Promise<void> => {
+    const next = section.value?.id
+    if (next === shownSection) return
+    const leaving = scrollAreaRef.value?.viewport()
+    if (shownSection != null && leaving != null) {
+        sectionOffsets.set(shownSection, leaving.scrollTop)
+    }
+    shownSection = next
+    if (next == null) return
+    await nextTick()
+    const arriving = scrollAreaRef.value?.viewport()
+    if (arriving != null) arriving.scrollTop = sectionOffsets.get(next) ?? 0
+}
 
 // Pinned rows are shortcuts that keep pointing at a channel's canonical page,
 // so they are a stale match on any other page, and even on the canonical one
@@ -104,7 +123,14 @@ const revealActiveEntry = async (): Promise<void> => {
     if (entries.some(isInView)) return
     centreInView(entries[0])
 }
-watch(() => route.fullPath, revealActiveEntry)
+// Restore first: the reveal then only moves a restored list that hides the entry.
+watch(
+    () => route.fullPath,
+    async () => {
+        await followSection()
+        await revealActiveEntry()
+    },
+)
 onMounted(revealActiveEntry)
 </script>
 
@@ -119,7 +145,7 @@ onMounted(revealActiveEntry)
                  its automatic minimum the full panel height, so the heading pushes
                  the column past the splitter panel, which clips it. -->
             <div class="min-h-0 flex-1">
-                <UiScrollArea>
+                <UiScrollArea ref="scrollAreaRef">
                     <HomePanel v-if="section.id === 'home'" />
                     <CoolingPanel v-else-if="section.id === 'cooling'" />
                     <MonitoringPanel v-else-if="section.id === 'monitoring'" />
