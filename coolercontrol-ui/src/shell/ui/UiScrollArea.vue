@@ -46,6 +46,10 @@ useResizeObserver(
 )
 onMounted(measure)
 
+// The scrolling element, for callers that save and restore the offset.
+const viewport = (): HTMLElement | undefined => viewportRef.value?.viewportElement
+defineExpose({ viewport })
+
 // Hold the panel colour solid near the edge, then fade across several rows so the
 // cue reads clearly rather than veiling only the last pixel. The bottom fade is
 // taller so a visible band survives above the browser's link status bar, which
