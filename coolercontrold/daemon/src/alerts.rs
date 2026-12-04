@@ -4,6 +4,7 @@
 use crate::api::actor::AlertHandle;
 use crate::api::CCError;
 use crate::calibration::{CalibrationAlertGate, DiagnosisRegistry};
+use crate::config_health::{ConfigHealth, StoreFile};
 use crate::device::UID;
 use crate::events::notifier::{self, NotificationHandle, NotificationIcon};
 use crate::overrides::OverridesController;
@@ -495,6 +496,11 @@ pub struct AlertController {
     logs: RefCell<VecDeque<AlertLog>>,
     logs_dirty: Cell<bool>,
     last_log_flush: Cell<Instant>,
+    /// When startup found the alerts file invalid: no alerts, and no edits.
+    config_file: StoreFile,
+    /// The daemon started without devices, on an invalid `config.toml`. Every source
+    /// would then fail to resolve, which says nothing about the hardware.
+    devices_absent: bool,
 }
 
 impl AlertController {
@@ -503,6 +509,24 @@ impl AlertController {
         all_devices: AllDevices,
         overrides: Rc<OverridesController>,
         diagnosis_registry: Rc<DiagnosisRegistry>,
+        config_health: &ConfigHealth,
+    ) -> Result<Self> {
+        Self::init_at(
+            paths::alert_config_file(),
+            all_devices,
+            overrides,
+            diagnosis_registry,
+            config_health,
+        )
+        .await
+    }
+
+    async fn init_at(
+        config_path: &Path,
+        all_devices: AllDevices,
+        overrides: Rc<OverridesController>,
+        diagnosis_registry: Rc<DiagnosisRegistry>,
+        config_health: &ConfigHealth,
     ) -> Result<Self> {
         let alert_controller = Self {
             all_devices,
@@ -516,8 +540,15 @@ impl AlertController {
             // Set to a past time so the first state change always flushes immediately.
             #[allow(clippy::unchecked_time_subtraction)]
             last_log_flush: Cell::new(Instant::now() - LOG_FLUSH_COOLDOWN),
+            config_file: StoreFile::new(config_path, config_health),
+            devices_absent: config_health.devices_absent(),
         };
-        alert_controller.load_data_from_alert_config_file().await?;
+        if alert_controller.config_file.is_usable() {
+            alert_controller.load_data_from_alert_config_file().await?;
+        } else {
+            warn!("Alerts are off: the Alerts configuration file is invalid.");
+            alert_controller.fill_logs(Self::load_logs_from_data_dir(Vec::new()).await);
+        }
         Ok(alert_controller)
     }
 
@@ -559,8 +590,8 @@ impl AlertController {
             );
             cc_fs::create_dir_all(config_dir).await?;
         }
-        let path = paths::alert_config_file().to_path_buf();
-        let config_contents = read_or_init_alert_config(&path).await?;
+        let path = self.config_file.path();
+        let config_contents = read_or_init_alert_config(path).await?;
         let alert_config: AlertConfigFile =
             serde_json::from_str(&config_contents).map_err(|err| {
                 anyhow!(
@@ -576,13 +607,14 @@ impl AlertController {
                 alerts_lock.insert(alert.uid.clone(), alert);
             }
         }
-        let logs = Self::load_logs_from_data_dir(alert_config.logs).await;
-        {
-            let mut logs_lock = self.logs.borrow_mut();
-            logs_lock.clear();
-            logs_lock.extend(logs);
-        }
+        self.fill_logs(Self::load_logs_from_data_dir(alert_config.logs).await);
         Ok(())
+    }
+
+    fn fill_logs(&self, logs: Vec<AlertLog>) {
+        let mut logs_lock = self.logs.borrow_mut();
+        logs_lock.clear();
+        logs_lock.extend(logs);
     }
 
     /// Loads alert logs from the data-dir file, migrating from the legacy combined
@@ -591,9 +623,16 @@ impl AlertController {
         let path = paths::alert_logs_file();
         if path.exists() {
             let contents = cc_fs::read_txt(path).await.unwrap_or_default();
-            return serde_json::from_str::<AlertLogsFile>(&contents)
-                .map(|f| f.logs)
-                .unwrap_or_default();
+            return match serde_json::from_str::<AlertLogsFile>(&contents) {
+                Ok(file) => file.logs,
+                Err(err) => {
+                    warn!(
+                        "Alert logs file {} is unusable, starting with an empty log: {err}",
+                        path.display()
+                    );
+                    Vec::new()
+                }
+            };
         }
         if legacy_logs.is_empty() {
             return Vec::new();
@@ -632,12 +671,13 @@ impl AlertController {
     /// Saves alert configuration (thresholds, settings) to `/etc/coolercontrol/alerts.json`.
     /// Logs are intentionally excluded; use `save_alert_logs` for those.
     async fn save_alert_data_to_config(&self) -> Result<()> {
+        self.config_file.ensure_usable()?;
         let alert_config = AlertConfigFile {
             alerts: self.alerts.borrow().values().cloned().collect(),
             logs: Vec::new(),
         };
         let alert_config_json = serde_json::to_string(&alert_config)?;
-        cc_fs::write_string_atomic(paths::alert_config_file(), alert_config_json)
+        cc_fs::write_string_atomic(self.config_file.path(), alert_config_json)
             .await
             .map_err(|err| anyhow!("Writing Alert Configuration File - {err}"))
     }
@@ -677,6 +717,7 @@ impl AlertController {
 
     /// Creates a new Alert
     pub async fn create(&self, mut alert: Alert) -> Result<()> {
+        self.config_file.ensure_usable()?;
         alert.normalize_sources();
         if self.alerts.borrow().contains_key(&alert.uid) {
             return Err(CCError::UserError {
@@ -691,6 +732,7 @@ impl AlertController {
     /// Runtime state carries over per source, so an edit never re-arms a kept source.
     /// An edge crossed by the edit is announced here because no later tick would.
     pub async fn update(&self, mut alert: Alert) -> Result<()> {
+        self.config_file.ensure_usable()?;
         alert.normalize_sources();
         let announcement = {
             let mut alerts_lock = self.alerts.borrow_mut();
@@ -839,6 +881,7 @@ impl AlertController {
 
     /// Deletes an existing Alert
     pub async fn delete(&self, alert_uid: UID) -> Result<()> {
+        self.config_file.ensure_usable()?;
         let Some(alert) = self.alerts.borrow_mut().shift_remove(&alert_uid) else {
             return Err(CCError::NotFound {
                 msg: format!("Alert with uid {alert_uid} does not exist"),
@@ -863,6 +906,9 @@ impl AlertController {
     /// Processes all Alerts, firing off messages if an alert state has changed.
     /// This function should be called in the main loop.
     pub fn process_alerts(&self) {
+        if self.devices_absent {
+            return;
+        }
         let events = self.process_and_collect_alerts_to_fire();
         for event in &events {
             self.dispatch_event(event);
@@ -1634,27 +1680,13 @@ struct AlertLogsFile {
 ///
 /// An empty file holds no alerts to lose, and is what an interrupted write used to leave behind,
 /// so it counts as missing. Any other contents are returned as they are, for the parse to judge.
+/// An unreadable file fails the load and is left as it is.
 async fn read_or_init_alert_config(path: &Path) -> Result<String> {
-    match cc_fs::read_txt(path).await {
-        Ok(contents) if contents.trim().is_empty().not() => return Ok(contents),
-        Ok(_) => warn!(
-            "Alerts configuration file {} is empty. Replacing it with the default.",
-            path.display()
-        ),
-        Err(_) => info!("Writing a new Alerts configuration file"),
-    }
     let default_json = serde_json::to_string(&AlertConfigFile {
         alerts: Vec::new(),
         logs: Vec::new(),
     })?;
-    cc_fs::write_string_atomic(path, default_json)
-        .await
-        .map_err(|err| anyhow!("Writing new configuration file: {} - {err}", path.display()))?;
-    let contents = cc_fs::read_txt(path)
-        .await
-        .map_err(|err| anyhow!("Reading configuration file {} - {err}", path.display()))?;
-    assert!(contents.trim().is_empty().not());
-    Ok(contents)
+    crate::config_health::read_or_init(path, default_json.as_bytes()).await
 }
 
 /// Validates that `contents` parse as an alerts config file.
@@ -3036,6 +3068,102 @@ mod tests {
         assert!(validate(&contents).is_err());
     }
 
+    /// Goal: an alerts.json that cannot be read is never replaced by the default. Method: load
+    /// a file holding invalid UTF-8 and check the load fails and the bytes are unchanged.
+    #[test]
+    fn unreadable_alert_config_fails_and_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("alerts.json");
+        std::fs::write(&path, [0xff, 0xfe, b'{']).unwrap();
+        assert!(cc_fs::test_runtime(read_or_init_alert_config(&path)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe, b'{']);
+    }
+
+    /// Goal: a daemon without devices, on an invalid config.toml, leaves its alerts alone:
+    /// none goes to `Error` for a source that only safe mode took away. Method: start with
+    /// a junk config.toml and no devices, add an enabled alert and process. Its state and
+    /// the log must not move, while the same evaluation without the gate ends in `Error`.
+    #[test]
+    fn alerts_are_not_processed_without_devices() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("config.toml"), "settings = = broken").unwrap();
+            let health = crate::config_validate::check_health(dir.path()).await;
+            assert!(health.devices_absent());
+
+            let controller = AlertController::init_at(
+                &dir.path().join("alerts.json"),
+                Rc::new(HashMap::new()),
+                Rc::new(OverridesController::empty()),
+                Rc::new(DiagnosisRegistry::new()),
+                &health,
+            )
+            .await
+            .unwrap();
+            assert!(controller.devices_absent);
+            let alert = make_alert("a", 20.0, 80.0, AlertState::Inactive);
+            controller
+                .alerts
+                .borrow_mut()
+                .insert(alert.uid.clone(), alert);
+            let logs_before = controller.logs.borrow().len();
+
+            controller.process_alerts();
+
+            assert_eq!(controller.alerts.borrow()["a"].state, AlertState::Inactive);
+            assert_eq!(controller.logs.borrow().len(), logs_before);
+            assert!(controller.logs_dirty.get().not());
+
+            // What the gate holds back: with no device, the source cannot resolve.
+            let events = controller.process_and_collect_alerts_to_fire();
+            assert_eq!(events.len(), 1);
+            assert_eq!(controller.alerts.borrow()["a"].state, AlertState::Error);
+        });
+    }
+
+    /// Goal: an invalid alerts.json does not stop the controller from starting, switches
+    /// alerts off, and is never overwritten. Method: start on a junk file with the health
+    /// that the startup check reports for it, attempt every edit and a save, and compare
+    /// the file bytes.
+    #[test]
+    fn invalid_alert_config_starts_read_only_and_is_kept() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("alerts.json");
+            std::fs::write(&path, "{ not json").unwrap();
+            let health = crate::config_validate::check_health(dir.path()).await;
+            assert!(health.problem_at(&path).is_some());
+
+            let controller = AlertController::init_at(
+                &path,
+                Rc::new(HashMap::new()),
+                Rc::new(OverridesController::empty()),
+                Rc::new(DiagnosisRegistry::new()),
+                &health,
+            )
+            .await
+            .unwrap();
+
+            assert!(controller.get_all().0.is_empty());
+            let alert = make_alert("uid-1", 0.0, 100.0, AlertState::Inactive);
+            let refusals = [
+                controller.create(alert.clone()).await,
+                controller.update(alert).await,
+                controller.delete("uid-1".to_string()).await,
+                controller.save_alert_data_to_config().await,
+            ];
+            for refusal in refusals {
+                let err = refusal.unwrap_err();
+                assert!(matches!(
+                    err.downcast_ref::<CCError>(),
+                    Some(CCError::ConfigFileInvalid { .. })
+                ));
+            }
+            assert!(controller.get_all().0.is_empty());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+        });
+    }
+
     #[test]
     fn alert_config_file_legacy_deserializes_logs_for_migration() {
         // Goal: verify that an old-format alerts.json containing a `logs` array
@@ -3201,6 +3329,8 @@ mod tests {
             logs: RefCell::new(VecDeque::with_capacity(LOG_BUFFER_SIZE)),
             logs_dirty: Cell::new(false),
             last_log_flush: Cell::new(Instant::now()),
+            config_file: StoreFile::new(paths::alert_config_file(), &ConfigHealth::default()),
+            devices_absent: false,
         }
     }
 

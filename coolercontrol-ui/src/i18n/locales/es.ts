@@ -539,6 +539,30 @@ export default {
         },
     },
     views: {
+        configHealth: {
+            safeModeTitle: 'Modo seguro',
+            safeModeIntro:
+                'Un archivo de configuración del que depende el control de dispositivos no es válido. No se aplica ningún ajuste guardado y no se puede cambiar nada hasta que se repare el archivo y se reinicie el daemon. Hasta entonces, sus dispositivos siguen bajo el control de su propio firmware o de la BIOS.',
+            loginNotice:
+                'El daemon está en modo seguro porque un archivo de configuración no es válido. Inicie sesión para ver los detalles.',
+            bannerText: 'Archivo de configuración no válido: {files}',
+            details: 'Detalles',
+            problemsTitle: 'Problemas con archivos de configuración',
+            classControl: 'Necesario para el control de dispositivos',
+            classFeature: 'Esta función está desactivada',
+            classNotice: 'En uso, entradas ilegibles descartadas',
+            fixTitle: 'Cómo solucionarlo',
+            neverOverwritten:
+                'El daemon nunca sobrescribe un archivo no válido. Un cambio surte efecto tras reiniciar.',
+            fixRepair: 'Repare el archivo a mano y luego compruébelo:',
+            fixRestore: 'O restaure una copia de seguridad, si tiene una, con el daemon detenido:',
+            fixMoveAside:
+                'O aparte el archivo para empezar de nuevo con los valores predeterminados:',
+            fixRestart: 'Después reinicie el daemon, como servicio o como contenedor:',
+            docsLink: 'Documentación de los archivos de configuración',
+            alertsOff:
+                'Las alertas están desactivadas y no se pueden editar porque alerts.json no es válido.',
+        },
         daemon: {
             title: 'Daemon',
             daemonErrors: 'Errores del Daemon',

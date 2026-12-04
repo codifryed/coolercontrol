@@ -35,7 +35,7 @@ pub use state::FanStateMap;
 // pair; only the engine tests name them today.
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use state::{ChannelEntry, FanState};
-pub use store::{validate, CalibrationEntry, CalibrationStore};
+pub use store::{validate, validate_loadable, CalibrationEntry, CalibrationStore};
 
 use crate::device::{ChannelName, DeviceUID};
 use std::hash::{Hash, Hasher};

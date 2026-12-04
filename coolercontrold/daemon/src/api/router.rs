@@ -66,7 +66,7 @@ pub async fn grpc_error_middleware(request: Request, next: Next) -> Response {
     tonic::Status::new(code, message).into_http()
 }
 
-fn is_grpc_content_type(headers: &HeaderMap) -> bool {
+pub fn is_grpc_content_type(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())

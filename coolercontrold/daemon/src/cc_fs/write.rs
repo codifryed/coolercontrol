@@ -141,7 +141,7 @@ fn create_tmp_from(
 }
 
 /// `.{name}.{pid}.{sequence}.tmp` beside the target: the same filesystem, which a rename needs.
-fn tmp_sibling(target: &Path, file_name: &OsStr, sequence: u64) -> PathBuf {
+pub fn tmp_sibling(target: &Path, file_name: &OsStr, sequence: u64) -> PathBuf {
     let suffix = format!(".{}.{sequence}.tmp", std::process::id());
     let mut tmp_name = OsString::with_capacity(1 + file_name.len() + suffix.len());
     tmp_name.push(".");
@@ -187,7 +187,7 @@ fn rename_needs_in_place_write(err: &std::io::Error) -> bool {
 }
 
 /// Makes the rename itself durable. Best effort: the new contents are already safe.
-fn sync_parent_dir(target: &Path) {
+pub fn sync_parent_dir(target: &Path) {
     let Some(parent) = target.parent() else {
         return;
     };

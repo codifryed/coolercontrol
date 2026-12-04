@@ -18,6 +18,7 @@ import { plainToInstance } from 'class-transformer'
 import { HealthCheck } from '@/models/HealthCheck.ts'
 import { DaemonStatus, useDaemonState } from '@/stores/DaemonState.ts'
 import { showLoadingOverlay } from '@/components/loadingOverlay.ts'
+import { waitForDaemon } from '@/stores/restartWait.ts'
 import { useSettingsStore } from '@/stores/SettingsStore.ts'
 import { AlertLog, alertToast, AlertState } from '@/models/Alert.ts'
 import {
@@ -114,16 +115,15 @@ export const useDeviceStore = defineStore('device', () => {
 
     async function waitAndReload(wait_secs: number = 3): Promise<void> {
         showLoadingOverlay({ text: t('common.restarting') })
-        let s = 0
         const daemonState = useDaemonState()
-        while (s < 30) {
-            s++
-            // make sure daemon has re-connected before reloading
-            if (s > wait_secs && daemonState.connected) {
-                break
-            }
-            await sleep(1_000)
-        }
+        // make sure daemon has re-connected before reloading
+        await waitForDaemon({
+            waitSecs: wait_secs,
+            isConnected: () => daemonState.connected,
+            // Safe mode loads no status stream, so `connected` never turns true there.
+            probe: daemonClient.safeMode ? () => daemonClient.handshake(true) : undefined,
+            sleep,
+        })
         reloadUI(true)
     }
 

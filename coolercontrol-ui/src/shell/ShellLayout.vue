@@ -11,6 +11,7 @@ import { useDeviceStore } from '@/stores/DeviceStore.ts'
 import { useSettingsStore } from '@/stores/SettingsStore.ts'
 import ShellRail from '@/shell/ShellRail.vue'
 import ShellHeader from '@/shell/ShellHeader.vue'
+import ConfigProblemsBanner from '@/shell/ConfigProblemsBanner.vue'
 import ShellPanel from '@/shell/ShellPanel.vue'
 import ShellBottomNav from '@/shell/ShellBottomNav.vue'
 import { HOTKEY_SECTIONS } from '@/shell/sections.ts'
@@ -109,6 +110,7 @@ onUnmounted(() => {
         <DetectionModal v-model:open="detectionOpen" />
         <HardwareReportModal v-model:open="hardwareReportOpen" />
         <ShellHeader />
+        <div class="px-2"><ConfigProblemsBanner /></div>
         <div class="min-h-0 flex-1 px-2 pb-2">
             <div class="h-full overflow-hidden rounded-lg border border-border-one bg-bg-one">
                 <router-view v-slot="{ Component, route }">
@@ -128,6 +130,7 @@ onUnmounted(() => {
         <ShellRail />
         <div class="flex min-w-0 flex-1 flex-col pb-2 pr-2">
             <ShellHeader />
+            <ConfigProblemsBanner />
             <SplitterGroup direction="horizontal" :keyboard-resize-by="10" class="min-h-0 flex-1">
                 <SplitterPanel
                     ref="panelRef"

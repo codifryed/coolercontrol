@@ -537,6 +537,28 @@ export default {
         },
     },
     views: {
+        configHealth: {
+            safeModeTitle: 'セーフモード',
+            safeModeIntro:
+                'デバイス制御に必要な設定ファイルが無効です。ファイルを修復してデーモンを再起動するまで、保存された設定は適用されず、何も変更できません。それまでの間、デバイスは自身のファームウェアまたは BIOS の制御下にあります。',
+            loginNotice:
+                '設定ファイルが無効なため、デーモンはセーフモードです。ログインすると詳細を確認できます。',
+            bannerText: '無効な設定ファイル: {files}',
+            details: '詳細',
+            problemsTitle: '設定ファイルの問題',
+            classControl: 'デバイス制御に必要',
+            classFeature: 'この機能はオフです',
+            classNotice: '使用中、読み取れない項目は破棄されました',
+            fixTitle: '修復方法',
+            neverOverwritten:
+                'デーモンが無効なファイルを上書きすることはありません。変更は再起動後に反映されます。',
+            fixRepair: 'ファイルを手動で修復し、確認します:',
+            fixRestore: 'または、バックアップがあれば、デーモンを停止した状態で復元します:',
+            fixMoveAside: 'または、ファイルを退避して既定値でやり直します:',
+            fixRestart: 'その後、サービスまたはコンテナとしてデーモンを再起動します:',
+            docsLink: '設定ファイルのドキュメント',
+            alertsOff: 'alerts.json が無効なため、アラートはオフになっており編集できません。',
+        },
         daemon: {
             title: 'デーモン',
             daemonErrors: 'デーモンエラー',

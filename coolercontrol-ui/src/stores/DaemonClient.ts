@@ -157,23 +157,33 @@ export default class DaemonClient {
         this.unauthorizedCallback = callback
     }
 
+    /** The daemon started in safe mode. Known from the handshake, before login. */
+    safeMode: boolean = false
+    /** The daemon found the UI settings file invalid, so nothing is saved to it. */
+    uiSettingsInvalid: boolean = false
+
     /**
      * Makes a request handshake to confirm basic daemon connectivity.
      */
-    async handshake(): Promise<boolean> {
+    async handshake(quick: boolean = false): Promise<boolean> {
         try {
+            // first connection attempt should work harder; a quick one is a single short
+            // try, for a caller that polls.
+            const timeout = quick ? 2_000 : this.daemonInitialConnectionTimeout
             const response = await this.getClient().get('/handshake', {
-                // first connection attempt should work harder:
-                timeout: this.daemonInitialConnectionTimeout,
-                signal: AbortSignal.timeout(this.daemonInitialConnectionTimeout),
+                timeout: timeout,
+                signal: AbortSignal.timeout(timeout),
                 'axios-retry': {
-                    retries: 8,
+                    retries: quick ? 0 : 8,
                 },
             })
             this.logDaemonResponse(response, 'Handshake')
             const handshake: {
                 shake: boolean
+                safe_mode?: boolean
             } = response.data
+            // Absent on a daemon from before safe mode existed.
+            this.safeMode = handshake.safe_mode === true
             return handshake.shake
         } catch (err) {
             this.logError(err)
@@ -189,6 +199,9 @@ export default class DaemonClient {
                 },
             })
             this.logDaemonResponse(response, 'Health')
+            // Absent on a daemon from before safe mode existed.
+            response.data.details.safe_mode ??= false
+            response.data.details.config_problems ??= []
             return response.data
         } catch (err) {
             this.logError(err)
@@ -457,8 +470,11 @@ export default class DaemonClient {
                 return new UISettingsDTO()
             }
             return plainToInstance(UISettingsDTO, response.data as object)
-        } catch (err) {
+        } catch (err: any) {
             this.logError(err)
+            // The file exists but is invalid. The UI runs on defaults and must not
+            // save over it; a missing file is an empty 200 instead.
+            if (err.response?.status === 503) this.uiSettingsInvalid = true
             return new UISettingsDTO()
         }
     }

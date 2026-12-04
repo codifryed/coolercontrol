@@ -755,6 +755,10 @@ impl Engine {
     /// Applies all persisted LCD shutdown images to their respective devices.
     /// Called during daemon shutdown before hardware is reset.
     pub async fn apply_lcd_shutdown_images(&self) {
+        // No device is written to in safe mode, and no screen was taken to hand back.
+        if self.config.health().safe_mode() {
+            return;
+        }
         let shutdown_settings = match self.config.get_all_lcd_shutdown_settings() {
             Ok(settings) => settings,
             Err(err) => {

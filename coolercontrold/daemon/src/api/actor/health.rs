@@ -3,6 +3,7 @@
 
 use crate::api::actor::{run_api_actor, ApiActor};
 use crate::api::base::{HealthCheck, HealthDetails, SystemDetails};
+use crate::config_health::{ConfigHealth, FileProblem};
 use crate::device::DeviceType;
 use crate::logger::LogLevelInfo;
 use crate::{Repos, VERSION};
@@ -16,6 +17,8 @@ use tokio_util::sync::CancellationToken;
 struct HealthActor {
     receiver: mpsc::Receiver<HealthMessage>,
     repos: Repos,
+    safe_mode: bool,
+    config_problems: Vec<FileProblem>,
 }
 
 enum HealthMessage {
@@ -28,8 +31,17 @@ enum HealthMessage {
 }
 
 impl HealthActor {
-    pub fn new(receiver: mpsc::Receiver<HealthMessage>, repos: Repos) -> Self {
-        Self { receiver, repos }
+    pub fn new(
+        receiver: mpsc::Receiver<HealthMessage>,
+        repos: Repos,
+        config_health: &ConfigHealth,
+    ) -> Self {
+        Self {
+            receiver,
+            repos,
+            safe_mode: config_health.safe_mode(),
+            config_problems: config_health.problems().to_vec(),
+        }
     }
 }
 
@@ -93,6 +105,8 @@ impl ApiActor<HealthMessage> for HealthActor {
                             log_level: level_info.level.to_string(),
                             log_level_source: level_info.source,
                             log_to_journal: level_info.journal,
+                            safe_mode: self.safe_mode,
+                            config_problems: self.config_problems.clone(),
                         },
                         system: SystemDetails { name: system_name },
                         links: HashMap::from([
@@ -117,18 +131,28 @@ impl ApiActor<HealthMessage> for HealthActor {
 #[derive(Clone)]
 pub struct HealthHandle {
     sender: mpsc::Sender<HealthMessage>,
+    safe_mode: bool,
 }
 
 impl HealthHandle {
     pub fn new<'s>(
         repos: Repos,
+        config_health: &ConfigHealth,
         cancel_token: CancellationToken,
         main_scope: &'s Scope<'s, 's, Result<()>>,
     ) -> Self {
         let (sender, receiver) = mpsc::channel(10);
-        let actor = HealthActor::new(receiver, repos);
+        let actor = HealthActor::new(receiver, repos, config_health);
         main_scope.spawn(run_api_actor(actor, cancel_token));
-        Self { sender }
+        Self {
+            sender,
+            safe_mode: config_health.safe_mode(),
+        }
+    }
+
+    /// Fixed at startup, so the handshake answers without a round trip to the actor.
+    pub fn safe_mode(&self) -> bool {
+        self.safe_mode
     }
 
     pub async fn check(

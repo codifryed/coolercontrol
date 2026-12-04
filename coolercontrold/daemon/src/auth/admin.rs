@@ -9,7 +9,7 @@ use anyhow::{anyhow, Result};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use sha2::{Digest, Sha512};
 use std::fs::Permissions;
 use std::ops::Not;
@@ -163,21 +163,41 @@ pub async fn clear_session_files(sessions_dir: &Path) {
 /// 64 bytes. On first run, a new key is generated and saved. On subsequent
 /// runs, the existing key is loaded. This ensures session cookies survive
 /// daemon restarts.
+///
+/// A key file that cannot be used is replaced, since it holds nothing a user could repair
+/// and the API cannot start without a key. Every session then has to log in again.
 pub async fn load_or_generate_session_key() -> Result<Key> {
-    let key_path = paths::session_key_file();
+    load_or_generate_session_key_at(paths::session_key_file()).await
+}
+
+async fn load_or_generate_session_key_at(key_path: &Path) -> Result<Key> {
     if key_path.exists() {
-        let encoded = sidecar_fs::read_txt(key_path).await?;
-        let bytes = BASE64.decode(encoded.trim())?;
-        debug!("Session key loaded.");
-        Ok(Key::from(&bytes))
-    } else {
-        let key = Key::generate();
-        let encoded = BASE64.encode(key.master());
-        sidecar_fs::write_string(key_path, encoded).await?;
-        sidecar_fs::set_permissions(key_path, Permissions::from_mode(DEFAULT_PERMISSIONS)).await?;
-        debug!("Session key generated and saved.");
-        Ok(key)
+        match read_session_key(key_path).await {
+            Ok(key) => {
+                debug!("Session key loaded.");
+                return Ok(key);
+            }
+            Err(err) => warn!(
+                "The session key {} is unusable and is replaced; all sessions are logged \
+                out: {err}",
+                key_path.display()
+            ),
+        }
     }
+    let key = Key::generate();
+    let encoded = BASE64.encode(key.master());
+    // Private from its first byte, also when it replaces a key file left readable.
+    sidecar_fs::write_private_atomic(key_path, encoded.into_bytes()).await?;
+    debug!("Session key generated and saved.");
+    Ok(key)
+}
+
+/// Fails on an unreadable file, on text that is not base64, and on a key that is too
+/// short, which `Key::from` would panic on.
+async fn read_session_key(key_path: &Path) -> Result<Key> {
+    let encoded = sidecar_fs::read_txt(key_path).await?;
+    let bytes = BASE64.decode(encoded.trim())?;
+    Ok(Key::try_from(bytes.as_slice())?)
 }
 
 /// Hashes `passwd` with Argon2id off the async reactor, on the sidecar's blocking pool. Argon2 is
@@ -451,6 +471,51 @@ mod tests {
             let sessions_dir = dir.path().join("nonexistent");
             // Should not panic when directory doesn't exist
             clear_session_files(&sessions_dir).await;
+        });
+    }
+
+    /// Goal: a session key file that cannot be used never stops the API: it is replaced by
+    /// a fresh key that then loads again. Method: load junk text, a key that is too short,
+    /// and invalid UTF-8, each in a readable file, and check each call returns a key the
+    /// next call reads back, in a private file.
+    #[test]
+    fn unusable_session_key_is_replaced() {
+        sidecar_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let key_path = dir.path().join(".session_key");
+            let short_key = BASE64.encode([7_u8; 16]);
+            let unusable: [&[u8]; 3] = [b"not base64 !!", short_key.as_bytes(), &[0xff, 0xfe]];
+            for contents in unusable {
+                std::fs::write(&key_path, contents).unwrap();
+                std::fs::set_permissions(&key_path, Permissions::from_mode(0o644)).unwrap();
+
+                let key = load_or_generate_session_key_at(&key_path).await.unwrap();
+
+                let mode = std::fs::metadata(&key_path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, DEFAULT_PERMISSIONS);
+
+                let reloaded = load_or_generate_session_key_at(&key_path).await.unwrap();
+                assert_eq!(key.master(), reloaded.master());
+                assert_ne!(std::fs::read(&key_path).unwrap(), contents);
+            }
+        });
+    }
+
+    /// Goal: a usable key is loaded as it is and the file is left alone. Method: write a
+    /// generated key, load it, and compare the key and the file.
+    #[test]
+    fn usable_session_key_is_kept() {
+        sidecar_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let key_path = dir.path().join(".session_key");
+            let key = Key::generate();
+            let encoded = BASE64.encode(key.master());
+            std::fs::write(&key_path, &encoded).unwrap();
+
+            let loaded = load_or_generate_session_key_at(&key_path).await.unwrap();
+
+            assert_eq!(loaded.master(), key.master());
+            assert_eq!(std::fs::read_to_string(&key_path).unwrap(), encoded);
         });
     }
 

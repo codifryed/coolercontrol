@@ -512,6 +512,26 @@ export default {
         },
     },
     views: {
+        configHealth: {
+            safeModeTitle: '安全模式',
+            safeModeIntro:
+                '裝置控制所依賴的設定檔無效。在修復該檔案並重新啟動守護行程之前，不會套用任何已儲存的設定，也無法進行任何變更。在此期間，您的裝置由其自身韌體或 BIOS 控制。',
+            loginNotice: '由於設定檔無效，守護行程處於安全模式。登入後可檢視詳細資訊。',
+            bannerText: '設定檔無效：{files}',
+            details: '詳細資訊',
+            problemsTitle: '設定檔問題',
+            classControl: '裝置控制所必需',
+            classFeature: '此功能已關閉',
+            classNotice: '使用中，已捨棄無法讀取的項目',
+            fixTitle: '如何修復',
+            neverOverwritten: '守護行程絕不會覆寫無效的檔案。變更在重新啟動後生效。',
+            fixRepair: '手動修復檔案，然後進行檢查：',
+            fixRestore: '或在守護行程停止時還原備份（如果有）：',
+            fixMoveAside: '或將檔案移走，以預設值重新開始：',
+            fixRestart: '然後以服務或容器方式重新啟動守護行程：',
+            docsLink: '設定檔說明文件',
+            alertsOff: '由於 alerts.json 無效，警示已關閉且無法編輯。',
+        },
         daemon: {
             title: '守護行程',
             daemonErrors: '守護行程錯誤',

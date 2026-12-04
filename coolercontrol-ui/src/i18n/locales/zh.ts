@@ -511,6 +511,26 @@ export default {
         },
     },
     views: {
+        configHealth: {
+            safeModeTitle: '安全模式',
+            safeModeIntro:
+                '设备控制所依赖的配置文件无效。在修复该文件并重启守护进程之前，不会应用任何已保存的设置，也无法进行任何更改。在此期间，您的设备由其自身固件或 BIOS 控制。',
+            loginNotice: '由于配置文件无效，守护进程处于安全模式。登录后可查看详情。',
+            bannerText: '配置文件无效：{files}',
+            details: '详情',
+            problemsTitle: '配置文件问题',
+            classControl: '设备控制所必需',
+            classFeature: '此功能已关闭',
+            classNotice: '使用中，已丢弃无法读取的条目',
+            fixTitle: '如何修复',
+            neverOverwritten: '守护进程绝不会覆盖无效的文件。更改在重启后生效。',
+            fixRepair: '手动修复文件，然后进行检查：',
+            fixRestore: '或在守护进程停止时恢复备份（如果有）：',
+            fixMoveAside: '或将文件移走，以默认设置重新开始：',
+            fixRestart: '然后以服务或容器方式重启守护进程：',
+            docsLink: '配置文件文档',
+            alertsOff: '由于 alerts.json 无效，警报已关闭且无法编辑。',
+        },
         daemon: {
             title: '守护进程',
             daemonErrors: '守护进程错误',

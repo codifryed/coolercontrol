@@ -39,12 +39,19 @@ import { useRouter } from 'vue-router'
 import { computed } from 'vue'
 import AlertLogTable from '@/components/AlertLogTable.vue'
 import { groupDigits } from '@/shell/digitGroups.ts'
+import { useDaemonState } from '@/stores/DaemonState.ts'
+import { hasBlockingProblem } from '@/shell/configProblems.ts'
 
 const deviceStore = useDeviceStore()
 const settingsStore = useSettingsStore()
 const { getREMSize } = useDeviceStore()
 const router = useRouter()
 const { t } = useI18n()
+const daemonState = useDaemonState()
+// alerts.json was invalid at startup: the daemon runs no alerts and refuses edits.
+const alertsFileInvalid = computed(() =>
+    hasBlockingProblem(daemonState.healthCheck.details.config_problems, 'alerts.json'),
+)
 
 const alertsList = computed(() => {
     const alerts = []
@@ -157,6 +164,9 @@ const lastLogTimes = computed(() => {
                 {{ t('views.alerts.alertsOverview') }}
             </h1>
         </div>
+        <p v-if="alertsFileInvalid" class="shrink-0 px-4 pt-2 text-sm text-warning" role="alert">
+            {{ t('views.configHealth.alertsOff') }}
+        </p>
         <ScrollAreaRoot class="min-h-0 flex-1" style="--scrollbar-size: 10px">
             <ScrollAreaViewport class="p-4 h-full w-full">
                 <div class="mt-8 flex flex-col">

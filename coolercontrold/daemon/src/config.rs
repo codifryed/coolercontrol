@@ -15,6 +15,7 @@ use toml_edit::{ArrayOfTables, DocumentMut, Formatted, Item, Table, TableLike, V
 
 use crate::api::CCError;
 use crate::cc_fs;
+use crate::config_health::ConfigHealth;
 use crate::device::{ChannelName, DeviceUID, Duty, Temp, UID};
 use crate::paths;
 use crate::repositories::repository::DeviceLock;
@@ -52,11 +53,12 @@ pub struct Config {
     /// so consumers can cache config-derived views and re-read only when this
     /// moves.
     generation: Cell<u64>,
+    health: Rc<ConfigHealth>,
 }
 
 impl Config {
     /// loads the configuration file data into memory
-    pub async fn load_config_file() -> Result<Self> {
+    pub async fn load_config_file(health: Rc<ConfigHealth>) -> Result<Self> {
         let config_dir = crate::paths::config_dir();
         if !config_dir.exists() {
             info!(
@@ -67,31 +69,21 @@ impl Config {
         }
         let path = crate::paths::config_file().to_path_buf();
         let path_ui = crate::paths::ui_config_file().to_path_buf();
-        let config_content = match cc_fs::read_txt(&path).await {
-            Ok(content) => {
-                if content.trim().is_empty() {
-                    error!("Error: Config file is empty. Creating a new Config file.");
-                    Self::create_new_config_file(&path).await?
-                } else {
-                    content
-                }
-            }
-            Err(err) => {
-                let mut file_found = true;
-                for cause in err.chain() {
-                    if let Some(io_err) = cause.downcast_ref::<std::io::Error>() {
-                        if io_err.kind() == std::io::ErrorKind::NotFound {
-                            info!("Config file not found. Creating a new Config file.");
-                            file_found = false;
-                            break;
-                        }
-                    }
-                }
-                if file_found {
-                    warn!("Error reading configuration file, creating a new one: {err}");
-                }
-                Self::create_new_config_file(&path).await?
-            }
+        Self::load_at(path, path_ui, health).await
+    }
+
+    /// An invalid config file is neither read nor replaced: the daemon runs on the default
+    /// settings in memory and every save is refused.
+    async fn load_at(path: PathBuf, path_ui: PathBuf, health: Rc<ConfigHealth>) -> Result<Self> {
+        let config_content = if health.problem_at(&path).is_some() {
+            warn!(
+                "The configuration file is invalid. Using the default settings in memory, so \
+                the API listens on the default address and port without the saved TLS \
+                settings. Set CC_HOST_IP4, CC_HOST_IP6, CC_PORT or CC_TLS to change that."
+            );
+            String::from_utf8(DEFAULT_CONFIG_FILE_BYTES.to_vec())?
+        } else {
+            crate::config_health::read_or_init(&path, DEFAULT_CONFIG_FILE_BYTES).await?
         };
         let document = config_content
             .parse::<DocumentMut>()
@@ -102,6 +94,7 @@ impl Config {
             path_ui,
             document: RefCell::new(document),
             generation: Cell::new(0),
+            health,
         };
         // Prove every section is readable before handing the config out.
         config
@@ -132,15 +125,24 @@ impl Config {
             .unwrap_or(false)
     }
 
-    /// Runs every config getter to prove the parsed document is fully readable.
-    /// A `config.toml` is valid exactly when this succeeds.
+    /// Runs every config getter to prove the parsed document is fully readable, and adds
+    /// the default profile and function where missing, which saves the file.
     async fn check_readable(&self) -> Result<()> {
+        self.check_parses()?;
+        self.get_profiles().await?;
+        self.get_functions().await?;
+        Ok(())
+    }
+
+    /// Reads every section without changing or saving anything. A `config.toml` is valid
+    /// exactly when this succeeds: the load adds whichever default is missing.
+    fn check_parses(&self) -> Result<()> {
         self.legacy690_ids()?;
         self.get_settings()?;
         self.get_all_devices_settings()?;
         self.get_all_cc_devices_settings()?;
-        self.get_profiles().await?;
-        self.get_functions().await?;
+        self.get_current_profiles()?;
+        self.get_current_functions()?;
         self.get_custom_sensors()?;
         Ok(())
     }
@@ -148,7 +150,7 @@ impl Config {
     /// Validates that `content` parses as a fully readable `config.toml`, without
     /// touching disk or creating a default file. Used to check backups and the
     /// live config file.
-    pub async fn validate_str(content: &str) -> Result<()> {
+    pub fn validate_str(content: &str) -> Result<()> {
         let document = content
             .parse::<DocumentMut>()
             .with_context(|| "Parsing configuration file")?;
@@ -157,10 +159,12 @@ impl Config {
             path_ui: PathBuf::new(),
             document: RefCell::new(document),
             generation: Cell::new(0),
+            health: Rc::default(),
         };
-        config.check_readable().await
+        config.check_parses()
     }
 
+    #[cfg(test)]
     async fn create_new_config_file(path: &PathBuf) -> Result<String> {
         info!("Writing new configuration file");
         cc_fs::write_atomic(&path, DEFAULT_CONFIG_FILE_BYTES.to_vec())
@@ -187,7 +191,21 @@ impl Config {
             path_ui,
             document: RefCell::new(document),
             generation: Cell::new(0),
+            health: Rc::default(),
         })
+    }
+
+    /// The config file problems found at startup.
+    pub fn health(&self) -> &ConfigHealth {
+        &self.health
+    }
+
+    /// Swaps in the given health, for tests of what an invalid file switches off.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_health(mut self, health: ConfigHealth) -> Self {
+        self.health = Rc::new(health);
+        self
     }
 
     pub fn generation(&self) -> u64 {
@@ -218,6 +236,7 @@ impl Config {
     }
     /// saves any changes to the configuration file - preserving formatting and comments
     pub async fn save_config_file(&self) -> Result<()> {
+        self.health.ensure_usable(&self.path)?;
         // The in-memory document was already mutated by the caller, so bump the
         // generation even if the disk write below fails.
         self.generation.set(self.generation.get().wrapping_add(1));
@@ -232,12 +251,16 @@ impl Config {
     }
 
     pub async fn save_ui_config_file(&self, ui_settings: String) -> Result<()> {
+        self.health.ensure_usable(&self.path_ui)?;
         cc_fs::write_string_atomic(&self.path_ui, ui_settings)
             .await
             .with_context(|| format!("Saving UI configuration file: {}", self.path_ui.display()))
     }
 
+    /// Fails with `ConfigFileInvalid` when startup found the file invalid, which a client
+    /// can tell apart from a missing file (an empty document).
     pub async fn load_ui_config_file(&self) -> Result<String> {
+        self.health.ensure_usable(&self.path_ui)?;
         let ui_result = cc_fs::read_txt(&self.path_ui)
             .await
             .with_context(|| format!("Loading UI configuration file {}", self.path_ui.display()));
@@ -266,7 +289,7 @@ impl Config {
     /// This adds a human-readable device list with UIDs to the config file
     pub fn create_device_list(&self, devices: &Rc<HashMap<UID, DeviceLock>>) {
         for (uid, device) in devices.iter() {
-            self.document.borrow_mut()["devices"][uid.as_str()] =
+            Self::top_table(&mut self.document.borrow_mut(), "devices")[uid.as_str()] =
                 Item::Value(Value::String(Formatted::new(device.borrow().name.clone())));
         }
     }
@@ -500,7 +523,8 @@ impl Config {
 
     pub fn legacy690_ids(&self) -> Result<HashMap<String, bool>> {
         let mut legacy690_ids = HashMap::new();
-        if let Some(table) = self.document.borrow()["legacy690"].as_table() {
+        let doc = self.document.borrow();
+        if let Some(table) = doc.get("legacy690").and_then(Item::as_table) {
             for (key, value) in table {
                 legacy690_ids.insert(
                     key.to_string(),
@@ -514,14 +538,20 @@ impl Config {
     }
 
     pub fn set_legacy690_id(&self, device_uid: &str, is_legacy690: bool) {
-        self.document.borrow_mut()["legacy690"][device_uid] =
+        Self::top_table(&mut self.document.borrow_mut(), "legacy690")[device_uid] =
             Item::Value(Value::Boolean(Formatted::new(is_legacy690)));
+    }
+
+    /// Returns the top-level table `key`, adding it when the file lacks it. Indexing a
+    /// missing key would create an inline table instead, which the getters do not read.
+    fn top_table<'a>(doc: &'a mut DocumentMut, key: &str) -> &'a mut Item {
+        doc[key].or_insert(Item::Table(Table::new()))
     }
 
     pub fn set_device_setting(&self, device_uid: &str, setting: &Setting) {
         let mut doc = self.document.borrow_mut();
-        let device_settings =
-            doc["device-settings"][device_uid].or_insert(Item::Table(Table::new()));
+        let device_settings = Self::top_table(&mut doc, "device-settings")[device_uid]
+            .or_insert(Item::Table(Table::new()));
         let channel_setting = &mut device_settings[setting.channel_name.as_str()];
         match &setting.kind {
             SettingKind::Reset {
@@ -552,7 +582,9 @@ impl Config {
 
     pub fn clear_device_settings(&self, device_uid: &str) {
         let mut doc = self.document.borrow_mut();
-        if let Some(settings_table) = doc["device-settings"].get_mut(device_uid) {
+        // Indexing a missing table here would add it as an inline table.
+        let device_tables = doc.get_mut("device-settings").and_then(Item::as_table_mut);
+        if let Some(settings_table) = device_tables.and_then(|t| t.get_mut(device_uid)) {
             *settings_table = Item::None;
         }
     }
@@ -737,7 +769,8 @@ impl Config {
     /// This has to be done defensively, as the user may change the config file.
     pub fn get_device_settings(&self, device_uid: &str) -> Result<Vec<Setting>> {
         let mut settings = Vec::new();
-        if let Some(table_item) = self.document.borrow()["device-settings"].get(device_uid) {
+        let doc = self.document.borrow();
+        if let Some(table_item) = doc.get("device-settings").and_then(|t| t.get(device_uid)) {
             let table = table_item
                 .as_table()
                 .with_context(|| "device setting should be a table")?;
@@ -810,7 +843,8 @@ impl Config {
 
     pub fn get_all_devices_settings(&self) -> Result<HashMap<UID, Vec<Setting>>> {
         let mut devices_settings = HashMap::new();
-        if let Some(device_table) = self.document.borrow()["device-settings"].as_table() {
+        let doc = self.document.borrow();
+        if let Some(device_table) = doc.get("device-settings").and_then(Item::as_table) {
             for (device_uid, _value) in device_table {
                 let settings = self.get_device_settings(device_uid)?;
                 devices_settings.insert(device_uid.to_string(), settings);
@@ -821,7 +855,8 @@ impl Config {
 
     pub fn get_all_cc_devices_settings(&self) -> Result<HashMap<UID, CCDeviceSettings>> {
         let mut devices_settings = HashMap::new();
-        if let Some(device_table) = self.document.borrow()["settings"].as_table() {
+        let doc = self.document.borrow();
+        if let Some(device_table) = doc.get("settings").and_then(Item::as_table) {
             for (device_uid, _value) in device_table {
                 if device_uid.len() == 64 {
                     // there are other settings here, we want only the ones with proper UIDs
@@ -1635,7 +1670,8 @@ impl Config {
     /// and not on the devices themselves.
     #[allow(clippy::too_many_lines)]
     pub fn get_cc_settings_for_device(&self, device_uid: &str) -> Result<Option<CCDeviceSettings>> {
-        if let Some(table_item) = self.document.borrow()["settings"].get(device_uid) {
+        let doc = self.document.borrow();
+        if let Some(table_item) = doc.get("settings").and_then(|t| t.get(device_uid)) {
             let device_settings_table = table_item
                 .as_table()
                 .with_context(|| "CoolerControl device settings should be a table")?;
@@ -1786,7 +1822,7 @@ impl Config {
     ) {
         let mut doc = self.document.borrow_mut();
         let device_settings_table =
-            doc["settings"][device_uid].or_insert(Item::Table(Table::new()));
+            Self::top_table(&mut doc, "settings")[device_uid].or_insert(Item::Table(Table::new()));
         device_settings_table["name"] = Item::Value(Value::String(Formatted::new(
             cc_device_settings.name.clone(),
         )));
@@ -3156,6 +3192,7 @@ mod tests {
             path_ui: crate::paths::config_dir().join("config-ui.json"),
             document: RefCell::new(document),
             generation: Cell::new(0),
+            health: Rc::default(),
         };
         assert_eq!(config.device_name("uid1"), Some("NZXT Kraken".to_string()));
         assert_eq!(config.device_name("unknown"), None);
@@ -3267,6 +3304,7 @@ mod tests {
             path_ui: crate::paths::config_dir().join("config-ui.json"),
             document: RefCell::new(document.parse::<DocumentMut>().unwrap()),
             generation: Cell::new(0),
+            health: Rc::default(),
         }
     }
 
@@ -3730,6 +3768,7 @@ mod tests {
                 path_ui: crate::paths::config_dir().join("config-ui.json"),
                 document: RefCell::new(document),
                 generation: Cell::new(0),
+                health: Rc::default(),
             };
             let settings = config.get_settings().unwrap();
             assert_eq!(
@@ -3738,6 +3777,218 @@ mod tests {
                 "startup_delay = {written}"
             );
         }
+    }
+
+    /// Goal: a config.toml without the default profile or function is valid, since the
+    /// load adds them, and judging it saves nothing. Method: validate the default file
+    /// with its profiles and functions cut out, then load it from disk and check both
+    /// defaults are there.
+    #[test]
+    fn config_without_defaults_is_valid() {
+        let mut document = String::from_utf8(super::DEFAULT_CONFIG_FILE_BYTES.to_vec())
+            .unwrap()
+            .parse::<DocumentMut>()
+            .unwrap();
+        document.remove("profiles");
+        document.remove("functions");
+        let trimmed = document.to_string();
+        assert!(trimmed.contains("[[profiles]]").not());
+        assert!(trimmed.contains("[[functions]]").not());
+        Config::validate_str(&trimmed).unwrap();
+        // A profile that cannot be read still fails.
+        let unreadable = format!("{trimmed}\n[[profiles]]\nname = \"no uid\"\n");
+        assert!(Config::validate_str(&unreadable).is_err());
+
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("config.toml");
+            std::fs::write(&path, &trimmed).unwrap();
+            let path_ui = tmp.path().join("config-ui.json");
+            let config = Config::load_at(path, path_ui, Rc::default()).await.unwrap();
+            let profiles = config.get_current_profiles().unwrap();
+            assert!(profiles
+                .iter()
+                .any(|p| p.uid == *crate::setting::DEFAULT_PROFILE_UID));
+            let functions = config.get_current_functions().unwrap();
+            assert!(functions
+                .iter()
+                .any(|f| f.uid == *crate::setting::DEFAULT_FUNCTION_UID));
+        });
+    }
+
+    /// Goal: a config.toml missing a top-level table never panics. Without `[settings]` it
+    /// is invalid; without any other table it is valid, reads as empty there, and takes
+    /// writes that survive a save. Method: cut each table out of the default file, and try
+    /// a file with only `[settings]`; validate and load each, write to every table, save,
+    /// load again and read the values back.
+    #[test]
+    fn config_without_top_level_tables_is_valid() {
+        let default_content = String::from_utf8(super::DEFAULT_CONFIG_FILE_BYTES.to_vec()).unwrap();
+        let mut contents = vec!["[settings]\n".to_string()];
+        for table_name in ["devices", "legacy690", "device-settings"] {
+            let mut document = default_content.parse::<DocumentMut>().unwrap();
+            assert!(document.remove(table_name).is_some(), "{table_name}");
+            contents.push(document.to_string());
+        }
+        let mut document = default_content.parse::<DocumentMut>().unwrap();
+        assert!(document.remove("settings").is_some());
+        assert!(Config::validate_str(&document.to_string()).is_err());
+        let setting = Setting {
+            channel_name: "fan1".to_string(),
+            kind: SettingKind::SpeedFixed { speed_fixed: 42 },
+        };
+        let cc_settings = CCDeviceSettings {
+            name: "CPU".to_string(),
+            ..Default::default()
+        };
+        for content in contents {
+            Config::validate_str(&content).unwrap();
+            cc_fs::test_runtime(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let path = tmp.path().join("config.toml");
+                std::fs::write(&path, &content).unwrap();
+                let path_ui = tmp.path().join("config-ui.json");
+                let config = Config::load_at(path.clone(), path_ui.clone(), Rc::default())
+                    .await
+                    .unwrap();
+                config.clear_device_settings(CURRENT_UID);
+                assert!(config.legacy690_ids().unwrap().is_empty());
+                assert!(config.get_all_devices_settings().unwrap().is_empty());
+                assert!(config.get_all_cc_devices_settings().unwrap().is_empty());
+                assert!(config.get_device_settings(CURRENT_UID).unwrap().is_empty());
+                assert!(config
+                    .get_cc_settings_for_device(CURRENT_UID)
+                    .unwrap()
+                    .is_none());
+
+                config.set_legacy690_id(CURRENT_UID, true);
+                config.set_device_setting(CURRENT_UID, &setting);
+                config.set_cc_settings_for_device(CURRENT_UID, &cc_settings);
+                config.save_config_file().await.unwrap();
+
+                let saved = std::fs::read_to_string(&path).unwrap();
+                Config::validate_str(&saved).unwrap();
+                let config = Config::load_at(path, path_ui, Rc::default()).await.unwrap();
+                assert!(config.legacy690_ids().unwrap()[CURRENT_UID]);
+                assert_eq!(
+                    config.get_all_devices_settings().unwrap()[CURRENT_UID],
+                    vec![setting.clone()]
+                );
+                let cc_devices = config.get_all_cc_devices_settings().unwrap();
+                assert_eq!(cc_devices[CURRENT_UID].name, "CPU");
+                config.clear_device_settings(CURRENT_UID);
+                assert!(config.get_device_settings(CURRENT_UID).unwrap().is_empty());
+            });
+        }
+    }
+
+    /// Goal: a config.toml that cannot be read or parsed is never overwritten. Method: load
+    /// invalid UTF-8 and check the read fails; load junk text and check it comes back as it
+    /// is and fails validation. Both files must be byte-identical afterwards.
+    #[test]
+    fn invalid_config_file_is_kept() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("config.toml");
+            std::fs::write(&path, [0xff, 0xfe, b'[']).unwrap();
+            let read =
+                crate::config_health::read_or_init(&path, super::DEFAULT_CONFIG_FILE_BYTES).await;
+            assert!(read.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe, b'[']);
+
+            std::fs::write(&path, "settings = = broken").unwrap();
+            let contents =
+                crate::config_health::read_or_init(&path, super::DEFAULT_CONFIG_FILE_BYTES)
+                    .await
+                    .unwrap();
+            assert!(Config::validate_str(&contents).is_err());
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "settings = = broken"
+            );
+        });
+    }
+
+    /// Goal: an invalid config.toml is neither read nor replaced: the Config holds the
+    /// default settings and refuses to save. Method: load a junk file with the health the
+    /// startup check reports for it, read the settings, save, and compare the file bytes.
+    #[test]
+    fn invalid_config_file_loads_defaults_and_is_never_saved_over() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("config.toml");
+            std::fs::write(&path, "settings = = broken").unwrap();
+            let health = Rc::new(crate::config_validate::check_health(tmp.path()).await);
+            assert!(health.safe_mode());
+
+            let config = Config::load_at(path.clone(), tmp.path().join("config-ui.json"), health)
+                .await
+                .unwrap();
+
+            assert!(config.get_settings().is_ok());
+            assert!(config.get_profiles().await.is_ok());
+            let err = config.save_config_file().await.unwrap_err();
+            assert!(matches!(
+                err.downcast_ref::<crate::api::CCError>(),
+                Some(crate::api::CCError::ConfigFileInvalid { .. })
+            ));
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "settings = = broken"
+            );
+        });
+    }
+
+    /// Goal: an invalid config-ui.json is reported with the typed error on load, refuses
+    /// saves, and is never overwritten. Method: build a Config on a junk UI file with the
+    /// health the startup check reports for it, then load, save and compare the bytes.
+    #[test]
+    fn invalid_ui_config_refuses_load_and_save_and_is_kept() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path_ui = tmp.path().join("config-ui.json");
+            std::fs::write(&path_ui, "{ not json").unwrap();
+            let health = crate::config_validate::check_health(tmp.path()).await;
+            let config = Config {
+                path: tmp.path().join("config.toml"),
+                path_ui: path_ui.clone(),
+                document: RefCell::new(DocumentMut::new()),
+                generation: Cell::new(0),
+                health: Rc::new(health),
+            };
+
+            let results = [
+                config.load_ui_config_file().await.map(|_| ()),
+                config.save_ui_config_file("{}".to_string()).await,
+            ];
+            for result in results {
+                let err = result.unwrap_err();
+                assert!(matches!(
+                    err.downcast_ref::<crate::api::CCError>(),
+                    Some(crate::api::CCError::ConfigFileInvalid { .. })
+                ));
+            }
+            assert_eq!(std::fs::read_to_string(&path_ui).unwrap(), "{ not json");
+        });
+    }
+
+    /// Goal: a healthy Config still treats a missing UI file as an empty document and
+    /// saves over it. Method: load with no file, save, load again.
+    #[test]
+    fn healthy_ui_config_loads_missing_as_empty_and_saves() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let config = Config {
+                path: tmp.path().join("config.toml"),
+                path_ui: tmp.path().join("config-ui.json"),
+                document: RefCell::new(DocumentMut::new()),
+                generation: Cell::new(0),
+                health: Rc::default(),
+            };
+            assert_eq!(config.load_ui_config_file().await.unwrap(), "");
+            config.save_ui_config_file("{}".to_string()).await.unwrap();
+            assert_eq!(config.load_ui_config_file().await.unwrap(), "{}");
+        });
     }
 
     #[test]
@@ -3754,6 +4005,7 @@ mod tests {
                 path_ui: path_ui.clone(),
                 document: RefCell::new(document),
                 generation: Cell::new(0),
+                health: Rc::default(),
             };
 
             // test parsing of default config data to make sure everything is readable:
@@ -3817,6 +4069,7 @@ mod tests {
             path_ui: crate::paths::config_dir().join("cs-roundtrip-ui.json"),
             document: RefCell::new(DocumentMut::new()),
             generation: Cell::new(0),
+            health: Rc::default(),
         };
         config
             .set_custom_sensor(make(
@@ -4163,6 +4416,7 @@ offset = 5
             path_ui: crate::paths::config_dir().join("cs-legacy-ui.json"),
             document: RefCell::new(legacy.parse::<DocumentMut>().unwrap()),
             generation: Cell::new(0),
+            health: Rc::default(),
         };
         let sensors = config.get_custom_sensors().unwrap();
         assert_eq!(sensors.len(), 1);
@@ -4184,6 +4438,7 @@ offset = 5
             path_ui: crate::paths::config_dir().join("cs-change-ui.json"),
             document: RefCell::new(DocumentMut::new()),
             generation: Cell::new(0),
+            health: Rc::default(),
         };
         config
             .set_custom_sensor(CustomSensor {
@@ -4247,6 +4502,7 @@ offset = 5
                 path_ui,
                 document: RefCell::new(document),
                 generation: Cell::new(0),
+                health: Rc::default(),
             };
 
             let device_uid = "test-device-uid";
@@ -4317,6 +4573,7 @@ offset = 5
                 path_ui,
                 document: RefCell::new(document),
                 generation: Cell::new(0),
+                health: Rc::default(),
             };
 
             let result = config.get_disabled_plugins();
@@ -4341,6 +4598,7 @@ offset = 5
                 path_ui,
                 document: RefCell::new(document),
                 generation: Cell::new(0),
+                health: Rc::default(),
             };
 
             let ids = vec!["plugin-a".to_string(), "plugin-b".to_string()];
@@ -4368,6 +4626,7 @@ offset = 5
                 path_ui,
                 document: RefCell::new(document),
                 generation: Cell::new(0),
+                health: Rc::default(),
             };
 
             // Force the legacy name onto the shipped default profile.
@@ -4405,6 +4664,7 @@ offset = 5
                 path_ui,
                 document: RefCell::new(document),
                 generation: Cell::new(0),
+                health: Rc::default(),
             };
 
             // Profile::default() now produces name = "Unmanaged"; the shipped
@@ -4439,6 +4699,7 @@ offset = 5
                 path_ui,
                 document: RefCell::new(document),
                 generation: Cell::new(0),
+                health: Rc::default(),
             };
 
             let custom = Profile {
@@ -4470,6 +4731,7 @@ offset = 5
                 path_ui,
                 document: RefCell::new(document),
                 generation: Cell::new(0),
+                health: Rc::default(),
             };
 
             // Set then clear
@@ -4513,6 +4775,7 @@ offset = 5
             path_ui: crate::paths::config_dir().join("fn-roundtrip-ui.json"),
             document: RefCell::new(DocumentMut::new()),
             generation: Cell::new(0),
+            health: Rc::default(),
         };
         config
             .set_function(make("identity", FunctionKind::Identity))
@@ -4563,6 +4826,7 @@ sample_window = 10
             path_ui: crate::paths::config_dir().join("fn-ema-convert-ui.json"),
             document: RefCell::new(DocumentMut::from_str(legacy_toml).unwrap()),
             generation: Cell::new(0),
+            health: Rc::default(),
         };
 
         let functions = config.get_current_functions().unwrap();
@@ -4600,6 +4864,7 @@ sample_window = 10
             path_ui: crate::paths::config_dir().join("fn-scrub-ui.json"),
             document: RefCell::new(DocumentMut::new()),
             generation: Cell::new(0),
+            health: Rc::default(),
         };
         config
             .set_function(Function {
@@ -4648,6 +4913,7 @@ sample_window = 10
             path_ui,
             document: RefCell::new(document),
             generation: Cell::new(0),
+            health: Rc::default(),
         };
         (config, tmp)
     }

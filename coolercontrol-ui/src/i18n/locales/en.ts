@@ -531,6 +531,28 @@ export default {
         },
     },
     views: {
+        configHealth: {
+            safeModeTitle: 'Safe Mode',
+            safeModeIntro:
+                'A configuration file that device control depends on is invalid. No saved settings are applied and nothing can be changed until the file is repaired and the daemon restarted. Until then your devices stay under their own firmware or BIOS control.',
+            loginNotice:
+                'The daemon is in safe mode because a configuration file is invalid. Log in to see the details.',
+            bannerText: 'Invalid configuration file: {files}',
+            details: 'Details',
+            problemsTitle: 'Configuration File Problems',
+            classControl: 'Required for device control',
+            classFeature: 'This feature is off',
+            classNotice: 'In use, unreadable entries dropped',
+            fixTitle: 'How to fix it',
+            neverOverwritten:
+                'The daemon never overwrites an invalid file. A change takes effect after a restart.',
+            fixRepair: 'Repair the file by hand, then check it:',
+            fixRestore: 'Or restore a backup, if you have one, with the daemon stopped:',
+            fixMoveAside: 'Or move the file aside to start over with defaults:',
+            fixRestart: 'Then restart the daemon, as a service or as a container:',
+            docsLink: 'Configuration files documentation',
+            alertsOff: 'Alerts are off and cannot be edited because alerts.json is invalid.',
+        },
         daemon: {
             title: 'Daemon',
             daemonErrors: 'Daemon Errors',

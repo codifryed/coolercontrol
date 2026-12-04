@@ -13,7 +13,7 @@ import en from '@/i18n/locales/en.ts'
 import PasswordDialog from '@/components/PasswordDialog.vue'
 
 vi.mock('@/stores/DeviceStore.ts', () => ({
-    useDeviceStore: () => ({ reloadUI: vi.fn() }),
+    useDeviceStore: () => ({ reloadUI: vi.fn(), daemonClient: { safeMode: false } }),
 }))
 
 const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })

@@ -1468,6 +1468,9 @@ export const useSettingsStore = defineStore('settings', () => {
             _.debounce(
                 // we debounce to not continuously save changes
                 async () => {
+                    // An invalid settings file is the user's to repair. The daemon
+                    // refuses the save anyway; this spares the request and its error.
+                    if (deviceStore.daemonClient.uiSettingsInvalid) return
                     console.debug('Saving UI Settings')
                     const uiSettings = new UISettingsDTO()
                     for (const [uid, deviceSettings] of allUIDeviceSettings.value) {

@@ -22,7 +22,19 @@
         ],
         "summary": "Handshake",
         "description": "A simple endpoint to verify the connection",
-        "operationId": "handshake"
+        "operationId": "handshake",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Handshake"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/health": {
@@ -10430,6 +10442,50 @@
           "Bottom"
         ]
       },
+      "FileClass": {
+        "description": "What an invalid file costs the daemon.",
+        "oneOf": [
+          {
+            "description": "Device control depends on it: the daemon is in safe mode.",
+            "type": "string",
+            "const": "control"
+          },
+          {
+            "description": "Only its own feature depends on it: that feature is off.",
+            "type": "string",
+            "const": "feature"
+          },
+          {
+            "description": "The file is in use, but some of its entries could not be read and were dropped.",
+            "type": "string",
+            "const": "notice"
+          }
+        ]
+      },
+      "FileProblem": {
+        "description": "One config file that is present but cannot be used, or not in full.",
+        "type": "object",
+        "properties": {
+          "class": {
+            "$ref": "#/components/schemas/FileClass"
+          },
+          "error": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "path",
+          "class",
+          "error"
+        ]
+      },
       "Function-Input": {
         "description": "The function type discriminator (`f_type`) and the fields valid for that type. Most `Function`\n fields (the step-size/hysteresis and safety-latch config) apply to every type and stay on\n `Function`; only these are type-specific. Per-variant fields stay `Option` so requiredness is left\n to apply-time validation, keeping the input wire contract backward-compatible.",
         "type": "object",
@@ -10781,6 +10837,22 @@
           "discrete"
         ]
       },
+      "Handshake": {
+        "type": "object",
+        "properties": {
+          "safe_mode": {
+            "description": "A configuration file that device control depends on is invalid: nothing is applied\n and nothing can be changed until it is repaired and the daemon restarted.",
+            "type": "boolean"
+          },
+          "shake": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "shake",
+          "safe_mode"
+        ]
+      },
       "HasUiDto": {
         "type": "object",
         "properties": {
@@ -10830,6 +10902,13 @@
       "HealthDetails": {
         "type": "object",
         "properties": {
+          "config_problems": {
+            "description": "The configuration files found invalid at startup. Fixed until the next start.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileProblem"
+            }
+          },
           "errors": {
             "type": "integer",
             "format": "uint",
@@ -10863,6 +10942,10 @@
             "format": "uint32",
             "minimum": 0
           },
+          "safe_mode": {
+            "description": "Whether an invalid configuration file put the daemon in safe mode.",
+            "type": "boolean"
+          },
           "uptime": {
             "type": "string"
           },
@@ -10885,7 +10968,9 @@
           "liquidctl_connected",
           "log_level",
           "log_level_source",
-          "log_to_journal"
+          "log_to_journal",
+          "safe_mode",
+          "config_problems"
         ]
       },
       "HealthEntityType": {
