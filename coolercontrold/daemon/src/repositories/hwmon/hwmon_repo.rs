@@ -1621,6 +1621,10 @@ impl HwmonRepo {
             Err(err) => warn!("Could not migrate label overrides to the new device UID: {err}"),
         }
         for store in &self.uid_side_stores {
+            // An invalid store is the user's to repair and is never rewritten.
+            if self.config.health().problem_at(store).is_some() {
+                continue;
+            }
             match crate::device::uid::migrate_uid_in_file(store, legacy_uid, device_uid).await {
                 Ok(moved) => migrated |= moved,
                 Err(err) => warn!(
@@ -8973,6 +8977,48 @@ mod uid_migration_tests {
             crate::paths::ui_config_file(),
         ];
         assert_eq!(default_uid_side_stores(), expected);
+    }
+
+    // Goal: a store that startup found invalid is never rewritten by the UID migration.
+    // Method: seed two stores naming the legacy UID, mark one invalid in the config health,
+    // migrate, then assert the healthy one moved and the invalid one is byte-identical.
+    #[test]
+    fn migration_skips_a_store_marked_invalid() {
+        use crate::config_health::{ConfigHealth, FileClass, FileProblem};
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let healthy = dir.path().join("modes.json");
+            let invalid = dir.path().join("alerts.json");
+            let legacy_uid = "a".repeat(64);
+            let our_uid = "b".repeat(64);
+            let contents = format!(r#"{{"device_uid":"{legacy_uid}"}}"#);
+            for store in [&healthy, &invalid] {
+                cc_fs::write(store, contents.clone().into_bytes())
+                    .await
+                    .unwrap();
+            }
+            let health = ConfigHealth::new(vec![FileProblem {
+                name: "alerts.json".to_string(),
+                path: invalid.clone(),
+                class: FileClass::Feature,
+                error: "broken".to_string(),
+            }]);
+            let config = Config::init_default_config().unwrap().with_health(health);
+            let repo = HwmonRepo::new(
+                Rc::new(config),
+                vec![],
+                Rc::new(crate::overrides::OverridesController::empty()),
+            )
+            .with_uid_side_stores(vec![healthy.clone(), invalid.clone()]);
+
+            let migrated = repo
+                .migrate_legacy_uid_side_stores(&legacy_uid, &our_uid)
+                .await;
+
+            assert!(migrated);
+            assert!(cc_fs::read_txt(&healthy).await.unwrap().contains(&our_uid));
+            assert_eq!(cc_fs::read_txt(&invalid).await.unwrap(), contents);
+        });
     }
 }
 

@@ -28,6 +28,20 @@ export interface HealthDetails {
     log_level: string
     log_level_source: LogLevelSource
     log_to_journal: boolean
+    /** A config file that device control depends on is invalid. */
+    safe_mode: boolean
+    /** The config files the daemon found invalid at startup. */
+    config_problems: Array<ConfigProblem>
+}
+
+/** control: safe mode. feature: that feature is off. notice: in use, entries dropped. */
+export type ConfigProblemClass = 'control' | 'feature' | 'notice'
+
+export interface ConfigProblem {
+    name: string
+    path: string
+    class: ConfigProblemClass
+    error: string
 }
 
 export interface SystemDetails {
@@ -50,6 +64,8 @@ export default function defaultHealthCheck(): HealthCheck {
             log_level: 'INFO',
             log_level_source: 'default',
             log_to_journal: false,
+            safe_mode: false,
+            config_problems: [],
         },
         system: {
             name: '',

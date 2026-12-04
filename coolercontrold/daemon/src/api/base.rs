@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2024 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+use crate::api::actor::HealthHandle;
 use crate::api::last_modified::{LastModified, ASSETS_ETAG_GZIP};
 use crate::api::Json;
 use crate::api::{handle_error, AppState, CCError};
+use crate::config_health::FileProblem;
 use crate::logger::LogLevelSource;
 use aide::axum::IntoApiResponse;
 #[cfg(debug_assertions)]
@@ -14,7 +16,7 @@ use axum::http::header::{
     ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, ETAG, VARY,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 #[cfg(debug_assertions)]
 use axum::Extension;
 use chrono::{DateTime, Local};
@@ -25,7 +27,6 @@ use nix::unistd::Pid;
 use pin_project_lite::pin_project;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::HashMap;
 use std::future::Future;
 use std::ops::Not;
@@ -41,8 +42,14 @@ static ASSETS_DIR: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/resources/ap
 /// original's path plus `.gz`.
 static GZIP_ASSETS: Dir<'static> = include_dir!("$OUT_DIR/app-gzip");
 
-pub async fn handshake() -> impl IntoApiResponse {
-    Json(json!({"shake": true})).into_response()
+/// Unauthenticated, so it says only that safe mode is on. Which file and why come with
+/// the health check, after login. Takes the one handle, not the whole state, to stay as
+/// cheap as a static answer.
+pub async fn handshake(State(health): State<HealthHandle>) -> Json<Handshake> {
+    Json(Handshake {
+        shake: true,
+        safe_mode: health.safe_mode(),
+    })
 }
 
 /// `document_csp` is the document's whole `Content-Security-Policy`, composed at startup.
@@ -436,7 +443,7 @@ fn apply_cache_headers(
 
 #[cfg(debug_assertions)]
 pub async fn serve_api_doc(Extension(api): Extension<Arc<OpenApi>>) -> impl IntoApiResponse {
-    Json(api).into_response()
+    axum::response::IntoResponse::into_response(Json(api))
 }
 
 pub async fn health(
@@ -474,6 +481,14 @@ pub async fn shutdown() -> Result<(), CCError> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Handshake {
+    pub shake: bool,
+    /// A configuration file that device control depends on is invalid: nothing is applied
+    /// and nothing can be changed until it is repaired and the daemon restarted.
+    pub safe_mode: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct HealthCheck {
     pub status: String,
     pub description: String,
@@ -498,6 +513,10 @@ pub struct HealthDetails {
     pub log_level_source: LogLevelSource,
     /// Whether logs go to the systemd journal rather than stderr.
     pub log_to_journal: bool,
+    /// Whether an invalid configuration file put the daemon in safe mode.
+    pub safe_mode: bool,
+    /// The configuration files found invalid at startup. Fixed until the next start.
+    pub config_problems: Vec<FileProblem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -515,6 +534,20 @@ mod tests {
     use axum::routing::get;
     use axum::Router;
     use tower::ServiceExt;
+
+    /// Goal: pin the handshake body, which the UI and the desktop app both read before
+    /// login. Method: serialize it and compare.
+    #[test]
+    fn handshake_serializes_shake_and_safe_mode() {
+        let handshake = Handshake {
+            shake: true,
+            safe_mode: true,
+        };
+        assert_eq!(
+            serde_json::to_value(handshake).unwrap(),
+            serde_json::json!({"shake": true, "safe_mode": true})
+        );
+    }
 
     /// The policy of a daemon with no `frame_ancestors` configured.
     fn default_csp() -> HeaderValue {

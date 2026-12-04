@@ -176,6 +176,13 @@ nextTick(async () => {
 
 <template>
     <form @submit.prevent>
+        <p
+            v-if="deviceStore.daemonClient.safeMode"
+            class="mb-4 w-64 text-sm text-warning"
+            role="alert"
+        >
+            {{ t('views.configHealth.loginNotice') }}
+        </p>
         <p v-if="promptMessage" class="mb-12 w-64 text-text-color whitespace-pre-line">
             {{ promptMessage }}
         </p>

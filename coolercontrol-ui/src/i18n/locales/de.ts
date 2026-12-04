@@ -544,6 +544,31 @@ export default {
         },
     },
     views: {
+        configHealth: {
+            safeModeTitle: 'Abgesicherter Modus',
+            safeModeIntro:
+                'Eine Konfigurationsdatei, von der die Gerätesteuerung abhängt, ist ungültig. Es werden keine gespeicherten Einstellungen angewendet und nichts kann geändert werden, bis die Datei repariert und der Daemon neu gestartet wurde. Bis dahin bleiben Ihre Geräte unter der Kontrolle ihrer eigenen Firmware oder des BIOS.',
+            loginNotice:
+                'Der Daemon befindet sich im abgesicherten Modus, weil eine Konfigurationsdatei ungültig ist. Melden Sie sich an, um die Details zu sehen.',
+            bannerText: 'Ungültige Konfigurationsdatei: {files}',
+            details: 'Details',
+            problemsTitle: 'Probleme mit Konfigurationsdateien',
+            classControl: 'Für die Gerätesteuerung erforderlich',
+            classFeature: 'Diese Funktion ist deaktiviert',
+            classNotice: 'In Verwendung, unlesbare Einträge verworfen',
+            fixTitle: 'So beheben Sie das Problem',
+            neverOverwritten:
+                'Der Daemon überschreibt niemals eine ungültige Datei. Eine Änderung wird nach einem Neustart wirksam.',
+            fixRepair: 'Reparieren Sie die Datei von Hand und prüfen Sie sie anschließend:',
+            fixRestore:
+                'Oder stellen Sie bei gestopptem Daemon eine Sicherung wieder her, falls vorhanden:',
+            fixMoveAside:
+                'Oder verschieben Sie die Datei, um mit den Standardwerten neu zu beginnen:',
+            fixRestart: 'Starten Sie danach den Daemon neu, als Dienst oder als Container:',
+            docsLink: 'Dokumentation zu Konfigurationsdateien',
+            alertsOff:
+                'Alarme sind deaktiviert und können nicht bearbeitet werden, weil alerts.json ungültig ist.',
+        },
         daemon: {
             title: 'Daemon',
             daemonErrors: 'Daemon-Fehler',

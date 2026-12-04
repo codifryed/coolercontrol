@@ -44,6 +44,7 @@ mod backup;
 mod calibration;
 mod cc_fs;
 mod config;
+mod config_health;
 mod config_validate;
 mod device;
 mod diagnostics;
@@ -334,14 +335,22 @@ fn main() -> Result<()> {
         // Backup/restore/check/list run before config load so they work even on a broken config.
         handle_config_commands(&cmd_args).await?;
         remove_stale_tmp_files().await;
-        let config = Rc::new(Config::load_config_file().await?);
+        // Judged once, before any loader or device is touched.
+        let config_health = Rc::new(config_validate::check_health(paths::config_dir()).await);
+        config_health.log();
+        let safe_mode = config_health.safe_mode();
+        if safe_mode {
+            warn!(
+                "Starting in safe mode: no saved settings are applied and no settings can be \
+                changed until the invalid file is repaired and the daemon restarted."
+            );
+        }
+        // With an invalid config file the daemon runs on defaults and touches no device.
+        let config_usable = config_health.problem_at(paths::config_file()).is_none();
+        let config = Rc::new(Config::load_config_file(Rc::clone(&config_health)).await?);
         parse_cmd_args(&cmd_args).await?;
-        config.verify_writeability()?;
-        config.log_converted_function_warnings();
-        let moved_lcd_images = config.migrate_lcd_images_to_per_channel().await;
-        if moved_lcd_images > 0 {
-            info!("Moved {moved_lcd_images} LCD image setting(s) onto per-channel files");
-            config.save_config_file().await?;
+        if config_usable {
+            prepare_config_file(&config).await?;
         }
         paths::ensure_data_dir().await?;
         // admin uses `sidecar_fs`, which the auth subsystem awaits on the sidecar, so run it
@@ -351,8 +360,12 @@ fn main() -> Result<()> {
         // The startup pause below is covered by TimeoutStartSec: systemd does
         // not start the watchdog until READY.
         let watchdog = Rc::new(watchdog::Watchdog::init());
-        pause_before_startup(&config).await?;
-        let detection_results = run_sensors_detection(&config).await;
+        let detection_results = if config_usable {
+            pause_before_startup(&config).await?;
+            run_sensors_detection(&config).await
+        } else {
+            None
+        };
         rt::log_ignored_driver_override();
         let hardware_support = Rc::new(
             diagnostics::support::HardwareSupportController::init(
@@ -372,175 +385,38 @@ fn main() -> Result<()> {
         // Before the device workers start, which go beside the main thread's CPU.
         affinity::pin_main_thread().await?;
         let (repos, custom_sensors_repo, plugin_controller, api_up_token, lc_repo) =
-            initialize_device_repos(
-                &config,
-                &cmd_args,
-                run_token.clone(),
-                Rc::clone(&overrides_controller),
-                Rc::clone(&hardware_support),
-            )
-            .await?;
-        let all_devices = create_devices_map(&repos).await;
-        config.create_device_list(&all_devices);
-        overrides_controller.capture_detected_names(&all_devices, &config);
-        let calibration_store =
-            Rc::new(calibration::CalibrationStore::init(Rc::clone(&overrides_controller)).await?);
-        let fan_state_map = Rc::new(calibration::FanStateMap::new());
-        let engine = Rc::new(Engine::new(
-            Rc::clone(&all_devices),
-            &repos,
-            Rc::clone(&config),
-            calibration_store,
-            fan_state_map,
-            Rc::clone(&overrides_controller),
-        ));
-        let power_profiles =
-            listeners::power_profile::PowerProfiles::new(config.get_power_profile_modes());
-        let mode_controller = Rc::new(
-            ModeController::init(
-                Rc::clone(&config),
-                Rc::clone(&all_devices),
-                Rc::clone(&engine),
-                power_profiles.clone(),
-            )
-            .await?,
-        );
-
-        let _ = moro_local::async_scope!(|main_scope| -> Result<()> {
-            async {
-                // Spawn saved-device-setting application concurrently
-                // with API/server init so a slow device cannot block
-                // the UI/API from coming online. Settings flow into
-                // the engine as they apply; the main loop picks them
-                // up on the next tick once each is scheduled.
-                let mode_controller_for_boot = Rc::clone(&mode_controller);
-                // Lets the power profile listener hold its startup Mode back until
-                // the saved settings have landed, so the two never race.
-                let boot_settings_applied = CancellationToken::new();
-                let boot_settings_applied_signal = boot_settings_applied.clone();
-                main_scope.spawn(async move {
-                    mode_controller_for_boot.handle_settings_at_boot().await;
-                    boot_settings_applied_signal.cancel();
-                });
-                let status_handle = api::actor::StatusHandle::new(
-                    Rc::clone(&all_devices),
-                    run_token.clone(),
-                    main_scope,
-                );
-                let alert_controller = Rc::new(
-                    AlertController::init(
-                        Rc::clone(&all_devices),
-                        Rc::clone(&overrides_controller),
-                        engine.diagnosis_registry(),
-                    )
-                    .await?,
-                );
-                let device_health_controller = Rc::new(
-                    device::health::DeviceHealthController::new(
-                        Rc::clone(&all_devices),
-                        Rc::clone(&config),
-                        Rc::clone(&repos),
-                        Rc::clone(&overrides_controller),
-                    )
-                    .with_hardware_support(Rc::clone(&hardware_support)),
-                );
-                AlertController::watch_for_shutdown(
-                    &alert_controller,
-                    run_token.clone(),
-                    main_scope,
-                );
-                let notification_handle =
-                    events::notifier::NotificationHandle::new(run_token.clone());
-                let system_event_handle =
-                    events::system_event::SystemEventHandle::new(run_token.clone());
-                alert_controller.set_notification_handle(notification_handle.clone());
-                engine.set_notification_handle(notification_handle.clone());
-                engine.set_alert_gate(alert_controller.clone());
-                let device_listener_enabled = config
-                    .get_settings()
-                    .map_or(setting::DEVICE_LISTENER_ENABLED_DEFAULT, |s| {
-                        s.device_listener_enabled
-                    });
-                let _device_listener = listeners::hotplug::DeviceListener::new(
+            if config_usable {
+                initialize_device_repos(
                     &config,
-                    Rc::clone(&all_devices),
-                    lc_repo,
-                    notification_handle.clone(),
+                    &cmd_args,
                     run_token.clone(),
-                    device_listener_enabled,
-                    main_scope,
-                )
-                .await
-                .unwrap_or_else(|err| {
-                    info!("Device change listener failed to start: {err}");
-                    listeners::hotplug::DeviceListener::deaf()
-                });
-                match api::start_server(
-                    Rc::clone(&all_devices),
-                    Rc::clone(&repos),
-                    Rc::clone(&engine),
-                    Rc::clone(&config),
-                    custom_sensors_repo,
-                    Rc::clone(&mode_controller),
-                    Rc::clone(&alert_controller),
-                    Rc::clone(&device_health_controller),
-                    Rc::clone(&hardware_support),
                     Rc::clone(&overrides_controller),
-                    plugin_controller,
-                    log_buf_handle,
-                    status_handle.clone(),
-                    notification_handle,
-                    system_event_handle.clone(),
-                    power_profiles.clone(),
-                    run_token.clone(),
-                    main_scope,
+                    Rc::clone(&hardware_support),
                 )
-                .await
-                {
-                    Ok(()) => api_up_token.cancel(),
-                    Err(err) => error!("Error initializing API Server: {err}"),
-                }
-                // Started after the API so the ModeHandle exists; the listener activates Modes
-                // through the actor rather than the !Send controller.
-                if let Some(mode_handle) = mode_controller.mode_handle() {
-                    let apply_on_boot = config.get_settings()?.apply_on_boot;
-                    listeners::power_profile::start(
-                        system_event_handle,
-                        mode_handle,
-                        power_profiles,
-                        apply_on_boot.then_some(boot_settings_applied),
-                        run_token.clone(),
-                    );
-                }
-
-                // give concurrent services a moment to finish initializing:
-                rt::sleep(Duration::from_millis(10)).await;
-                info!("Initialization Complete");
-                // Only now is the daemon serving, so this is what releases
-                // systemd's start job.
-                watchdog::notify_ready().await;
-                main_loop::run(
-                    Rc::clone(&config),
-                    Rc::clone(&repos),
-                    engine,
-                    mode_controller,
-                    alert_controller,
-                    device_health_controller,
-                    status_handle,
-                    Rc::clone(&all_devices),
-                    Rc::clone(&watchdog),
-                    run_token.clone(),
-                )
-                .await?;
-                Ok(())
-            }
-            .await
-            // If an error is returned inside the scope, we need to initiate a shutdown of all running tasks:
-            .inspect_err(|_| run_token.cancel())
+                .await?
+            } else {
+                no_device_repos(&config, Rc::clone(&overrides_controller)).await?
+            };
+        // Devices may be initialized from here on, so every exit goes through `shutdown`.
+        let run_result = run_daemon(DaemonParts {
+            config: Rc::clone(&config),
+            config_health: Rc::clone(&config_health),
+            config_usable,
+            safe_mode,
+            repos: Rc::clone(&repos),
+            custom_sensors_repo,
+            plugin_controller,
+            api_up_token,
+            lc_repo,
+            overrides_controller: Rc::clone(&overrides_controller),
+            hardware_support: Rc::clone(&hardware_support),
+            log_buf_handle,
+            watchdog: Rc::clone(&watchdog),
+            run_token: run_token.clone(),
         })
         .await
         .inspect_err(|err| {
-            error!("Main scope failed to start: {err}");
+            error!("The daemon failed: {err}");
         });
         // all tasks from the main scope must have completed by this point.
         watchdog::notify_stopping().await;
@@ -549,11 +425,215 @@ fn main() -> Result<()> {
         // gRPC shutdown), so the sidecar can now be torn down and joined (bounded, force-exit).
         sidecar_token.cancel();
         sidecar.join();
-        shutdown_result
+        // A failed run exits non-zero, so the service manager sees it.
+        run_result.and(shutdown_result)
     });
     // Lines still queued for the journal or stderr would go with the process.
     log::logger().flush();
     result
+}
+
+/// What the startup built before the first device may be initialized, for `run_daemon`.
+struct DaemonParts {
+    config: Rc<Config>,
+    config_health: Rc<config_health::ConfigHealth>,
+    config_usable: bool,
+    safe_mode: bool,
+    repos: Repos,
+    custom_sensors_repo: Rc<CustomSensorsRepo>,
+    plugin_controller: Rc<PluginController>,
+    api_up_token: CancellationToken,
+    lc_repo: Option<Rc<LiquidctlRepo>>,
+    overrides_controller: Rc<overrides::OverridesController>,
+    hardware_support: Rc<diagnostics::support::HardwareSupportController>,
+    log_buf_handle: logger::LogBufHandle,
+    watchdog: Rc<watchdog::Watchdog>,
+    run_token: CancellationToken,
+}
+
+/// Builds the controllers on the device repos, starts the API and runs the main loop until
+/// the daemon is told to stop. `main` shuts the repos down afterwards, whatever this returns.
+#[allow(clippy::too_many_lines)] // Linear startup orchestration.
+async fn run_daemon(parts: DaemonParts) -> Result<()> {
+    let DaemonParts {
+        config,
+        config_health,
+        config_usable,
+        safe_mode,
+        repos,
+        custom_sensors_repo,
+        plugin_controller,
+        api_up_token,
+        lc_repo,
+        overrides_controller,
+        hardware_support,
+        log_buf_handle,
+        watchdog,
+        run_token,
+    } = parts;
+    let all_devices = create_devices_map(&repos).await;
+    config.create_device_list(&all_devices);
+    overrides_controller.capture_detected_names(&all_devices, &config);
+    let calibration_store = Rc::new(
+        calibration::CalibrationStore::init(Rc::clone(&overrides_controller), &config_health)
+            .await?,
+    );
+    let fan_state_map = Rc::new(calibration::FanStateMap::new());
+    let engine = Rc::new(Engine::new(
+        Rc::clone(&all_devices),
+        &repos,
+        Rc::clone(&config),
+        calibration_store,
+        fan_state_map,
+        Rc::clone(&overrides_controller),
+    ));
+    let power_profiles =
+        listeners::power_profile::PowerProfiles::new(config.get_power_profile_modes());
+    let mode_controller = Rc::new(
+        ModeController::init(
+            Rc::clone(&config),
+            Rc::clone(&all_devices),
+            Rc::clone(&engine),
+            power_profiles.clone(),
+        )
+        .await?,
+    );
+
+    moro_local::async_scope!(|main_scope| -> Result<()> {
+        async {
+            // Spawn saved-device-setting application concurrently
+            // with API/server init so a slow device cannot block
+            // the UI/API from coming online. Settings flow into
+            // the engine as they apply; the main loop picks them
+            // up on the next tick once each is scheduled.
+            let mode_controller_for_boot = Rc::clone(&mode_controller);
+            // Lets the power profile listener hold its startup Mode back until
+            // the saved settings have landed, so the two never race.
+            let boot_settings_applied = CancellationToken::new();
+            let boot_settings_applied_signal = boot_settings_applied.clone();
+            main_scope.spawn(async move {
+                mode_controller_for_boot.handle_settings_at_boot().await;
+                boot_settings_applied_signal.cancel();
+            });
+            let status_handle = api::actor::StatusHandle::new(
+                Rc::clone(&all_devices),
+                run_token.clone(),
+                main_scope,
+            );
+            let alert_controller = Rc::new(
+                AlertController::init(
+                    Rc::clone(&all_devices),
+                    Rc::clone(&overrides_controller),
+                    engine.diagnosis_registry(),
+                    &config_health,
+                )
+                .await?,
+            );
+            let device_health_controller = Rc::new(
+                device::health::DeviceHealthController::new(
+                    Rc::clone(&all_devices),
+                    Rc::clone(&config),
+                    Rc::clone(&repos),
+                    Rc::clone(&overrides_controller),
+                )
+                .with_hardware_support(Rc::clone(&hardware_support)),
+            );
+            AlertController::watch_for_shutdown(&alert_controller, run_token.clone(), main_scope);
+            let notification_handle = events::notifier::NotificationHandle::new(run_token.clone());
+            let system_event_handle =
+                events::system_event::SystemEventHandle::new(run_token.clone());
+            alert_controller.set_notification_handle(notification_handle.clone());
+            engine.set_notification_handle(notification_handle.clone());
+            engine.set_alert_gate(alert_controller.clone());
+            // Without device repos there is nothing for a device change to refresh.
+            let device_listener_enabled = config_usable
+                && config
+                    .get_settings()
+                    .map_or(setting::DEVICE_LISTENER_ENABLED_DEFAULT, |s| {
+                        s.device_listener_enabled
+                    });
+            let _device_listener = listeners::hotplug::DeviceListener::new(
+                &config,
+                Rc::clone(&all_devices),
+                lc_repo,
+                notification_handle.clone(),
+                run_token.clone(),
+                device_listener_enabled,
+                main_scope,
+            )
+            .await
+            .unwrap_or_else(|err| {
+                info!("Device change listener failed to start: {err}");
+                listeners::hotplug::DeviceListener::deaf()
+            });
+            match api::start_server(
+                Rc::clone(&all_devices),
+                Rc::clone(&repos),
+                Rc::clone(&engine),
+                Rc::clone(&config),
+                custom_sensors_repo,
+                Rc::clone(&mode_controller),
+                Rc::clone(&alert_controller),
+                Rc::clone(&device_health_controller),
+                Rc::clone(&hardware_support),
+                Rc::clone(&overrides_controller),
+                plugin_controller,
+                log_buf_handle,
+                status_handle.clone(),
+                notification_handle,
+                system_event_handle.clone(),
+                power_profiles.clone(),
+                run_token.clone(),
+                main_scope,
+            )
+            .await
+            {
+                Ok(()) => api_up_token.cancel(),
+                Err(err) => error!("Error initializing API Server: {err}"),
+            }
+            // Started after the API so the ModeHandle exists; the listener activates Modes
+            // through the actor rather than the !Send controller. Not in safe mode, where
+            // nothing is applied.
+            if safe_mode {
+                info!("Safe mode: power profile Modes are not followed.");
+            } else if let Some(mode_handle) = mode_controller.mode_handle() {
+                let apply_on_boot = config.get_settings()?.apply_on_boot;
+                listeners::power_profile::start(
+                    system_event_handle,
+                    mode_handle,
+                    power_profiles,
+                    apply_on_boot.then_some(boot_settings_applied),
+                    run_token.clone(),
+                );
+            }
+
+            // give concurrent services a moment to finish initializing:
+            rt::sleep(Duration::from_millis(10)).await;
+            info!("Initialization Complete");
+            // Only now is the daemon serving, so this is what releases
+            // systemd's start job.
+            watchdog::notify_ready().await;
+            main_loop::run(
+                Rc::clone(&config),
+                Rc::clone(&repos),
+                engine,
+                mode_controller,
+                alert_controller,
+                device_health_controller,
+                status_handle,
+                Rc::clone(&all_devices),
+                Rc::clone(&watchdog),
+                run_token.clone(),
+            )
+            .await?;
+            Ok(())
+        }
+        .await
+        // If an error is returned inside the scope, we need to initiate a shutdown of
+        // all running tasks:
+        .inspect_err(|_| run_token.cancel())
+    })
+    .await
 }
 
 /// Clears the tmp files a stop in the middle of a save left beside the stores. After the
@@ -924,6 +1004,18 @@ async fn run_sensors_detection(_config: &Rc<Config>) -> Option<cc_detect::Detect
     None
 }
 
+/// Startup work that writes the config file, so it runs only on a valid one.
+async fn prepare_config_file(config: &Rc<Config>) -> Result<()> {
+    config.verify_writeability()?;
+    config.log_converted_function_warnings();
+    let moved_lcd_images = config.migrate_lcd_images_to_per_channel().await;
+    if moved_lcd_images > 0 {
+        info!("Moved {moved_lcd_images} LCD image setting(s) onto per-channel files");
+        config.save_config_file().await?;
+    }
+    Ok(())
+}
+
 /// Some hardware needs additional time to come up and be ready to communicate.
 async fn pause_before_startup(config: &Rc<Config>) -> Result<()> {
     let startup_delay = config.get_settings()?.startup_delay;
@@ -935,6 +1027,33 @@ async fn pause_before_startup(config: &Rc<Config>) -> Result<()> {
     }
     rt::sleep(startup_delay).await;
     Ok(())
+}
+
+/// What the daemon runs on when the config file is invalid: no device repository, liqctld
+/// or plugin starts, so no device is detected, initialized or written to. The API still
+/// needs the custom sensors repository, which holds no sensors on the default config.
+async fn no_device_repos(
+    config: &Rc<Config>,
+    overrides: Rc<overrides::OverridesController>,
+) -> Result<(
+    Repos,
+    Rc<CustomSensorsRepo>,
+    Rc<PluginController>,
+    CancellationToken,
+    Option<Rc<LiquidctlRepo>>,
+)> {
+    warn!("Safe mode: the configuration file is invalid, so no devices are loaded.");
+    let custom_sensors_repo =
+        Rc::new(init_custom_sensors_repo(config.clone(), Vec::new(), overrides).await?);
+    let repos = Rc::new(RepositoriesBuilder::default().build());
+    assert!(repos.iter().next().is_none());
+    Ok((
+        repos,
+        custom_sensors_repo,
+        Rc::new(PluginController::new_disabled()),
+        CancellationToken::new(),
+        None,
+    ))
 }
 
 async fn initialize_device_repos(
@@ -1176,8 +1295,12 @@ async fn create_devices_map(repos: &Repos) -> AllDevices {
 
 async fn shutdown(repos: Repos, config: Rc<Config>) -> Result<()> {
     info!("Main process shutting down");
-    // verifies all config document locks have been released before shutdown:
-    config.save_config_file().await.unwrap_or_default();
+    if config.health().safe_mode() {
+        info!("Safe mode: no settings are saved at shutdown.");
+    } else {
+        // verifies all config document locks have been released before shutdown:
+        config.save_config_file().await.unwrap_or_default();
+    }
     for repo in repos.iter() {
         if let Err(err) = repo.shutdown().await {
             error!("Shutdown error: {err}");
@@ -1212,6 +1335,24 @@ mod tests {
         let args = base_args();
         rt::test_runtime(async move {
             let _ = handle_non_root_commands(&args);
+        });
+    }
+
+    /// Goal: with an invalid config file the daemon holds no device repository and no
+    /// device, and its plugin controller is off. Method: build the safe mode repository
+    /// set on a default Config and inspect it.
+    #[test]
+    fn no_device_repos_holds_no_devices() {
+        rt::test_runtime(async {
+            let config = Rc::new(Config::init_default_config().unwrap());
+            let overrides = Rc::new(overrides::OverridesController::empty());
+
+            let (repos, _custom_sensors, _plugins, _api_up, lc_repo) =
+                no_device_repos(&config, overrides).await.unwrap();
+
+            assert!(repos.iter().next().is_none());
+            assert!(lc_repo.is_none());
+            assert!(create_devices_map(&repos).await.is_empty());
         });
     }
 

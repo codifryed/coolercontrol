@@ -9,10 +9,11 @@
 use super::curve::{Calibration, DispatchPlan};
 use super::ChannelKey;
 use crate::cc_fs;
+use crate::config_health::{ConfigHealth, StoreFile};
 use crate::device::{ChannelName, DeviceUID, Duty, Temp, RPM};
 use crate::overrides::OverridesController;
 use crate::paths;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use indexmap::{Equivalent, IndexMap};
 use log::{info, warn};
 use schemars::JsonSchema;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::hash::Hash;
 use std::ops::Not;
+use std::path::Path;
 use std::rc::Rc;
 
 /// On-disk shape of `/etc/coolercontrol/calibrations.json`.
@@ -40,6 +42,26 @@ pub fn validate(contents: &str) -> Result<()> {
     serde_json::from_str::<CalibrationConfigFile>(contents)
         .map_err(|err| anyhow!("Parsing calibrations configuration: {err}"))
         .map(|_| ())
+}
+
+/// The file as the loader reads it: the entries stay raw, so one that cannot be read is
+/// dropped on its own. Anything but an object with a `calibrations` array is refused, since
+/// loading it as empty would let the next save erase the file.
+#[derive(Deserialize)]
+struct LoadableConfigFile {
+    calibrations: Vec<serde_json::Value>,
+}
+
+/// The raw entries of a calibrations config file the loader accepts.
+fn loadable_entries(contents: &str) -> Result<Vec<serde_json::Value>> {
+    serde_json::from_str::<LoadableConfigFile>(contents)
+        .map(|file| file.calibrations)
+        .map_err(|err| anyhow!("Parsing calibrations configuration: {err}"))
+}
+
+/// Validates that the loader accepts `contents`, whatever it makes of each entry.
+pub fn validate_loadable(contents: &str) -> Result<()> {
+    loadable_entries(contents).map(|_| ())
 }
 
 /// Marks a field the failed entry did not carry at all.
@@ -67,13 +89,29 @@ pub struct CalibrationStore {
     /// than a builder because the load itself logs, so a later attachment would arrive after
     /// the lines it is meant to name.
     overrides: Rc<OverridesController>,
+    /// When startup found the calibrations file invalid: no calibrations, and no saves.
+    config_file: StoreFile,
 }
 
 impl CalibrationStore {
     /// Load from disk, creating an empty file on first run.
-    pub async fn init(overrides: Rc<OverridesController>) -> Result<Self> {
-        let store = Self::with_overrides(overrides);
-        store.load_from_disk().await?;
+    pub async fn init(overrides: Rc<OverridesController>, health: &ConfigHealth) -> Result<Self> {
+        ensure_config_dir().await?;
+        Self::init_at(paths::calibration_config_file(), overrides, health).await
+    }
+
+    async fn init_at(
+        path: &Path,
+        overrides: Rc<OverridesController>,
+        health: &ConfigHealth,
+    ) -> Result<Self> {
+        let mut store = Self::with_overrides(overrides);
+        store.config_file = StoreFile::new(path, health);
+        if store.config_file.is_usable() {
+            store.load_from_disk().await?;
+        } else {
+            warn!("Calibrations are off: the Calibration configuration file is invalid.");
+        }
         Ok(store)
     }
 
@@ -88,6 +126,7 @@ impl CalibrationStore {
         Self {
             calibrations: RefCell::new(IndexMap::new()),
             overrides,
+            config_file: StoreFile::new(paths::calibration_config_file(), &ConfigHealth::default()),
         }
     }
 
@@ -196,12 +235,13 @@ impl CalibrationStore {
     }
 
     pub async fn save_to_disk(&self) -> Result<()> {
+        self.config_file.ensure_usable()?;
         let entries = self.snapshot_entries();
         let file = CalibrationConfigFile {
             calibrations: entries,
         };
         let json = serde_json::to_string(&file)?;
-        cc_fs::write_string_atomic(paths::calibration_config_file(), json)
+        cc_fs::write_string_atomic(self.config_file.path(), json)
             .await
             .map_err(|err| anyhow!("Writing Calibration Configuration File - {err}"))
     }
@@ -210,41 +250,17 @@ impl CalibrationStore {
     ///
     /// On a fresh install the file does not exist; we write a default
     /// empty file and read it back so subsequent saves overwrite atomic
-    /// well-formed JSON. Same approach as the alerts controller.
+    /// well-formed JSON. An unreadable file fails the load untouched.
     async fn load_from_disk(&self) -> Result<()> {
-        ensure_config_dir().await?;
-        let path = paths::calibration_config_file().to_path_buf();
-        let contents = if let Ok(c) = cc_fs::read_txt(&path).await {
-            c
-        } else {
-            info!("Writing a new Calibration configuration file");
-            let default = serde_json::to_string(&CalibrationConfigFile {
-                calibrations: Vec::new(),
-            })?;
-            cc_fs::write_string_atomic(&path, default)
-                .await
-                .map_err(|err| {
-                    anyhow!("Writing new configuration file: {} - {err}", path.display())
-                })?;
-            cc_fs::read_txt(&path)
-                .await
-                .map_err(|err| anyhow!("Reading configuration file {} - {err}", path.display()))?
-        };
+        let path = self.config_file.path();
+        let contents = read_or_init_calibration_config(path).await?;
         // Parse entries one at a time so a single corrupted/legacy
         // entry (e.g. pre-variable-resolution schema) does not torch
         // the whole store. Failures are logged and skipped; the user
         // re-calibrates the affected channel.
-        let raw: serde_json::Value = serde_json::from_str(&contents).map_err(|err| {
-            anyhow!(
-                "Parsing Calibration configuration file {} - {err}",
-                path.display()
-            )
+        let entries_json = loadable_entries(&contents).with_context(|| {
+            format!("Loading Calibration configuration file {}", path.display())
         })?;
-        let entries_json = raw
-            .get("calibrations")
-            .and_then(serde_json::Value::as_array)
-            .cloned()
-            .unwrap_or_default();
         let mut calibrations = Vec::with_capacity(entries_json.len());
         for entry_json in entries_json {
             match serde_json::from_value::<CalibrationEntry>(entry_json.clone()) {
@@ -308,6 +324,15 @@ impl CalibrationStore {
     }
 }
 
+/// Returns the contents of the calibrations config file, writing the default file when there
+/// is none or it is empty.
+async fn read_or_init_calibration_config(path: &Path) -> Result<String> {
+    let default_json = serde_json::to_string(&CalibrationConfigFile {
+        calibrations: Vec::new(),
+    })?;
+    crate::config_health::read_or_init(path, default_json.as_bytes()).await
+}
+
 /// Ensures the config directory exists, creating it if necessary.
 async fn ensure_config_dir() -> Result<()> {
     let dir = paths::config_dir();
@@ -326,6 +351,79 @@ mod tests {
     use super::super::curve::{CurveKind, DutySample};
     use super::*;
     use chrono::Local;
+
+    /// Goal: an invalid calibrations.json leaves the store empty and read-only, and the
+    /// file untouched. Method: start on a junk file with the health the startup check
+    /// reports for it, attempt a save and a removal, and compare the file bytes.
+    #[test]
+    fn invalid_calibration_config_starts_empty_and_is_never_saved_over() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("calibrations.json");
+            std::fs::write(&path, "{ not json").unwrap();
+            let health = crate::config_validate::check_health(dir.path()).await;
+            let overrides = Rc::new(OverridesController::empty());
+
+            let store = CalibrationStore::init_at(&path, overrides, &health)
+                .await
+                .unwrap();
+
+            assert!(store.calibrations.borrow().is_empty());
+            let err = store.save_to_disk().await.unwrap_err();
+            assert!(matches!(
+                err.downcast_ref::<crate::api::CCError>(),
+                Some(crate::api::CCError::ConfigFileInvalid { .. })
+            ));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+        });
+    }
+
+    /// Goal: a healthy calibrations.json still loads and saves at the injected path.
+    /// Method: start on a missing file, save, and check the file validates.
+    #[test]
+    fn healthy_calibration_config_loads_and_saves() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("calibrations.json");
+            let overrides = Rc::new(OverridesController::empty());
+            let store = CalibrationStore::init_at(&path, overrides, &ConfigHealth::default())
+                .await
+                .unwrap();
+            store.save_to_disk().await.unwrap();
+            assert!(validate(&std::fs::read_to_string(&path).unwrap()).is_ok());
+        });
+    }
+
+    /// Goal: a missing or empty calibrations.json gets a default that validates. Method: load a
+    /// path that does not exist, then a 0-byte file, and validate what each load returns.
+    #[test]
+    fn missing_or_empty_calibration_config_gets_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("calibrations.json");
+        let contents = cc_fs::test_runtime(read_or_init_calibration_config(&path)).unwrap();
+        assert!(validate(&contents).is_ok());
+        std::fs::write(&path, "").unwrap();
+        let contents = cc_fs::test_runtime(read_or_init_calibration_config(&path)).unwrap();
+        assert!(validate(&contents).is_ok());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+    }
+
+    /// Goal: a calibrations.json that cannot be read or parsed is never overwritten. Method: load
+    /// invalid UTF-8 and check the load fails; load junk text and check it comes back as it
+    /// is and fails validation. Both files must be byte-identical afterwards.
+    #[test]
+    fn invalid_calibration_config_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("calibrations.json");
+        std::fs::write(&path, [0xff, 0xfe, b'{']).unwrap();
+        assert!(cc_fs::test_runtime(read_or_init_calibration_config(&path)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe, b'{']);
+
+        std::fs::write(&path, "{ not json").unwrap();
+        let contents = cc_fs::test_runtime(read_or_init_calibration_config(&path)).unwrap();
+        assert!(validate(&contents).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+    }
 
     #[test]
     fn dropped_entry_label_marks_fields_the_entry_lacks() {
@@ -756,6 +854,45 @@ mod tests {
         let recovered: Calibration = serde_json::from_str(&json).expect("deserializes");
         assert!(recovered.was_rpm_only, "flag must round-trip as true");
         assert_eq!(recovered, original);
+    }
+
+    /// Goal: only an object with a `calibrations` array loads. Any other shape would
+    /// load as no entries and be erased by the next save, so it must fail the load and
+    /// stay as it is, while a file with an unreadable entry still loads the rest.
+    /// Method: judge and load each shape from a temp file and compare the file after.
+    #[test]
+    fn wrong_shaped_file_fails_the_load_untouched() {
+        const WRONG_SHAPES: [&str; 5] = [
+            "{\"calibration\":[]}",
+            "{\"calibrations\":null}",
+            "{\"calibrations\":{}}",
+            "[]",
+            "{}",
+        ];
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("calibrations.json");
+            for contents in WRONG_SHAPES {
+                assert!(validate_loadable(contents).is_err(), "{contents}");
+                std::fs::write(&path, contents).unwrap();
+                let overrides = Rc::new(OverridesController::empty());
+                let loaded =
+                    CalibrationStore::init_at(&path, overrides, &ConfigHealth::default()).await;
+                assert!(loaded.is_err(), "{contents}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+            }
+
+            let partly = "{\"calibrations\":[{\"legacy\":1}]}";
+            validate_loadable(partly).unwrap();
+            assert!(validate(partly).is_err());
+            validate_loadable("{\"calibrations\":[]}").unwrap();
+            std::fs::write(&path, partly).unwrap();
+            let overrides = Rc::new(OverridesController::empty());
+            let store = CalibrationStore::init_at(&path, overrides, &ConfigHealth::default())
+                .await
+                .unwrap();
+            assert_eq!(store.len(), 0);
+        });
     }
 
     #[test]

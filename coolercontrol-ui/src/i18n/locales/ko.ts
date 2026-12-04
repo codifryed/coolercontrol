@@ -530,6 +530,28 @@ export default {
         },
     },
     views: {
+        configHealth: {
+            safeModeTitle: '안전 모드',
+            safeModeIntro:
+                '장치 제어에 필요한 구성 파일이 유효하지 않습니다. 파일을 복구하고 데몬을 다시 시작할 때까지 저장된 설정이 적용되지 않으며 아무것도 변경할 수 없습니다. 그때까지 장치는 자체 펌웨어 또는 BIOS의 제어를 받습니다.',
+            loginNotice:
+                '구성 파일이 유효하지 않아 데몬이 안전 모드입니다. 로그인하면 자세한 내용을 볼 수 있습니다.',
+            bannerText: '유효하지 않은 구성 파일: {files}',
+            details: '자세히',
+            problemsTitle: '구성 파일 문제',
+            classControl: '장치 제어에 필요',
+            classFeature: '이 기능은 꺼져 있습니다',
+            classNotice: '사용 중, 읽을 수 없는 항목은 삭제됨',
+            fixTitle: '해결 방법',
+            neverOverwritten:
+                '데몬은 유효하지 않은 파일을 절대 덮어쓰지 않습니다. 변경 사항은 다시 시작한 후 적용됩니다.',
+            fixRepair: '파일을 직접 복구한 다음 확인하세요:',
+            fixRestore: '또는 백업이 있다면 데몬을 중지한 상태에서 복원하세요:',
+            fixMoveAside: '또는 파일을 옮겨 두고 기본값으로 다시 시작하세요:',
+            fixRestart: '그런 다음 서비스 또는 컨테이너로 데몬을 다시 시작하세요:',
+            docsLink: '구성 파일 문서',
+            alertsOff: 'alerts.json이 유효하지 않아 알림이 꺼져 있으며 편집할 수 없습니다.',
+        },
         daemon: {
             title: '데몬',
             daemonErrors: '데몬 오류',

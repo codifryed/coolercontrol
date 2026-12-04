@@ -23,6 +23,7 @@ import UiInput from '@/shell/ui/UiInput.vue'
 import UiNumberInput from '@/shell/ui/UiNumberInput.vue'
 import UiToast from '@/shell/ui/UiToast.vue'
 import ConnectionLostOverlay from '@/shell/ConnectionLostOverlay.vue'
+import SafeModeScreen from '@/shell/SafeModeScreen.vue'
 import SupportWizardOverlay from '@/shell/SupportWizardOverlay.vue'
 import UiConfirmDialog from '@/shell/ui/UiConfirmDialog.vue'
 import UiModal from '@/shell/ui/UiModal.vue'
@@ -38,6 +39,8 @@ import { useI18n } from 'vue-i18n'
 const { t, locale } = useI18n({ useScope: 'global' })
 const loaded: Ref<boolean> = ref(false)
 const initSuccessful = ref(true)
+// The daemon started in safe mode: the shell is replaced by the repair screen.
+const safeMode = ref(false)
 const deviceStore = useDeviceStore()
 const router = useRouter()
 const { openCalibrationWizard } = useToolWizards()
@@ -208,6 +211,20 @@ onMounted(async () => {
     if (!loginSuccessful) {
         return
     }
+    if (deviceStore.daemonClient.safeMode) {
+        // Nothing is applied and nothing can be changed, so no device, setting or
+        // status stream is loaded: only which file is invalid and why.
+        await daemonState.refreshHealth()
+        safeMode.value = true
+        if (deviceStore.isQtApp()) {
+            // Releases the Qt startup handling, as a normal load does.
+            // @ts-ignore
+            await window.ipc.loadFinished()
+        } else {
+            notifyEmbedder('load-end')
+        }
+        return
+    }
     const loading = showLoadingOverlay({ text: t('common.loading') })
 
     const deviceInitSuccessful = await deviceStore.initializeDevices()
@@ -284,6 +301,7 @@ onMounted(async () => {
 
 <template>
     <RouterView v-if="loaded" />
+    <SafeModeScreen v-if="safeMode" />
     <ConnectionLostOverlay />
     <SupportWizardOverlay />
     <UiToast />

@@ -549,6 +549,30 @@ export default {
         },
     },
     views: {
+        configHealth: {
+            safeModeTitle: 'Mode sans échec',
+            safeModeIntro:
+                'Un fichier de configuration dont dépend le contrôle des périphériques est invalide. Aucun réglage enregistré n’est appliqué et rien ne peut être modifié tant que le fichier n’est pas réparé et le daemon redémarré. D’ici là, vos périphériques restent sous le contrôle de leur propre firmware ou du BIOS.',
+            loginNotice:
+                'Le daemon est en mode sans échec car un fichier de configuration est invalide. Connectez-vous pour voir les détails.',
+            bannerText: 'Fichier de configuration invalide : {files}',
+            details: 'Détails',
+            problemsTitle: 'Problèmes de fichiers de configuration',
+            classControl: 'Requis pour le contrôle des périphériques',
+            classFeature: 'Cette fonctionnalité est désactivée',
+            classNotice: 'Utilisé, entrées illisibles ignorées',
+            fixTitle: 'Comment corriger',
+            neverOverwritten:
+                'Le daemon n’écrase jamais un fichier invalide. Une modification prend effet après un redémarrage.',
+            fixRepair: 'Réparez le fichier à la main, puis vérifiez-le :',
+            fixRestore:
+                'Ou restaurez une sauvegarde, si vous en avez une, le daemon étant arrêté :',
+            fixMoveAside: 'Ou déplacez le fichier pour repartir des valeurs par défaut :',
+            fixRestart: 'Redémarrez ensuite le daemon, en tant que service ou conteneur :',
+            docsLink: 'Documentation des fichiers de configuration',
+            alertsOff:
+                'Les alertes sont désactivées et ne peuvent pas être modifiées car alerts.json est invalide.',
+        },
         daemon: {
             title: 'Daemon',
             daemonErrors: 'Erreurs du Daemon',

@@ -3459,6 +3459,12 @@ mod lcd_shutdown_tests {
     }
 
     fn setup_lcd_engine() -> (Engine, Rc<Config>, DeviceUID, Rc<RefCell<Vec<LcdSettings>>>) {
+        setup_lcd_engine_on(Config::init_default_config().unwrap())
+    }
+
+    fn setup_lcd_engine_on(
+        config: Config,
+    ) -> (Engine, Rc<Config>, DeviceUID, Rc<RefCell<Vec<LcdSettings>>>) {
         let applied = Rc::new(RefCell::new(Vec::new()));
         let repos = RepositoriesBuilder {
             liquidctl: Some(Rc::new(LcdRecorder {
@@ -3498,7 +3504,7 @@ mod lcd_shutdown_tests {
         devices.insert(device_uid.clone(), device);
 
         let all_devices = Rc::new(devices);
-        let config = Rc::new(Config::init_default_config().unwrap());
+        let config = Rc::new(config);
         config.create_device_list(&all_devices);
         let engine = Engine::new(
             all_devices,
@@ -3593,6 +3599,33 @@ mod lcd_shutdown_tests {
                 .unwrap();
 
             assert!(path.ends_with(".gif"), "a gif must stay a gif: {path}");
+        });
+    }
+
+    /// Goal: in safe mode no shutdown image is written to a screen and no setting is
+    /// dropped. Method: the screen shows a daemon-drawn mode, which otherwise gets the
+    /// stock image at shutdown; mark a control file invalid and check nothing is applied.
+    #[test]
+    #[serial]
+    fn safe_mode_applies_no_lcd_shutdown_image() {
+        use crate::config_health::{ConfigHealth, FileClass, FileProblem};
+        cc_fs::test_runtime(async {
+            let health = ConfigHealth::new(vec![FileProblem {
+                name: "modes.json".to_string(),
+                path: paths::config_dir().join("unused-modes.json"),
+                class: FileClass::Control,
+                error: "broken".to_string(),
+            }]);
+            let config = Config::init_default_config().unwrap().with_health(health);
+            let (engine, config, device_uid, applied) = setup_lcd_engine_on(config);
+            config.set_device_setting(
+                &device_uid,
+                &lcd_setting(LcdModeKind::Temp { temp_source: None }),
+            );
+
+            engine.apply_lcd_shutdown_images().await;
+
+            assert!(applied.borrow().is_empty());
         });
     }
 

@@ -539,6 +539,29 @@ export default {
         },
     },
     views: {
+        configHealth: {
+            safeModeTitle: 'Modo de segurança',
+            safeModeIntro:
+                'Um arquivo de configuração do qual o controle de dispositivos depende é inválido. Nenhuma configuração salva é aplicada e nada pode ser alterado até que o arquivo seja reparado e o daemon reiniciado. Até lá, seus dispositivos permanecem sob o controle do próprio firmware ou da BIOS.',
+            loginNotice:
+                'O daemon está em modo de segurança porque um arquivo de configuração é inválido. Faça login para ver os detalhes.',
+            bannerText: 'Arquivo de configuração inválido: {files}',
+            details: 'Detalhes',
+            problemsTitle: 'Problemas em arquivos de configuração',
+            classControl: 'Necessário para o controle de dispositivos',
+            classFeature: 'Este recurso está desativado',
+            classNotice: 'Em uso, entradas ilegíveis descartadas',
+            fixTitle: 'Como corrigir',
+            neverOverwritten:
+                'O daemon nunca sobrescreve um arquivo inválido. Uma alteração entra em vigor após reiniciar.',
+            fixRepair: 'Repare o arquivo manualmente e depois verifique-o:',
+            fixRestore: 'Ou restaure um backup, se tiver um, com o daemon parado:',
+            fixMoveAside: 'Ou mova o arquivo para recomeçar com os padrões:',
+            fixRestart: 'Depois reinicie o daemon, como serviço ou como contêiner:',
+            docsLink: 'Documentação dos arquivos de configuração',
+            alertsOff:
+                'Os alertas estão desativados e não podem ser editados porque alerts.json é inválido.',
+        },
         daemon: {
             title: 'Daemon',
             daemonErrors: 'Erros do Daemon',

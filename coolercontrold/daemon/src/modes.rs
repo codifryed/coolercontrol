@@ -16,6 +16,7 @@ use crate::api::actor::ModeHandle;
 use crate::api::modes::ActiveModesDto;
 use crate::api::CCError;
 use crate::config::Config;
+use crate::config_health::StoreFile;
 use crate::device::{ChannelName, DeviceUID, UID};
 use crate::engine::main::Engine;
 use crate::listeners::power_profile::PowerProfiles;
@@ -34,6 +35,8 @@ pub struct ModeController {
     active_modes: RefCell<ActiveModes>,
     mode_handle: RefCell<Option<ModeHandle>>,
     power_profiles: PowerProfiles,
+    /// When startup found the Modes file invalid: no Modes, and no saves.
+    config_file: StoreFile,
 }
 
 impl ModeController {
@@ -44,7 +47,9 @@ impl ModeController {
         engine: Rc<Engine>,
         power_profiles: PowerProfiles,
     ) -> Result<Self> {
+        let config_file = StoreFile::new(paths::mode_config_file(), config.health());
         let mode_controller = Self {
+            config_file,
             config,
             all_devices,
             engine,
@@ -101,10 +106,15 @@ impl ModeController {
         &'s self,
         scope: &'s Scope<'s, 's, Rc<Cell<bool>>>,
     ) -> Rc<Cell<bool>> {
+        let all_successful = Rc::new(Cell::new(true));
+        // Boot and wake both come through here, so this one check covers them.
+        if self.config.health().safe_mode() {
+            info!("Safe mode: saved device settings are not applied.");
+            return all_successful;
+        }
         info!("Applying all saved device settings");
         // we loop through all currently present devices so that we don't apply settings
         //  to devices that are no longer there.
-        let all_successful = Rc::new(Cell::new(true));
         for uid in self.all_devices.keys() {
             match self.config.get_device_settings(uid) {
                 Ok(settings) => {
@@ -140,6 +150,10 @@ impl ModeController {
 
     /// Reads the Mode configuration file and fills the Modes `HashMap` and Mode Order Vec.
     async fn fill_data_from_mode_config_file(&self) -> Result<()> {
+        if self.config_file.is_usable().not() {
+            warn!("Modes are off: the Modes configuration file is invalid.");
+            return Ok(());
+        }
         let config_dir = paths::config_dir();
         if !config_dir.exists() {
             info!(
@@ -148,25 +162,8 @@ impl ModeController {
             );
             cc_fs::create_dir_all(config_dir).await?;
         }
-        let path = paths::mode_config_file().to_path_buf();
-        let config_contents = if let Ok(contents) = cc_fs::read_txt(&path).await {
-            contents
-        } else {
-            info!("Writing a new Modes configuration file");
-            let default_mode_config = serde_json::to_string(&ModeConfigFile {
-                modes: Vec::new(),
-                order: Vec::new(),
-                current_active_mode: None,
-                previous_active_mode: None,
-            })?;
-            cc_fs::write_string_atomic(&path, default_mode_config)
-                .await
-                .with_context(|| format!("Writing new configuration file: {}", path.display()))?;
-            // make sure the file is readable:
-            cc_fs::read_txt(&path)
-                .await
-                .with_context(|| format!("Reading configuration file {}", path.display()))?
-        };
+        let path = self.config_file.path();
+        let config_contents = read_or_init_mode_config(path).await?;
         let mode_config: ModeConfigFile = serde_json::from_str(&config_contents)
             .with_context(|| format!("Parsing Mode configuration file {}", path.display()))?;
         {
@@ -577,6 +574,7 @@ impl ModeController {
 
     /// Saves the current Modes data to the Mode configuration file.
     async fn save_modes_data(&self) -> Result<()> {
+        self.config_file.ensure_usable()?;
         let mode_config = ModeConfigFile {
             modes: self.modes.borrow().values().cloned().collect(),
             order: self.mode_order.borrow().clone(),
@@ -584,7 +582,7 @@ impl ModeController {
             previous_active_mode: self.active_modes.borrow().previous.clone(),
         };
         let mode_config_json = serde_json::to_string(&mode_config)?;
-        cc_fs::write_string_atomic(paths::mode_config_file(), mode_config_json)
+        cc_fs::write_string_atomic(self.config_file.path(), mode_config_json)
             .await
             .with_context(|| "Writing Modes Configuration File")?;
         Ok(())
@@ -759,6 +757,18 @@ struct ModeConfigFile {
     previous_active_mode: Option<UID>,
 }
 
+/// Returns the contents of the modes config file, writing the default file when there is none
+/// or it is empty. An unreadable file fails the load and is left as it is.
+async fn read_or_init_mode_config(path: &std::path::Path) -> Result<String> {
+    let default_json = serde_json::to_string(&ModeConfigFile {
+        modes: Vec::new(),
+        order: Vec::new(),
+        current_active_mode: None,
+        previous_active_mode: None,
+    })?;
+    crate::config_health::read_or_init(path, default_json.as_bytes()).await
+}
+
 /// Validates that `contents` parse as a modes config file.
 pub fn validate(contents: &str) -> anyhow::Result<()> {
     use anyhow::Context;
@@ -868,6 +878,7 @@ mod tests {
             active_modes: RefCell::new(ActiveModes::new()),
             mode_handle: RefCell::new(None),
             power_profiles: PowerProfiles::default(),
+            config_file: StoreFile::new(paths::mode_config_file(), config.health()),
         }
     }
 
@@ -939,6 +950,37 @@ mod tests {
                 },
             },
         }
+    }
+
+    /// Goal: a missing or empty modes.json gets a default that validates. Method: load a
+    /// path that does not exist, then a 0-byte file, and validate what each load returns.
+    #[test]
+    fn missing_or_empty_mode_config_gets_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("modes.json");
+        let contents = cc_fs::test_runtime(read_or_init_mode_config(&path)).unwrap();
+        assert!(validate(&contents).is_ok());
+        std::fs::write(&path, "").unwrap();
+        let contents = cc_fs::test_runtime(read_or_init_mode_config(&path)).unwrap();
+        assert!(validate(&contents).is_ok());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+    }
+
+    /// Goal: a modes.json that cannot be read or parsed is never overwritten. Method: load
+    /// invalid UTF-8 and check the load fails; load junk text and check it comes back as it
+    /// is and fails validation. Both files must be byte-identical afterwards.
+    #[test]
+    fn invalid_mode_config_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("modes.json");
+        std::fs::write(&path, [0xff, 0xfe, b'{']).unwrap();
+        assert!(cc_fs::test_runtime(read_or_init_mode_config(&path)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe, b'{']);
+
+        std::fs::write(&path, "{ not json").unwrap();
+        let contents = cc_fs::test_runtime(read_or_init_mode_config(&path)).unwrap();
+        assert!(validate(&contents).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
     }
 
     /// Goal: a Mode must not keep an LCD setting that shows a deleted Custom Sensor, or
@@ -1124,6 +1166,33 @@ mod tests {
         });
     }
 
+    /// Goal: an invalid modes.json leaves the controller empty and read-only, and the file
+    /// untouched. Method: point a controller at a junk file with the health the startup
+    /// check reports for it, load, attempt a save, and compare the file bytes.
+    #[test]
+    fn invalid_mode_config_starts_empty_and_is_never_saved_over() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("modes.json");
+            std::fs::write(&path, "{ not json").unwrap();
+            let health = crate::config_validate::check_health(dir.path()).await;
+            let (all_devices, _) = devices_offering("fan1");
+            let config = Rc::new(Config::init_default_config().unwrap());
+            let mut controller = mode_controller(&all_devices, &config);
+            controller.config_file = StoreFile::new(&path, &health);
+
+            controller.fill_data_from_mode_config_file().await.unwrap();
+
+            assert!(controller.modes.borrow().is_empty());
+            let err = controller.save_modes_data().await.unwrap_err();
+            assert!(matches!(
+                err.downcast_ref::<CCError>(),
+                Some(CCError::ConfigFileInvalid { .. })
+            ));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+        });
+    }
+
     /// Goal: clearing an active Mode still saves and broadcasts the all-empty state.
     /// Methodology: activate a Mode in memory, clear with a subscribed handle, then check the
     /// broadcast and the saved file.
@@ -1168,6 +1237,33 @@ mod tests {
             let (all_devices, device_uid) = devices_offering("fan1");
             let config = Rc::new(Config::init_default_config().unwrap());
             config.set_device_setting(&device_uid, &fixed_speed("fan8"));
+            let controller = mode_controller(&all_devices, &config);
+
+            let all_successful =
+                moro_local::async_scope!(|scope| controller.apply_all_saved_device_settings(scope))
+                    .await;
+
+            assert!(all_successful.get());
+        });
+    }
+
+    #[test]
+    /// Goal: in safe mode no saved setting is applied. Method: save a setting for an offered
+    /// channel, whose application fails without a repository, mark a control file invalid,
+    /// and check the run reports success because it applied nothing.
+    fn safe_mode_applies_no_saved_settings() {
+        use crate::config_health::{ConfigHealth, FileClass, FileProblem};
+        cc_fs::test_runtime(async {
+            let (all_devices, device_uid) = devices_offering("fan1");
+            let health = ConfigHealth::new(vec![FileProblem {
+                name: "calibrations.json".to_string(),
+                path: paths::config_dir().join("unused-calibrations.json"),
+                class: FileClass::Control,
+                error: "broken".to_string(),
+            }]);
+            assert!(health.safe_mode());
+            let config = Rc::new(Config::init_default_config().unwrap().with_health(health));
+            config.set_device_setting(&device_uid, &fixed_speed("fan1"));
             let controller = mode_controller(&all_devices, &config);
 
             let all_successful =

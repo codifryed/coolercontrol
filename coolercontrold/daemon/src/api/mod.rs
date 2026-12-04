@@ -29,6 +29,7 @@ mod power_profiles;
 mod profile_generation;
 mod profiles;
 mod router;
+mod safe_mode;
 mod session_store;
 mod settings;
 mod sse;
@@ -224,6 +225,7 @@ pub async fn start_server<'s>(
         cors_origins: settings.origins.clone(),
         allow_unencrypted: settings.allow_unencrypted,
         protocol_header: settings.protocol_header.clone(),
+        safe_mode: config.health().safe_mode(),
     };
 
     // Run all API servers on the shared sidecar thread. The builder closure captures only `Send`
@@ -248,6 +250,8 @@ struct ApiServerConfig {
     cors_origins: Vec<String>,
     allow_unencrypted: bool,
     protocol_header: Option<String>,
+    /// Fixed at startup: a control config file is invalid, so writes are refused.
+    safe_mode: bool,
 }
 
 async fn run_all_api_servers(config: ApiServerConfig, expired_deletion_store: FileSessionStore) {
@@ -316,7 +320,7 @@ async fn watch_passwd_file(
                 // implementation only locks a sync mutex and clears
                 // the map.
                 let _ = SessionStore::delete(&memory_store, &Id::default()).await;
-                info!("Password changed externally, cleared session cache.");
+                info!("Password file changed, cleared the session cache.");
             }
         }
     }
@@ -359,7 +363,7 @@ async fn security_headers_middleware(req: Request, next: middleware::Next) -> Re
 }
 
 async fn create_api_server(addr: SocketAddr, config: ApiServerConfig) -> Result<()> {
-    let router = api_router(config.app_state, config.trusted_proxies).await;
+    let router = api_router(config.app_state, config.trusted_proxies, config.safe_mode).await;
     let configured_origins = origin_guard::configured_origins(config.cors_origins);
     let base_router = with_base_layers(
         router,
@@ -443,9 +447,14 @@ struct ApiRoutes {
     router: Router,
     token_handle: TokenHandle,
     trusted_proxies: Arc<peer::TrustedProxies>,
+    safe_mode: bool,
 }
 
-async fn api_router(app_state: AppState, trusted_proxies: Arc<peer::TrustedProxies>) -> ApiRoutes {
+async fn api_router(
+    app_state: AppState,
+    trusted_proxies: Arc<peer::TrustedProxies>,
+    safe_mode: bool,
+) -> ApiRoutes {
     aide::generate::on_error(|error| {
         debug!("OpenApi Generation Error: {error}");
     });
@@ -454,6 +463,7 @@ async fn api_router(app_state: AppState, trusted_proxies: Arc<peer::TrustedProxi
         router: finish_api(router::init(app_state).await),
         token_handle,
         trusted_proxies,
+        safe_mode,
     }
 }
 
@@ -534,6 +544,12 @@ fn with_base_layers(
         // 2MB is the default payload limit:
         .route_layer(DefaultBodyLimit::disable())
         .route_layer(session_layer);
+    // Only in safe mode, so a normal start pays nothing for it.
+    let router = if api.safe_mode {
+        router.route_layer(middleware::from_fn(safe_mode::guard))
+    } else {
+        router
+    };
     let service = tower::ServiceBuilder::new()
         // Outside the token check, so a throttled peer is turned away before any token
         // validation runs.
@@ -747,7 +763,12 @@ async fn create_app_state<'s>(
     cancel_token: &CancellationToken,
     main_scope: &'s Scope<'s, 's, Result<()>>,
 ) -> AppState {
-    let health = HealthHandle::new(repos.clone(), cancel_token.clone(), main_scope);
+    let health = HealthHandle::new(
+        repos.clone(),
+        config.health(),
+        cancel_token.clone(),
+        main_scope,
+    );
     let detect_handle = DetectHandle::new(
         paths::detect_override_file().to_path_buf(),
         cancel_token.clone(),
@@ -879,6 +900,7 @@ async fn empty_app_state<'s>(
         Rc::clone(&all_devices),
         Rc::clone(&overrides),
         engine.diagnosis_registry(),
+        config.health(),
     );
     let alerts = Rc::new(alerts.await.unwrap());
     let device_health = Rc::new(DeviceHealthController::new(
@@ -1338,6 +1360,10 @@ pub enum CCError {
 
     #[error("{msg}")]
     TooManyAttempts { msg: String },
+
+    /// A config file is invalid, so what depends on it is off until it is repaired.
+    #[error("{msg}")]
+    ConfigFileInvalid { msg: String },
 }
 
 impl IntoResponse for CCError {
@@ -1384,6 +1410,11 @@ impl IntoResponse for CCError {
                 let err_msg = self.to_string();
                 debug!("{err_msg}");
                 (StatusCode::TOO_MANY_REQUESTS, err_msg)
+            }
+            CCError::ConfigFileInvalid { .. } => {
+                let err_msg = self.to_string();
+                debug!("{err_msg}");
+                (StatusCode::SERVICE_UNAVAILABLE, err_msg)
             }
         };
 
@@ -1531,6 +1562,13 @@ pub struct AppState {
     pub frame_policy: FramePolicy,
 }
 
+/// Lets the unauthenticated handshake take just this handle, not a clone of every handle.
+impl FromRef<AppState> for HealthHandle {
+    fn from_ref(state: &AppState) -> Self {
+        state.health.clone()
+    }
+}
+
 /// Lets a handler take just this handle, so a test can drive it without a whole `AppState`.
 impl FromRef<AppState> for DeviceHandle {
     fn from_ref(state: &AppState) -> Self {
@@ -1584,7 +1622,7 @@ mod tests {
             let cancel_token = CancellationToken::new();
             moro_local::async_scope!(|main_scope| -> Result<()> {
                 let state = empty_app_state(&cancel_token, main_scope).await;
-                let app = api_router(state, Arc::default()).await.router;
+                let app = api_router(state, Arc::default(), false).await.router;
                 let request = Request::get("/api.json").body(axum::body::Body::empty())?;
                 let response = app.oneshot(request).await?;
                 if cfg!(debug_assertions) {
@@ -1632,6 +1670,7 @@ mod tests {
             cors_origins: Vec::new(),
             allow_unencrypted: false,
             protocol_header: None,
+            safe_mode: false,
         }
     }
 
@@ -2592,6 +2631,17 @@ mod tests {
         compression: Option<ApiCompressionLayer>,
         requests: Vec<axum::http::Request<axum::body::Body>>,
     ) -> Vec<axum::http::response::Parts> {
+        served_heads_in(state, compression, false, requests).await
+    }
+
+    /// As `served_heads`, with the stack built for a daemon in safe mode or not.
+    #[cfg(feature = "gated-tests")]
+    async fn served_heads_in(
+        state: AppState,
+        compression: Option<ApiCompressionLayer>,
+        safe_mode: bool,
+        requests: Vec<axum::http::Request<axum::body::Body>>,
+    ) -> Vec<axum::http::response::Parts> {
         let request_count = requests.len();
         let sessions_dir = tempfile::tempdir().unwrap();
         let sessions_path = sessions_dir.path().to_path_buf();
@@ -2603,7 +2653,7 @@ mod tests {
             let session_layer = SessionManagerLayer::new(session_store)
                 .with_private(tower_sessions::cookie::Key::generate());
             let app = with_base_layers(
-                api_router(state, Arc::default()).await,
+                api_router(state, Arc::default(), safe_mode).await,
                 compression,
                 session_layer,
                 cors_layer(None, None, Arc::default()),
@@ -2670,6 +2720,80 @@ mod tests {
                 }
                 for passed in &heads[3..] {
                     assert_eq!(passed.status, StatusCode::UNAUTHORIZED);
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    /// Goal: a daemon in safe mode has the write guard on its real routes, ahead of
+    /// authentication, and the guard keeps its allowances there. Method: the production
+    /// stack built for safe mode, with no credentials, so nothing can run. Writes must be
+    /// refused 503, also a body-less one that claims to be gRPC. The handshake, the login,
+    /// the status poll and a real gRPC call must get past the guard to their own answer.
+    /// The same writes without safe mode must get past it too.
+    #[test]
+    #[serial_test::serial(modes_file)]
+    #[cfg(feature = "gated-tests")]
+    fn safe_mode_guards_the_real_routes() {
+        const GRPC: &str = "application/grpc";
+        let request = |method: &str, path: &str, content_type: Option<&str>| {
+            let mut builder = axum::http::Request::builder().method(method).uri(path);
+            if let Some(content_type) = content_type {
+                builder = builder.header(axum::http::header::CONTENT_TYPE, content_type);
+            }
+            let mut request = builder.body(axum::body::Body::empty()).unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))));
+            request
+        };
+        let grpc_status = crate::grpc_api::device_service_route().replace("{*method}", "Status");
+        let requests = || {
+            vec![
+                request("POST", "/profiles", None),
+                request("DELETE", "/stats", None),
+                request("POST", "/calibrations/uid/channels/fan1/start", Some(GRPC)),
+                request("POST", "/modes-active/uid", Some(GRPC)),
+                request("GET", "/handshake", None),
+                request("POST", "/login", None),
+                request("POST", "/status", None),
+                request("POST", &grpc_status, Some(GRPC)),
+            ]
+        };
+        const WRITE_COUNT: usize = 4;
+        crate::rt::test_runtime(async {
+            let cancel_token = CancellationToken::new();
+            moro_local::async_scope!(|main_scope| -> Result<()> {
+                let state = empty_app_state(&cancel_token, main_scope).await;
+                let guarded = served_heads_in(state.clone(), None, true, requests()).await;
+                let open = served_heads_in(state, None, false, requests()).await;
+                // Stops the actors so the scope can finish.
+                cancel_token.cancel();
+
+                assert_eq!(guarded.len(), 8);
+                for refused in &guarded[..WRITE_COUNT] {
+                    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+                }
+                assert_eq!(guarded[WRITE_COUNT].status, StatusCode::OK);
+                for allowed in &guarded[WRITE_COUNT..] {
+                    assert_ne!(allowed.status, StatusCode::SERVICE_UNAVAILABLE);
+                }
+                for (guarded, open) in guarded[WRITE_COUNT..].iter().zip(&open[WRITE_COUNT..]) {
+                    assert_eq!(guarded.status, open.status);
+                }
+                // A refusal that claims gRPC is reframed as a gRPC status, so only the
+                // plain writes show the session check's 401.
+                for write in &open[..2] {
+                    assert_eq!(write.status, StatusCode::UNAUTHORIZED);
+                }
+                for write in &open[2..WRITE_COUNT] {
+                    assert_ne!(write.status, StatusCode::SERVICE_UNAVAILABLE);
                 }
                 Ok(())
             })
@@ -3026,7 +3150,7 @@ mod tests {
             let session_layer = SessionManagerLayer::new(session_store)
                 .with_private(tower_sessions::cookie::Key::generate());
             let app = with_base_layers(
-                api_router(state, Arc::default()).await,
+                api_router(state, Arc::default(), false).await,
                 None,
                 session_layer,
                 cors_layer(None, None, Arc::default()),
