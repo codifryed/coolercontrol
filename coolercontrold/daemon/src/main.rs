@@ -333,6 +333,7 @@ fn main() -> Result<()> {
         handle_detect_command(&cmd_args);
         // Backup/restore/check/list run before config load so they work even on a broken config.
         handle_config_commands(&cmd_args).await?;
+        remove_stale_tmp_files().await;
         let config = Rc::new(Config::load_config_file().await?);
         parse_cmd_args(&cmd_args).await?;
         config.verify_writeability()?;
@@ -553,6 +554,20 @@ fn main() -> Result<()> {
     // Lines still queued for the journal or stderr would go with the process.
     log::logger().flush();
     result
+}
+
+/// Clears the tmp files a stop in the middle of a save left beside the stores. After the
+/// one-shot commands, which may run beside a live daemon, and before this daemon's first save.
+async fn remove_stale_tmp_files() {
+    for dir in [paths::config_dir(), paths::data_dir()] {
+        let removed_count = cc_fs::remove_stale_tmp_files(dir).await;
+        if removed_count > 0 {
+            info!(
+                "Removed {removed_count} leftover tmp file(s) from {}",
+                dir.display()
+            );
+        }
+    }
 }
 
 fn verify_is_root() -> Result<()> {

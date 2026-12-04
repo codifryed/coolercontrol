@@ -201,7 +201,7 @@ impl CalibrationStore {
             calibrations: entries,
         };
         let json = serde_json::to_string(&file)?;
-        cc_fs::write_string(paths::calibration_config_file(), json)
+        cc_fs::write_string_atomic(paths::calibration_config_file(), json)
             .await
             .map_err(|err| anyhow!("Writing Calibration Configuration File - {err}"))
     }
@@ -221,9 +221,11 @@ impl CalibrationStore {
             let default = serde_json::to_string(&CalibrationConfigFile {
                 calibrations: Vec::new(),
             })?;
-            cc_fs::write_string(&path, default).await.map_err(|err| {
-                anyhow!("Writing new configuration file: {} - {err}", path.display())
-            })?;
+            cc_fs::write_string_atomic(&path, default)
+                .await
+                .map_err(|err| {
+                    anyhow!("Writing new configuration file: {} - {err}", path.display())
+                })?;
             cc_fs::read_txt(&path)
                 .await
                 .map_err(|err| anyhow!("Reading configuration file {} - {err}", path.display()))?

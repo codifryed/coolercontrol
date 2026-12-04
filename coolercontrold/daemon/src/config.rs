@@ -163,7 +163,7 @@ impl Config {
 
     async fn create_new_config_file(path: &PathBuf) -> Result<String> {
         info!("Writing new configuration file");
-        cc_fs::write(&path, DEFAULT_CONFIG_FILE_BYTES.to_vec())
+        cc_fs::write_atomic(&path, DEFAULT_CONFIG_FILE_BYTES.to_vec())
             .await
             .with_context(|| format!("Writing new configuration file: {}", path.display()))?;
         cc_fs::read_txt(&path)
@@ -226,13 +226,13 @@ impl Config {
             error!("Config Document is empty. Something has gone wrong, saving aborted.");
             return Err(anyhow!("Config Document is empty. Saving aborted."));
         }
-        cc_fs::write_string(&self.path, document_content)
+        cc_fs::write_string_atomic(&self.path, document_content)
             .await
             .with_context(|| format!("Saving configuration file: {}", self.path.display()))
     }
 
     pub async fn save_ui_config_file(&self, ui_settings: String) -> Result<()> {
-        cc_fs::write_string(&self.path_ui, ui_settings)
+        cc_fs::write_string_atomic(&self.path_ui, ui_settings)
             .await
             .with_context(|| format!("Saving UI configuration file: {}", self.path_ui.display()))
     }
