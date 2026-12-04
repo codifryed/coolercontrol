@@ -564,18 +564,11 @@ pub struct ChannelOverrides {
 async fn save(path: &Path, document: &OverridesDocument) -> Result<()> {
     let contents = render(document)?;
     assert!(contents.starts_with(BANNER));
-    // Write to a sibling temp file then rename over the target: a crash
-    // mid-write cannot leave a partial file that would then permanently fail
-    // every read-modify-write (which refuses to clobber an unparseable file).
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp_path = PathBuf::from(tmp);
-    cc_fs::write_string(&tmp_path, contents)
+    // Atomic: a partial file would permanently fail every read-modify-write, which refuses to
+    // clobber an unparseable file.
+    cc_fs::write_string_atomic(path, contents)
         .await
-        .with_context(|| format!("Writing overrides temp file {}", tmp_path.display()))?;
-    cc_fs::rename(&tmp_path, path)
-        .await
-        .with_context(|| format!("Publishing overrides file {}", path.display()))
+        .with_context(|| format!("Writing overrides file {}", path.display()))
 }
 
 /// Reads and parses the file on disk. An absent file is an empty document.
@@ -1670,9 +1663,9 @@ mod tests {
                 .await
                 .unwrap();
 
-            let mut temp_sibling = path.as_os_str().to_owned();
-            temp_sibling.push(".tmp");
-            assert!(PathBuf::from(temp_sibling).exists().not());
+            // Only the target is left, whatever the tmp file was called.
+            let entry_count = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+            assert_eq!(entry_count, 1);
             let reloaded = OverridesController::init_from(path).await;
             assert_eq!(
                 reloaded.device_name_override(&uid),

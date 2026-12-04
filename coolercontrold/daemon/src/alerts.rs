@@ -24,6 +24,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::Not;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use strum::{Display, EnumString};
@@ -520,7 +521,8 @@ impl AlertController {
         Ok(alert_controller)
     }
 
-    /// Watches for shutdown and saves the current Alert data to the Alert configuration file.
+    /// Watches for shutdown and saves the alert logs. The alert configuration is saved whenever
+    /// an alert changes, so rewriting it here only risked the file on a stop that did not finish.
     pub fn watch_for_shutdown<'s>(
         controller: &Rc<AlertController>,
         cancellation_token: CancellationToken,
@@ -530,7 +532,6 @@ impl AlertController {
         main_scope.spawn(async move {
             cancellation_token.cancelled().await;
             trace!("Shutting down Alert Controller");
-            let _ = alert_controller.save_alert_data_to_config().await;
             let _ = alert_controller.save_alert_logs().await;
         });
     }
@@ -559,23 +560,7 @@ impl AlertController {
             cc_fs::create_dir_all(config_dir).await?;
         }
         let path = paths::alert_config_file().to_path_buf();
-        let config_contents = if let Ok(contents) = cc_fs::read_txt(&path).await {
-            contents
-        } else {
-            info!("Writing a new Alerts configuration file");
-            let default_json = serde_json::to_string(&AlertConfigFile {
-                alerts: Vec::new(),
-                logs: Vec::new(),
-            })?;
-            cc_fs::write_string(&path, default_json)
-                .await
-                .map_err(|err| {
-                    anyhow!("Writing new configuration file: {} - {err}", path.display())
-                })?;
-            cc_fs::read_txt(&path)
-                .await
-                .map_err(|err| anyhow!("Reading configuration file {} - {err}", path.display()))?
-        };
+        let config_contents = read_or_init_alert_config(&path).await?;
         let alert_config: AlertConfigFile =
             serde_json::from_str(&config_contents).map_err(|err| {
                 anyhow!(
@@ -622,7 +607,7 @@ impl AlertController {
             logs: legacy_logs.clone(),
         }) {
             Ok(json) => {
-                if let Err(err) = cc_fs::write_string(path, json).await {
+                if let Err(err) = cc_fs::write_string_atomic(path, json).await {
                     warn!("Failed to write migrated alert logs: {err}");
                 }
             }
@@ -652,7 +637,7 @@ impl AlertController {
             logs: Vec::new(),
         };
         let alert_config_json = serde_json::to_string(&alert_config)?;
-        cc_fs::write_string(paths::alert_config_file(), alert_config_json)
+        cc_fs::write_string_atomic(paths::alert_config_file(), alert_config_json)
             .await
             .map_err(|err| anyhow!("Writing Alert Configuration File - {err}"))
     }
@@ -661,7 +646,7 @@ impl AlertController {
     async fn save_alert_logs(&self) -> Result<()> {
         let logs: Vec<AlertLog> = self.logs.borrow().iter().cloned().collect();
         let json = serde_json::to_string(&AlertLogsFile { logs })?;
-        cc_fs::write_string(paths::alert_logs_file(), json)
+        cc_fs::write_string_atomic(paths::alert_logs_file(), json)
             .await
             .map_err(|err| anyhow!("Writing Alert Logs File - {err}"))
     }
@@ -903,7 +888,8 @@ impl AlertController {
             async move {
                 match serde_json::to_string(&AlertLogsFile { logs }) {
                     Ok(json) => {
-                        if let Err(err) = cc_fs::write_string(paths::alert_logs_file(), json).await
+                        if let Err(err) =
+                            cc_fs::write_string_atomic(paths::alert_logs_file(), json).await
                         {
                             warn!("Failed to flush alert logs to disk: {err}");
                         }
@@ -1642,6 +1628,33 @@ struct AlertConfigFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AlertLogsFile {
     logs: Vec<AlertLog>,
+}
+
+/// Returns the contents of the alerts config file, writing the default file when there is none.
+///
+/// An empty file holds no alerts to lose, and is what an interrupted write used to leave behind,
+/// so it counts as missing. Any other contents are returned as they are, for the parse to judge.
+async fn read_or_init_alert_config(path: &Path) -> Result<String> {
+    match cc_fs::read_txt(path).await {
+        Ok(contents) if contents.trim().is_empty().not() => return Ok(contents),
+        Ok(_) => warn!(
+            "Alerts configuration file {} is empty. Replacing it with the default.",
+            path.display()
+        ),
+        Err(_) => info!("Writing a new Alerts configuration file"),
+    }
+    let default_json = serde_json::to_string(&AlertConfigFile {
+        alerts: Vec::new(),
+        logs: Vec::new(),
+    })?;
+    cc_fs::write_string_atomic(path, default_json)
+        .await
+        .map_err(|err| anyhow!("Writing new configuration file: {} - {err}", path.display()))?;
+    let contents = cc_fs::read_txt(path)
+        .await
+        .map_err(|err| anyhow!("Reading configuration file {} - {err}", path.display()))?;
+    assert!(contents.trim().is_empty().not());
+    Ok(contents)
 }
 
 /// Validates that `contents` parse as an alerts config file.
@@ -2980,6 +2993,47 @@ mod tests {
         assert!(parsed.logs.is_empty());
         assert_eq!(parsed.alerts[0].uid, "uid-1");
         assert_eq!(parsed.alerts[1].state, AlertState::Active);
+    }
+
+    /// Goal: an empty alerts.json, which holds nothing to lose, must not stop the daemon.
+    /// Method: load a 0-byte and a whitespace-only file and check each is replaced by a default
+    /// that parses to no alerts.
+    #[test]
+    fn empty_alert_config_is_replaced_with_the_default() {
+        for empty in ["", " \n"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("alerts.json");
+            std::fs::write(&path, empty).unwrap();
+            let contents = cc_fs::test_runtime(read_or_init_alert_config(&path)).unwrap();
+            let parsed: AlertConfigFile = serde_json::from_str(&contents).unwrap();
+            assert!(parsed.alerts.is_empty());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        }
+    }
+
+    /// Goal: a missing alerts.json is created with the default. Method: load a path that does
+    /// not exist and check the file now holds a config that validates.
+    #[test]
+    fn missing_alert_config_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("alerts.json");
+        let contents = cc_fs::test_runtime(read_or_init_alert_config(&path)).unwrap();
+        assert!(validate(&contents).is_ok());
+        assert!(path.exists());
+    }
+
+    /// Goal: only an empty file is forgiven; other invalid contents still fail the load and are
+    /// never overwritten. Method: load a file holding `{}` and check it comes back unchanged,
+    /// stays on disk, and fails validation.
+    #[test]
+    fn invalid_alert_config_is_kept_and_still_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("alerts.json");
+        std::fs::write(&path, "{}").unwrap();
+        let contents = cc_fs::test_runtime(read_or_init_alert_config(&path)).unwrap();
+        assert_eq!(contents, "{}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        assert!(validate(&contents).is_err());
     }
 
     #[test]

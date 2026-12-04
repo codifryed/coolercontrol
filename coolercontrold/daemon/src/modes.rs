@@ -159,7 +159,7 @@ impl ModeController {
                 current_active_mode: None,
                 previous_active_mode: None,
             })?;
-            cc_fs::write_string(&path, default_mode_config)
+            cc_fs::write_string_atomic(&path, default_mode_config)
                 .await
                 .with_context(|| format!("Writing new configuration file: {}", path.display()))?;
             // make sure the file is readable:
@@ -584,7 +584,7 @@ impl ModeController {
             previous_active_mode: self.active_modes.borrow().previous.clone(),
         };
         let mode_config_json = serde_json::to_string(&mode_config)?;
-        cc_fs::write_string(paths::mode_config_file(), mode_config_json)
+        cc_fs::write_string_atomic(paths::mode_config_file(), mode_config_json)
             .await
             .with_context(|| "Writing Modes Configuration File")?;
         Ok(())
