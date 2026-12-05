@@ -58,6 +58,7 @@ import type {
     CreateTokenRequest,
     CreateTokenResponse,
 } from '@/models/AccessToken.ts'
+import type { BackupInfo, BackupList } from '@/models/Backup.ts'
 
 /**
  * This is a Daemon Client class that handles all the direct communication with the daemon API.
@@ -80,6 +81,7 @@ export default class DaemonClient {
     private unauthorizedCallback: (error: any) => Promise<void> = async (
         _error: any,
     ): Promise<void> => {}
+    private changedOnDiskCallback: () => void = (): void => {}
 
     constructor(daemonAddress: string, daemonPort: number, sslEnabled: boolean) {
         const prefix = sslEnabled ? 'https' : 'http'
@@ -106,6 +108,12 @@ export default class DaemonClient {
             },
         })
         this.addRetry(client)
+        client.interceptors.response.use(undefined, (error: any) => {
+            // The daemon refused a save because the file changed on disk since it read
+            // it. Every save can meet this, so it is told here rather than per call.
+            if (error?.response?.status === 412) this.changedOnDiskCallback()
+            return Promise.reject(error)
+        })
         return client
     }
 
@@ -155,6 +163,11 @@ export default class DaemonClient {
 
     setUnauthorizedCallback(callback: (error: any) => Promise<void>): void {
         this.unauthorizedCallback = callback
+    }
+
+    /** Called when the daemon refuses a save over a config file changed on disk. */
+    setChangedOnDiskCallback(callback: () => void): void {
+        this.changedOnDiskCallback = callback
     }
 
     /** The daemon started in safe mode. Known from the handshake, before login. */
@@ -1690,6 +1703,74 @@ export default class DaemonClient {
 
     enablePlugin(pluginId: string): Promise<undefined | ErrorResponse> {
         return this.postPluginAction(pluginId, 'enable', 'Enable Plugin')
+    }
+
+    /* Config Backups */
+
+    async listBackups(): Promise<BackupList | ErrorResponse> {
+        try {
+            const response = await this.getClient().get('/backups')
+            this.logDaemonResponse(response, 'List Backups')
+            return response.data as BackupList
+        } catch (err: any) {
+            this.logError(err)
+            if (err.response) {
+                return plainToInstance(ErrorResponse, err.response.data as object)
+            } else {
+                return new ErrorResponse('Unknown Cause')
+            }
+        }
+    }
+
+    async createBackup(): Promise<BackupInfo | ErrorResponse> {
+        try {
+            // No retry: a retried request after a lost response takes a second backup.
+            const response = await this.getClient().post('/backups', undefined, {
+                'axios-retry': {
+                    retries: 0,
+                },
+            })
+            this.logDaemonResponse(response, 'Create Backup')
+            return response.data as BackupInfo
+        } catch (err: any) {
+            this.logError(err)
+            if (err.response) {
+                return plainToInstance(ErrorResponse, err.response.data as object)
+            } else {
+                return new ErrorResponse('Unknown Cause')
+            }
+        }
+    }
+
+    /** Stages the backup `name` to be restored when the daemon next starts. */
+    async restoreBackup(name: string): Promise<undefined | ErrorResponse> {
+        try {
+            const response = await this.getClient().post('/backups/restore', { name })
+            this.logDaemonResponse(response, 'Restore Backup')
+            return undefined
+        } catch (err: any) {
+            this.logError(err)
+            if (err.response) {
+                return plainToInstance(ErrorResponse, err.response.data as object)
+            } else {
+                return new ErrorResponse('Unknown Cause')
+            }
+        }
+    }
+
+    async cancelBackupRestore(): Promise<undefined | ErrorResponse> {
+        try {
+            const response = await this.getClient().delete('/backups/restore')
+            this.logDaemonResponse(response, 'Cancel Backup Restore')
+            return undefined
+        } catch (err: any) {
+            this.logError(err)
+            if (err.response) {
+                return plainToInstance(ErrorResponse, err.response.data as object)
+            } else {
+                return new ErrorResponse('Unknown Cause')
+            }
+        }
     }
 
     /* Access Tokens */

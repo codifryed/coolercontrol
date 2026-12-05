@@ -44,6 +44,11 @@ pub async fn check_dir(dir: &Path) -> Vec<FileReport> {
     check_dir_to(dir, Bar::Strict).await
 }
 
+/// Like `check_dir`, at the loader's bar: what the next start accepts.
+pub async fn check_dir_loadable(dir: &Path) -> Vec<FileReport> {
+    check_dir_to(dir, Bar::Loader).await
+}
+
 /// How strictly a file is judged.
 #[derive(Clone, Copy)]
 enum Bar {
@@ -113,6 +118,28 @@ pub async fn check_health(dir: &Path) -> ConfigHealth {
         });
     }
     ConfigHealth::new(problems)
+}
+
+/// What keeps the daemon from loading `bytes` as the config file `name`, if
+/// anything. Judged at the loader's bar, like the start: a file it loads only in
+/// part passes. An empty file passes too, as the daemon treats it as missing.
+pub fn loader_error(name: &str, bytes: &[u8]) -> Option<String> {
+    let Ok(contents) = std::str::from_utf8(bytes) else {
+        return Some("unreadable: not UTF-8 text".to_string());
+    };
+    if contents.trim().is_empty() {
+        return None;
+    }
+    validate_named(name, contents, Bar::Loader)
+        .err()
+        .map(|err| format!("{err:#}"))
+}
+
+/// The files in `reports` that failed, each with why.
+pub fn invalid_reports(reports: Vec<FileReport>) -> impl Iterator<Item = (String, String)> {
+    reports
+        .into_iter()
+        .filter_map(|report| Some((report.name, report.error?)))
 }
 
 /// True when no present file failed validation.
@@ -308,5 +335,21 @@ mod tests {
             assert!(reports.is_empty());
             assert!(all_valid(&reports));
         });
+    }
+
+    /// Goal: judging one file's bytes agrees with the start's bar. Method: pass a
+    /// valid file, an empty one, a calibration file the loader reads in part, a
+    /// malformed file, and bytes that are not text.
+    #[test]
+    fn loader_error_judges_bytes_at_the_loader_bar() {
+        assert!(loader_error("alerts.json", b"{\"alerts\":[]}").is_none());
+        assert!(loader_error("modes.json", b" \n").is_none());
+        let partial = b"{\"calibrations\":[{\"legacy\":1}]}";
+        assert!(loader_error("calibrations.json", partial).is_none());
+
+        assert!(loader_error("alerts.json", b"{ not json").is_some());
+        assert!(loader_error("detect.toml", b"= = not toml").is_some());
+        let not_text = loader_error("config.toml", &[0xff, 0xfe, b'{']).unwrap();
+        assert!(not_text.contains("UTF-8"), "{not_text}");
     }
 }

@@ -6,6 +6,7 @@ mod alerts;
 mod auth;
 mod auth_breaker;
 mod auth_throttle;
+mod backups;
 mod base;
 mod calibration;
 mod connection;
@@ -43,10 +44,10 @@ mod tokens;
 
 use crate::alerts::AlertController;
 use crate::api::actor::{
-    AlertHandle, AuthHandle, CalibrationHandle, CustomSensorHandle, DetectHandle, DeviceHandle,
-    DeviceHealthHandle, FunctionHandle, HardwareReportHandle, HealthHandle, ModeHandle,
-    PluginHandle, ProfileHandle, SettingHandle, StatsHandle, StatusHandle, StressTestHandle,
-    TokenHandle,
+    AlertHandle, AuthHandle, BackupHandle, CalibrationHandle, CustomSensorHandle, DetectHandle,
+    DeviceHandle, DeviceHealthHandle, FunctionHandle, HardwareReportHandle, HealthHandle,
+    ModeHandle, PluginHandle, ProfileHandle, SettingHandle, StatsHandle, StatusHandle,
+    StressTestHandle, TokenHandle,
 };
 use crate::api::dual_protocol::Protocol;
 use crate::api::frame_policy::FramePolicy;
@@ -737,11 +738,13 @@ fn api_docs(api: TransformOpenApi) -> TransformOpenApi {
             description: Some("Prometheus Metrics".to_string()),
             ..Tag::default()
         })
+        .tag(Tag {
+            name: "backup".to_string(),
+            description: Some("Configuration Backups".to_string()),
+            ..Tag::default()
+        })
 }
 
-// The `stats_handle` local reads as similar to the `status_handle` param, but
-// stats (metrics actor) and status (SSE) are distinct domains; names deliberate.
-#[allow(clippy::similar_names)]
 async fn create_app_state<'s>(
     all_devices: AllDevices,
     repos: Repos,
@@ -776,10 +779,94 @@ async fn create_app_state<'s>(
     );
     let hardware_report_handle =
         HardwareReportHandle::new(hardware_support, cancel_token.clone(), main_scope);
+    let backup_handle = BackupHandle::new(
+        paths::config_dir().to_path_buf(),
+        paths::backups_dir().to_path_buf(),
+        cancel_token.clone(),
+        main_scope,
+    );
     let auth_handle = AuthHandle::new(cancel_token.clone());
     let token_handle = TokenHandle::new(cancel_token.clone()).await;
     let amd_gpu_overdrive_handle =
         crate::events::amd_gpu_overdrive::AmdGpuOverdriveHandle::new(cancel_token.clone());
+    let actors = spawn_actor_handles(
+        all_devices,
+        repos,
+        engine,
+        config,
+        custom_sensors_repo,
+        modes_controller,
+        alert_controller,
+        device_health_controller,
+        overrides_controller,
+        plugin_controller,
+        &amd_gpu_overdrive_handle,
+        &notification_handle,
+        cancel_token,
+        main_scope,
+    );
+    let stress_test_handle = StressTestHandle::new(cancel_token.clone()).await;
+    AppState {
+        health,
+        detect_handle,
+        hardware_report_handle,
+        backup_handle,
+        auth_handle,
+        token_handle,
+        device_handle: actors.device,
+        status_handle,
+        stats_handle: actors.stats,
+        profile_handle: actors.profile,
+        function_handle: actors.function,
+        custom_sensor_handle: actors.custom_sensor,
+        mode_handle: actors.mode,
+        setting_handle: actors.setting,
+        alert_handle: actors.alert,
+        device_health_handle: actors.device_health,
+        calibration_handle: actors.calibration,
+        plugin_handle: actors.plugin,
+        stress_test_handle,
+        log_buf_handle,
+        notification_handle,
+        system_event_handle,
+        amd_gpu_overdrive_handle,
+        power_profiles,
+        frame_policy,
+    }
+}
+
+/// The handles of the actors over the devices, engine and controllers.
+struct ActorHandles {
+    device: DeviceHandle,
+    stats: StatsHandle,
+    profile: ProfileHandle,
+    function: FunctionHandle,
+    custom_sensor: CustomSensorHandle,
+    mode: ModeHandle,
+    setting: SettingHandle,
+    alert: AlertHandle,
+    device_health: DeviceHealthHandle,
+    calibration: CalibrationHandle,
+    plugin: PluginHandle,
+}
+
+/// Spawns the actors over the devices, engine and controllers in `main_scope`.
+fn spawn_actor_handles<'s>(
+    all_devices: AllDevices,
+    repos: Repos,
+    engine: &Rc<Engine>,
+    config: Rc<Config>,
+    custom_sensors_repo: &Rc<CustomSensorsRepo>,
+    modes_controller: &Rc<ModeController>,
+    alert_controller: &Rc<AlertController>,
+    device_health_controller: &Rc<DeviceHealthController>,
+    overrides_controller: Rc<OverridesController>,
+    plugin_controller: Rc<PluginController>,
+    amd_gpu_overdrive_handle: &crate::events::amd_gpu_overdrive::AmdGpuOverdriveHandle,
+    notification_handle: &crate::events::notifier::NotificationHandle,
+    cancel_token: &CancellationToken,
+    main_scope: &'s Scope<'s, 's, Result<()>>,
+) -> ActorHandles {
     let device_handle = DeviceHandle::new(
         all_devices.clone(),
         engine.clone(),
@@ -815,51 +902,28 @@ async fn create_app_state<'s>(
         cancel_token.clone(),
         main_scope,
     );
-    let mode_handle = ModeHandle::new(modes_controller.clone(), cancel_token.clone(), main_scope);
-    let stats_handle =
-        StatsHandle::new(all_devices.clone(), repos, cancel_token.clone(), main_scope);
-    let setting_handle = SettingHandle::new(
-        all_devices,
-        config,
-        overrides_controller,
-        cancel_token.clone(),
-        main_scope,
-    );
-    let alert_handle = AlertHandle::new(alert_controller.clone(), cancel_token.clone(), main_scope);
-    let device_health_handle = DeviceHealthHandle::new(
-        device_health_controller.clone(),
-        cancel_token.clone(),
-        main_scope,
-    );
-    let calibration_handle =
-        CalibrationHandle::new(engine.clone(), cancel_token.clone(), main_scope);
-    let plugin_handle = PluginHandle::new(plugin_controller, cancel_token.clone(), main_scope);
-    let stress_test_handle = StressTestHandle::new(cancel_token.clone()).await;
-    AppState {
-        health,
-        detect_handle,
-        hardware_report_handle,
-        auth_handle,
-        token_handle,
-        device_handle,
-        status_handle,
-        stats_handle,
-        profile_handle,
-        function_handle,
-        custom_sensor_handle,
-        mode_handle,
-        setting_handle,
-        alert_handle,
-        device_health_handle,
-        calibration_handle,
-        plugin_handle,
-        stress_test_handle,
-        log_buf_handle,
-        notification_handle,
-        system_event_handle,
-        amd_gpu_overdrive_handle,
-        power_profiles,
-        frame_policy,
+    ActorHandles {
+        device: device_handle,
+        profile: profile_handle,
+        function: function_handle,
+        custom_sensor: custom_sensor_handle,
+        mode: ModeHandle::new(modes_controller.clone(), cancel_token.clone(), main_scope),
+        stats: StatsHandle::new(all_devices.clone(), repos, cancel_token.clone(), main_scope),
+        setting: SettingHandle::new(
+            all_devices,
+            config,
+            overrides_controller,
+            cancel_token.clone(),
+            main_scope,
+        ),
+        alert: AlertHandle::new(alert_controller.clone(), cancel_token.clone(), main_scope),
+        device_health: DeviceHealthHandle::new(
+            device_health_controller.clone(),
+            cancel_token.clone(),
+            main_scope,
+        ),
+        calibration: CalibrationHandle::new(engine.clone(), cancel_token.clone(), main_scope),
+        plugin: PluginHandle::new(plugin_controller, cancel_token.clone(), main_scope),
     }
 }
 
@@ -901,6 +965,7 @@ async fn empty_app_state<'s>(
         Rc::clone(&overrides),
         engine.diagnosis_registry(),
         config.health(),
+        config.auto_backups(),
     );
     let alerts = Rc::new(alerts.await.unwrap());
     let device_health = Rc::new(DeviceHealthController::new(
@@ -1364,6 +1429,11 @@ pub enum CCError {
     /// A config file is invalid, so what depends on it is off until it is repaired.
     #[error("{msg}")]
     ConfigFileInvalid { msg: String },
+
+    /// A config file changed on disk since the daemon read it, so a save would
+    /// overwrite that change. A restart loads it.
+    #[error("{msg}")]
+    ConfigFileChanged { msg: String },
 }
 
 impl IntoResponse for CCError {
@@ -1415,6 +1485,13 @@ impl IntoResponse for CCError {
                 let err_msg = self.to_string();
                 debug!("{err_msg}");
                 (StatusCode::SERVICE_UNAVAILABLE, err_msg)
+            }
+            // Its own status, as 409 already means other conflicts, so a client can
+            // tell the user to restart.
+            CCError::ConfigFileChanged { .. } => {
+                let err_msg = self.to_string();
+                debug!("{err_msg}");
+                (StatusCode::PRECONDITION_FAILED, err_msg)
             }
         };
 
@@ -1538,6 +1615,7 @@ pub struct AppState {
     pub health: HealthHandle,
     pub detect_handle: DetectHandle,
     pub hardware_report_handle: HardwareReportHandle,
+    pub backup_handle: BackupHandle,
     pub auth_handle: AuthHandle,
     pub token_handle: TokenHandle,
     pub device_handle: DeviceHandle,
@@ -1582,6 +1660,24 @@ mod tests {
     use axum::Extension;
     use std::collections::HashSet;
     use tower::ServiceExt as _;
+
+    /// Goal: a save refused because the file changed on disk answers 412, the status
+    /// the UI keys its restart notice on, and a plain conflict stays 409. Method:
+    /// convert both errors into responses and compare the status.
+    #[test]
+    fn config_file_changed_is_precondition_failed() {
+        let changed = CCError::ConfigFileChanged {
+            msg: "changed".to_string(),
+        };
+        let conflict = CCError::Conflict {
+            msg: "conflict".to_string(),
+        };
+        assert_eq!(
+            changed.into_response().status(),
+            StatusCode::PRECONDITION_FAILED
+        );
+        assert_eq!(conflict.into_response().status(), StatusCode::CONFLICT);
+    }
 
     /// Goal: only debug builds build and keep the `OpenAPI` document. Release builds have no
     /// route that reads it, so there it is dead weight on every listener.
@@ -2875,6 +2971,66 @@ mod tests {
                 }
                 for overdrive in &heads[2..] {
                     assert_eq!(overdrive.status, StatusCode::UNAUTHORIZED);
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    /// Goal: backing up and restoring take only the UI's session, so no access token, a
+    /// plugin's included, can prune the manual backups by backing up over and over, or stage
+    /// a restore. Method: the real stack with a write token. `/health` shows the token is
+    /// valid.
+    #[test]
+    #[serial_test::serial(modes_file)]
+    #[cfg(feature = "gated-tests")]
+    fn backup_changes_refuse_access_tokens() {
+        let (write_token, write_stored) = read_only_token();
+        let write_stored = crate::auth::token::StoredToken {
+            write_access: true,
+            ..write_stored
+        };
+        let request = |method: &str, path: &str| {
+            let mut request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {write_token}"),
+                )
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))));
+            request
+        };
+        let requests = vec![
+            request("GET", "/health"),
+            request("POST", "/backups"),
+            request("POST", "/backups/restore"),
+            request("DELETE", "/backups/restore"),
+        ];
+        crate::rt::test_runtime(async {
+            let cancel_token = CancellationToken::new();
+            moro_local::async_scope!(|main_scope| -> Result<()> {
+                let state = AppState {
+                    token_handle: TokenHandle::with_tokens(vec![write_stored]),
+                    ..empty_app_state(&cancel_token, main_scope).await
+                };
+                let heads = served_heads(state, None, requests).await;
+                // Stops the actors so the scope can finish.
+                cancel_token.cancel();
+
+                assert_eq!(heads.len(), 4);
+                assert_eq!(heads[0].status, StatusCode::OK);
+                for backup in &heads[1..] {
+                    assert_eq!(backup.status, StatusCode::UNAUTHORIZED);
                 }
                 Ok(())
             })

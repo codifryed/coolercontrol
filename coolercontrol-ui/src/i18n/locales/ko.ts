@@ -364,6 +364,7 @@ export default {
                 devices: '장치 및 감지',
                 liquidctl: 'Liquidctl',
                 logging: '로깅',
+                backups: '백업',
             },
             applySettingsOnStartup: '시작 시 설정 적용',
             deviceDelayAtStartup: '장치 시작 시 지연',
@@ -377,6 +378,7 @@ export default {
             sensorsConfig: 'lm-sensors 구성',
             deviceListener: '장치 변경 리스너',
             debugLogging: '디버그 로깅',
+            configBackups: '설정 백업',
             debugLoggingForcedEnv: 'CC_LOG 환경 변수로 활성화됨',
             debugLoggingForcedFlag: '--debug 플래그로 활성화됨',
             customTheme: {
@@ -440,6 +442,8 @@ export default {
                     'lm-sensors 구성 파일(/etc/sensors3.conf 및 /etc/sensors.d)의\n센서 이름과 숨겨진 센서를 사용합니다.\nCoolerControl에서 설정한 이름이 항상 우선합니다.',
                 deviceListener:
                     '장치 추가/제거 이벤트(예: USB 핫플러그)를 감지하고\n하드웨어 변경이 감지되면 알림을 보냅니다.',
+                configBackups:
+                    '설정 파일의 백업으로, 자동 및 수동으로 생성됩니다. 여기에서 복원할 수 있습니다.',
                 debugLogging:
                     '문제 해결을 위해 자세한 DEBUG 출력을 기록합니다.\n출력량이 많으므로 로그를 수집한 후에는 꺼 주세요.\n로그 페이지에서 수집 방법을 확인할 수 있습니다.',
                 triggersDaemonRestart: '자동 데몬 재시작 트리거',
@@ -530,6 +534,47 @@ export default {
         },
     },
     views: {
+        backups: {
+            title: '설정 백업',
+            show: '백업 보기',
+            description:
+                '데몬은 시작할 때, 매시간 첫 변경 전, 그리고 복원 전에 설정 파일을 백업합니다. 최신 자동 백업 20개와 수동 백업 10개를 보관합니다.',
+            backUpNow: '지금 백업',
+            taken: '생성 시각',
+            reason: '사유',
+            version: '버전',
+            files: '파일',
+            restore: '복원',
+            copyCommand: '복원 명령 복사',
+            commandCopied: '복원 명령을 복사했습니다',
+            restoreHint:
+                '백업을 복원하면 데몬이 다시 시작됩니다. 터미널에서 복원하려면 해당 명령을 복사해 실행한 다음 데몬을 다시 시작하세요.',
+            directory: '백업 위치:',
+            none: '아직 백업이 없습니다',
+            created: '설정을 백업했습니다',
+            loadError: '백업을 불러올 수 없습니다',
+            createError: '설정을 백업할 수 없습니다',
+            restoreThis: '이 백업 복원',
+            restoreBackup: '백업 복원',
+            restoreConfirmHeader: '백업 복원',
+            restoreConfirm:
+                '데몬이 다시 시작되고 {taken}에 생성된 백업을 불러옵니다. 현재 설정은 먼저 백업됩니다. 비밀번호와 액세스 토큰은 그대로 유지됩니다.',
+            restoreConfirmSafeMode:
+                '데몬이 다시 시작되고 {taken}에 생성된 백업을 불러옵니다. 현재 설정이 유효하지 않으므로 백업되지 않습니다. 비밀번호와 액세스 토큰은 그대로 유지됩니다.',
+            restoreError: '복원을 준비할 수 없습니다',
+            restorePending: '데몬이 다시 시작될 때 백업이 복원됩니다.',
+            restartNow: '지금 다시 시작',
+            cancelRestore: '복원 취소',
+            cancelError: '복원을 취소할 수 없습니다',
+            reasons: {
+                manual: '수동',
+                startup: '시작',
+                upgrade: '업그레이드',
+                change: '변경 전',
+                preRestore: '복원 전',
+                unknown: '알 수 없음',
+            },
+        },
         configHealth: {
             safeModeTitle: '안전 모드',
             safeModeIntro:
@@ -546,7 +591,10 @@ export default {
             neverOverwritten:
                 '데몬은 유효하지 않은 파일을 절대 덮어쓰지 않습니다. 변경 사항은 다시 시작한 후 적용됩니다.',
             fixRepair: '파일을 직접 복구한 다음 확인하세요:',
-            fixRestore: '또는 백업이 있다면 데몬을 중지한 상태에서 복원하세요:',
+            notSaved: '저장되지 않음',
+            changedOnDisk:
+                '데몬이 실행되는 동안 디스크의 설정 파일이 변경되어 이 변경 사항은 저장되지 않았습니다. 파일을 불러오려면 데몬을 다시 시작하세요.',
+            fixRestore: '또는 백업이 있다면 복원하세요:',
             fixMoveAside: '또는 파일을 옮겨 두고 기본값으로 다시 시작하세요:',
             fixRestart: '그런 다음 서비스 또는 컨테이너로 데몬을 다시 시작하세요:',
             docsLink: '구성 파일 문서',

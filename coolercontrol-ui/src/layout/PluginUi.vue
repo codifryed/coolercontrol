@@ -15,6 +15,7 @@ import { useToast } from '@/shell/toast'
 import { PluginDto } from '@/models/Plugins.ts'
 import { validatePluginLinkForUi } from '@/composables/pluginLinkValidation.ts'
 import { usePluginLinks } from '@/composables/usePluginLinks.ts'
+import { copyText } from '@/shell/clipboard'
 
 const deviceStore = useDeviceStore()
 const toast = useToast()
@@ -28,27 +29,12 @@ const isPluginLinkOpenable =
 const pluginLinks = usePluginLinks()
 
 const copyCommand = (text: string): void => {
-    if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(text).catch(() => fallbackCopy(text))
-    } else {
-        fallbackCopy(text)
-    }
+    void copyText(text)
     toast.add({
         severity: 'info',
         summary: t('layout.plugins.commandCopied'),
         life: 2000,
     })
-}
-
-const fallbackCopy = (text: string): void => {
-    const textarea = document.createElement('textarea')
-    textarea.value = text
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-    textarea.select()
-    document.execCommand('copy')
-    document.body.removeChild(textarea)
 }
 </script>
 

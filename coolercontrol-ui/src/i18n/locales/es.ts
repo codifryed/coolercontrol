@@ -370,6 +370,7 @@ export default {
                 devices: 'Dispositivos y detección',
                 liquidctl: 'Liquidctl',
                 logging: 'Registro',
+                backups: 'Copias de seguridad',
             },
             applySettingsOnStartup: 'Aplicar configuración al inicio',
             deviceDelayAtStartup: 'Retraso de dispositivo al inicio',
@@ -383,6 +384,7 @@ export default {
             sensorsConfig: 'Configuración de lm-sensors',
             deviceListener: 'Listener de cambios de dispositivos',
             debugLogging: 'Registro de depuración',
+            configBackups: 'Copias de seguridad de la configuración',
             debugLoggingForcedEnv: 'Activado por la variable de entorno CC_LOG',
             debugLoggingForcedFlag: 'Activado por la opción --debug',
             customTheme: {
@@ -448,6 +450,8 @@ export default {
                     'Usar los nombres de sensores y los sensores ocultos de los archivos\nde configuración de lm-sensors (/etc/sensors3.conf y /etc/sensors.d).\nLos nombres definidos en CoolerControl siempre tienen prioridad.',
                 deviceListener:
                     'Escuchar eventos de adición/eliminación de dispositivos (ej. conexión USB)\ny notificar cuando se detecten cambios de hardware.',
+                configBackups:
+                    'Copias de seguridad de los archivos de configuración, automáticas y manuales. Desde aquí se puede restaurar una.',
                 debugLogging:
                     'Registra salida DEBUG detallada para la resolución de problemas.\nLa salida es grande, así que desactívelo una vez recopilados los registros.\nLa página de Registros muestra cómo recopilarlos.',
                 triggersDaemonRestart: 'Activa un reinicio automático del daemon',
@@ -539,6 +543,47 @@ export default {
         },
     },
     views: {
+        backups: {
+            title: 'Copias de seguridad de la configuración',
+            show: 'Mostrar copias',
+            description:
+                'El daemon hace una copia de seguridad de sus archivos de configuración al iniciar, antes del primer cambio de cada hora y antes de una restauración. Conserva las 20 copias automáticas y las 10 manuales más recientes.',
+            backUpNow: 'Hacer copia ahora',
+            taken: 'Fecha',
+            reason: 'Motivo',
+            version: 'Versión',
+            files: 'Archivos',
+            restore: 'Restaurar',
+            copyCommand: 'Copiar el comando de restauración',
+            commandCopied: 'Comando de restauración copiado',
+            restoreHint:
+                'Restaurar una copia reinicia el daemon. Para restaurarla desde una terminal, copie su comando, ejecútelo y luego reinicie el daemon.',
+            directory: 'Las copias están en',
+            none: 'Aún no hay copias de seguridad',
+            created: 'Configuración respaldada',
+            loadError: 'No se pudieron cargar las copias de seguridad',
+            createError: 'No se pudo respaldar la configuración',
+            restoreThis: 'Restaurar esta copia',
+            restoreBackup: 'Restaurar una copia',
+            restoreConfirmHeader: 'Restaurar copia de seguridad',
+            restoreConfirm:
+                'El daemon se reinicia y carga la copia del {taken}. Antes se hace una copia de la configuración actual. Las contraseñas y los tokens de acceso no cambian.',
+            restoreConfirmSafeMode:
+                'El daemon se reinicia y carga la copia del {taken}. La configuración actual no es válida, así que no se hace una copia de ella. Las contraseñas y los tokens de acceso no cambian.',
+            restoreError: 'No se pudo preparar la restauración',
+            restorePending: 'Se restaurará una copia cuando el daemon se reinicie.',
+            restartNow: 'Reiniciar ahora',
+            cancelRestore: 'Cancelar restauración',
+            cancelError: 'No se pudo cancelar la restauración',
+            reasons: {
+                manual: 'Manual',
+                startup: 'Inicio',
+                upgrade: 'Actualización',
+                change: 'Antes de un cambio',
+                preRestore: 'Antes de una restauración',
+                unknown: 'Desconocido',
+            },
+        },
         configHealth: {
             safeModeTitle: 'Modo seguro',
             safeModeIntro:
@@ -555,7 +600,10 @@ export default {
             neverOverwritten:
                 'El daemon nunca sobrescribe un archivo no válido. Un cambio surte efecto tras reiniciar.',
             fixRepair: 'Repare el archivo a mano y luego compruébelo:',
-            fixRestore: 'O restaure una copia de seguridad, si tiene una, con el daemon detenido:',
+            notSaved: 'No guardado',
+            changedOnDisk:
+                'Un archivo de configuración cambió en el disco mientras el daemon se ejecutaba, por lo que este cambio no se guardó. Reinicie el daemon para cargar el archivo.',
+            fixRestore: 'O restaure una copia de seguridad, si tiene una:',
             fixMoveAside:
                 'O aparte el archivo para empezar de nuevo con los valores predeterminados:',
             fixRestart: 'Después reinicie el daemon, como servicio o como contenedor:',

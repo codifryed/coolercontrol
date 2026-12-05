@@ -352,6 +352,7 @@ export default {
                 devices: '裝置與偵測',
                 liquidctl: 'Liquidctl',
                 logging: '日誌',
+                backups: '備份',
             },
             applySettingsOnStartup: '啟動時套用設定',
             deviceDelayAtStartup: '啟動時裝置延遲',
@@ -365,6 +366,7 @@ export default {
             sensorsConfig: 'lm-sensors 設定',
             deviceListener: '裝置變更監聽器',
             debugLogging: '偵錯日誌',
+            configBackups: '設定備份',
             debugLoggingForcedEnv: '由 CC_LOG 環境變數啟用',
             debugLoggingForcedFlag: '由 --debug 參數啟用',
             customTheme: {
@@ -424,6 +426,7 @@ export default {
                     '使用 lm-sensors 設定檔 (/etc/sensors3.conf 與 /etc/sensors.d)\n中的感測器名稱與隱藏的感測器。\nCoolerControl 中設定的名稱一律優先。',
                 deviceListener:
                     '監聽裝置新增/移除事件（例如USB熱插拔）\n並在偵測到硬體變更時傳送通知。',
+                configBackups: '設定檔的備份，會自動建立，也可手動建立。可在此處還原備份。',
                 debugLogging:
                     '記錄詳細的 DEBUG 輸出以便排查問題。\n輸出量很大，收集完日誌後請關閉。\n日誌頁面會說明如何收集。',
                 triggersDaemonRestart: '觸發自動守護行程重新啟動',
@@ -512,6 +515,47 @@ export default {
         },
     },
     views: {
+        backups: {
+            title: '設定備份',
+            show: '顯示備份',
+            description:
+                '守護行程會在啟動時、每小時的第一次變更前以及還原前備份其設定檔。它保留最新的 20 個自動備份和 10 個手動備份。',
+            backUpNow: '立即備份',
+            taken: '建立時間',
+            reason: '原因',
+            version: '版本',
+            files: '檔案',
+            restore: '還原',
+            copyCommand: '複製還原指令',
+            commandCopied: '已複製還原指令',
+            restoreHint:
+                '還原備份會重新啟動守護行程。如需改用終端機還原，請複製其指令並執行，然後重新啟動守護行程。',
+            directory: '備份位於',
+            none: '尚無備份',
+            created: '設定已備份',
+            loadError: '無法載入備份',
+            createError: '無法備份設定',
+            restoreThis: '還原此備份',
+            restoreBackup: '還原備份',
+            restoreConfirmHeader: '還原備份',
+            restoreConfirm:
+                '守護行程將重新啟動並載入建立於 {taken} 的備份。目前的設定會先備份。密碼和存取權杖保持不變。',
+            restoreConfirmSafeMode:
+                '守護行程將重新啟動並載入建立於 {taken} 的備份。目前的設定無效，因此不會備份。密碼和存取權杖保持不變。',
+            restoreError: '無法準備還原',
+            restorePending: '守護行程重新啟動時將還原一個備份。',
+            restartNow: '立即重新啟動',
+            cancelRestore: '取消還原',
+            cancelError: '無法取消還原',
+            reasons: {
+                manual: '手動',
+                startup: '啟動',
+                upgrade: '升級',
+                change: '變更前',
+                preRestore: '還原前',
+                unknown: '未知',
+            },
+        },
         configHealth: {
             safeModeTitle: '安全模式',
             safeModeIntro:
@@ -526,7 +570,10 @@ export default {
             fixTitle: '如何修復',
             neverOverwritten: '守護行程絕不會覆寫無效的檔案。變更在重新啟動後生效。',
             fixRepair: '手動修復檔案，然後進行檢查：',
-            fixRestore: '或在守護行程停止時還原備份（如果有）：',
+            notSaved: '未儲存',
+            changedOnDisk:
+                '守護行程執行期間，磁碟上的設定檔已被變更，因此此變更未儲存。請重新啟動守護行程以載入該檔案。',
+            fixRestore: '或還原備份（如果有）：',
             fixMoveAside: '或將檔案移走，以預設值重新開始：',
             fixRestart: '然後以服務或容器方式重新啟動守護行程：',
             docsLink: '設定檔說明文件',

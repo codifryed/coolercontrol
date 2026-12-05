@@ -370,6 +370,7 @@ export default {
                 devices: 'Dispositivos e detecção',
                 liquidctl: 'Liquidctl',
                 logging: 'Registro',
+                backups: 'Backups',
             },
             applySettingsOnStartup: 'Aplicar configurações na inicialização',
             deviceDelayAtStartup: 'Atraso do dispositivo na inicialização',
@@ -383,6 +384,7 @@ export default {
             sensorsConfig: 'Configuração do lm-sensors',
             deviceListener: 'Listener de alterações de dispositivos',
             debugLogging: 'Registro de depuração',
+            configBackups: 'Backups da configuração',
             debugLoggingForcedEnv: 'Ativado pela variável de ambiente CC_LOG',
             debugLoggingForcedFlag: 'Ativado pela opção --debug',
             customTheme: {
@@ -448,6 +450,8 @@ export default {
                     'Usar os nomes de sensores e os sensores ocultos dos arquivos de\nconfiguração do lm-sensors (/etc/sensors3.conf e /etc/sensors.d).\nOs nomes definidos no CoolerControl sempre têm prioridade.',
                 deviceListener:
                     'Escutar eventos de adição/remoção de dispositivos (ex. conexão USB a quente)\ne notificar quando forem detectadas alterações de hardware.',
+                configBackups:
+                    'Backups dos arquivos de configuração, feitos automaticamente e manualmente. Daqui é possível restaurar um.',
                 debugLogging:
                     'Registra saída DEBUG detalhada para solução de problemas.\nA saída é grande, então desative isto depois de coletar os logs.\nA página de Logs mostra como coletá-los.',
                 triggersDaemonRestart: 'Aciona uma reinicialização automática do daemon',
@@ -539,6 +543,47 @@ export default {
         },
     },
     views: {
+        backups: {
+            title: 'Backups da configuração',
+            show: 'Mostrar backups',
+            description:
+                'O daemon faz backup dos seus arquivos de configuração ao iniciar, antes da primeira alteração de cada hora e antes de uma restauração. Ele mantém os 20 backups automáticos e os 10 manuais mais recentes.',
+            backUpNow: 'Fazer backup agora',
+            taken: 'Data',
+            reason: 'Motivo',
+            version: 'Versão',
+            files: 'Arquivos',
+            restore: 'Restaurar',
+            copyCommand: 'Copiar o comando de restauração',
+            commandCopied: 'Comando de restauração copiado',
+            restoreHint:
+                'Restaurar um backup reinicia o daemon. Para restaurar por um terminal, copie o comando dele, execute-o e depois reinicie o daemon.',
+            directory: 'Os backups estão em',
+            none: 'Ainda não há backups',
+            created: 'Backup da configuração feito',
+            loadError: 'Não foi possível carregar os backups',
+            createError: 'Não foi possível fazer backup da configuração',
+            restoreThis: 'Restaurar este backup',
+            restoreBackup: 'Restaurar um backup',
+            restoreConfirmHeader: 'Restaurar backup',
+            restoreConfirm:
+                'O daemon reinicia e carrega o backup de {taken}. Antes é feito um backup da configuração atual. Senhas e tokens de acesso não mudam.',
+            restoreConfirmSafeMode:
+                'O daemon reinicia e carrega o backup de {taken}. A configuração atual é inválida, então não é feito um backup dela. Senhas e tokens de acesso não mudam.',
+            restoreError: 'Não foi possível preparar a restauração',
+            restorePending: 'Um backup será restaurado quando o daemon reiniciar.',
+            restartNow: 'Reiniciar agora',
+            cancelRestore: 'Cancelar restauração',
+            cancelError: 'Não foi possível cancelar a restauração',
+            reasons: {
+                manual: 'Manual',
+                startup: 'Início',
+                upgrade: 'Atualização',
+                change: 'Antes de uma alteração',
+                preRestore: 'Antes de uma restauração',
+                unknown: 'Desconhecido',
+            },
+        },
         configHealth: {
             safeModeTitle: 'Modo de segurança',
             safeModeIntro:
@@ -555,7 +600,10 @@ export default {
             neverOverwritten:
                 'O daemon nunca sobrescreve um arquivo inválido. Uma alteração entra em vigor após reiniciar.',
             fixRepair: 'Repare o arquivo manualmente e depois verifique-o:',
-            fixRestore: 'Ou restaure um backup, se tiver um, com o daemon parado:',
+            notSaved: 'Não salvo',
+            changedOnDisk:
+                'Um arquivo de configuração foi alterado no disco enquanto o daemon estava em execução, então esta alteração não foi salva. Reinicie o daemon para carregar o arquivo.',
+            fixRestore: 'Ou restaure um backup, se tiver um:',
             fixMoveAside: 'Ou mova o arquivo para recomeçar com os padrões:',
             fixRestart: 'Depois reinicie o daemon, como serviço ou como contêiner:',
             docsLink: 'Documentação dos arquivos de configuração',

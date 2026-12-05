@@ -66,10 +66,14 @@ export const useDeviceStore = defineStore('device', () => {
     const CONFIG_DAEMON_SSL_ENABLED = 'daemonSslEnabled'
     let daemonClient = new DaemonClient(getDaemonAddress(), getDaemonPort(), getDaemonSslEnabled())
     daemonClient.setUnauthorizedCallback(unauthorizedCallback)
+    daemonClient.setChangedOnDiskCallback(changedOnDiskCallback)
     const confirm = useConfirm()
     const passwordDialog = defineAsyncComponent(() => import('../components/PasswordDialog.vue'))
     const accessTokensDialog = defineAsyncComponent(
         () => import('../components/AccessTokensDialog.vue'),
+    )
+    const configBackupsDialog = defineAsyncComponent(
+        () => import('../components/ConfigBackupsDialog.vue'),
     )
     const dialog = useDialog()
     const toast = useToast()
@@ -348,6 +352,22 @@ export const useDeviceStore = defineStore('device', () => {
         return 14
     }
 
+    // Saves refused together, as a burst of setting changes is, share one notice.
+    const CHANGED_ON_DISK_NOTICE_GAP: number = 10_000 // ms
+    let changedOnDiskNoticeAt: number = -CHANGED_ON_DISK_NOTICE_GAP
+
+    function changedOnDiskCallback(): void {
+        const now = Date.now()
+        if (now - changedOnDiskNoticeAt < CHANGED_ON_DISK_NOTICE_GAP) return
+        changedOnDiskNoticeAt = now
+        toast.add({
+            severity: 'error',
+            summary: t('views.configHealth.notSaved'),
+            detail: t('views.configHealth.changedOnDisk'),
+            life: 15_000,
+        })
+    }
+
     async function unauthorizedCallback(error: any): Promise<void> {
         if (error.response?.status === 401) {
             handleSessionExpired()
@@ -586,6 +606,17 @@ export const useDeviceStore = defineStore('device', () => {
                 },
             },
             onClose: async (_options: any) => {},
+        })
+    }
+
+    function showConfigBackups(): void {
+        dialog.open(configBackupsDialog, {
+            props: {
+                header: t('views.backups.title'),
+                position: 'center',
+                modal: true,
+                dismissableMask: true,
+            },
         })
     }
 
@@ -1245,6 +1276,7 @@ export const useDeviceStore = defineStore('device', () => {
         loadLogs,
         setPasswd,
         manageTokens,
+        showConfigBackups,
         initializeDevices,
         loggedIn,
         isDefaultPasswd,

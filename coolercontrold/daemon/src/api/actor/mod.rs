@@ -11,6 +11,7 @@
 //! but shared state is sometimes preferred.
 
 mod auth;
+mod backup;
 
 use log::trace;
 use tokio::sync::mpsc;
@@ -35,6 +36,7 @@ mod token;
 
 pub use self::alert::*;
 pub use self::auth::*;
+pub use self::backup::*;
 pub use self::calibration::*;
 pub use self::custom_sensor::*;
 pub use self::detect::*;

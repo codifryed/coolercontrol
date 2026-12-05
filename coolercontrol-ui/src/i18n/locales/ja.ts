@@ -367,6 +367,7 @@ export default {
                 devices: 'デバイスと検出',
                 liquidctl: 'Liquidctl',
                 logging: 'ログ',
+                backups: 'バックアップ',
             },
             applySettingsOnStartup: '起動時に設定を適用',
             deviceDelayAtStartup: '起動時のデバイス遅延',
@@ -380,6 +381,7 @@ export default {
             sensorsConfig: 'lm-sensors 設定',
             deviceListener: 'デバイス変更リスナー',
             debugLogging: 'デバッグログ',
+            configBackups: '設定のバックアップ',
             debugLoggingForcedEnv: '環境変数 CC_LOG により有効',
             debugLoggingForcedFlag: '--debug フラグにより有効',
             customTheme: {
@@ -445,6 +447,8 @@ export default {
                     'lm-sensors の設定ファイル (/etc/sensors3.conf と /etc/sensors.d) の\nセンサー名と非表示センサーを使用します。\nCoolerControl で設定した名前が常に優先されます。',
                 deviceListener:
                     'デバイスの追加/取り外しイベント（例：USBホットプラグ）を監視し、\nハードウェアの変更が検出された場合に通知します。',
+                configBackups:
+                    '設定ファイルのバックアップです。自動と手動で作成されます。ここから復元できます。',
                 debugLogging:
                     'トラブルシューティング用に詳細な DEBUG 出力を記録します。\n出力が大きいため、ログを収集したら無効にしてください。\nログページに収集方法が表示されます。',
                 triggersDaemonRestart: '自動デーモン再起動をトリガーします',
@@ -537,6 +541,47 @@ export default {
         },
     },
     views: {
+        backups: {
+            title: '設定のバックアップ',
+            show: 'バックアップを表示',
+            description:
+                'デーモンは起動時、各時間の最初の変更の前、および復元の前に設定ファイルをバックアップします。自動バックアップは最新の20件、手動バックアップは最新の10件を保持します。',
+            backUpNow: '今すぐバックアップ',
+            taken: '作成日時',
+            reason: '理由',
+            version: 'バージョン',
+            files: 'ファイル',
+            restore: '復元',
+            copyCommand: '復元コマンドをコピー',
+            commandCopied: '復元コマンドをコピーしました',
+            restoreHint:
+                'バックアップを復元するとデーモンが再起動します。ターミナルから復元する場合は、コマンドをコピーして実行し、デーモンを再起動してください。',
+            directory: 'バックアップの場所:',
+            none: 'バックアップはまだありません',
+            created: '設定をバックアップしました',
+            loadError: 'バックアップを読み込めませんでした',
+            createError: '設定をバックアップできませんでした',
+            restoreThis: 'このバックアップを復元',
+            restoreBackup: 'バックアップを復元',
+            restoreConfirmHeader: 'バックアップの復元',
+            restoreConfirm:
+                'デーモンが再起動し、{taken} に作成されたバックアップを読み込みます。現在の設定は先にバックアップされます。パスワードとアクセストークンは変更されません。',
+            restoreConfirmSafeMode:
+                'デーモンが再起動し、{taken} に作成されたバックアップを読み込みます。現在の設定は無効なため、バックアップされません。パスワードとアクセストークンは変更されません。',
+            restoreError: '復元を準備できませんでした',
+            restorePending: 'デーモンの再起動時にバックアップが復元されます。',
+            restartNow: '今すぐ再起動',
+            cancelRestore: '復元をキャンセル',
+            cancelError: '復元をキャンセルできませんでした',
+            reasons: {
+                manual: '手動',
+                startup: '起動時',
+                upgrade: 'アップグレード',
+                change: '変更前',
+                preRestore: '復元前',
+                unknown: '不明',
+            },
+        },
         configHealth: {
             safeModeTitle: 'セーフモード',
             safeModeIntro:
@@ -553,7 +598,10 @@ export default {
             neverOverwritten:
                 'デーモンが無効なファイルを上書きすることはありません。変更は再起動後に反映されます。',
             fixRepair: 'ファイルを手動で修復し、確認します:',
-            fixRestore: 'または、バックアップがあれば、デーモンを停止した状態で復元します:',
+            notSaved: '保存されませんでした',
+            changedOnDisk:
+                'デーモンの実行中に設定ファイルがディスク上で変更されたため、この変更は保存されませんでした。ファイルを読み込むにはデーモンを再起動してください。',
+            fixRestore: 'または、バックアップがあれば復元します:',
             fixMoveAside: 'または、ファイルを退避して既定値でやり直します:',
             fixRestart: 'その後、サービスまたはコンテナとしてデーモンを再起動します:',
             docsLink: '設定ファイルのドキュメント',

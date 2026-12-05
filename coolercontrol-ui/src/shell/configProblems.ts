@@ -42,11 +42,7 @@ export function fixCommands(problems: Array<ConfigProblem>): Array<FixStep> {
         { labelKey: 'views.configHealth.fixRepair', commands: ['sudo coolercontrold check'] },
         {
             labelKey: 'views.configHealth.fixRestore',
-            commands: [
-                'sudo coolercontrold list',
-                'sudo systemctl stop coolercontrold',
-                'sudo coolercontrold restore',
-            ],
+            commands: ['sudo coolercontrold list', 'sudo coolercontrold restore'],
         },
     ]
     if (moveAside.length > 0) {

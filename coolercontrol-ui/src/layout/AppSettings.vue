@@ -19,6 +19,7 @@ import {
     watch,
 } from 'vue'
 import { useDeviceStore } from '@/stores/DeviceStore.ts'
+import { copyText } from '@/shell/clipboard'
 import { useSettingsStore } from '@/stores/SettingsStore.ts'
 import { useDaemonState } from '@/stores/DaemonState.ts'
 import { useConfirm } from '@/shell/confirm'
@@ -499,25 +500,24 @@ const pasteCodeInput: Ref<string> = ref('')
 const justCopied: Ref<boolean> = ref(false)
 
 const copyThemeCode = async (): Promise<void> => {
-    try {
-        await navigator.clipboard.writeText(themeCode.value)
-        justCopied.value = true
-        setTimeout(() => (justCopied.value = false), 1500)
-        toast.add({
-            severity: 'success',
-            summary: t('common.success'),
-            detail: t('layout.settings.customTheme.themeCodeCopied'),
-            life: 2000,
-        })
-    } catch (e) {
-        console.error('Clipboard write failed', e)
+    if (!(await copyText(themeCode.value))) {
+        console.error('Clipboard write failed')
         toast.add({
             severity: 'error',
             summary: t('common.error'),
             detail: t('layout.settings.customTheme.invalidThemeCode'),
             life: 3000,
         })
+        return
     }
+    justCopied.value = true
+    setTimeout(() => (justCopied.value = false), 1500)
+    toast.add({
+        severity: 'success',
+        summary: t('common.success'),
+        detail: t('layout.settings.customTheme.themeCodeCopied'),
+        life: 2000,
+    })
 }
 
 const applyPastedThemeCode = (): void => {
@@ -845,6 +845,71 @@ onUnmounted(() => {
                     </div>
                 </div>
             </UiSettingsCard>
+            <!-- Before the daemon card: the columns fill in this order, so the short
+                 desktop card joins the left column instead of lengthening the right. -->
+            <UiSettingsCard
+                id="settings-desktop"
+                v-if="deviceStore.isQtApp()"
+                class="break-inside-avoid"
+                :title="t('layout.settings.desktop')"
+            >
+                <UiSettingRow
+                    id="setting-start-in-tray"
+                    :highlighted="highlightId === 'setting-start-in-tray'"
+                    v-tooltip.top="{
+                        escape: false,
+                        value: t('layout.settings.tooltips.startInTray'),
+                    }"
+                    :label="t('layout.settings.startInTray')"
+                >
+                    <UiSwitch v-model="settingsStore.startInSystemTray" />
+                </UiSettingRow>
+                <UiSettingRow
+                    id="setting-close-to-tray"
+                    :highlighted="highlightId === 'setting-close-to-tray'"
+                    v-tooltip.top="{
+                        escape: false,
+                        value: t('layout.settings.tooltips.closeToTray'),
+                    }"
+                    :label="t('layout.settings.closeToTray')"
+                >
+                    <UiSwitch v-model="settingsStore.closeToSystemTray" />
+                </UiSettingRow>
+                <UiSettingRow
+                    id="setting-zoom"
+                    :highlighted="highlightId === 'setting-zoom'"
+                    v-tooltip.top="{
+                        escape: false,
+                        value: t('layout.settings.tooltips.zoom'),
+                    }"
+                    :label="t('layout.settings.zoom')"
+                >
+                    <UiNumberInput
+                        v-model="settingsStore.uiScale"
+                        :min="50"
+                        :max="400"
+                        :step="10"
+                        :suffix="t('common.percentUnit')"
+                    />
+                </UiSettingRow>
+                <UiSettingRow
+                    id="setting-desktop-startup-delay"
+                    :highlighted="highlightId === 'setting-desktop-startup-delay'"
+                    v-tooltip.top="{
+                        escape: false,
+                        value: t('layout.settings.tooltips.desktopStartupDelay'),
+                    }"
+                    :label="t('layout.settings.desktopStartupDelay')"
+                >
+                    <UiNumberInput
+                        v-model="settingsStore.desktopStartupDelay"
+                        :min="0"
+                        :max="10"
+                        :step="1"
+                        :suffix="t('common.secondAbbr')"
+                    />
+                </UiSettingRow>
+            </UiSettingsCard>
             <UiSettingsCard
                 id="settings-daemon"
                 class="break-inside-avoid"
@@ -1082,69 +1147,21 @@ onUnmounted(() => {
                         </div>
                     </UiSettingRow>
                 </UiSettingGroup>
-            </UiSettingsCard>
-            <UiSettingsCard
-                id="settings-desktop"
-                v-if="deviceStore.isQtApp()"
-                class="break-inside-avoid"
-                :title="t('layout.settings.desktop')"
-            >
-                <UiSettingRow
-                    id="setting-start-in-tray"
-                    :highlighted="highlightId === 'setting-start-in-tray'"
-                    v-tooltip.top="{
-                        escape: false,
-                        value: t('layout.settings.tooltips.startInTray'),
-                    }"
-                    :label="t('layout.settings.startInTray')"
-                >
-                    <UiSwitch v-model="settingsStore.startInSystemTray" />
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-close-to-tray"
-                    :highlighted="highlightId === 'setting-close-to-tray'"
-                    v-tooltip.top="{
-                        escape: false,
-                        value: t('layout.settings.tooltips.closeToTray'),
-                    }"
-                    :label="t('layout.settings.closeToTray')"
-                >
-                    <UiSwitch v-model="settingsStore.closeToSystemTray" />
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-zoom"
-                    :highlighted="highlightId === 'setting-zoom'"
-                    v-tooltip.top="{
-                        escape: false,
-                        value: t('layout.settings.tooltips.zoom'),
-                    }"
-                    :label="t('layout.settings.zoom')"
-                >
-                    <UiNumberInput
-                        v-model="settingsStore.uiScale"
-                        :min="50"
-                        :max="400"
-                        :step="10"
-                        :suffix="t('common.percentUnit')"
-                    />
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-desktop-startup-delay"
-                    :highlighted="highlightId === 'setting-desktop-startup-delay'"
-                    v-tooltip.top="{
-                        escape: false,
-                        value: t('layout.settings.tooltips.desktopStartupDelay'),
-                    }"
-                    :label="t('layout.settings.desktopStartupDelay')"
-                >
-                    <UiNumberInput
-                        v-model="settingsStore.desktopStartupDelay"
-                        :min="0"
-                        :max="10"
-                        :step="1"
-                        :suffix="t('common.secondAbbr')"
-                    />
-                </UiSettingRow>
+                <UiSettingGroup :title="t('layout.settings.groups.backups')">
+                    <UiSettingRow
+                        id="setting-config-backups"
+                        :highlighted="highlightId === 'setting-config-backups'"
+                        v-tooltip.top="{
+                            escape: false,
+                            value: t('layout.settings.tooltips.configBackups'),
+                        }"
+                        :label="t('layout.settings.configBackups')"
+                    >
+                        <UiButton variant="outline" @click="deviceStore.showConfigBackups()">{{
+                            t('views.backups.show')
+                        }}</UiButton>
+                    </UiSettingRow>
+                </UiSettingGroup>
             </UiSettingsCard>
         </div>
     </div>
