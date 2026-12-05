@@ -366,6 +366,15 @@ export default {
                 logging: '로깅',
                 backups: '백업',
             },
+            scopes: {
+                interface: '인터페이스',
+                interfaceDescription: '이 앱의 모양과 동작입니다.',
+                daemonDescription:
+                    '하드웨어와 통신하는 백그라운드 서비스입니다. 변경 사항은 연결된 모든 클라이언트에 적용됩니다.',
+            },
+            restartRequired: '재시작 필요',
+            pendingRestart: '데몬 재시작을 기다리는 변경 사항: {count}',
+            pendingRestartSaveFailed: '설정을 저장할 수 없어 데몬을 재시작하지 않았습니다.',
             applySettingsOnStartup: '시작 시 설정 적용',
             deviceDelayAtStartup: '장치 시작 시 지연',
             pollingRate: '폴링 레이트',
@@ -446,7 +455,6 @@ export default {
                     '설정 파일의 백업으로, 자동 및 수동으로 생성됩니다. 여기에서 복원할 수 있습니다.',
                 debugLogging:
                     '문제 해결을 위해 자세한 DEBUG 출력을 기록합니다.\n출력량이 많으므로 로그를 수집한 후에는 꺼 주세요.\n로그 페이지에서 수집 방법을 확인할 수 있습니다.',
-                triggersDaemonRestart: '자동 데몬 재시작 트리거',
                 copyThemeCode:
                     '현재 커스텀 테마를 나타내는 짧은 코드를 복사합니다.\n채팅이나 포럼에서 공유하세요.',
                 pasteThemeCode: '공유받은 코드 (cct1:...) 로 커스텀 테마를 적용합니다.',

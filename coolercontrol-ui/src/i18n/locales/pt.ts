@@ -372,6 +372,16 @@ export default {
                 logging: 'Registro',
                 backups: 'Backups',
             },
+            scopes: {
+                interface: 'Interface',
+                interfaceDescription: 'Aparência e comportamento deste aplicativo.',
+                daemonDescription:
+                    'O serviço em segundo plano que se comunica com o seu hardware. As alterações se aplicam a todos os clientes conectados.',
+            },
+            restartRequired: 'Requer reinicialização',
+            pendingRestart: 'Alterações aguardando a reinicialização do daemon: {count}',
+            pendingRestartSaveFailed:
+                'Não foi possível salvar as configurações, portanto o daemon não foi reiniciado.',
             applySettingsOnStartup: 'Aplicar configurações na inicialização',
             deviceDelayAtStartup: 'Atraso do dispositivo na inicialização',
             pollingRate: 'Taxa de sondagem',
@@ -454,7 +464,6 @@ export default {
                     'Backups dos arquivos de configuração, feitos automaticamente e manualmente. Daqui é possível restaurar um.',
                 debugLogging:
                     'Registra saída DEBUG detalhada para solução de problemas.\nA saída é grande, então desative isto depois de coletar os logs.\nA página de Logs mostra como coletá-los.',
-                triggersDaemonRestart: 'Aciona uma reinicialização automática do daemon',
                 copyThemeCode:
                     'Copia um código compacto que representa o tema personalizado atual.\nCompartilhe em chats ou fóruns.',
                 pasteThemeCode:

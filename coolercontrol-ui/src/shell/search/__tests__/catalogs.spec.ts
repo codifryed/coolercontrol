@@ -38,6 +38,10 @@ const appSettings = Object.values(
     }) as Record<string, string>,
 )[0]
 
+// Rows with a static id that search must not offer. The Custom Theme card only
+// renders while the custom theme is active, so a result could land on nothing.
+const UNCATALOGUED_ROW_IDS = new Set(['setting-theme-copy-code', 'setting-theme-paste-code'])
+
 function resolves(root: any, key: string): boolean {
     let node: any = root
     for (const part of key.split('.')) {
@@ -67,15 +71,30 @@ describe('settings catalog', () => {
         expect(missing).toEqual([])
     })
 
-    // Static ids are rows the palette can name. The one dynamic `:id` belongs to
-    // the Custom Theme v-for, which is indexed once as a page instead.
+    // Static ids are rows the palette can name. The Custom Theme card is indexed
+    // once as a page instead: its colour pickers sit behind a dynamic `:id`,
+    // and its theme code rows are listed in UNCATALOGUED_ROW_IDS.
     it('has a catalog entry for every static row id', () => {
         const ids = [...appSettings.matchAll(/<UiSettingRow\b[^>]*?\sid="([^"]+)"/g)].map(
             (match) => match[1],
         )
         const known = new Set(SETTINGS_ENTRIES.map((entry) => entry.id))
         expect(ids.length).toBeGreaterThan(20)
-        expect(ids.filter((id) => !known.has(id))).toEqual([])
+        expect(ids.filter((id) => !known.has(id) && !UNCATALOGUED_ROW_IDS.has(id))).toEqual([])
+    })
+
+    it('lists only uncatalogued ids that exist and are not catalogued', () => {
+        const stale = [...UNCATALOGUED_ROW_IDS].filter(
+            (id) =>
+                !appSettings.includes(`id="${id}"`) ||
+                SETTINGS_ENTRIES.some((entry) => entry.id === id),
+        )
+        expect(stale).toEqual([])
+    })
+
+    // A quoted literal behind `:id` is a static id the check above cannot see.
+    it('binds no literal row ids', () => {
+        expect(appSettings.match(/:id="'[^']*'"/g) ?? []).toEqual([])
     })
 
     it('points every catalog entry at a row that exists', () => {

@@ -354,6 +354,14 @@ export default {
                 logging: '日誌',
                 backups: '備份',
             },
+            scopes: {
+                interface: '介面',
+                interfaceDescription: '此應用程式的外觀與行為。',
+                daemonDescription: '與硬體通訊的背景服務。變更會套用到所有已連線的用戶端。',
+            },
+            restartRequired: '需要重新啟動',
+            pendingRestart: '等待守護行程重新啟動的變更：{count}',
+            pendingRestartSaveFailed: '無法儲存設定，因此未重新啟動守護行程。',
             applySettingsOnStartup: '啟動時套用設定',
             deviceDelayAtStartup: '啟動時裝置延遲',
             pollingRate: '輪詢速率',
@@ -429,7 +437,6 @@ export default {
                 configBackups: '設定檔的備份，會自動建立，也可手動建立。可在此處還原備份。',
                 debugLogging:
                     '記錄詳細的 DEBUG 輸出以便排查問題。\n輸出量很大，收集完日誌後請關閉。\n日誌頁面會說明如何收集。',
-                triggersDaemonRestart: '觸發自動守護行程重新啟動',
                 copyThemeCode: '複製代表目前自訂主題的精簡代碼。\n可貼到聊天或論壇分享。',
                 pasteThemeCode: '透過他人分享的代碼 (cct1:...) 套用自訂主題。',
             },

@@ -6,7 +6,7 @@
 <script setup lang="ts">
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon'
-import { mdiAlertOutline, mdiCheck, mdiContentCopy, mdiImport } from '@mdi/js'
+import { mdiCheck, mdiContentCopy, mdiImport, mdiRestart } from '@mdi/js'
 import {
     computed,
     inject,
@@ -22,13 +22,18 @@ import { useDeviceStore } from '@/stores/DeviceStore.ts'
 import { copyText } from '@/shell/clipboard'
 import { useSettingsStore } from '@/stores/SettingsStore.ts'
 import { useDaemonState } from '@/stores/DaemonState.ts'
-import { useConfirm } from '@/shell/confirm'
+import { useSystemActions } from '@/composables/useSystemActions.ts'
+import {
+    changedRestartSettings,
+    restartBaseline,
+    revertRestartSettings,
+} from '@/shell/settings/pendingRestart.ts'
 import { useRoute } from 'vue-router'
 import { useShortcutsDialog } from '@/composables/useShortcutsDialog.ts'
 import UiSelect from '@/shell/ui/UiSelect.vue'
 import UiSettingRow from '@/shell/ui/UiSettingRow.vue'
 import UiSettingsCard from '@/shell/ui/UiSettingsCard.vue'
-import UiSettingGroup from '@/shell/ui/UiSettingGroup.vue'
+import UiSettingsSection from '@/shell/ui/UiSettingsSection.vue'
 import UiLockToggle from '@/shell/ui/UiLockToggle.vue'
 import UiRestartHint from '@/shell/ui/UiRestartHint.vue'
 import UiNumberInput from '@/shell/ui/UiNumberInput.vue'
@@ -73,7 +78,7 @@ const deviceStore = useDeviceStore()
 const settingsStore = useSettingsStore()
 const daemonState = useDaemonState()
 const colorStore = useThemeColorsStore()
-const confirm = useConfirm()
+const { restartNow } = useSystemActions()
 const { openShortcutsDialog } = useShortcutsDialog()
 const route = useRoute()
 const toast = useToast()
@@ -87,17 +92,25 @@ const props = defineProps<Props>()
 
 const { t } = useI18n()
 
-// Panel links land on /settings/:tabNumber; scroll the matching card group
-// into view. Numeric values are the legacy tab indexes.
+// Panel links land on /settings/:tabNumber; scroll the matching section or
+// card into view. Numeric values are the legacy tab indexes. A section's first
+// card targets the section, so its heading stays in view above it.
 const ANCHOR_IDS: Record<string, string> = {
-    '0': 'settings-general',
-    general: 'settings-general',
+    '0': 'settings-interface',
+    interface: 'settings-interface',
+    general: 'settings-interface',
     appearance: 'settings-appearance',
     theme: 'settings-theme',
-    '1': 'settings-daemon',
-    daemon: 'settings-daemon',
     '2': 'settings-desktop',
     desktop: 'settings-desktop',
+    '1': 'settings-daemon',
+    daemon: 'settings-daemon',
+    startup: 'settings-daemon',
+    performance: 'settings-performance',
+    devices: 'settings-devices',
+    liquidctl: 'settings-liquidctl',
+    logging: 'settings-logging',
+    backups: 'settings-backups',
 }
 // Rings the row a search result asked for, then clears itself. Same shape as
 // the device highlight in ManageSensorsView: instant scroll to centre, a 2.5s
@@ -106,14 +119,14 @@ const HIGHLIGHT_MS = 2500
 const highlightId = ref<string | null>(null)
 
 // An unknown param is a row anchor, not a card: it goes straight to
-// getElementById. Cards and rows scroll the same way, centred and instant, so
-// the page does not behave differently depending on what was searched.
+// getElementById. Both scroll instantly. A card lands at the top so its rows
+// follow below it; a row lands centred, with context on both sides.
 const scrollToSection = (tab: string | undefined): void => {
     const id = ANCHOR_IDS[tab ?? ''] ?? tab
     if (id == null || id === '') return
     const isRow = id.startsWith('setting-')
     nextTick(() => {
-        document.getElementById(id)?.scrollIntoView({ block: 'center' })
+        document.getElementById(id)?.scrollIntoView({ block: isRow ? 'center' : 'start' })
         if (!isRow) return
         highlightId.value = id
         setTimeout(() => {
@@ -326,31 +339,35 @@ const CUSTOM_THEME_ROWS: Array<{ key: keyof ThemeTokens; labelKey: string }> = [
     { key: 'info', labelKey: 'info' },
 ]
 
-const applyGenericDaemonChange = _.debounce(
-    () =>
-        confirm.require({
-            message: t('layout.settings.applySettingAndRestart'),
-            header: t('layout.settings.restartHeader'),
-            icon: mdiAlertOutline,
-            defaultFocus: 'accept',
-            acceptLabel: t('common.yes'),
-            rejectLabel: t('common.no'),
-            accept: async () => {
-                settingsStore.ccSettings.poll_rate = pollRate.value
-                // give the system a moment to make sure the pollRate has been saved ^
-                await deviceStore.sleep(50)
-                toast.add({
-                    severity: 'success',
-                    summary: t('layout.settings.success'),
-                    detail: t('layout.settings.successDetail'),
-                    life: 6000,
-                })
-                await deviceStore.daemonClient.shutdownDaemon()
-                await deviceStore.waitAndReload()
-            },
-        }),
-    2000,
+// Restart-required settings save at once and collect here; the bar restarts
+// for all of them together.
+const pendingBaseline = restartBaseline(settingsStore.ccSettings)
+const pendingRestart = computed(() =>
+    changedRestartSettings(pendingBaseline, settingsStore.ccSettings),
 )
+const restarting = ref(false)
+const discardPendingRestart = (): void =>
+    revertRestartSettings(pendingBaseline, settingsStore.ccSettings)
+// Saves once more first, so a change whose save is still in flight cannot
+// race the shutdown. A failed save skips the restart and keeps the bar.
+const restartForPending = async (): Promise<void> => {
+    restarting.value = true
+    try {
+        const saved = await deviceStore.daemonClient.saveCCSettings(settingsStore.ccSettings)
+        if (!saved) {
+            toast.add({
+                severity: 'error',
+                summary: t('common.error'),
+                detail: t('layout.settings.pendingRestartSaveFailed'),
+                life: 4000,
+            })
+            return
+        }
+        await restartNow()
+    } finally {
+        restarting.value = false
+    }
+}
 
 // Boolean views over non-boolean settings for the kit switch.
 const frequencyGhz = computed({
@@ -383,20 +400,17 @@ const debugLogging = computed({
     get: () => daemonState.debugLoggingForcedBy != null || settingsStore.ccSettings.debug_logging,
     set: (value: boolean) => (settingsStore.ccSettings.debug_logging = value),
 })
-const debugLoggingForcedDescription = computed((): string => {
+// A forced switch still needs its usual explanation, so the note is appended.
+const debugLoggingDescription = computed((): string => {
+    const base = t('layout.settings.tooltips.debugLogging')
     switch (daemonState.debugLoggingForcedBy) {
         case 'env':
-            return t('layout.settings.debugLoggingForcedEnv')
+            return `${base} ${t('layout.settings.debugLoggingForcedEnv')}`
         case 'flag':
-            return t('layout.settings.debugLoggingForcedFlag')
+            return `${base} ${t('layout.settings.debugLoggingForcedFlag')}`
         default:
-            return ''
+            return base
     }
-})
-
-const pollRate: Ref<number> = ref(settingsStore.ccSettings.poll_rate)
-watch(pollRate, () => {
-    applyGenericDaemonChange()
 })
 
 // Bounded daemon settings: the recommended band, and the hard bounds the lock
@@ -414,15 +428,16 @@ const outsideBand = (value: number, band: Band): boolean => value < band.min || 
 const startupDelayUnlocked: Ref<boolean> = ref(
     outsideBand(settingsStore.ccSettings.startup_delay, STARTUP_DELAY_SAFE),
 )
-const pollRateUnlocked: Ref<boolean> = ref(outsideBand(pollRate.value, POLL_RATE_SAFE))
+const pollRateUnlocked: Ref<boolean> = ref(
+    outsideBand(settingsStore.ccSettings.poll_rate, POLL_RATE_SAFE),
+)
 const startupDelayBounds = computed(() =>
     startupDelayUnlocked.value ? STARTUP_DELAY_FULL : STARTUP_DELAY_SAFE,
 )
 const pollRateBounds = computed(() => (pollRateUnlocked.value ? POLL_RATE_FULL : POLL_RATE_SAFE))
 
 // Re-locking pulls an out-of-band value back in, so the lock and the value
-// never disagree. Poll rate goes through pollRate, whose watcher owns the
-// daemon restart prompt; an in-band value is left alone and prompts nothing.
+// never disagree. An in-band value is left alone.
 watch(startupDelayUnlocked, (unlocked) => {
     if (unlocked) return
     settingsStore.ccSettings.startup_delay = _.clamp(
@@ -433,7 +448,11 @@ watch(startupDelayUnlocked, (unlocked) => {
 })
 watch(pollRateUnlocked, (unlocked) => {
     if (unlocked) return
-    pollRate.value = _.clamp(pollRate.value, POLL_RATE_SAFE.min, POLL_RATE_SAFE.max)
+    settingsStore.ccSettings.poll_rate = _.clamp(
+        settingsStore.ccSettings.poll_rate,
+        POLL_RATE_SAFE.min,
+        POLL_RATE_SAFE.max,
+    )
 })
 
 // This interface is used for exporting/importing custom HEX color themes
@@ -606,563 +625,552 @@ onUnmounted(() => {
 </script>
 
 <template>
-    <div class="flex h-full flex-col overflow-y-auto p-4">
-        <h1 class="pb-3 text-xl font-semibold text-text-color">
-            {{ t('layout.settings.title') }}
-        </h1>
-        <div class="columns-1 gap-4 space-y-4 xl:columns-2 min-[1900px]:columns-3">
-            <UiSettingsCard
-                id="settings-general"
-                class="break-inside-avoid"
-                :title="t('layout.settings.general')"
-            >
-                <UiSettingRow
-                    id="setting-introduction"
-                    :highlighted="highlightId === 'setting-introduction'"
+    <div class="flex h-full flex-col">
+        <!-- scroll-pt keeps the page padding above a card scrolled to the top. -->
+        <div class="min-h-0 flex-1 scroll-pt-4 overflow-y-auto p-4">
+            <h1 class="pb-3 text-xl font-semibold text-text-color">
+                {{ t('layout.settings.title') }}
+            </h1>
+            <!-- One column, two levels: scope headings over one card per group. Row
+             descriptions are the old tooltip strings, shown here only. -->
+            <div class="flex max-w-4xl flex-col gap-10 pb-8">
+                <UiSettingsSection
+                    id="settings-interface"
+                    :title="t('layout.settings.scopes.interface')"
+                    :description="t('layout.settings.scopes.interfaceDescription')"
                 >
-                    <template #label>{{ t('layout.settings.introduction') }}</template>
-                    <UiButton class="w-full" @click="emitter.emit('start-tour')">{{
-                        t('layout.settings.startTour')
-                    }}</UiButton>
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-shortcuts"
-                    :highlighted="highlightId === 'setting-shortcuts'"
-                    :label="t('views.shortcuts.shortcuts')"
-                >
-                    <UiButton variant="outline" class="w-full" @click="openShortcutsDialog()">{{
-                        t('views.shortcuts.shortcuts')
-                    }}</UiButton>
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-startup-page"
-                    :highlighted="highlightId === 'setting-startup-page'"
-                    v-tooltip.top="t('layout.settings.tooltips.startupPage')"
-                    :label="t('layout.settings.startupPage')"
-                >
-                    <UiSelect
-                        v-model="settingsStore.startupPage"
-                        :options="startupPageOptions"
-                        class="w-full"
-                    />
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-language"
-                    :highlighted="highlightId === 'setting-language'"
-                    v-tooltip.top="t('layout.settings.language')"
-                >
-                    <template #label>{{ t('layout.settings.language') }}</template>
-                    <LanguageSwitcher />
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-full-screen"
-                    :highlighted="highlightId === 'setting-full-screen'"
-                    v-tooltip.top="t('layout.settings.tooltips.fullScreen')"
-                    :label="t('layout.settings.fullScreen')"
-                >
-                    <UiSwitch
-                        v-model="isFullScreen"
-                        :disabled="!screenfull.isEnabled"
-                        @update:model-value="toggleFullScreen"
-                    />
-                </UiSettingRow>
-            </UiSettingsCard>
-            <UiSettingsCard
-                id="settings-appearance"
-                class="break-inside-avoid"
-                :title="t('layout.settings.appearance')"
-            >
-                <UiSettingRow
-                    id="setting-theme-style"
-                    :highlighted="highlightId === 'setting-theme-style'"
-                    v-tooltip.top="t('layout.settings.appearance')"
-                >
-                    <template #label>{{ t('layout.settings.themeStyle') }}</template>
-                    <UiSelect
-                        :model-value="settingsStore.themeMode"
-                        :options="themeModeOptions"
-                        class="w-full"
-                        @update:model-value="changeThemeMode"
-                    >
-                        <template #value="{ option }">
-                            <span class="flex items-center gap-2 truncate">
-                                <ThemeSwatchStrip :colors="themeSwatches.get(option.value)" />
-                                {{ option.label }}
-                            </span>
-                        </template>
-                        <template #option="{ option }">
-                            <span class="flex items-center gap-2">
-                                <ThemeSwatchStrip :colors="themeSwatches.get(option.value)" />
-                                {{ option.label }}
-                            </span>
-                        </template>
-                    </UiSelect>
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-dashboard-line-size"
-                    :highlighted="highlightId === 'setting-dashboard-line-size'"
-                    v-tooltip.top="t('layout.settings.tooltips.lineThickness')"
-                    :label="t('layout.settings.dashboardLineSize')"
-                >
-                    <UiSelect
-                        v-model="chartLineValue"
-                        :options="lineThicknessSelectOptions"
-                        class="w-full"
-                    >
-                        <template #option="{ option }">
-                            <span class="flex w-full items-center gap-3">
-                                <span
-                                    class="block w-16 rounded bg-text-color"
-                                    :style="{
-                                        height: `${(option as any).px}px`,
-                                    }"
-                                />
-                                {{ option.label }}
-                            </span>
-                        </template>
-                    </UiSelect>
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-time-format"
-                    :highlighted="highlightId === 'setting-time-format'"
-                    v-tooltip.top="t('layout.settings.tooltips.timeFormat')"
-                    :label="t('layout.settings.timeFormat')"
-                >
-                    <span class="inline-flex items-center justify-center gap-2">
-                        <span>{{ t('layout.settings.time12h') }}</span>
-                        <UiSwitch v-model="settingsStore.time24" two-sided />
-                        <span>{{ t('layout.settings.time24h') }}</span>
-                    </span>
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-frequency-precision"
-                    :highlighted="highlightId === 'setting-frequency-precision'"
-                    v-tooltip.top="t('layout.settings.tooltips.frequencyPrecision')"
-                    :label="t('layout.settings.frequencyPrecision')"
-                >
-                    <span class="inline-flex items-center justify-center gap-2">
-                        <span>{{ t('common.mhzAbbr') }}</span>
-                        <UiSwitch v-model="frequencyGhz" two-sided />
-                        <span>{{ t('common.ghzAbbr') }}</span>
-                    </span>
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-eye-candy"
-                    :highlighted="highlightId === 'setting-eye-candy'"
-                    v-tooltip.top="t('layout.settings.tooltips.eyeCandy')"
-                    :label="t('layout.settings.eyeCandy')"
-                >
-                    <UiSwitch v-model="settingsStore.eyeCandy" />
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-rail-to-collapse"
-                    :highlighted="highlightId === 'setting-rail-to-collapse'"
-                    v-tooltip.top="t('layout.settings.tooltips.railToCollapse')"
-                    :label="t('layout.settings.railToCollapse')"
-                >
-                    <UiSwitch v-model="settingsStore.hideMenuCollapseIcon" />
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-interface-font"
-                    :highlighted="highlightId === 'setting-interface-font'"
-                    v-tooltip.top="t('layout.settings.tooltips.interfaceFont')"
-                    :label="t('layout.settings.interfaceFont')"
-                >
-                    <UiSelect
-                        v-model="interfaceFont"
-                        :options="interfaceFontOptions"
-                        class="w-44"
-                    />
-                </UiSettingRow>
-            </UiSettingsCard>
-            <UiSettingsCard
-                id="settings-theme"
-                v-if="settingsStore.themeMode === ThemeMode.CUSTOM"
-                class="break-inside-avoid"
-                :title="t('layout.settings.customTheme.title')"
-            >
-                <UiSettingRow
-                    v-for="row in CUSTOM_THEME_ROWS"
-                    :id="`setting-theme-${row.key}`"
-                    :key="row.key"
-                    :label="t(`layout.settings.customTheme.${row.labelKey}`)"
-                >
-                    <div class="w-full h-full content-center flex justify-center">
-                        <div :class="row.key === 'bgTwo' ? 'rounded-lg bg-bg-one' : ''">
-                            <c-c-color-picker
-                                v-model="customThemeHex[row.key]"
-                                color-format="hex"
-                                :default-color="colorStore.rgbToHex(defaultCustomTheme[row.key])"
-                                @update:model-value="setCustomColor(row.key, $event)"
-                            />
-                        </div>
-                    </div>
-                </UiSettingRow>
-                <div v-tooltip.top="t('layout.settings.tooltips.copyThemeCode')" class="px-4 py-3">
-                    <div class="flex items-center gap-2 w-full">
-                        <div class="pr-4 text-right">
-                            {{ t('layout.settings.customTheme.copyCode') }}
-                        </div>
-                        <UiInput
-                            :model-value="themeCode"
-                            readonly
-                            class="flex-1 font-mono text-xs"
-                            @focus="($event.target as HTMLInputElement).select()"
-                        />
-                        <UiButton size="icon" @click="copyThemeCode">
-                            <svg-icon
-                                class="shrink-0 outline-0"
-                                type="mdi"
-                                :path="justCopied ? mdiCheck : mdiContentCopy"
-                                :size="deviceStore.getREMSize(1.25)"
-                            />
-                        </UiButton>
-                    </div>
-                </div>
-                <div v-tooltip.top="t('layout.settings.tooltips.pasteThemeCode')" class="px-4 py-3">
-                    <div class="flex items-center gap-2 w-full">
-                        <div class="pr-4 text-right">
-                            {{ t('layout.settings.customTheme.pasteCode') }}
-                        </div>
-                        <UiInput
-                            v-model="pasteCodeInput"
-                            class="flex-1 font-mono text-xs"
-                            placeholder="cct1:..."
-                            @keyup.enter="applyPastedThemeCode"
-                        />
-                        <UiButton
-                            size="icon"
-                            :disabled="pasteCodeInput.trim().length === 0"
-                            @click="applyPastedThemeCode"
+                    <UiSettingsCard id="settings-general" :title="t('layout.settings.general')">
+                        <UiSettingRow
+                            id="setting-introduction"
+                            :highlighted="highlightId === 'setting-introduction'"
                         >
-                            <svg-icon
-                                class="shrink-0 outline-0"
-                                type="mdi"
-                                :path="mdiImport"
-                                :size="deviceStore.getREMSize(1.5)"
+                            <template #label>{{ t('layout.settings.introduction') }}</template>
+                            <UiButton class="w-full" @click="emitter.emit('start-tour')">{{
+                                t('layout.settings.startTour')
+                            }}</UiButton>
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-shortcuts"
+                            :highlighted="highlightId === 'setting-shortcuts'"
+                            :label="t('views.shortcuts.shortcuts')"
+                        >
+                            <UiButton
+                                variant="outline"
+                                class="w-full"
+                                @click="openShortcutsDialog()"
+                                >{{ t('views.shortcuts.shortcuts') }}</UiButton
+                            >
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-startup-page"
+                            :highlighted="highlightId === 'setting-startup-page'"
+                            :label="t('layout.settings.startupPage')"
+                            :description="t('layout.settings.tooltips.startupPage')"
+                        >
+                            <UiSelect
+                                v-model="settingsStore.startupPage"
+                                :options="startupPageOptions"
+                                class="w-full"
                             />
-                        </UiButton>
-                    </div>
-                </div>
-            </UiSettingsCard>
-            <!-- Before the daemon card: the columns fill in this order, so the short
-                 desktop card joins the left column instead of lengthening the right. -->
-            <UiSettingsCard
-                id="settings-desktop"
-                v-if="deviceStore.isQtApp()"
-                class="break-inside-avoid"
-                :title="t('layout.settings.desktop')"
-            >
-                <UiSettingRow
-                    id="setting-start-in-tray"
-                    :highlighted="highlightId === 'setting-start-in-tray'"
-                    v-tooltip.top="{
-                        escape: false,
-                        value: t('layout.settings.tooltips.startInTray'),
-                    }"
-                    :label="t('layout.settings.startInTray')"
-                >
-                    <UiSwitch v-model="settingsStore.startInSystemTray" />
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-close-to-tray"
-                    :highlighted="highlightId === 'setting-close-to-tray'"
-                    v-tooltip.top="{
-                        escape: false,
-                        value: t('layout.settings.tooltips.closeToTray'),
-                    }"
-                    :label="t('layout.settings.closeToTray')"
-                >
-                    <UiSwitch v-model="settingsStore.closeToSystemTray" />
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-zoom"
-                    :highlighted="highlightId === 'setting-zoom'"
-                    v-tooltip.top="{
-                        escape: false,
-                        value: t('layout.settings.tooltips.zoom'),
-                    }"
-                    :label="t('layout.settings.zoom')"
-                >
-                    <UiNumberInput
-                        v-model="settingsStore.uiScale"
-                        :min="50"
-                        :max="400"
-                        :step="10"
-                        :suffix="t('common.percentUnit')"
-                    />
-                </UiSettingRow>
-                <UiSettingRow
-                    id="setting-desktop-startup-delay"
-                    :highlighted="highlightId === 'setting-desktop-startup-delay'"
-                    v-tooltip.top="{
-                        escape: false,
-                        value: t('layout.settings.tooltips.desktopStartupDelay'),
-                    }"
-                    :label="t('layout.settings.desktopStartupDelay')"
-                >
-                    <UiNumberInput
-                        v-model="settingsStore.desktopStartupDelay"
-                        :min="0"
-                        :max="10"
-                        :step="1"
-                        :suffix="t('common.secondAbbr')"
-                    />
-                </UiSettingRow>
-            </UiSettingsCard>
-            <UiSettingsCard
-                id="settings-daemon"
-                class="break-inside-avoid"
-                :title="t('views.daemon.title')"
-            >
-                <UiSettingGroup :title="t('layout.settings.groups.startup')">
-                    <UiSettingRow
-                        id="setting-apply-on-startup"
-                        :highlighted="highlightId === 'setting-apply-on-startup'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.applySettingsOnStartup'),
-                        }"
-                        :label="t('layout.settings.applySettingsOnStartup')"
-                    >
-                        <UiSwitch v-model="settingsStore.ccSettings.apply_on_boot" />
-                    </UiSettingRow>
-                    <UiSettingRow
-                        id="setting-device-startup-delay"
-                        :highlighted="highlightId === 'setting-device-startup-delay'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.deviceDelayAtStartup'),
-                        }"
-                        :label="t('layout.settings.deviceDelayAtStartup')"
-                    >
-                        <div class="flex items-center gap-1">
-                            <UiLockToggle
-                                v-model="startupDelayUnlocked"
-                                v-tooltip.top="
-                                    startupDelayUnlocked
-                                        ? t('layout.settings.tooltips.lockRange')
-                                        : t('layout.settings.tooltips.unlockRange')
-                                "
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-language"
+                            :highlighted="highlightId === 'setting-language'"
+                        >
+                            <template #label>{{ t('layout.settings.language') }}</template>
+                            <LanguageSwitcher />
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-full-screen"
+                            :highlighted="highlightId === 'setting-full-screen'"
+                            :label="t('layout.settings.fullScreen')"
+                            :description="t('layout.settings.tooltips.fullScreen')"
+                        >
+                            <UiSwitch
+                                v-model="isFullScreen"
+                                :disabled="!screenfull.isEnabled"
+                                @update:model-value="toggleFullScreen"
                             />
+                        </UiSettingRow>
+                    </UiSettingsCard>
+                    <UiSettingsCard
+                        id="settings-appearance"
+                        :title="t('layout.settings.appearance')"
+                    >
+                        <UiSettingRow
+                            id="setting-theme-style"
+                            :highlighted="highlightId === 'setting-theme-style'"
+                        >
+                            <template #label>{{ t('layout.settings.themeStyle') }}</template>
+                            <UiSelect
+                                :model-value="settingsStore.themeMode"
+                                :options="themeModeOptions"
+                                class="w-full"
+                                @update:model-value="changeThemeMode"
+                            >
+                                <template #value="{ option }">
+                                    <span class="flex items-center gap-2 truncate">
+                                        <ThemeSwatchStrip
+                                            :colors="themeSwatches.get(option.value)"
+                                        />
+                                        {{ option.label }}
+                                    </span>
+                                </template>
+                                <template #option="{ option }">
+                                    <span class="flex items-center gap-2">
+                                        <ThemeSwatchStrip
+                                            :colors="themeSwatches.get(option.value)"
+                                        />
+                                        {{ option.label }}
+                                    </span>
+                                </template>
+                            </UiSelect>
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-dashboard-line-size"
+                            :highlighted="highlightId === 'setting-dashboard-line-size'"
+                            :label="t('layout.settings.dashboardLineSize')"
+                            :description="t('layout.settings.tooltips.lineThickness')"
+                        >
+                            <UiSelect
+                                v-model="chartLineValue"
+                                :options="lineThicknessSelectOptions"
+                                class="w-full"
+                            >
+                                <template #option="{ option }">
+                                    <span class="flex w-full items-center gap-3">
+                                        <span
+                                            class="block w-16 rounded bg-text-color"
+                                            :style="{
+                                                height: `${(option as any).px}px`,
+                                            }"
+                                        />
+                                        {{ option.label }}
+                                    </span>
+                                </template>
+                            </UiSelect>
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-time-format"
+                            :highlighted="highlightId === 'setting-time-format'"
+                            :label="t('layout.settings.timeFormat')"
+                            :description="t('layout.settings.tooltips.timeFormat')"
+                        >
+                            <span class="inline-flex items-center justify-center gap-2">
+                                <span>{{ t('layout.settings.time12h') }}</span>
+                                <UiSwitch v-model="settingsStore.time24" two-sided />
+                                <span>{{ t('layout.settings.time24h') }}</span>
+                            </span>
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-frequency-precision"
+                            :highlighted="highlightId === 'setting-frequency-precision'"
+                            :label="t('layout.settings.frequencyPrecision')"
+                            :description="t('layout.settings.tooltips.frequencyPrecision')"
+                        >
+                            <span class="inline-flex items-center justify-center gap-2">
+                                <span>{{ t('common.mhzAbbr') }}</span>
+                                <UiSwitch v-model="frequencyGhz" two-sided />
+                                <span>{{ t('common.ghzAbbr') }}</span>
+                            </span>
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-eye-candy"
+                            :highlighted="highlightId === 'setting-eye-candy'"
+                            :label="t('layout.settings.eyeCandy')"
+                            :description="t('layout.settings.tooltips.eyeCandy')"
+                        >
+                            <UiSwitch v-model="settingsStore.eyeCandy" />
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-rail-to-collapse"
+                            :highlighted="highlightId === 'setting-rail-to-collapse'"
+                            :label="t('layout.settings.railToCollapse')"
+                            :description="t('layout.settings.tooltips.railToCollapse')"
+                        >
+                            <UiSwitch v-model="settingsStore.hideMenuCollapseIcon" />
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-interface-font"
+                            :highlighted="highlightId === 'setting-interface-font'"
+                            :label="t('layout.settings.interfaceFont')"
+                            :description="t('layout.settings.tooltips.interfaceFont')"
+                        >
+                            <UiSelect
+                                v-model="interfaceFont"
+                                :options="interfaceFontOptions"
+                                class="w-44"
+                            />
+                        </UiSettingRow>
+                    </UiSettingsCard>
+                    <UiSettingsCard
+                        id="settings-theme"
+                        v-if="settingsStore.themeMode === ThemeMode.CUSTOM"
+                        :title="t('layout.settings.customTheme.title')"
+                    >
+                        <UiSettingRow
+                            v-for="row in CUSTOM_THEME_ROWS"
+                            :id="`setting-theme-${row.key}`"
+                            :key="row.key"
+                            :label="t(`layout.settings.customTheme.${row.labelKey}`)"
+                        >
+                            <div class="w-full h-full content-center flex justify-center">
+                                <div :class="row.key === 'bgTwo' ? 'rounded-lg bg-bg-one' : ''">
+                                    <c-c-color-picker
+                                        v-model="customThemeHex[row.key]"
+                                        color-format="hex"
+                                        :default-color="
+                                            colorStore.rgbToHex(defaultCustomTheme[row.key])
+                                        "
+                                        @update:model-value="setCustomColor(row.key, $event)"
+                                    />
+                                </div>
+                            </div>
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-theme-copy-code"
+                            :label="t('layout.settings.customTheme.copyCode')"
+                            :description="t('layout.settings.tooltips.copyThemeCode')"
+                        >
+                            <div class="flex w-72 max-w-full items-center gap-2">
+                                <UiInput
+                                    :model-value="themeCode"
+                                    readonly
+                                    class="flex-1 font-mono text-xs"
+                                    @focus="($event.target as HTMLInputElement).select()"
+                                />
+                                <UiButton size="icon" @click="copyThemeCode">
+                                    <svg-icon
+                                        class="shrink-0 outline-0"
+                                        type="mdi"
+                                        :path="justCopied ? mdiCheck : mdiContentCopy"
+                                        :size="deviceStore.getREMSize(1.25)"
+                                    />
+                                </UiButton>
+                            </div>
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-theme-paste-code"
+                            :label="t('layout.settings.customTheme.pasteCode')"
+                            :description="t('layout.settings.tooltips.pasteThemeCode')"
+                        >
+                            <div class="flex w-72 max-w-full items-center gap-2">
+                                <UiInput
+                                    v-model="pasteCodeInput"
+                                    class="flex-1 font-mono text-xs"
+                                    placeholder="cct1:..."
+                                    @keyup.enter="applyPastedThemeCode"
+                                />
+                                <UiButton
+                                    size="icon"
+                                    :disabled="pasteCodeInput.trim().length === 0"
+                                    @click="applyPastedThemeCode"
+                                >
+                                    <svg-icon
+                                        class="shrink-0 outline-0"
+                                        type="mdi"
+                                        :path="mdiImport"
+                                        :size="deviceStore.getREMSize(1.5)"
+                                    />
+                                </UiButton>
+                            </div>
+                        </UiSettingRow>
+                    </UiSettingsCard>
+                    <UiSettingsCard
+                        id="settings-desktop"
+                        v-if="deviceStore.isQtApp()"
+                        :title="t('layout.settings.desktop')"
+                    >
+                        <UiSettingRow
+                            id="setting-start-in-tray"
+                            :highlighted="highlightId === 'setting-start-in-tray'"
+                            :label="t('layout.settings.startInTray')"
+                            :description="t('layout.settings.tooltips.startInTray')"
+                        >
+                            <UiSwitch v-model="settingsStore.startInSystemTray" />
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-close-to-tray"
+                            :highlighted="highlightId === 'setting-close-to-tray'"
+                            :label="t('layout.settings.closeToTray')"
+                            :description="t('layout.settings.tooltips.closeToTray')"
+                        >
+                            <UiSwitch v-model="settingsStore.closeToSystemTray" />
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-zoom"
+                            :highlighted="highlightId === 'setting-zoom'"
+                            :label="t('layout.settings.zoom')"
+                            :description="t('layout.settings.tooltips.zoom')"
+                        >
                             <UiNumberInput
-                                v-model="settingsStore.ccSettings.startup_delay"
-                                :min="startupDelayBounds.min"
-                                :max="startupDelayBounds.max"
-                                :safe-min="STARTUP_DELAY_SAFE.min"
-                                :safe-max="STARTUP_DELAY_SAFE.max"
+                                v-model="settingsStore.uiScale"
+                                :min="50"
+                                :max="400"
+                                :step="10"
+                                :suffix="t('common.percentUnit')"
+                            />
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-desktop-startup-delay"
+                            :highlighted="highlightId === 'setting-desktop-startup-delay'"
+                            :label="t('layout.settings.desktopStartupDelay')"
+                            :description="t('layout.settings.tooltips.desktopStartupDelay')"
+                        >
+                            <UiNumberInput
+                                v-model="settingsStore.desktopStartupDelay"
+                                :min="0"
+                                :max="10"
+                                :step="1"
                                 :suffix="t('common.secondAbbr')"
                             />
-                        </div>
-                    </UiSettingRow>
-                </UiSettingGroup>
-                <UiSettingGroup :title="t('layout.settings.groups.performance')">
-                    <UiSettingRow
-                        id="setting-polling-rate"
-                        :highlighted="highlightId === 'setting-polling-rate'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.pollingRate'),
-                        }"
-                        :label="t('layout.settings.pollingRate')"
+                        </UiSettingRow>
+                    </UiSettingsCard>
+                </UiSettingsSection>
+                <UiSettingsSection
+                    id="settings-daemon"
+                    :title="t('views.daemon.title')"
+                    :description="t('layout.settings.scopes.daemonDescription')"
+                >
+                    <UiSettingsCard
+                        id="settings-startup"
+                        :title="t('layout.settings.groups.startup')"
                     >
-                        <div class="flex items-center gap-1">
-                            <UiRestartHint />
-                            <UiLockToggle
-                                v-model="pollRateUnlocked"
-                                v-tooltip.top="
-                                    pollRateUnlocked
-                                        ? t('layout.settings.tooltips.lockRange')
-                                        : t('layout.settings.tooltips.unlockRange')
-                                "
-                            />
-                            <UiNumberInput
-                                v-model="pollRate"
-                                :min="pollRateBounds.min"
-                                :max="pollRateBounds.max"
-                                :safe-min="POLL_RATE_SAFE.min"
-                                :safe-max="POLL_RATE_SAFE.max"
-                                :step="0.5"
-                                :suffix="t('common.secondAbbr')"
-                            />
-                        </div>
-                    </UiSettingRow>
-                    <UiSettingRow
-                        id="setting-compress-api-payload"
-                        :highlighted="highlightId === 'setting-compress-api-payload'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.compressApiPayload'),
-                        }"
-                        :label="t('layout.settings.compressApiPayload')"
+                        <UiSettingRow
+                            id="setting-apply-on-startup"
+                            :highlighted="highlightId === 'setting-apply-on-startup'"
+                            :label="t('layout.settings.applySettingsOnStartup')"
+                            :description="t('layout.settings.tooltips.applySettingsOnStartup')"
+                        >
+                            <UiSwitch v-model="settingsStore.ccSettings.apply_on_boot" />
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-device-startup-delay"
+                            :highlighted="highlightId === 'setting-device-startup-delay'"
+                            :label="t('layout.settings.deviceDelayAtStartup')"
+                            :description="t('layout.settings.tooltips.deviceDelayAtStartup')"
+                        >
+                            <div class="flex items-center gap-1">
+                                <UiLockToggle
+                                    v-model="startupDelayUnlocked"
+                                    v-tooltip.top="
+                                        startupDelayUnlocked
+                                            ? t('layout.settings.tooltips.lockRange')
+                                            : t('layout.settings.tooltips.unlockRange')
+                                    "
+                                />
+                                <UiNumberInput
+                                    v-model="settingsStore.ccSettings.startup_delay"
+                                    :min="startupDelayBounds.min"
+                                    :max="startupDelayBounds.max"
+                                    :safe-min="STARTUP_DELAY_SAFE.min"
+                                    :safe-max="STARTUP_DELAY_SAFE.max"
+                                    :suffix="t('common.secondAbbr')"
+                                />
+                            </div>
+                        </UiSettingRow>
+                    </UiSettingsCard>
+                    <UiSettingsCard
+                        id="settings-performance"
+                        :title="t('layout.settings.groups.performance')"
                     >
-                        <div class="flex items-center gap-1">
-                            <UiRestartHint />
+                        <UiSettingRow
+                            id="setting-polling-rate"
+                            :highlighted="highlightId === 'setting-polling-rate'"
+                            :description="t('layout.settings.tooltips.pollingRate')"
+                        >
+                            <template #label>
+                                {{ t('layout.settings.pollingRate') }}
+                                <UiRestartHint />
+                            </template>
+                            <div class="flex items-center gap-1">
+                                <UiLockToggle
+                                    v-model="pollRateUnlocked"
+                                    v-tooltip.top="
+                                        pollRateUnlocked
+                                            ? t('layout.settings.tooltips.lockRange')
+                                            : t('layout.settings.tooltips.unlockRange')
+                                    "
+                                />
+                                <UiNumberInput
+                                    v-model="settingsStore.ccSettings.poll_rate"
+                                    :min="pollRateBounds.min"
+                                    :max="pollRateBounds.max"
+                                    :safe-min="POLL_RATE_SAFE.min"
+                                    :safe-max="POLL_RATE_SAFE.max"
+                                    :step="0.5"
+                                    :suffix="t('common.secondAbbr')"
+                                />
+                            </div>
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-compress-api-payload"
+                            :highlighted="highlightId === 'setting-compress-api-payload'"
+                            :description="t('layout.settings.tooltips.compressApiPayload')"
+                        >
+                            <template #label>
+                                {{ t('layout.settings.compressApiPayload') }}
+                                <UiRestartHint />
+                            </template>
+                            <UiSwitch v-model="settingsStore.ccSettings.compress" />
+                        </UiSettingRow>
+                    </UiSettingsCard>
+                    <UiSettingsCard
+                        id="settings-devices"
+                        :title="t('layout.settings.groups.devices')"
+                    >
+                        <UiSettingRow
+                            id="setting-sensors-auto-detect"
+                            :highlighted="highlightId === 'setting-sensors-auto-detect'"
+                            :description="t('layout.settings.tooltips.sensorsAutoDetect')"
+                        >
+                            <template #label>
+                                {{ t('layout.settings.sensorsAutoDetect') }}
+                                <UiRestartHint />
+                            </template>
+                            <UiSwitch v-model="settingsStore.ccSettings.sensors_auto_detect" />
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-sensors-config"
+                            :highlighted="highlightId === 'setting-sensors-config'"
+                            :description="t('layout.settings.tooltips.sensorsConfig')"
+                        >
+                            <template #label>
+                                {{ t('layout.settings.sensorsConfig') }}
+                                <UiRestartHint />
+                            </template>
+                            <UiSwitch v-model="settingsStore.ccSettings.sensors_conf_enabled" />
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-device-listener"
+                            :highlighted="highlightId === 'setting-device-listener'"
+                            :description="t('layout.settings.tooltips.deviceListener')"
+                        >
+                            <template #label>
+                                {{ t('layout.settings.deviceListener') }}
+                                <UiRestartHint />
+                            </template>
+                            <UiSwitch v-model="settingsStore.ccSettings.device_listener_enabled" />
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-drive-power-state"
+                            :highlighted="highlightId === 'setting-drive-power-state'"
+                            :description="t('layout.settings.tooltips.drivePowerState')"
+                        >
+                            <template #label>
+                                {{ t('layout.settings.drivePowerState') }}
+                                <UiRestartHint />
+                            </template>
+                            <UiSwitch v-model="settingsStore.ccSettings.drivetemp_suspend" />
+                        </UiSettingRow>
+                    </UiSettingsCard>
+                    <UiSettingsCard
+                        id="settings-liquidctl"
+                        :title="t('layout.settings.groups.liquidctl')"
+                    >
+                        <UiSettingRow
+                            id="setting-liquidctl-integration"
+                            :highlighted="highlightId === 'setting-liquidctl-integration'"
+                            :description="t('layout.settings.tooltips.liquidctlIntegration')"
+                        >
+                            <template #label>
+                                {{ t('layout.settings.liquidctlIntegration') }}
+                                <UiRestartHint />
+                            </template>
+                            <UiSwitch v-model="settingsStore.ccSettings.liquidctl_integration" />
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-liquidctl-device-init"
+                            :highlighted="highlightId === 'setting-liquidctl-device-init'"
+                            :label="t('layout.settings.liquidctlDeviceInit')"
+                            :description="t('layout.settings.tooltips.liquidctlDeviceInit')"
+                        >
                             <UiSwitch
-                                v-model="settingsStore.ccSettings.compress"
-                                @click="applyGenericDaemonChange"
+                                v-model="liquidctlInit"
+                                :disabled="!settingsStore.ccSettings.liquidctl_integration"
                             />
-                        </div>
-                    </UiSettingRow>
-                </UiSettingGroup>
-                <UiSettingGroup :title="t('layout.settings.groups.devices')">
-                    <UiSettingRow
-                        id="setting-sensors-auto-detect"
-                        :highlighted="highlightId === 'setting-sensors-auto-detect'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.sensorsAutoDetect'),
-                        }"
-                        :label="t('layout.settings.sensorsAutoDetect')"
-                    >
-                        <div class="flex items-center gap-1">
-                            <UiRestartHint />
-                            <UiSwitch
-                                v-model="settingsStore.ccSettings.sensors_auto_detect"
-                                @update:model-value="applyGenericDaemonChange"
-                            />
-                        </div>
-                    </UiSettingRow>
-                    <UiSettingRow
-                        id="setting-sensors-config"
-                        :highlighted="highlightId === 'setting-sensors-config'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.sensorsConfig'),
-                        }"
-                        :label="t('layout.settings.sensorsConfig')"
-                    >
-                        <div class="flex items-center gap-1">
-                            <UiRestartHint />
-                            <UiSwitch
-                                v-model="settingsStore.ccSettings.sensors_conf_enabled"
-                                @update:model-value="applyGenericDaemonChange"
-                            />
-                        </div>
-                    </UiSettingRow>
-                    <UiSettingRow
-                        id="setting-device-listener"
-                        :highlighted="highlightId === 'setting-device-listener'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.deviceListener'),
-                        }"
-                        :label="t('layout.settings.deviceListener')"
-                    >
-                        <div class="flex items-center gap-1">
-                            <UiRestartHint />
-                            <UiSwitch
-                                v-model="settingsStore.ccSettings.device_listener_enabled"
-                                @update:model-value="applyGenericDaemonChange"
-                            />
-                        </div>
-                    </UiSettingRow>
-                    <UiSettingRow
-                        id="setting-drive-power-state"
-                        :highlighted="highlightId === 'setting-drive-power-state'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.drivePowerState'),
-                        }"
-                        :label="t('layout.settings.drivePowerState')"
-                    >
-                        <div class="flex items-center gap-1">
-                            <UiRestartHint />
-                            <UiSwitch
-                                v-model="settingsStore.ccSettings.drivetemp_suspend"
-                                @update:model-value="applyGenericDaemonChange"
-                            />
-                        </div>
-                    </UiSettingRow>
-                </UiSettingGroup>
-                <UiSettingGroup :title="t('layout.settings.groups.liquidctl')">
-                    <UiSettingRow
-                        id="setting-liquidctl-integration"
-                        :highlighted="highlightId === 'setting-liquidctl-integration'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.liquidctlIntegration'),
-                        }"
-                        :label="t('layout.settings.liquidctlIntegration')"
-                    >
-                        <div class="flex items-center gap-1">
-                            <UiRestartHint />
-                            <UiSwitch
-                                v-model="settingsStore.ccSettings.liquidctl_integration"
-                                @update:model-value="applyGenericDaemonChange"
-                            />
-                        </div>
-                    </UiSettingRow>
-                    <UiSettingRow
-                        id="setting-liquidctl-device-init"
-                        :highlighted="highlightId === 'setting-liquidctl-device-init'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.liquidctlDeviceInit'),
-                        }"
-                        :label="t('layout.settings.liquidctlDeviceInit')"
-                    >
-                        <UiSwitch
-                            v-model="liquidctlInit"
-                            :disabled="!settingsStore.ccSettings.liquidctl_integration"
-                        />
-                    </UiSettingRow>
-                    <UiSettingRow
-                        id="setting-hide-duplicate-devices"
-                        :highlighted="highlightId === 'setting-hide-duplicate-devices'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.hideDuplicateDevices'),
-                        }"
-                        :label="t('layout.settings.hideDuplicateDevices')"
-                    >
-                        <div class="flex items-center gap-1">
-                            <UiRestartHint />
+                        </UiSettingRow>
+                        <UiSettingRow
+                            id="setting-hide-duplicate-devices"
+                            :highlighted="highlightId === 'setting-hide-duplicate-devices'"
+                            :description="t('layout.settings.tooltips.hideDuplicateDevices')"
+                        >
+                            <template #label>
+                                {{ t('layout.settings.hideDuplicateDevices') }}
+                                <UiRestartHint />
+                            </template>
                             <UiSwitch
                                 v-model="settingsStore.ccSettings.hide_duplicate_devices"
                                 :disabled="!settingsStore.ccSettings.liquidctl_integration"
-                                @update:model-value="applyGenericDaemonChange"
                             />
-                        </div>
-                    </UiSettingRow>
-                </UiSettingGroup>
-                <UiSettingGroup :title="t('layout.settings.groups.logging')">
-                    <UiSettingRow
-                        id="setting-debug-logging"
-                        :highlighted="highlightId === 'setting-debug-logging'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.debugLogging'),
-                        }"
-                        :label="t('layout.settings.debugLogging')"
-                        :description="debugLoggingForcedDescription"
+                        </UiSettingRow>
+                    </UiSettingsCard>
+                    <UiSettingsCard
+                        id="settings-logging"
+                        :title="t('layout.settings.groups.logging')"
                     >
-                        <div class="flex items-center gap-1">
-                            <UiRestartHint />
+                        <UiSettingRow
+                            id="setting-debug-logging"
+                            :highlighted="highlightId === 'setting-debug-logging'"
+                            :description="debugLoggingDescription"
+                        >
+                            <template #label>
+                                {{ t('layout.settings.debugLogging') }}
+                                <UiRestartHint />
+                            </template>
                             <UiSwitch
                                 v-model="debugLogging"
                                 :disabled="daemonState.debugLoggingForcedBy != null"
-                                @update:model-value="applyGenericDaemonChange"
                             />
-                        </div>
-                    </UiSettingRow>
-                </UiSettingGroup>
-                <UiSettingGroup :title="t('layout.settings.groups.backups')">
-                    <UiSettingRow
-                        id="setting-config-backups"
-                        :highlighted="highlightId === 'setting-config-backups'"
-                        v-tooltip.top="{
-                            escape: false,
-                            value: t('layout.settings.tooltips.configBackups'),
-                        }"
-                        :label="t('layout.settings.configBackups')"
+                        </UiSettingRow>
+                    </UiSettingsCard>
+                    <UiSettingsCard
+                        id="settings-backups"
+                        :title="t('layout.settings.groups.backups')"
                     >
-                        <UiButton variant="outline" @click="deviceStore.showConfigBackups()">{{
-                            t('views.backups.show')
-                        }}</UiButton>
-                    </UiSettingRow>
-                </UiSettingGroup>
-            </UiSettingsCard>
+                        <UiSettingRow
+                            id="setting-config-backups"
+                            :highlighted="highlightId === 'setting-config-backups'"
+                            :label="t('layout.settings.configBackups')"
+                            :description="t('layout.settings.tooltips.configBackups')"
+                        >
+                            <UiButton variant="outline" @click="deviceStore.showConfigBackups()">{{
+                                t('views.backups.show')
+                            }}</UiButton>
+                        </UiSettingRow>
+                    </UiSettingsCard>
+                </UiSettingsSection>
+            </div>
+        </div>
+        <!-- Outside the scroll area, so it stays in view while pending. -->
+        <div
+            v-if="pendingRestart.length > 0"
+            role="status"
+            class="border-t border-border-one bg-bg-two px-4 py-3"
+        >
+            <div class="flex max-w-4xl flex-wrap items-center gap-x-4 gap-y-2">
+                <svg-icon
+                    type="mdi"
+                    :path="mdiRestart"
+                    :size="20"
+                    class="shrink-0 text-warning"
+                    aria-hidden="true"
+                />
+                <span class="min-w-0 flex-1 text-sm text-text-color">
+                    {{ t('layout.settings.pendingRestart', { count: pendingRestart.length }) }}
+                </span>
+                <UiButton
+                    variant="outline"
+                    class="shrink-0"
+                    :disabled="restarting"
+                    @click="discardPendingRestart"
+                >
+                    {{ t('common.discard') }}
+                </UiButton>
+                <UiButton class="shrink-0" :disabled="restarting" @click="restartForPending">
+                    {{ t('layout.topbar.restartDaemonAndUI') }}
+                </UiButton>
+            </div>
         </div>
     </div>
 </template>
