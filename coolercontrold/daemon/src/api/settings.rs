@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2023 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::api::devices::{DeviceChannelPath, DevicePath};
+use crate::api::dashboards;
+use crate::api::devices::DevicePath;
 use crate::api::Json;
 use crate::api::{handle_error, AppState, CCError};
 use crate::device::{ChannelName, UID};
@@ -10,10 +11,17 @@ use crate::setting::{
     CCChannelSettings, CCDeviceSettingsUpdate, CoolerControlSettings, DeviceExtensions,
     STARTUP_DELAY_SECONDS_MAX,
 };
-use axum::extract::{Path, State};
+use aide::generate::GenContext;
+use aide::openapi::{MediaType, Operation, RequestBody, SchemaObject};
+use aide::operation::set_body;
+use aide::OperationInput;
+use axum::extract::rejection::StringRejection;
+use axum::extract::{FromRequest, Path, Request, State};
+use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::ops::Not;
 use std::time::Duration;
 
 /// Get General `CoolerControl` settings
@@ -99,7 +107,7 @@ pub async fn update_device_overrides(
 /// Sets or removes the user-defined display label for a channel.
 /// The channel does not have to be live; only the device must be known.
 pub async fn update_channel_overrides(
-    Path(path): Path<DeviceChannelPath>,
+    Path(path): Path<ChannelOverridePath>,
     State(AppState { setting_handle, .. }): State<AppState>,
     Json(request): Json<ChannelLabelOverrideRequest>,
 ) -> Result<(), CCError> {
@@ -119,12 +127,76 @@ pub async fn get_ui(
 /// Persists the UI Settings, overriding anything previously saved
 pub async fn update_ui(
     State(AppState { setting_handle, .. }): State<AppState>,
-    ui_settings_request: String,
+    UiSettingsBody(ui_settings_request): UiSettingsBody,
 ) -> Result<(), CCError> {
+    validate_ui_settings(&ui_settings_request)?;
     setting_handle
         .update_ui(ui_settings_request)
         .await
         .map_err(handle_error)
+}
+
+/// The UI settings body, kept as the text the UI sent so it is stored as written. It exists so
+/// the spec documents the JSON object [`validate_ui_settings`] requires, instead of a bare
+/// string.
+pub struct UiSettingsBody(String);
+
+impl<S: Send + Sync> FromRequest<S> for UiSettingsBody {
+    type Rejection = StringRejection;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        String::from_request(request, state).await.map(Self)
+    }
+}
+
+impl OperationInput for UiSettingsBody {
+    fn operation_input(ctx: &mut GenContext, operation: &mut Operation) {
+        let json_schema = schemars::json_schema!({
+            "type": "object",
+            "description": "The UI's own settings document. Only its Dashboard list has a \
+                shape the daemon relies on.",
+            "properties": { (dashboards::KEY_DASHBOARDS): { "type": "array" } },
+        });
+        let media_type = MediaType {
+            schema: Some(SchemaObject {
+                json_schema,
+                example: None,
+                external_docs: None,
+            }),
+            ..Default::default()
+        };
+        set_body(
+            ctx,
+            operation,
+            RequestBody {
+                content: IndexMap::from_iter([("application/json".to_string(), media_type)]),
+                required: true,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+/// The UI owns this document, but the daemon edits its Dashboards too (`dashboards::save_into`).
+/// So it must be a JSON object, and its Dashboard list a list, or a later save of a Dashboard
+/// would fail on what this request stored.
+fn validate_ui_settings(document: &str) -> Result<(), CCError> {
+    let Ok(serde_json::Value::Object(root)) = serde_json::from_str(document) else {
+        return Err(CCError::UserError {
+            msg: "UI settings must be a JSON object".to_string(),
+        });
+    };
+    if let Some(dashboards) = root.get(dashboards::KEY_DASHBOARDS) {
+        if dashboards.is_array().not() {
+            return Err(CCError::UserError {
+                msg: format!(
+                    "UI settings `{}` must be a list",
+                    dashboards::KEY_DASHBOARDS
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -269,19 +341,31 @@ pub struct CoolerControlAllDeviceSettingsDto {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceNameOverrideRequest {
     /// The device display name. A null or absent value removes the override.
+    #[schemars(pattern(crate::api::TRIMMED_NAME_PATTERN))]
     pub name: Option<String>,
+}
+
+/// The channel name is a key in `overrides.toml`, so it follows the name rules.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ChannelOverridePath {
+    pub device_uid: UID,
+    #[schemars(
+        length(min = 1, max = crate::api::MAX_NAME_CHARS),
+        pattern(crate::api::NAME_PATTERN)
+    )]
+    pub channel_name: ChannelName,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ChannelLabelOverrideRequest {
     /// The channel display label. A null or absent value removes the override.
+    #[schemars(pattern(crate::api::TRIMMED_NAME_PATTERN))]
     pub label: Option<String>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ops::Not;
 
     /// Builds a DTO with all fields set to None (partial update with no changes).
     fn empty_dto() -> CoolerControlSettingsDto {
@@ -436,6 +520,33 @@ mod tests {
             assert_eq!(
                 CoolerControlSettingsDto::from(current).debug_logging,
                 Some(saved)
+            );
+        }
+    }
+
+    /// Goal: only a document a later Dashboard save can read is stored. Method: objects, with
+    /// or without a Dashboard list, pass; anything else, and a Dashboard list that is not a
+    /// list, is refused as the client's mistake.
+    #[test]
+    fn ui_settings_must_be_an_object_with_a_dashboard_list() {
+        for accepted in ["{}", r#"{"theme":"dark"}"#, r#"{"dashboards":[]}"#] {
+            assert!(validate_ui_settings(accepted).is_ok(), "{accepted}");
+        }
+        for refused in [
+            "",
+            "null",
+            "[]",
+            "7",
+            "\"text\"",
+            "not json",
+            r#"{"dashboards":7}"#,
+        ] {
+            assert!(
+                matches!(
+                    validate_ui_settings(refused),
+                    Err(CCError::UserError { .. })
+                ),
+                "{refused}"
             );
         }
     }

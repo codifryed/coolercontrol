@@ -27,7 +27,7 @@ if [[ ${caller_common} == "${GIT_COMMON}" && -n ${caller_repo} ]]; then
 fi
 
 IMAGE=coolercontrol-dev
-CACHE_VOLUMES="coolercontrol-dev-cargo coolercontrol-dev-npm coolercontrol-dev-trunk"
+CACHE_VOLUMES="coolercontrol-dev-cargo coolercontrol-dev-npm coolercontrol-dev-trunk coolercontrol-dev-uv"
 
 # Marker file through which the container's `sudo` shim hands a host-run action
 # back to ccont.
@@ -96,6 +96,7 @@ run_container() {
         -v coolercontrol-dev-cargo:/root/.cargo \
         -v coolercontrol-dev-npm:/root/.npm \
         -v coolercontrol-dev-trunk:/root/.cache/trunk \
+        -v coolercontrol-dev-uv:/root/.cache/uv \
         --shm-size 1g \
         --workdir /src \
         "$@"

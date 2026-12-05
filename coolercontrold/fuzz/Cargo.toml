@@ -1,0 +1,26 @@
+[package]
+name = "coolercontrold-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# The libFuzzer harness cargo-fuzz drives; 0.4 is the line cargo-fuzz targets.
+libfuzzer-sys = "0.4"
+# process_image takes a mime::Mime; matches cc-image.
+mime = "0.3"
+cc-image = { path = "../cc-image" }
+
+# A workspace of its own, so the daemon's workspace, lock file and CI never build it.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "lcd_image"
+path = "fuzz_targets/lcd_image.rs"
+test = false
+doc = false
+bench = false

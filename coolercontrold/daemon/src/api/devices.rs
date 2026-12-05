@@ -500,9 +500,9 @@ impl OperationInput for LcdImageMultipart {
 
 /// The multipart form every LCD image endpoint reads.
 // Documentation only: the parts are streamed by `LcdImageForm::parse`, never
-// deserialized into this.
+// deserialized into this. Other parts are ignored, but have no use, so the form lists none.
 #[derive(JsonSchema)]
-#[schemars(rename = "LcdImageForm")]
+#[schemars(rename = "LcdImageForm", deny_unknown_fields)]
 #[expect(dead_code, reason = "only its schema is used")]
 struct LcdImageFormSchema {
     /// The LCD mode to apply.

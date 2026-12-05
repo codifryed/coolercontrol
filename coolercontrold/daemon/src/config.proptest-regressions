@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 31de0ace84b53a1de341a89df7860f81b16f207f91563c0f8eb7bc0de41b42e2 # shrinks to profile = Profile { uid: "-", name: " ", function_uid: "a", kind: Overlay { member_profile_uids: ["0"], offset_profile: Some([(0, 101)]) } }
+cc be6014b3236e2340578373f6b9faf480b6738dfb6863c100e14230ec4ff5bb36 # shrinks to profile = Profile { uid: "a", name: "A", function_uid: "-", kind: Graph { speed_profile: Some([(0.0, 0)]), temp_source: Some(TempSource { temp_name: "a", device_uid: "a" }), temp_min: None, temp_max: Some(1.2813514141603576e304) } }

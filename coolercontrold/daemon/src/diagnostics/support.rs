@@ -158,10 +158,8 @@ pub fn diagnose_channel(
         evidence.pwm_writable.not() || evidence.has_pwm,
         "a channel cannot have a writable pwm without having a pwm"
     );
-    debug_assert!(
-        evidence.has_pwm_enable.not() || evidence.has_pwm,
-        "a channel cannot have pwm_enable without having a pwm"
-    );
+    // No such rule ties pwm_enable to pwm: `has_pwm` means the pwm read, and a driver can
+    // refuse that read while its pwm_enable stays readable, as corsair-psu does.
     let verdict = if evidence.has_pwm.not() {
         family_fallback(hwmon_name, ChannelVerdict::NoPwm)
     } else if evidence.pwm_writable.not() {
@@ -1154,6 +1152,14 @@ mod tests {
         assert_eq!(no_pwm.verdict, ChannelVerdict::NoPwm);
         let read_only = diagnose_channel(evidence(true, false, false), "some_driver", false);
         assert_eq!(read_only.verdict, ChannelVerdict::PwmReadOnly);
+    }
+
+    /// A driver can refuse the pwm read while pwm_enable stays readable. That is hardware
+    /// data, not a broken invariant, so it reports no pwm rather than panicking a debug build.
+    #[test]
+    fn refused_pwm_with_pwm_enable_reports_no_pwm() {
+        let diagnosis = diagnose_channel(evidence(false, false, true), "corsairpsu", true);
+        assert_eq!(diagnosis.verdict, ChannelVerdict::NoPwm);
     }
 
     /// Family guidance replaces a no-control verdict, and only that. A working

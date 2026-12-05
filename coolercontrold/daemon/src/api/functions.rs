@@ -68,8 +68,13 @@ pub async fn delete(
         .map_err(handle_error)
 }
 
-fn validate_function(function: &Function) -> Result<(), CCError> {
+pub fn validate_function(function: &Function) -> Result<(), CCError> {
     validate_name_string(&function.name)?;
+    if function.uid.is_empty() {
+        return Err(CCError::UserError {
+            msg: "Invalid Function UID, cannot be empty".to_string(),
+        });
+    }
     let mut invalid_msg: Option<String> = None;
     if function.step_size_min < 1 {
         invalid_msg = Some("duty_minimum must be greater than 0".to_string());
@@ -221,5 +226,19 @@ mod tests {
         func.step_size_min = 100;
         func.step_size_max = 100;
         assert!(validate_function(&func).is_ok());
+    }
+
+    /// Goal: as for Profiles, a Function needs a UID to be stored under.
+    /// Method: validate an otherwise valid Function with an empty UID.
+    #[test]
+    fn an_empty_uid_is_rejected() {
+        let function = Function {
+            uid: String::new(),
+            ..valid_function()
+        };
+        assert!(matches!(
+            validate_function(&function),
+            Err(CCError::UserError { .. })
+        ));
     }
 }

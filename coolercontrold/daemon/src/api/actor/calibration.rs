@@ -3,6 +3,7 @@
 
 use crate::api::actor::{run_api_actor, ApiActor};
 use crate::api::calibration::CalibrationView;
+use crate::api::CCError;
 use crate::calibration::{
     others_over_limit_note, Calibration, CalibrationEntry, ChannelKey, DiagnosisFailure,
     DiagnosisPhase, DiagnosisProgress, CALIBRATION_TEMP_HINT,
@@ -14,6 +15,7 @@ use chrono::{DateTime, Local};
 use moro_local::Scope;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::ops::Not;
 use std::rc::Rc;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -256,6 +258,12 @@ impl CalibrationActor {
     /// the mailbox so a minutes-long sweep does not block it.
     fn spawn_diagnosis(&self, device_uid: DeviceUID, channel_name: ChannelName) -> Result<()> {
         let key: ChannelKey = (device_uid.clone(), channel_name.clone());
+        if self.engine.has_channel(&key).not() {
+            return Err(CCError::NotFound {
+                msg: format!("No channel {channel_name} on device {device_uid}"),
+            }
+            .into());
+        }
         if self.engine.is_calibration_in_progress(&key) {
             return Err(anyhow::anyhow!(
                 "calibration already in progress for {}",
@@ -591,9 +599,18 @@ impl CalibrationHandle {
 }
 
 #[cfg(test)]
+impl CalibrationHandle {
+    /// A handle whose actor is gone, so every request fails as if the actor had stopped.
+    /// For router tests whose requests never reach a handler.
+    pub fn detached() -> Self {
+        let (sender, _) = mpsc::channel(1);
+        Self { sender }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::ops::Not;
 
     fn failed_fields(status: &CalibrationStatus) -> (&str, &str) {
         match status {

@@ -268,7 +268,7 @@ impl Alert {
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Display, EnumString, JsonSchema)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Display, EnumString)]
 pub enum AlertState {
     Active,
 
@@ -307,6 +307,20 @@ impl Serialize for AlertState {
             AlertState::Error => serializer.serialize_str("Error"),
             AlertState::Inactive | AlertState::WarmUp(_) => serializer.serialize_str("Inactive"),
         }
+    }
+}
+
+/// The wire form, which the custom serde above defines: the timer states are never sent.
+impl JsonSchema for AlertState {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("AlertState")
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "enum": ["Active", "Inactive", "Error"],
+        })
     }
 }
 
@@ -3715,5 +3729,35 @@ mod tests {
         assert!(matches!(events[0].kind, AlertEventKind::Triggered));
         assert!(events[0].fire_shutdown);
         assert!(events[0].notify_desktop);
+    }
+
+    /// Goal: the documented alert state is what the API sends and takes. Every state, the timer
+    /// states included, serializes to a listed value, and each listed value reads back.
+    #[test]
+    fn alert_state_schema_lists_the_wire_values() {
+        let schema = schemars::SchemaGenerator::default().into_root_schema_for::<AlertState>();
+        let listed: Vec<String> = schema
+            .get("enum")
+            .and_then(serde_json::Value::as_array)
+            .expect("the schema lists the values")
+            .iter()
+            .map(|value| value.as_str().expect("a string value").to_string())
+            .collect();
+        let now = Local::now();
+        let states = [
+            AlertState::Active,
+            AlertState::WarmUp(now),
+            AlertState::Cooldown(now),
+            AlertState::Inactive,
+            AlertState::Error,
+        ];
+        for state in states {
+            let sent = serde_json::to_value(state).unwrap();
+            assert!(listed.iter().any(|value| sent == value.as_str()), "{sent}");
+        }
+        for value in &listed {
+            let read: AlertState = serde_json::from_value(value.as_str().into()).unwrap();
+            assert_eq!(&read.to_string(), value);
+        }
     }
 }

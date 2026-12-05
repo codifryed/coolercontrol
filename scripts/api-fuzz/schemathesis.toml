@@ -1,0 +1,145 @@
+# SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Schemathesis settings for `make api-fuzz`. run.sh supplies the URL and the bearer token.
+# Only ever point this at the sandboxed daemon run.sh starts, never at one driving real fans.
+
+continue-on-failure = true
+
+# Per security scheme, so the auth checks can drop one at a time. No BasicAuth: with the real
+# password, `POST /set-passwd` would change it and end the session the run depends on.
+[auth.openapi.BearerAuth]
+bearer = "${API_FUZZ_TOKEN}"
+
+[auth.openapi.CookieAuth]
+api_key = "${API_FUZZ_SESSION}"
+
+[generation]
+# Per operation in the fuzzing phase. Override with API_FUZZ_MAX_EXAMPLES.
+max-examples = 50
+# serde refuses `2.0` for an integer field on purpose, as most JSON clients never send it.
+allow-whole-floats = false
+
+[phases]
+# The spec declares no links between operations, so there is nothing to chain yet.
+stateful.enabled = false
+
+[checks]
+# Needs a second user to compare against. The daemon has a single admin.
+object_level_authorization.enabled = false
+# Accepts only 401 or 403, but repeated bad tokens rightly earn the token throttle's 429.
+# coolercontrold/daemon/src/api/route_auth.rs checks every operation's auth instead.
+ignored_auth.enabled = false
+# The sandbox mounts /sys read only, so every device write is refused and answers 502. Any 500
+# is still a daemon bug.
+not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "502"]
+
+# Streams never finish, so every request would time out.
+[[operations]]
+include-tag = "sse"
+enabled = false
+
+# Ends the session the run authenticates with.
+[[operations]]
+include-name = "POST /logout"
+enabled = false
+
+# Signals the daemon to exit.
+[[operations]]
+include-name = "POST /shutdown"
+enabled = false
+
+# Real CPU, GPU, RAM and disk load on the host.
+[[operations]]
+include-name = "POST /stress-test/cpu"
+enabled = false
+
+[[operations]]
+include-name = "POST /stress-test/gpu"
+enabled = false
+
+[[operations]]
+include-name = "POST /stress-test/ram"
+enabled = false
+
+[[operations]]
+include-name = "POST /stress-test/drive"
+enabled = false
+
+# These change boot or kernel module configuration outside the config dir. The sandbox would
+# refuse them, but they have no business running from a fuzzer.
+[[operations]]
+include-name = "PUT /thinkpad-fan-control"
+enabled = false
+
+[[operations]]
+include-name = "POST /amd-gpu-overdrive"
+enabled = false
+
+[[operations]]
+include-name = "DELETE /amd-gpu-overdrive"
+enabled = false
+
+# Super-I/O detection probes I/O ports and loads kernel modules.
+[[operations]]
+include-name = "POST /detect"
+enabled = false
+
+# Valid requests these answer 400 for, by rules on the daemon's state that a schema cannot
+# state: an order must list every stored entity, a create must use a new UID, a referenced
+# profile, channel, temp or member must exist, the sandbox device must support the setting, an
+# expiry must be in the future, a function's minimum step must not pass its maximum, and an
+# alert needs a source in either of its two source fields.
+[[operations]]
+include-name = [
+  "POST /alerts",
+  "PUT /alerts",
+  "POST /functions",
+  "PUT /functions",
+  "POST /functions/order",
+  "POST /modes/order",
+  "POST /profiles",
+  "PUT /profiles",
+  "POST /profiles/order",
+  "POST /profiles/generate",
+  "PUT /devices/{device_uid}/settings/{channel_name}/lcd",
+  "PUT /devices/{device_uid}/settings/{channel_name}/lighting",
+  "PUT /devices/{device_uid}/settings/{channel_name}/profile",
+  "PUT /devices/{device_uid}/settings/{channel_name}/pwm",
+]
+checks.positive_data_acceptance.expected-statuses = [
+  "2xx",
+  "3xx",
+  "400",
+  "401",
+  "403",
+  "404",
+  "409",
+  "429",
+  "5xx",
+]
+
+# Schemathesis's coverage phase ignores `allow-whole-floats` and the `date-time` format, so it
+# sends `0.0` for an integer and `""` for a time, which serde rightly refuses with 422. A Temp
+# Custom Sensor taking only temp sources is a 422 rule the schema does not state. These answer
+# 400 by state as above too.
+[[operations]]
+include-name = [
+  "POST /status",
+  "POST /tokens",
+  "POST /calibrations/batch/start",
+  "POST /custom-sensors",
+  "PUT /custom-sensors",
+]
+checks.positive_data_acceptance.expected-statuses = [
+  "2xx",
+  "3xx",
+  "400",
+  "401",
+  "403",
+  "404",
+  "409",
+  "422",
+  "429",
+  "5xx",
+]

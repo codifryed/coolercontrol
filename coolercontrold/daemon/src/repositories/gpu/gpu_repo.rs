@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::api::CCError;
 use crate::device::health::{FailsafeRef, UnreachableRef};
 use crate::repositories::hwmon::device_io::DeviceHealth;
 use chrono::{DateTime, Local};
@@ -670,9 +671,10 @@ impl Repository for GpuRepo {
         _channel_name: &str,
         _lighting: &LightingSettings,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying Speed Profiles are not supported for GPU devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying Speed Profiles are not supported for GPU devices".to_string(),
+        }
+        .into())
     }
 
     async fn apply_setting_lcd(
@@ -681,9 +683,10 @@ impl Repository for GpuRepo {
         _channel_name: &str,
         _lcd: &LcdSettings,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying LCD settings are not supported for GPU devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying LCD settings are not supported for GPU devices".to_string(),
+        }
+        .into())
     }
 
     async fn apply_setting_pwm_mode(
@@ -692,9 +695,10 @@ impl Repository for GpuRepo {
         _channel_name: &str,
         _pwm_mode: u8,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying pwm modes are not supported for GPU devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying pwm modes are not supported for GPU devices".to_string(),
+        }
+        .into())
     }
 
     async fn reinitialize_devices(&self) {

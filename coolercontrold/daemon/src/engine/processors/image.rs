@@ -22,6 +22,8 @@ pub use cc_image::supported_image_types;
 /// `cc_image::process_image` is synchronous and CPU-bound (decode, resize, re-encode, plus gifski's
 /// worker threads for GIFs). Running it via `crate::rt::spawn_blocking` keeps it off the async
 /// runtime and works on either backend, so `cc_image` itself stays runtime-agnostic.
+///
+/// A file that cannot be processed is the uploader's mistake: undecodable or past a limit.
 pub async fn process_image(
     content_type: Mime,
     file_data: Vec<u8>,
@@ -33,6 +35,12 @@ pub async fn process_image(
     })
     .await
     .map_err(|err| anyhow!("Image processing task failed: {err}"))?
+    .map_err(|err| {
+        CCError::UserError {
+            msg: format!("Image cannot be processed: {err:#}"),
+        }
+        .into()
+    })
 }
 
 const SUPPORTED_IMAGE_FORMATS: [&str; 6] = ["jpg", "jpeg", "png", "gif", "tiff", "bmp"];
@@ -219,6 +227,24 @@ fn image_digest(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Goal: an upload that cannot be decoded is the client's mistake, not a server error.
+    /// Method: bytes that are no image.
+    #[test]
+    fn an_undecodable_image_is_a_user_error() {
+        cc_fs::test_runtime(async {
+            let err = process_image(mime::IMAGE_PNG, b"not an image".to_vec(), 64, 64)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    err.downcast_ref::<CCError>(),
+                    Some(CCError::UserError { .. })
+                ),
+                "{err:#}"
+            );
+        });
+    }
 
     #[test]
     fn a_processed_image_is_named_by_the_sha256_of_its_source() {

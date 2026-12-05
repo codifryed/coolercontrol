@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2023 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use anyhow::{anyhow, Error, Result};
+use anyhow::{Error, Result};
 use async_trait::async_trait;
 use heck::ToTitleCase;
 use log::{debug, error, info, trace, warn};
@@ -1455,22 +1455,31 @@ impl CustomSensorsRepo {
         metric: CustomSensorMetric,
         read: Result<cc_fs::SysfsValue>,
     ) -> Result<f64> {
-        read.map_err(Self::verify_file_exists)
+        read.map_err(Self::verify_file_readable)
             .and_then(Self::verify_file_size)
             .and_then(Self::verify_i64)
             .and_then(|raw| Self::convert_file_value(metric, raw))
     }
 
-    fn verify_file_exists(err: Error) -> Error {
+    /// The user names the file, so a path that cannot be opened is theirs to fix. Other
+    /// failures, such as a read that gets no answer, stay internal.
+    fn verify_file_readable(err: Error) -> Error {
+        use std::io::ErrorKind;
         for cause in err.chain() {
-            if let Some(io_err) = cause.downcast_ref::<std::io::Error>() {
-                if io_err.kind() == std::io::ErrorKind::NotFound {
-                    return CCError::UserError {
-                        msg: "File not found".to_string(),
-                    }
-                    .into();
-                }
-            }
+            let Some(io_err) = cause.downcast_ref::<std::io::Error>() else {
+                continue;
+            };
+            let msg = match io_err.kind() {
+                ErrorKind::NotFound => "File not found".to_string(),
+                // A NUL in the path is InvalidInput.
+                ErrorKind::PermissionDenied
+                | ErrorKind::InvalidInput
+                | ErrorKind::InvalidFilename
+                | ErrorKind::NotADirectory
+                | ErrorKind::IsADirectory => format!("File cannot be read: {io_err}"),
+                _ => continue,
+            };
+            return CCError::UserError { msg }.into();
         }
         err
     }
@@ -2071,9 +2080,10 @@ impl Repository for CustomSensorsRepo {
         _device_uid: &UID,
         _channel_name: &str,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying settings is not supported for CUSTOMER_SENSORS devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying settings is not supported for CUSTOMER_SENSORS devices".to_string(),
+        }
+        .into())
     }
 
     async fn apply_setting_speed_fixed(
@@ -2082,9 +2092,11 @@ impl Repository for CustomSensorsRepo {
         _channel_name: &str,
         _speed_fixed: u8,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying settings Speed Fixed is not supported for CUSTOMER_SENSORS devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying settings Speed Fixed is not supported for CUSTOMER_SENSORS devices"
+                .to_string(),
+        }
+        .into())
     }
     async fn apply_setting_speed_profile(
         &self,
@@ -2093,9 +2105,11 @@ impl Repository for CustomSensorsRepo {
         _temp_source: &TempSource,
         _speed_profile: &[(f64, u8)],
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying settings Speed Profile is not supported for CUSTOMER_SENSORS devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying settings Speed Profile is not supported for CUSTOMER_SENSORS devices"
+                .to_string(),
+        }
+        .into())
     }
     async fn apply_setting_lighting(
         &self,
@@ -2103,9 +2117,11 @@ impl Repository for CustomSensorsRepo {
         _channel_name: &str,
         _lighting: &LightingSettings,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying settings Lighting is not supported for CUSTOMER_SENSORS devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying settings Lighting is not supported for CUSTOMER_SENSORS devices"
+                .to_string(),
+        }
+        .into())
     }
     async fn apply_setting_lcd(
         &self,
@@ -2113,9 +2129,10 @@ impl Repository for CustomSensorsRepo {
         _channel_name: &str,
         _lcd: &LcdSettings,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying settings LCD is not supported for CUSTOMER_SENSORS devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying settings LCD is not supported for CUSTOMER_SENSORS devices".to_string(),
+        }
+        .into())
     }
     async fn apply_setting_pwm_mode(
         &self,
@@ -2123,9 +2140,11 @@ impl Repository for CustomSensorsRepo {
         _channel_name: &str,
         _pwm_mode: u8,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying settings pwm_mode is not supported for CUSTOMER_SENSORS devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying settings pwm_mode is not supported for CUSTOMER_SENSORS devices"
+                .to_string(),
+        }
+        .into())
     }
 
     async fn reinitialize_devices(&self) {
@@ -2140,6 +2159,7 @@ struct SourceData {
 
 #[cfg(test)]
 mod tests {
+    use crate::api::CCError;
     use crate::cc_fs;
     use crate::config::Config;
     use crate::device::health::FailsafeKind;
@@ -2825,6 +2845,34 @@ mod tests {
             assert!(temp_result
                 .map_err(|err| err.to_string().contains("File not found"))
                 .unwrap_err());
+        });
+    }
+
+    /// Goal: a File sensor path that cannot be opened is the client's mistake, answered 400,
+    /// not 500. Method: read a name past the filesystem's limit, and a directory.
+    #[test]
+    #[serial]
+    fn unreadable_file_paths_are_user_errors() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let too_long = dir.path().join("x".repeat(300));
+            let with_nul = dir.path().join("a\0b");
+            for path in [too_long.as_path(), dir.path(), with_nul.as_path()] {
+                let result = CustomSensorsRepo::read_file_value(
+                    &DeviceIo::default(),
+                    CustomSensorMetric::Temp,
+                    path,
+                )
+                .await;
+                assert!(
+                    matches!(
+                        result.unwrap_err().downcast_ref::<CCError>(),
+                        Some(CCError::UserError { .. })
+                    ),
+                    "{}",
+                    path.display()
+                );
+            }
         });
     }
 

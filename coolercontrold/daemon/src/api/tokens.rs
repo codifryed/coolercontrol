@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::api::Json;
-use crate::api::{handle_error, AppState, CCError};
+use crate::api::{handle_error, is_forbidden_name_char, AppState, CCError, MAX_NAME_CHARS};
 use axum::extract::{Path, State};
 use chrono::{DateTime, Local};
 use schemars::JsonSchema;
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CreateTokenRequest {
+    #[schemars(pattern(crate::api::TRIMMED_NAME_PATTERN))]
     pub label: String,
     pub expires_at: Option<DateTime<Local>>,
     pub write_access: bool,
@@ -49,17 +50,7 @@ pub async fn create(
     State(AppState { token_handle, .. }): State<AppState>,
     Json(body): Json<CreateTokenRequest>,
 ) -> Result<Json<CreateTokenResponse>, CCError> {
-    let label = body.label.trim().to_string();
-    if label.is_empty() {
-        return Err(CCError::UserError {
-            msg: "Token label cannot be empty.".to_string(),
-        });
-    }
-    if label.len() > 50 {
-        return Err(CCError::UserError {
-            msg: "Token label cannot be longer than 50 characters.".to_string(),
-        });
-    }
+    let label = validate_label(&body.label)?;
     if let Some(expires_at) = body.expires_at {
         if expires_at <= Local::now() {
             return Err(CCError::UserError {
@@ -79,6 +70,27 @@ pub async fn create(
         expires_at: stored.expires_at,
         write_access: stored.write_access,
     }))
+}
+
+/// Trims a token label and holds it to the name rules: labels are shown and logged like names.
+fn validate_label(label: &str) -> Result<String, CCError> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err(CCError::UserError {
+            msg: "Token label cannot be empty.".to_string(),
+        });
+    }
+    if label.chars().count() > MAX_NAME_CHARS {
+        return Err(CCError::UserError {
+            msg: format!("Token label cannot be longer than {MAX_NAME_CHARS} characters."),
+        });
+    }
+    if let Some(c) = label.chars().find(|c| is_forbidden_name_char(*c)) {
+        return Err(CCError::UserError {
+            msg: format!("Token label cannot contain the control or formatting character {c:?}."),
+        });
+    }
+    Ok(label.to_string())
 }
 
 pub async fn list(
@@ -108,4 +120,23 @@ pub async fn delete(
         .delete(path.token_id)
         .await
         .map_err(handle_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Goal: labels follow the name rules after trimming: not blank, at most 50 characters in
+    /// any script, and no control or formatting characters.
+    /// Method: validate a padded label, the length limit in a multibyte script, and each
+    /// refused kind.
+    #[test]
+    fn labels_follow_the_name_rules() {
+        assert_eq!(validate_label("  ci runner ").unwrap(), "ci runner");
+        assert!(validate_label(&"水".repeat(50)).is_ok());
+        assert!(validate_label(&"水".repeat(51)).is_err());
+        assert!(validate_label("   ").is_err());
+        assert!(validate_label("evil\nlog line").is_err());
+        assert!(validate_label("name\u{202E}gnp").is_err());
+    }
 }

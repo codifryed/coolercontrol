@@ -510,4 +510,65 @@ mod tests {
             Some(digest_token(&raw).0.as_str())
         );
     }
+
+    /// Properties of the pre-auth token match, which runs on any Bearer value a client sends.
+    // Random inputs differ per run, so these run in CI only, not in distro builds.
+    #[cfg(feature = "gated-tests")]
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// A token with a digest only: the match never reads the argon2 hash, and skipping it
+        /// keeps each case fast.
+        fn digest_only(index: usize, raw: &str) -> StoredToken {
+            StoredToken {
+                id: format!("id-{index}"),
+                label: String::new(),
+                hash: String::new(),
+                digest: Some(digest_token(raw)),
+                created_at: Local::now(),
+                expires_at: None,
+                last_used: None,
+                write_access: index.is_multiple_of(2),
+            }
+        }
+
+        proptest! {
+            #![proptest_config(crate::property::config())]
+
+            /// Goal: any presented value digests to the stored shape, 64 lowercase hex.
+            #[test]
+            fn any_value_digests_to_lower_hex(raw in any::<String>()) {
+                let digest = digest_token(&raw);
+
+                prop_assert_eq!(digest.0.len(), DIGEST_HEX_LEN);
+                prop_assert!(digest
+                    .0
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+            }
+
+            /// Goal: each stored token matches its own raw value and nothing else does.
+            #[test]
+            fn only_the_exact_token_matches(
+                raws in prop::collection::hash_set(any::<String>(), 1..6),
+                presented in any::<String>(),
+            ) {
+                let raws: Vec<String> = raws.into_iter().collect();
+                let tokens: Vec<StoredToken> =
+                    raws.iter().enumerate().map(|(i, raw)| digest_only(i, raw)).collect();
+
+                for (index, raw) in raws.iter().enumerate() {
+                    let matched = match_digest(raw, &tokens).map(|m| (m.id, m.write_access));
+                    prop_assert_eq!(
+                        matched,
+                        Some((format!("id-{index}"), index.is_multiple_of(2)))
+                    );
+                }
+                if raws.contains(&presented).not() {
+                    prop_assert!(match_digest(&presented, &tokens).is_none());
+                }
+            }
+        }
+    }
 }

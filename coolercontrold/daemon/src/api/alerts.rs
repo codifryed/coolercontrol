@@ -179,7 +179,12 @@ pub struct AlertsDto {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct AlertDto {
+    #[schemars(length(min = 1))]
     pub uid: UID,
+    #[schemars(
+        length(min = 1, max = crate::api::MAX_NAME_CHARS),
+        pattern(crate::api::NAME_PATTERN)
+    )]
     pub name: AlertName,
 
     /// Legacy single source; still accepted on input when `channel_sources`

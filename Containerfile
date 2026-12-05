@@ -22,7 +22,10 @@ RUN pacman -Syu --noconfirm --needed \
         # the usb/hid/i2c stacks):
         libdrm lm_sensors liquidctl \
         # needed to link against different glibc versions
-        cargo-zigbuild
+        cargo-zigbuild \
+        # make api-fuzz runs Schemathesis with uvx, and make fuzz runs cargo-fuzz on
+        # this stable rustc (scripts/fuzz/run.sh says how):
+        uv cargo-fuzz
 
 # The checkout arrives bind-mounted (root writes back into it), so make the
 # ownership check in git stand down: targets like pr-check shell out to git.

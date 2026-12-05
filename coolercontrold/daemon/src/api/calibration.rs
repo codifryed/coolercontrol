@@ -70,9 +70,18 @@ pub async fn start(
         .start(path.device_uid, path.channel_name)
         .await
         .map(|()| NoApi(StatusCode::ACCEPTED))
-        .map_err(|err| CCError::Conflict {
+        .map_err(start_refusal)
+}
+
+/// A start that could not begin. An error that already has a status, such as an unknown
+/// channel, keeps it. Every other refusal is the channel or batch being busy: 409.
+fn start_refusal(err: anyhow::Error) -> CCError {
+    match err.downcast::<CCError>() {
+        Ok(classified) => classified,
+        Err(err) => CCError::Conflict {
             msg: err.to_string(),
-        })
+        },
+    }
 }
 
 /// Cancel an in-flight calibration. Returns 404 if no diagnosis was
@@ -164,9 +173,7 @@ pub async fn batch_start(
         .start_batch(channels, request.concurrency)
         .await
         .map(|()| NoApi(StatusCode::ACCEPTED))
-        .map_err(|err| CCError::Conflict {
-            msg: err.to_string(),
-        })
+        .map_err(start_refusal)
 }
 
 /// Current calibration batch status. Always 200; the body is `null` when
@@ -296,6 +303,7 @@ const _: () = assert!(MAX_MAP_DUTIES >= 101);
 /// was calibrated.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MapDutiesRequest {
+    #[schemars(length(min = 1, max = MAX_MAP_DUTIES), inner(range(max = 100)))]
     pub device_duties: Vec<Duty>,
 }
 
@@ -375,6 +383,23 @@ mod tests {
     use super::*;
     use crate::calibration::{CurveKind, DutySample};
     use chrono::Local;
+
+    /// Goal: an unknown channel answers 404 from a start, not the busy 409. Method: map a
+    /// classified error and a plain refusal.
+    #[test]
+    fn start_refusal_keeps_a_classified_status() {
+        let unknown = CCError::NotFound {
+            msg: "No channel".to_string(),
+        };
+        assert!(matches!(
+            start_refusal(unknown.into()),
+            CCError::NotFound { .. }
+        ));
+        assert!(matches!(
+            start_refusal(anyhow::anyhow!("calibration already in progress")),
+            CCError::Conflict { .. }
+        ));
+    }
 
     /// Uniform 5%-step curve, up == down, top sample at `rpm_max`.
     /// Mirrors the store's fixture so the inverse saturates at 100.

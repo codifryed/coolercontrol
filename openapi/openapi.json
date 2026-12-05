@@ -75,7 +75,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -102,6 +102,15 @@
             "content": {
               "text/plain; charset=utf-8": {}
             }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
           }
         },
         "security": [
@@ -145,7 +154,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -189,7 +198,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -230,7 +239,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -271,7 +280,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -322,7 +331,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -344,6 +359,9 @@
         "responses": {
           "200": {
             "description": "no content"
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
           }
         },
         "security": [
@@ -391,7 +409,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -447,7 +465,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -499,7 +523,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -550,7 +574,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -601,7 +631,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -660,7 +690,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -706,7 +742,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -774,7 +810,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -822,7 +858,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -893,7 +929,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -955,7 +991,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -1029,7 +1065,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -1103,7 +1145,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -1192,7 +1240,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -1253,7 +1307,18 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "200": {
+            "description": "The LCD image file.",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1345,7 +1410,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -1420,7 +1485,18 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "200": {
+            "description": "The processed image file.",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1500,7 +1576,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -1562,7 +1638,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -1636,7 +1712,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -1710,7 +1792,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -1774,7 +1862,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -1839,7 +1927,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -1870,6 +1964,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
           }
         },
         "security": [
@@ -1934,7 +2037,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -1993,7 +2096,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -2067,7 +2176,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -2150,7 +2259,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -2181,6 +2290,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
           }
         },
         "security": [
@@ -2209,6 +2327,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
           }
         },
         "security": [
@@ -2259,7 +2386,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -2312,7 +2439,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -2365,7 +2498,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -2420,7 +2559,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -2474,7 +2613,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -2536,7 +2681,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -2587,7 +2738,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -2640,7 +2791,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -2693,7 +2850,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -2748,7 +2911,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -2802,7 +2965,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -2853,7 +3022,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -2906,7 +3075,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -2959,7 +3134,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -3021,7 +3202,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -3074,7 +3255,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -3125,7 +3306,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -3177,7 +3358,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -3236,7 +3423,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -3298,7 +3491,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -3351,7 +3544,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -3413,7 +3606,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -3475,7 +3668,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -3526,7 +3719,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -3581,7 +3774,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -3635,7 +3828,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -3666,6 +3865,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
           }
         },
         "security": [
@@ -3719,7 +3927,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -3770,7 +3984,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -3822,7 +4036,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -3873,7 +4093,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -3935,7 +4155,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -3999,7 +4219,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -4050,7 +4276,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -4115,7 +4341,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -4142,7 +4374,10 @@
             "name": "channel_name",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 50,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]*$"
             },
             "style": "simple"
           },
@@ -4189,7 +4424,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -4236,7 +4477,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -4257,7 +4498,17 @@
         "operationId": "updateUiSettings",
         "requestBody": {
           "content": {
-            "text/plain; charset=utf-8": {}
+            "application/json": {
+              "schema": {
+                "description": "The UI's own settings document. Only its Dashboard list has a shape the daemon relies on.",
+                "type": "object",
+                "properties": {
+                  "dashboards": {
+                    "type": "array"
+                  }
+                }
+              }
+            }
           },
           "required": true
         },
@@ -4284,7 +4535,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -4343,7 +4600,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -4394,7 +4657,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -4443,7 +4706,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -4494,7 +4757,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -4533,7 +4802,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -4581,7 +4850,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -4619,7 +4888,17 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "200": {
+            "description": "The plugin UI library.",
+            "content": {
+              "text/javascript": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }
@@ -4669,7 +4948,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -4725,7 +5004,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -4777,7 +5056,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -4829,7 +5108,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -4881,7 +5160,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -4940,7 +5219,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -4992,7 +5271,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -5044,7 +5323,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -5083,6 +5362,9 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
           }
         },
         "security": [
@@ -5104,9 +5386,12 @@
           {
             "in": "path",
             "name": "file_path",
+            "description": "A relative path to a file with an extension, in the plugin's UI folder.",
             "required": true,
             "schema": {
-              "type": "string"
+              "description": "A relative path to a file with an extension, in the plugin's UI folder.",
+              "type": "string",
+              "pattern": "^(([^/\\x00.][^/\\x00]*|\\.[^/\\x00.][^/\\x00]*|\\.\\.[^/\\x00]+)/)*([^/\\x00.][^/\\x00]*\\.[^/\\x00]*|\\.\\.[^/\\x00]+|\\.[^/\\x00.][^/\\x00]*\\.[^/\\x00]*)$"
             },
             "style": "simple"
           },
@@ -5140,7 +5425,18 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "200": {
+            "description": "The plugin UI file.",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5198,7 +5494,18 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "200": {
+            "description": "The plugin's response, as it sent it.",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5254,7 +5561,18 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "200": {
+            "description": "The plugin's response, as it sent it.",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5302,7 +5620,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -5354,7 +5672,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -5406,7 +5730,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -5461,7 +5791,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -5492,6 +5822,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
           }
         },
         "security": [
@@ -5552,7 +5891,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "202": {
+            "description": "The diagnosis is queued."
+          },
+          "409": {
+            "description": "Conflict. A diagnosis is already in flight for the channel."
           }
         },
         "security": [
@@ -5616,7 +5961,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -5687,7 +6032,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -5758,7 +6103,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -5820,7 +6165,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -5902,7 +6247,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -5940,6 +6291,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
           }
         },
         "security": [
@@ -5958,7 +6318,7 @@
           "calibration"
         ],
         "summary": "Start a calibration batch",
-        "description": "Queues calibration of the given channels and returns 202. Returns 409 when a batch is already active or the request is invalid.",
+        "description": "Queues calibration of the given channels and returns 202. Returns 400 for an empty or oversized batch, 404 when a channel is not found, and 409 when a batch is already active or an alert is active on a channel.",
         "operationId": "startCalibrationBatch",
         "requestBody": {
           "description": "Body for `POST /calibrations/batch/start`. `concurrency` is how many\n sweeps run at once (1 = sequential); omitted or 0 is treated as 1, and\n the daemon clamps it to the channel count.",
@@ -5991,7 +6351,19 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "202": {
+            "description": "The batch is queued."
+          },
+          "409": {
+            "description": "Conflict. A batch is already active, or an alert is active on a channel."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -6035,7 +6407,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -6117,7 +6489,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -6168,7 +6546,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -6228,7 +6606,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -6292,7 +6676,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -6353,7 +6737,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -6402,7 +6792,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -6463,7 +6853,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -6512,7 +6908,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -6546,6 +6942,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
           }
         },
         "security": [
@@ -6606,7 +7011,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -6655,7 +7066,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -6716,7 +7127,13 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -6765,7 +7182,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -6799,6 +7216,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
           }
         },
         "security": [
@@ -6829,6 +7255,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
           }
         },
         "security": [
@@ -6877,7 +7312,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           }
         },
         "security": [
@@ -6918,7 +7353,17 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "200": {
+            "description": "Metrics in Prometheus text format.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -6974,7 +7419,7 @@
             "description": "Too Many Requests. Login attempts have been rate limited."
           },
           "502": {
-            "description": "Bad Gateway. An error has occurred with an external library."
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
           },
           "200": {
             "description": "A stream of Server Sent Events. Each frame is `event: <name>` followed by `data: <payload>` and a blank line. Dispatch on the event name. Frames beginning with `:` are keep-alive ticks and carry no data.",
@@ -7043,6 +7488,65 @@
         "summary": "Log Server Sent Events",
         "description": "Deprecated: use GET /sse?events=logs. Subscribes and returns the Server Sent Events for a Log stream",
         "operationId": "streamLogs",
+        "responses": {
+          "200": {
+            "description": "A stream of Server Sent Events. Each frame is `event: <name>` followed by `data: <payload>` and a blank line. Dispatch on the event name. Frames beginning with `:` are keep-alive ticks and carry no data.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/SseEvent"
+                },
+                "examples": {
+                  "status": {
+                    "summary": "One poll tick, sent continuously",
+                    "value": "event: status\ndata: {\"devices\":[{\"uid\":\"8f2a...\",\"name\":\"nct6798\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
+                  },
+                  "log": {
+                    "summary": "Raw daemon log text, not JSON",
+                    "value": "event: log\ndata: 2026-08-01T13:22:04.123 INFO coolercontrold Applied setting\n\n"
+                  },
+                  "mode": {
+                    "summary": "A mode became active",
+                    "value": "event: mode\ndata: {\"uid\":\"3c91...\",\"name\":\"Silent\",\"previous_uid\":\"7ab2...\"}\n\n"
+                  },
+                  "alert": {
+                    "summary": "An alert changed state",
+                    "value": "event: alert\ndata: {\"uid\":\"aa10...\",\"name\":\"CPU too hot\",\"state\":\"Active\",\"message\":\"CPUTIN at 95C\",\"silenced\":false,\"resolved\":false}\n\n"
+                  },
+                  "stale-source": {
+                    "summary": "Device-health transitions arrive as a batch of deltas",
+                    "value": "event: stale-source\ndata: [{\"entity_type\":\"Profile\",\"entity_uid\":\"11bd...\",\"entity_name\":\"GPU Curve\",\"present\":false}]\n\n"
+                  },
+                  "notification": {
+                    "summary": "A desktop notification to display",
+                    "value": "event: notification\ndata: {\"title\":\"CoolerControl\",\"body\":\"CPU too hot\",\"icon\":\"triggered\",\"audio\":true,\"urgency\":2}\n\n"
+                  },
+                  "system": {
+                    "summary": "System state changed outside CoolerControl",
+                    "value": "event: system\ndata: {\"kind\":\"power_profile\",\"value\":\"performance\",\"previous\":\"balanced\"}\n\n"
+                  },
+                  "amd-gpu-overdrive": {
+                    "summary": "The AMD GPU overdrive setup state changed",
+                    "value": "event: amd-gpu-overdrive\ndata: {\"state\":\"reboot_required\",\"tool\":\"mkinitcpio\",\"manual_command\":null,\"error\":null,\"rebuild_skipped\":false,\"action\":\"enable\",\"removable\":true}\n\n"
+                  },
+                  "keep-alive": {
+                    "summary": "Sent only when the subscription has been idle; ignore it",
+                    "value": ":\n\n"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
+          }
+        },
         "deprecated": true,
         "security": [
           {
@@ -7062,6 +7566,65 @@
         "summary": "Recent Status Server Sent Events",
         "description": "Deprecated: use GET /sse?events=status,health. Subscribes and returns the Server Sent Events for a Status stream",
         "operationId": "streamStatus",
+        "responses": {
+          "200": {
+            "description": "A stream of Server Sent Events. Each frame is `event: <name>` followed by `data: <payload>` and a blank line. Dispatch on the event name. Frames beginning with `:` are keep-alive ticks and carry no data.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/SseEvent"
+                },
+                "examples": {
+                  "status": {
+                    "summary": "One poll tick, sent continuously",
+                    "value": "event: status\ndata: {\"devices\":[{\"uid\":\"8f2a...\",\"name\":\"nct6798\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
+                  },
+                  "log": {
+                    "summary": "Raw daemon log text, not JSON",
+                    "value": "event: log\ndata: 2026-08-01T13:22:04.123 INFO coolercontrold Applied setting\n\n"
+                  },
+                  "mode": {
+                    "summary": "A mode became active",
+                    "value": "event: mode\ndata: {\"uid\":\"3c91...\",\"name\":\"Silent\",\"previous_uid\":\"7ab2...\"}\n\n"
+                  },
+                  "alert": {
+                    "summary": "An alert changed state",
+                    "value": "event: alert\ndata: {\"uid\":\"aa10...\",\"name\":\"CPU too hot\",\"state\":\"Active\",\"message\":\"CPUTIN at 95C\",\"silenced\":false,\"resolved\":false}\n\n"
+                  },
+                  "stale-source": {
+                    "summary": "Device-health transitions arrive as a batch of deltas",
+                    "value": "event: stale-source\ndata: [{\"entity_type\":\"Profile\",\"entity_uid\":\"11bd...\",\"entity_name\":\"GPU Curve\",\"present\":false}]\n\n"
+                  },
+                  "notification": {
+                    "summary": "A desktop notification to display",
+                    "value": "event: notification\ndata: {\"title\":\"CoolerControl\",\"body\":\"CPU too hot\",\"icon\":\"triggered\",\"audio\":true,\"urgency\":2}\n\n"
+                  },
+                  "system": {
+                    "summary": "System state changed outside CoolerControl",
+                    "value": "event: system\ndata: {\"kind\":\"power_profile\",\"value\":\"performance\",\"previous\":\"balanced\"}\n\n"
+                  },
+                  "amd-gpu-overdrive": {
+                    "summary": "The AMD GPU overdrive setup state changed",
+                    "value": "event: amd-gpu-overdrive\ndata: {\"state\":\"reboot_required\",\"tool\":\"mkinitcpio\",\"manual_command\":null,\"error\":null,\"rebuild_skipped\":false,\"action\":\"enable\",\"removable\":true}\n\n"
+                  },
+                  "keep-alive": {
+                    "summary": "Sent only when the subscription has been idle; ignore it",
+                    "value": ":\n\n"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
+          }
+        },
         "deprecated": true,
         "security": [
           {
@@ -7081,6 +7644,65 @@
         "summary": "Activated Mode Events",
         "description": "Deprecated: use GET /sse?events=modes. Subscribes and returns the Server Sent Events for a ModeActivated stream",
         "operationId": "streamModes",
+        "responses": {
+          "200": {
+            "description": "A stream of Server Sent Events. Each frame is `event: <name>` followed by `data: <payload>` and a blank line. Dispatch on the event name. Frames beginning with `:` are keep-alive ticks and carry no data.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/SseEvent"
+                },
+                "examples": {
+                  "status": {
+                    "summary": "One poll tick, sent continuously",
+                    "value": "event: status\ndata: {\"devices\":[{\"uid\":\"8f2a...\",\"name\":\"nct6798\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
+                  },
+                  "log": {
+                    "summary": "Raw daemon log text, not JSON",
+                    "value": "event: log\ndata: 2026-08-01T13:22:04.123 INFO coolercontrold Applied setting\n\n"
+                  },
+                  "mode": {
+                    "summary": "A mode became active",
+                    "value": "event: mode\ndata: {\"uid\":\"3c91...\",\"name\":\"Silent\",\"previous_uid\":\"7ab2...\"}\n\n"
+                  },
+                  "alert": {
+                    "summary": "An alert changed state",
+                    "value": "event: alert\ndata: {\"uid\":\"aa10...\",\"name\":\"CPU too hot\",\"state\":\"Active\",\"message\":\"CPUTIN at 95C\",\"silenced\":false,\"resolved\":false}\n\n"
+                  },
+                  "stale-source": {
+                    "summary": "Device-health transitions arrive as a batch of deltas",
+                    "value": "event: stale-source\ndata: [{\"entity_type\":\"Profile\",\"entity_uid\":\"11bd...\",\"entity_name\":\"GPU Curve\",\"present\":false}]\n\n"
+                  },
+                  "notification": {
+                    "summary": "A desktop notification to display",
+                    "value": "event: notification\ndata: {\"title\":\"CoolerControl\",\"body\":\"CPU too hot\",\"icon\":\"triggered\",\"audio\":true,\"urgency\":2}\n\n"
+                  },
+                  "system": {
+                    "summary": "System state changed outside CoolerControl",
+                    "value": "event: system\ndata: {\"kind\":\"power_profile\",\"value\":\"performance\",\"previous\":\"balanced\"}\n\n"
+                  },
+                  "amd-gpu-overdrive": {
+                    "summary": "The AMD GPU overdrive setup state changed",
+                    "value": "event: amd-gpu-overdrive\ndata: {\"state\":\"reboot_required\",\"tool\":\"mkinitcpio\",\"manual_command\":null,\"error\":null,\"rebuild_skipped\":false,\"action\":\"enable\",\"removable\":true}\n\n"
+                  },
+                  "keep-alive": {
+                    "summary": "Sent only when the subscription has been idle; ignore it",
+                    "value": ":\n\n"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
+          }
+        },
         "deprecated": true,
         "security": [
           {
@@ -7100,6 +7722,65 @@
         "summary": "Alert Events",
         "description": "Deprecated: use GET /sse?events=alerts. Subscribes and returns Events for when an Alert State has changed",
         "operationId": "streamAlerts",
+        "responses": {
+          "200": {
+            "description": "A stream of Server Sent Events. Each frame is `event: <name>` followed by `data: <payload>` and a blank line. Dispatch on the event name. Frames beginning with `:` are keep-alive ticks and carry no data.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/SseEvent"
+                },
+                "examples": {
+                  "status": {
+                    "summary": "One poll tick, sent continuously",
+                    "value": "event: status\ndata: {\"devices\":[{\"uid\":\"8f2a...\",\"name\":\"nct6798\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
+                  },
+                  "log": {
+                    "summary": "Raw daemon log text, not JSON",
+                    "value": "event: log\ndata: 2026-08-01T13:22:04.123 INFO coolercontrold Applied setting\n\n"
+                  },
+                  "mode": {
+                    "summary": "A mode became active",
+                    "value": "event: mode\ndata: {\"uid\":\"3c91...\",\"name\":\"Silent\",\"previous_uid\":\"7ab2...\"}\n\n"
+                  },
+                  "alert": {
+                    "summary": "An alert changed state",
+                    "value": "event: alert\ndata: {\"uid\":\"aa10...\",\"name\":\"CPU too hot\",\"state\":\"Active\",\"message\":\"CPUTIN at 95C\",\"silenced\":false,\"resolved\":false}\n\n"
+                  },
+                  "stale-source": {
+                    "summary": "Device-health transitions arrive as a batch of deltas",
+                    "value": "event: stale-source\ndata: [{\"entity_type\":\"Profile\",\"entity_uid\":\"11bd...\",\"entity_name\":\"GPU Curve\",\"present\":false}]\n\n"
+                  },
+                  "notification": {
+                    "summary": "A desktop notification to display",
+                    "value": "event: notification\ndata: {\"title\":\"CoolerControl\",\"body\":\"CPU too hot\",\"icon\":\"triggered\",\"audio\":true,\"urgency\":2}\n\n"
+                  },
+                  "system": {
+                    "summary": "System state changed outside CoolerControl",
+                    "value": "event: system\ndata: {\"kind\":\"power_profile\",\"value\":\"performance\",\"previous\":\"balanced\"}\n\n"
+                  },
+                  "amd-gpu-overdrive": {
+                    "summary": "The AMD GPU overdrive setup state changed",
+                    "value": "event: amd-gpu-overdrive\ndata: {\"state\":\"reboot_required\",\"tool\":\"mkinitcpio\",\"manual_command\":null,\"error\":null,\"rebuild_skipped\":false,\"action\":\"enable\",\"removable\":true}\n\n"
+                  },
+                  "keep-alive": {
+                    "summary": "Sent only when the subscription has been idle; ignore it",
+                    "value": ":\n\n"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
+          }
+        },
         "deprecated": true,
         "security": [
           {
@@ -7119,6 +7800,65 @@
         "summary": "Desktop Notification Events",
         "description": "Deprecated: use GET /sse?events=notifications. Subscribes and returns Events for desktop notifications that should be displayed to the user",
         "operationId": "streamNotifications",
+        "responses": {
+          "200": {
+            "description": "A stream of Server Sent Events. Each frame is `event: <name>` followed by `data: <payload>` and a blank line. Dispatch on the event name. Frames beginning with `:` are keep-alive ticks and carry no data.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/SseEvent"
+                },
+                "examples": {
+                  "status": {
+                    "summary": "One poll tick, sent continuously",
+                    "value": "event: status\ndata: {\"devices\":[{\"uid\":\"8f2a...\",\"name\":\"nct6798\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
+                  },
+                  "log": {
+                    "summary": "Raw daemon log text, not JSON",
+                    "value": "event: log\ndata: 2026-08-01T13:22:04.123 INFO coolercontrold Applied setting\n\n"
+                  },
+                  "mode": {
+                    "summary": "A mode became active",
+                    "value": "event: mode\ndata: {\"uid\":\"3c91...\",\"name\":\"Silent\",\"previous_uid\":\"7ab2...\"}\n\n"
+                  },
+                  "alert": {
+                    "summary": "An alert changed state",
+                    "value": "event: alert\ndata: {\"uid\":\"aa10...\",\"name\":\"CPU too hot\",\"state\":\"Active\",\"message\":\"CPUTIN at 95C\",\"silenced\":false,\"resolved\":false}\n\n"
+                  },
+                  "stale-source": {
+                    "summary": "Device-health transitions arrive as a batch of deltas",
+                    "value": "event: stale-source\ndata: [{\"entity_type\":\"Profile\",\"entity_uid\":\"11bd...\",\"entity_name\":\"GPU Curve\",\"present\":false}]\n\n"
+                  },
+                  "notification": {
+                    "summary": "A desktop notification to display",
+                    "value": "event: notification\ndata: {\"title\":\"CoolerControl\",\"body\":\"CPU too hot\",\"icon\":\"triggered\",\"audio\":true,\"urgency\":2}\n\n"
+                  },
+                  "system": {
+                    "summary": "System state changed outside CoolerControl",
+                    "value": "event: system\ndata: {\"kind\":\"power_profile\",\"value\":\"performance\",\"previous\":\"balanced\"}\n\n"
+                  },
+                  "amd-gpu-overdrive": {
+                    "summary": "The AMD GPU overdrive setup state changed",
+                    "value": "event: amd-gpu-overdrive\ndata: {\"state\":\"reboot_required\",\"tool\":\"mkinitcpio\",\"manual_command\":null,\"error\":null,\"rebuild_skipped\":false,\"action\":\"enable\",\"removable\":true}\n\n"
+                  },
+                  "keep-alive": {
+                    "summary": "Sent only when the subscription has been idle; ignore it",
+                    "value": ":\n\n"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
+          }
+        },
         "deprecated": true,
         "security": [
           {
@@ -7259,7 +7999,10 @@
             "format": "double"
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]*$"
           },
           "repeat_interval": {
             "description": "Seconds between repeated notifications while Active; 0 disables, minimum 60 otherwise.",
@@ -7301,7 +8044,8 @@
             "default": null
           },
           "uid": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "warmup_duration": {
             "description": "Time in seconds throughout which the alert condition must hold before the alert is activated",
@@ -7375,7 +8119,10 @@
             "format": "double"
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]*$"
           },
           "repeat_interval": {
             "description": "Seconds between repeated notifications while Active; 0 disables, minimum 60 otherwise.",
@@ -7417,7 +8164,8 @@
             "default": null
           },
           "uid": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "warmup_duration": {
             "description": "Time in seconds throughout which the alert condition must hold before the alert is activated",
@@ -7521,47 +8269,11 @@
         ]
       },
       "AlertState": {
-        "oneOf": [
-          {
-            "type": "string",
-            "enum": [
-              "Active",
-              "Inactive"
-            ]
-          },
-          {
-            "description": "Alert condition was satisfied at the stored time\n but the duration threshold has not been reached.",
-            "type": "object",
-            "properties": {
-              "WarmUp": {
-                "type": "string",
-                "format": "date-time"
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "WarmUp"
-            ]
-          },
-          {
-            "description": "Condition cleared at the stored time but the cooldown duration\n has not elapsed; still presented as Active.",
-            "type": "object",
-            "properties": {
-              "Cooldown": {
-                "type": "string",
-                "format": "date-time"
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "Cooldown"
-            ]
-          },
-          {
-            "description": "Represents an error state. e.g. when one of the components in the alert isn't found.",
-            "type": "string",
-            "const": "Error"
-          }
+        "type": "string",
+        "enum": [
+          "Active",
+          "Inactive",
+          "Error"
         ]
       },
       "AlertsDto": {
@@ -7770,6 +8482,7 @@
           "size_bytes": {
             "type": "integer",
             "format": "uint64",
+            "maximum": 18446744073709551615,
             "minimum": 0
           }
         },
@@ -8090,6 +8803,7 @@
               "null"
             ],
             "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0
           },
           "walk_after_kick_override": {
@@ -8145,6 +8859,7 @@
                   "null"
                 ],
                 "format": "uint32",
+                "maximum": 4294967295,
                 "minimum": 0
               },
               "device_uid": {
@@ -8273,6 +8988,7 @@
             "description": "Measured time from writing `min_start_duty` to RPM crossing the\n start floor, plus a 50% safety margin. Used by the dispatcher's\n Off -> Kicking -> On hand-off. Bounded by the daemon's poll rate\n so values land on second-aligned increments.",
             "type": "integer",
             "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0
           },
           "kick_duration_override_ms": {
@@ -8282,6 +8998,7 @@
               "null"
             ],
             "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0
           },
           "max_eff_duty": {
@@ -8316,6 +9033,7 @@
             "description": "Peak RPM observed. Always positive.",
             "type": "integer",
             "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0
           },
           "timestamp": {
@@ -8408,11 +9126,13 @@
               "rpm_max": {
                 "type": "integer",
                 "format": "uint32",
+                "maximum": 4294967295,
                 "minimum": 0
               },
               "rpm_span": {
                 "type": "integer",
                 "format": "uint32",
+                "maximum": 4294967295,
                 "minimum": 0
               }
             },
@@ -8843,7 +9563,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^[\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]([^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]{0,48}[^\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069])?[\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
           }
         }
       },
@@ -8909,6 +9630,7 @@
           "count": {
             "type": "integer",
             "format": "uint64",
+            "maximum": 18446744073709551615,
             "minimum": 0
           },
           "max": {
@@ -8943,6 +9665,7 @@
               "null"
             ],
             "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0
           },
           "name": {
@@ -8963,6 +9686,7 @@
               "null"
             ],
             "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0
           },
           "watts": {
@@ -9373,7 +10097,8 @@
             "format": "date-time"
           },
           "label": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]([^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]{0,48}[^\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069])?[\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
           },
           "write_access": {
             "type": "boolean"
@@ -9441,7 +10166,10 @@
           },
           "id": {
             "description": "The ID MUST be unique: it names the sensor's temp or, for any other metric, its channel\n on the Custom Sensors device.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]*$"
           },
           "metric": {
             "description": "The channel metric the sensor reads and reports, `Temp` when absent. All sources\n share it: a `Temp` sensor's sources are `temp_source`, any other metric's are\n `channel_source`. It cannot change once the sensor exists.",
@@ -9476,7 +10204,9 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/CustomSensorSource"
-                }
+                },
+                "maxItems": 50,
+                "minItems": 1
               }
             },
             "required": [
@@ -9523,7 +10253,9 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/CustomSensorSource"
-                }
+                },
+                "maxItems": 1,
+                "minItems": 1
               }
             },
             "required": [
@@ -9543,13 +10275,15 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/CustomSensorSource"
-                }
+                },
+                "maxItems": 1,
+                "minItems": 1
               },
               "time_window_seconds": {
                 "type": "integer",
                 "format": "uint16",
-                "maximum": 65535,
-                "minimum": 0
+                "maximum": 300,
+                "minimum": 1
               }
             },
             "required": [
@@ -9569,13 +10303,15 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/CustomSensorSource"
-                }
+                },
+                "maxItems": 1,
+                "minItems": 1
               },
               "time_window_seconds": {
                 "type": "integer",
                 "format": "uint16",
-                "maximum": 65535,
-                "minimum": 0
+                "maximum": 300,
+                "minimum": 1
               }
             },
             "required": [
@@ -9603,7 +10339,10 @@
           },
           "id": {
             "description": "The ID MUST be unique: it names the sensor's temp or, for any other metric, its channel\n on the Custom Sensors device.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]*$"
           },
           "metric": {
             "description": "The channel metric the sensor reads and reports, `Temp` when absent. All sources\n share it: a `Temp` sensor's sources are `temp_source`, any other metric's are\n `channel_source`. It cannot change once the sensor exists.",
@@ -9638,7 +10377,9 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/CustomSensorSource"
-                }
+                },
+                "maxItems": 50,
+                "minItems": 1
               }
             },
             "required": [
@@ -9685,7 +10426,9 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/CustomSensorSource"
-                }
+                },
+                "maxItems": 1,
+                "minItems": 1
               }
             },
             "required": [
@@ -9706,13 +10449,15 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/CustomSensorSource"
-                }
+                },
+                "maxItems": 1,
+                "minItems": 1
               },
               "time_window_seconds": {
                 "type": "integer",
                 "format": "uint16",
-                "maximum": 65535,
-                "minimum": 0
+                "maximum": 300,
+                "minimum": 1
               }
             },
             "required": [
@@ -9732,13 +10477,15 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/CustomSensorSource"
-                }
+                },
+                "maxItems": 1,
+                "minItems": 1
               },
               "time_window_seconds": {
                 "type": "integer",
                 "format": "uint16",
-                "maximum": 65535,
-                "minimum": 0
+                "maximum": 300,
+                "minimum": 1
               }
             },
             "required": [
@@ -9852,10 +10599,14 @@
         "properties": {
           "channel_name": {
             "description": "The internal name of a temp or a channel. NOT the label.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
           },
           "device_uid": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1
           }
         },
         "required": [
@@ -9884,7 +10635,9 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DashboardChannelDto"
-            }
+            },
+            "maxItems": 256,
+            "minItems": 1
           },
           "data_types": {
             "description": "The kinds of reading to draw. Empty draws every kind.",
@@ -9892,7 +10645,8 @@
             "default": [],
             "items": {
               "$ref": "#/components/schemas/DashboardDataType"
-            }
+            },
+            "maxItems": 6
           },
           "home": {
             "description": "Make this the Dashboard shown on the Home page.",
@@ -9901,7 +10655,10 @@
           },
           "name": {
             "description": "A Dashboard with this name is replaced, and keeps its uid.",
-            "type": "string"
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]*$"
           }
         },
         "required": [
@@ -10374,7 +11131,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^[\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]([^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]{0,48}[^\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069])?[\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
           }
         }
       },
@@ -10523,6 +11281,7 @@
             "description": "Device size in bytes.",
             "type": "integer",
             "format": "uint64",
+            "maximum": 18446744073709551615,
             "minimum": 0
           }
         },
@@ -10590,6 +11349,7 @@
           "rpm": {
             "type": "integer",
             "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0
           }
         },
@@ -10810,32 +11570,35 @@
             "description": "The maximum duty change (step size) to apply\n A duty maximum of `0` indicates a fixed step size. Use `duty_minimum` to set the step size.\n Previously `duty_maximum`.",
             "type": "integer",
             "format": "uint8",
-            "maximum": 255,
+            "maximum": 100,
             "minimum": 0
           },
           "duty_minimum": {
             "description": "The minimum duty change (step size) to apply\n Previously `duty_minimum`.",
             "type": "integer",
             "format": "uint8",
-            "maximum": 255,
-            "minimum": 0
+            "maximum": 100,
+            "minimum": 1
           },
           "name": {
             "description": "The user given name for this function",
-            "type": "string"
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]*$"
           },
           "step_size_max_decreasing": {
             "description": "The maximum step size to apply when decreasing.\n A value of `0` indicates a fixed step size. Use `step_size_minimum_decreasing` to set the step size.",
             "type": "integer",
             "format": "uint8",
-            "maximum": 255,
+            "maximum": 100,
             "minimum": 0
           },
           "step_size_min_decreasing": {
             "description": "The minimum step size to apply when decreasing.\n A value of `0` indicates a symmetric step size. Use `duty_minimum` to set the step size.",
             "type": "integer",
             "format": "uint8",
-            "maximum": 255,
+            "maximum": 100,
             "minimum": 0
           },
           "threshold_hopping": {
@@ -10844,7 +11607,8 @@
           },
           "uid": {
             "description": "The Unique identifier for this function",
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
         },
         "oneOf": [
@@ -10921,32 +11685,35 @@
             "description": "The maximum duty change (step size) to apply\n A duty maximum of `0` indicates a fixed step size. Use `duty_minimum` to set the step size.\n Previously `duty_maximum`.",
             "type": "integer",
             "format": "uint8",
-            "maximum": 255,
+            "maximum": 100,
             "minimum": 0
           },
           "duty_minimum": {
             "description": "The minimum duty change (step size) to apply\n Previously `duty_minimum`.",
             "type": "integer",
             "format": "uint8",
-            "maximum": 255,
-            "minimum": 0
+            "maximum": 100,
+            "minimum": 1
           },
           "name": {
             "description": "The user given name for this function",
-            "type": "string"
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]*$"
           },
           "step_size_max_decreasing": {
             "description": "The maximum step size to apply when decreasing.\n A value of `0` indicates a fixed step size. Use `step_size_minimum_decreasing` to set the step size.",
             "type": "integer",
             "format": "uint8",
-            "maximum": 255,
+            "maximum": 100,
             "minimum": 0
           },
           "step_size_min_decreasing": {
             "description": "The minimum step size to apply when decreasing.\n A value of `0` indicates a symmetric step size. Use `duty_minimum` to set the step size.",
             "type": "integer",
             "format": "uint8",
-            "maximum": 255,
+            "maximum": 100,
             "minimum": 0
           },
           "threshold_hopping": {
@@ -10955,7 +11722,8 @@
           },
           "uid": {
             "description": "The Unique identifier for this function",
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
         },
         "oneOf": [
@@ -11223,6 +11991,7 @@
           "errors": {
             "type": "integer",
             "format": "uint",
+            "maximum": 18446744073709551615,
             "minimum": 0
           },
           "liquidctl_connected": {
@@ -11251,6 +12020,7 @@
           "pid": {
             "type": "integer",
             "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0
           },
           "safe_mode": {
@@ -11266,6 +12036,7 @@
           "warnings": {
             "type": "integer",
             "format": "uint",
+            "maximum": 18446744073709551615,
             "minimum": 0
           }
         },
@@ -11427,6 +12198,7 @@
             "description": "The interval in seconds (2-900) in which to change images in the carousel.",
             "type": "integer",
             "format": "uint64",
+            "maximum": 18446744073709551615,
             "minimum": 0
           }
         },
@@ -11449,6 +12221,7 @@
             "description": "The interval in seconds (2-900) in which to change images in the carousel.",
             "type": "integer",
             "format": "uint64",
+            "maximum": 18446744073709551615,
             "minimum": 0
           }
         },
@@ -11495,6 +12268,7 @@
             "minimum": 0
           }
         },
+        "additionalProperties": false,
         "required": [
           "mode",
           "images[]"
@@ -11511,16 +12285,19 @@
           "max_image_size_bytes": {
             "type": "integer",
             "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0
           },
           "screen_height": {
             "type": "integer",
             "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0
           },
           "screen_width": {
             "type": "integer",
             "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0
           }
         },
@@ -12089,9 +12866,11 @@
             "items": {
               "type": "integer",
               "format": "uint8",
-              "maximum": 255,
+              "maximum": 100,
               "minimum": 0
-            }
+            },
+            "maxItems": 256,
+            "minItems": 1
           }
         },
         "required": [
@@ -12351,7 +13130,13 @@
             "description": "Power profile name to Mode UID. Profiles left out are unmapped and are ignored when the\n system switches to them.",
             "type": "object",
             "additionalProperties": {
-              "type": "string"
+              "type": "string",
+              "pattern": "[^\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+            },
+            "maxProperties": 32,
+            "propertyNames": {
+              "maxLength": 64,
+              "pattern": "[^\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
             }
           }
         },
@@ -12425,10 +13210,14 @@
             "type": "string"
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]*$"
           },
           "uid": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
         },
         "oneOf": [
@@ -12616,10 +13405,14 @@
             "type": "string"
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]*$"
           },
           "uid": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
         },
         "oneOf": [
@@ -13395,6 +14188,7 @@
             "type": "integer",
             "format": "uint",
             "default": 0,
+            "maximum": 18446744073709551615,
             "minimum": 0
           }
         },

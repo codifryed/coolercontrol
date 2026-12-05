@@ -879,4 +879,67 @@ mod tests {
         assert_eq!(auth.username(), "admin");
         assert_eq!(auth.password(), "secret");
     }
+
+    /// Properties of the Basic header parser, which runs on wholly unauthenticated input.
+    // Random inputs differ per run, so these run in CI only, not in distro builds.
+    #[cfg(feature = "gated-tests")]
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+        use std::ops::Not;
+
+        /// What the parser must make of `decoded`, the bytes inside the base64, written
+        /// independently of it.
+        fn expected(decoded: &[u8]) -> Option<(String, String)> {
+            if decoded.len() > MAX_BASIC_AUTH_DECODED_BYTES {
+                return None;
+            }
+            let text = std::str::from_utf8(decoded).ok()?;
+            let (username, password) = text.split_once(':')?;
+            if username.is_empty() {
+                return None;
+            }
+            Some((username.to_string(), password.to_string()))
+        }
+
+        proptest! {
+            #![proptest_config(crate::property::config())]
+
+            /// Goal: any header value is answered, never panicked on, and anything but the
+            /// Basic scheme is refused.
+            #[test]
+            fn any_header_value_is_refused_or_parsed(value in any::<String>()) {
+                let result = BasicAuth::parse_header_value(&value);
+
+                if value.starts_with("Basic ").not() {
+                    prop_assert!(result.is_err());
+                }
+            }
+
+            /// Goal: for any payload, the parser accepts exactly what the oracle above
+            /// accepts, and returns the same username and password.
+            #[test]
+            fn any_payload_parses_as_the_oracle_says(
+                decoded in prop::collection::vec(any::<u8>(), 0..1100),
+            ) {
+                let header = format!("Basic {}", BASE64.encode(&decoded));
+
+                let parsed = BasicAuth::parse_header_value(&header)
+                    .ok()
+                    .map(|auth| (auth.username, auth.password));
+
+                prop_assert_eq!(parsed, expected(&decoded));
+            }
+
+            /// Goal: real credentials round trip, the password keeping any colon it holds.
+            #[test]
+            fn credentials_round_trip(username in "[^:]{1,40}", password in ".{0,80}") {
+                let auth = BasicAuth::parse_header_value(&encode_basic(&username, &password))
+                    .expect("valid credentials parse");
+
+                prop_assert_eq!(auth.username(), username.as_str());
+                prop_assert_eq!(auth.password(), password.as_str());
+            }
+        }
+    }
 }

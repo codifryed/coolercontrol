@@ -221,7 +221,8 @@ impl Engine {
                 self.overlay_commander
                     .clear_channel_setting_all_commanders(device_uid, channel_name);
                 repo.apply_setting_manual_control(device_uid, channel_name)
-                    .await?;
+                    .await
+                    .map_err(CCError::external)?;
                 let device_type = device_lock.borrow().d_type;
                 let writer = self
                     .duty_writers_by_type
@@ -267,7 +268,10 @@ impl Engine {
             .await?
             .iter()
             .find(|p| &p.uid == profile_uid)
-            .with_context(|| "Profile should be present")?
+            // The request names the Profile, so an unknown one is the client's mistake.
+            .ok_or_else(|| CCError::UserError {
+                msg: format!("Profile not found: {profile_uid}"),
+            })?
             .clone();
         match profile.p_type() {
             ProfileType::Default => self.set_reset(device_uid, channel_name).await,
@@ -310,9 +314,11 @@ impl Engine {
         profile: &Profile,
     ) -> Result<()> {
         if profile.speed_profile().is_none() || profile.temp_source().is_none() {
-            return Err(anyhow!(
-                "Speed Profile and Temp Source must be present for a Graph Profile"
-            ));
+            return Err(CCError::UserError {
+                msg: "Speed Profile and Temp Source must be present for a Graph Profile"
+                    .to_string(),
+            }
+            .into());
         }
         let (device_lock, repo) = self.get_device_repo(device_uid)?;
         let speed_options = device_lock
@@ -342,7 +348,8 @@ impl Engine {
                 .await
         } else if speed_options.fixed_enabled {
             repo.apply_setting_manual_control(device_uid, channel_name)
-                .await?;
+                .await
+                .map_err(CCError::external)?;
             self.graph_commander.schedule_setting(
                 DeviceChannelProfileSetting::Graph {
                     device_uid: device_uid.clone(),
@@ -351,9 +358,10 @@ impl Engine {
                 profile,
             )
         } else {
-            Err(anyhow!(
-                "Speed Profiles not enabled for this device: {device_uid}"
-            ))
+            Err(CCError::UserError {
+                msg: format!("Speed Profiles not enabled for this device: {device_uid}"),
+            }
+            .into())
         }
     }
 
@@ -396,6 +404,7 @@ impl Engine {
             mapped_profile.as_deref().unwrap_or(speed_profile),
         )
         .await
+        .map_err(CCError::external)
     }
 
     async fn set_mix_profile(
@@ -476,6 +485,7 @@ impl Engine {
             // This could potentially take significant time for slow devices:
             repo.apply_setting_manual_control(device_uid, channel_name)
                 .await
+                .map_err(CCError::external)
                 .inspect_err(|err| {
                     error!(
                         "Failed to enable manual control for Mix Profile: {}. \
@@ -494,9 +504,10 @@ impl Engine {
                 &member_sub_profiles,
             )
         } else {
-            Err(anyhow!(
-                "Device Control not enabled for this device: {device_uid}"
-            ))
+            Err(CCError::UserError {
+                msg: format!("Device Control not enabled for this device: {device_uid}"),
+            }
+            .into())
         }
     }
 
@@ -557,6 +568,7 @@ impl Engine {
             // This could potentially take significant time for slow devices:
             repo.apply_setting_manual_control(device_uid, channel_name)
                 .await
+                .map_err(CCError::external)
                 .inspect_err(|err| {
                     error!(
                         "Failed to enable manual control for Overlay Profile: {}. \
@@ -576,9 +588,10 @@ impl Engine {
                 &member_sub_profiles,
             )
         } else {
-            Err(anyhow!(
-                "Device Control not enabled for this device: {device_uid}"
-            ))
+            Err(CCError::UserError {
+                msg: format!("Device Control not enabled for this device: {device_uid}"),
+            }
+            .into())
         }
     }
     /// Handles applying LCD Settings for all `LcdModes`.
@@ -599,15 +612,20 @@ impl Engine {
             .lcd_modes()
             .is_empty();
         if lcd_not_enabled {
-            return Err(anyhow!(
-                "LCD Screen modes not enabled for this device: {device_uid}"
-            ));
+            return Err(CCError::UserError {
+                msg: format!("LCD Screen modes not enabled for this device: {device_uid}"),
+            }
+            .into());
         }
         let result = if lcd_settings.mode_name() == LcdModeName::Temp {
             if lcd_settings.temp_source().is_none() {
-                return Err(anyhow!(
-                    "A Temp Source must be set when scheduling a LCD Temperature display for this device: {device_uid}"
-                ));
+                return Err(CCError::UserError {
+                    msg: format!(
+                        "A Temp Source must be set when scheduling a LCD Temperature display \
+                         for this device: {device_uid}"
+                    ),
+                }
+                .into());
             }
             self.lcd_commander
                 .schedule_single_temp(device_uid, channel_name, lcd_settings)
@@ -620,6 +638,7 @@ impl Engine {
                 .clear_channel_setting(device_uid, channel_name);
             repo.apply_setting_lcd(device_uid, channel_name, lcd_settings)
                 .await
+                .map_err(CCError::external)
         };
         result.inspect(|()| {
             let log_level = if log_success {
@@ -1178,6 +1197,7 @@ impl Engine {
         }
         repo.apply_setting_lighting(device_uid, channel_name, lighting_settings)
             .await
+            .map_err(CCError::external)
             .inspect(|()| {
                 info!(
                     "Successfully applied:: {} | Lighting Mode: {}",
@@ -1196,10 +1216,10 @@ impl Engine {
         pwm_mode: u8,
     ) -> Result<()> {
         match self.get_device_repo(device_uid) {
-            Ok((_device_lock, repo)) => {
-                repo.apply_setting_pwm_mode(device_uid, channel_name, pwm_mode)
-                    .await
-            }
+            Ok((_device_lock, repo)) => repo
+                .apply_setting_pwm_mode(device_uid, channel_name, pwm_mode)
+                .await
+                .map_err(CCError::external),
             Err(err) => Err(err),
         }
     }
@@ -1216,7 +1236,9 @@ impl Engine {
                 // start from rest must kick again.
                 self.fan_state_map
                     .stop_driving(&ChannelRef::new(device_uid, channel_name));
-                repo.apply_setting_reset(device_uid, channel_name).await
+                repo.apply_setting_reset(device_uid, channel_name)
+                    .await
+                    .map_err(CCError::external)
             }
             Err(err) => Err(err),
         }
@@ -1984,6 +2006,11 @@ impl Engine {
         self.diagnosis_registry.is_in_flight(key)
     }
 
+    /// Whether the device is detected and has the channel, so a request naming it can act.
+    pub fn has_channel(&self, key: &ChannelKey) -> bool {
+        crate::modes::channel_is_available(&self.all_devices, &key.0, &key.1)
+    }
+
     /// Shared handle for calibration-aware callers (alert suppression).
     pub fn diagnosis_registry(&self) -> Rc<DiagnosisRegistry> {
         Rc::clone(&self.diagnosis_registry)
@@ -1997,6 +2024,12 @@ impl Engine {
         channels: Vec<ChannelKey>,
         concurrency: usize,
     ) -> Result<()> {
+        if let Some(missing) = channels.iter().find(|key| self.has_channel(key).not()) {
+            return Err(CCError::NotFound {
+                msg: format!("No channel {} on device {}", missing.1, missing.0),
+            }
+            .into());
+        }
         let blocked: Vec<String> = channels
             .iter()
             .filter_map(|key| {
@@ -2018,10 +2051,14 @@ impl Engine {
             .try_begin(channels, concurrency)
             .map(|_token| ())
             .map_err(|err| match err {
-                BatchBeginError::Empty => anyhow!("calibration batch has no channels"),
-                BatchBeginError::TooManyChannels { requested, max } => {
-                    anyhow!("calibration batch has {requested} channels, max is {max}")
+                BatchBeginError::Empty => CCError::UserError {
+                    msg: "calibration batch has no channels".to_string(),
                 }
+                .into(),
+                BatchBeginError::TooManyChannels { requested, max } => CCError::UserError {
+                    msg: format!("calibration batch has {requested} channels, max is {max}"),
+                }
+                .into(),
                 BatchBeginError::AlreadyActive => {
                     anyhow!("a calibration batch is already in progress")
                 }

@@ -195,6 +195,9 @@ clap_mangen = "0.3.4"
 roff = "1.1"
 
 [dev-dependencies]
+# Property tests. Default features off: no fork or timeout support, which the tests do not use
+# and which would add build time to every CI run.
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 serial_test = "4.0.1"
 tokio = { version = "1.54", default-features = false, features = ["test-util"] }
 

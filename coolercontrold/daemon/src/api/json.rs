@@ -11,7 +11,7 @@
 use aide::generate::GenContext;
 use aide::openapi::{
     Callback, Header, MediaType, OpenApi, Operation, Parameter, ParameterSchemaOrContent, PathItem,
-    ReferenceOr, RequestBody, Response, SchemaObject,
+    ReferenceOr, RequestBody, Response, SchemaObject, StatusCode,
 };
 use aide::operation::{OperationInput, OperationOutput};
 use axum::extract::rejection::JsonRejection;
@@ -20,8 +20,9 @@ use axum::response::IntoResponse;
 use indexmap::IndexMap;
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Visitor};
 use serde::Serialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -47,9 +48,90 @@ fn serialize_generator() -> SchemaGenerator {
     }))
 }
 
-/// Drop-in for `axum::Json`. Identical on the wire; only the documented schema differs.
+/// Drop-in for `axum::Json`. Identical on the wire, except that a request body documented as
+/// an object must be one; the documented schema differs too.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Json<T>(pub T);
+
+/// Reads `T` as `serde_json` does, except that a top-level struct must come as an object.
+/// `serde_json` also reads a struct from an array of its fields in order, which the spec does
+/// not allow and no client means to send: `[null, null]` would read as a `StatusRequest`.
+struct ObjectsOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectsOnly<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(StructsAsMaps(deserializer)).map(Self)
+    }
+}
+
+/// Forwards to the wrapped deserializer, answering a struct request with a map request.
+/// A struct's visitor reads an object through the same `visit_map` either way.
+struct StructsAsMaps<D>(D);
+
+/// Forwards each named `deserialize_*` method, with its extra arguments, to the wrapped one.
+macro_rules! forward_to_inner {
+    ($($method:ident($($arg:ident: $ty:ty),*);)*) => {
+        $(
+            fn $method<V: Visitor<'de>>(
+                self,
+                $($arg: $ty,)*
+                visitor: V,
+            ) -> Result<V::Value, D::Error> {
+                self.0.$method($($arg,)* visitor)
+            }
+        )*
+    };
+}
+
+impl<'de, D: Deserializer<'de>> Deserializer<'de> for StructsAsMaps<D> {
+    type Error = D::Error;
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, D::Error> {
+        self.0.deserialize_map(visitor)
+    }
+
+    fn is_human_readable(&self) -> bool {
+        self.0.is_human_readable()
+    }
+
+    forward_to_inner! {
+        deserialize_any();
+        deserialize_bool();
+        deserialize_i8();
+        deserialize_i16();
+        deserialize_i32();
+        deserialize_i64();
+        deserialize_i128();
+        deserialize_u8();
+        deserialize_u16();
+        deserialize_u32();
+        deserialize_u64();
+        deserialize_u128();
+        deserialize_f32();
+        deserialize_f64();
+        deserialize_char();
+        deserialize_str();
+        deserialize_string();
+        deserialize_bytes();
+        deserialize_byte_buf();
+        deserialize_option();
+        deserialize_unit();
+        deserialize_unit_struct(name: &'static str);
+        deserialize_newtype_struct(name: &'static str);
+        deserialize_seq();
+        deserialize_tuple(len: usize);
+        deserialize_tuple_struct(name: &'static str, len: usize);
+        deserialize_map();
+        deserialize_enum(name: &'static str, variants: &'static [&'static str]);
+        deserialize_identifier();
+        deserialize_ignored_any();
+    }
+}
 
 impl<T, S> FromRequest<S> for Json<T>
 where
@@ -63,7 +145,8 @@ where
             clippy::disallowed_types,
             reason = "the wrapper delegates to axum::Json"
         )]
-        let axum::Json(value) = axum::Json::<T>::from_request(request, state).await?;
+        let axum::Json(ObjectsOnly(value)) =
+            axum::Json::<ObjectsOnly<T>>::from_request(request, state).await?;
         Ok(Self(value))
     }
 }
@@ -152,14 +235,97 @@ pub fn response_schema_count() -> usize {
 
 /// Completes a document aide has built. Call after `finish_api_with`.
 pub fn finish_spec(api: &mut OpenApi) {
+    document_layer_responses(api);
     merge_response_schemas(api);
     prune_unreferenced_schemas(api);
     strip_wildcard_markers(api);
     for_each_schema(api, &mut |schema| {
         if let Some(object) = schema.as_object_mut() {
-            restore_prefix_items(object);
+            walk_subschemas(object, &mut |node| {
+                restore_prefix_items(node);
+                bound_unsigned_integers(node);
+            });
         }
     });
+}
+
+/// Documents the refusals that come before a handler runs: the auth layers' and the JSON body
+/// extractor's. A handler that returns `CCError` documents them already, but one that does not
+/// still sits behind both, and clients need the full list. Statuses already declared keep their
+/// description.
+fn document_layer_responses(api: &mut OpenApi) {
+    let Some(paths) = api.paths.as_mut() else {
+        return;
+    };
+    for item in items(paths.paths.values_mut()) {
+        let operations = [
+            &mut item.get,
+            &mut item.put,
+            &mut item.post,
+            &mut item.delete,
+            &mut item.options,
+            &mut item.head,
+            &mut item.patch,
+            &mut item.trace,
+        ];
+        for operation in operations.into_iter().flatten() {
+            let statuses = layer_statuses(operation);
+            let responses = operation.responses.get_or_insert_with(Default::default);
+            for (code, description) in statuses {
+                responses
+                    .responses
+                    .entry(StatusCode::Code(code))
+                    .or_insert_with(|| {
+                        ReferenceOr::Item(Response {
+                            description: description.to_owned(),
+                            ..Response::default()
+                        })
+                    });
+            }
+        }
+    }
+}
+
+/// The statuses the layers in front of `operation` can answer.
+fn layer_statuses(operation: &Operation) -> Vec<(u16, &'static str)> {
+    let accepts = |scheme: &str| {
+        operation
+            .security
+            .iter()
+            .any(|requirement| requirement.contains_key(scheme))
+    };
+    let mut statuses = Vec::new();
+    if operation.security.is_empty().not() {
+        statuses.push((401, "Unauthorized. Invalid credentials were provided."));
+    }
+    // A write-tier route refuses a read-only token.
+    if accepts("BearerAuth") {
+        statuses.push((403, "Forbidden. Insufficient permissions."));
+    }
+    // The throttle guards token and password checks. A session is never throttled.
+    if accepts("BearerAuth") || accepts("BasicAuth") {
+        statuses.push((
+            429,
+            "Too Many Requests. Login attempts have been rate limited.",
+        ));
+    }
+    let json_body = operation
+        .request_body
+        .as_ref()
+        .and_then(ReferenceOr::as_item)
+        .is_some_and(|body| body.content.contains_key("application/json"));
+    if json_body {
+        statuses.push((400, "Bad Request. The request is invalid"));
+        statuses.push((
+            415,
+            "Unsupported Media Type. The body must be sent as application/json.",
+        ));
+        statuses.push((
+            422,
+            "Unprocessable Entity. The body does not match its schema.",
+        ));
+    }
+    statuses
 }
 
 /// Folds the serialize-direction definitions into `api`, after aide's request-direction
@@ -280,25 +446,44 @@ const NAMED_SCHEMA_KEYWORDS: [&str; 5] = [
     "definitions",
 ];
 
-/// Writes tuples back as `prefixItems`. Both generators use schemars' draft-07 settings, whose
+/// Writes a tuple back as `prefixItems`. Both generators use schemars' draft-07 settings, whose
 /// `ReplacePrefixItems` transform emits a tuple as `items: [..]`. `OpenAPI` 3.1 schemas are
 /// JSON Schema 2020-12, where an `items` array is invalid.
-fn restore_prefix_items(root: &mut Map<String, Value>) {
+fn restore_prefix_items(object: &mut Map<String, Value>) {
+    if object.get("items").is_some_and(Value::is_array) {
+        assert!(object.contains_key("prefixItems").not());
+        let Some(tuple @ Value::Array(_)) = object.remove("items") else {
+            unreachable!("items was checked to be an array");
+        };
+        object.insert("prefixItems".into(), tuple);
+        // draft-07 holds the schema for items past the tuple here.
+        if let Some(rest) = object.remove("additionalItems") {
+            object.insert("items".into(), rest);
+        }
+    }
+    assert!(object.contains_key("additionalItems").not());
+}
+
+/// Gives wider unsigned integers their type's maximum. schemars bounds `uint8` and `uint16`,
+/// but gives `uint32`, `uint64` and `uint` only `minimum: 0`, so a client sees no limit and an
+/// overflowing value meets a 422. A tighter `maximum` already set is kept.
+fn bound_unsigned_integers(object: &mut Map<String, Value>) {
+    let maximum = match object.get("format").and_then(Value::as_str) {
+        Some("uint32") => u64::from(u32::MAX),
+        Some("uint64") => u64::MAX,
+        Some("uint") => u64::try_from(usize::MAX).expect("usize fits in u64"),
+        _ => return,
+    };
+    object.entry("maximum").or_insert(maximum.into());
+}
+
+/// Visits a schema and every subschema in it, each before its children, so a visit may
+/// reshape the node it is given.
+fn walk_subschemas(root: &mut Map<String, Value>, visit: &mut impl FnMut(&mut Map<String, Value>)) {
     let mut stack = vec![root];
     // Each node is popped once and pushes only its own children, so this ends.
     while let Some(object) = stack.pop() {
-        if object.get("items").is_some_and(Value::is_array) {
-            assert!(object.contains_key("prefixItems").not());
-            let Some(tuple @ Value::Array(_)) = object.remove("items") else {
-                unreachable!("items was checked to be an array");
-            };
-            object.insert("prefixItems".into(), tuple);
-            // draft-07 holds the schema for items past the tuple here.
-            if let Some(rest) = object.remove("additionalItems") {
-                object.insert("items".into(), rest);
-            }
-        }
-        assert!(object.contains_key("additionalItems").not());
+        visit(object);
         for (keyword, value) in object.iter_mut() {
             if DATA_KEYWORDS.contains(&keyword.as_str()) {
                 continue;
@@ -603,6 +788,56 @@ mod tests {
     use aide::axum::routing::{get, post};
     use aide::axum::ApiRouter;
     use serde::Deserialize;
+
+    /// Goal: a body documented as an object must be one. `serde_json` alone reads a struct from
+    /// an array of its fields, so `[null, null]` was a valid `StatusRequest`.
+    /// Method: read a struct from an object, then from an array of its fields.
+    #[test]
+    fn request_structs_refuse_arrays() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        struct Body {
+            all: Option<bool>,
+            since: Option<String>,
+        }
+        let read = |text: &str| serde_json::from_str::<ObjectsOnly<Body>>(text).map(|o| o.0);
+
+        assert_eq!(
+            read(r#"{"all": true}"#).unwrap(),
+            Body {
+                all: Some(true),
+                since: None
+            }
+        );
+        let refused = read("[null, null]").unwrap_err().to_string();
+        assert!(refused.contains("expected struct Body"), "{refused}");
+    }
+
+    /// Goal: only the top level changes. A list body and the lists and nested values inside an
+    /// object read as before.
+    /// Method: read a top level list and an object holding nested lists.
+    #[test]
+    fn lists_still_read_as_lists() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        struct Pair(u8, u8);
+        #[derive(Debug, Deserialize, PartialEq)]
+        struct Body {
+            pairs: Vec<Pair>,
+        }
+
+        let list = serde_json::from_str::<ObjectsOnly<Vec<u8>>>("[1, 2]")
+            .unwrap()
+            .0;
+        assert_eq!(list, vec![1, 2]);
+        let body = serde_json::from_str::<ObjectsOnly<Body>>(r#"{"pairs": [[1, 2]]}"#)
+            .unwrap()
+            .0;
+        assert_eq!(
+            body,
+            Body {
+                pairs: vec![Pair(1, 2)]
+            }
+        );
+    }
 
     /// Renamed only when sent, like `DeviceDto::d_type`.
     #[derive(Serialize, Deserialize, JsonSchema)]
@@ -988,7 +1223,7 @@ mod tests {
             },
         });
         let object = schema.as_object_mut().expect("an object");
-        restore_prefix_items(object);
+        walk_subschemas(object, &mut restore_prefix_items);
         assert_eq!(schema["default"], serde_json::json!({"items": [1, 2]}));
         let field = &schema["properties"]["default"];
         assert_eq!(

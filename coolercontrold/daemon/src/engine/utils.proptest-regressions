@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5316802bd80cd8831aa829cbbc66598253c20ab718fb0a2a1bc18d958ba36237 # shrinks to curve = [(0.0, 89)], critical = 50.0, max_duty = 1
+cc 82e92f6fc67e002632da52c9e450a4fac91d28c2e06bb35fc436ec5550d88ec4 # shrinks to curve = [(0.0, 2)], critical = 50.0, max_duty = 1, temp_a = 0.0, temp_b = 0.0
