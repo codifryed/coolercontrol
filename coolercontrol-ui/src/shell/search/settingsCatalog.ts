@@ -5,13 +5,14 @@
 // under. Hand-authored rather than scraped: the DOM only exists once Settings
 // has been visited, and a scrape could carry no synonyms.
 //
-// settingsCatalog.spec enforces both directions. Every `<UiSettingRow` in
+// catalogs.spec enforces both directions. Every `<UiSettingRow` in
 // AppSettings.vue must carry an id, every static id must appear here, and every
 // key here must resolve in english. Adding setting #30 without indexing it
 // fails CI.
 //
-// The Custom Theme card is a `v-for` of colour pickers behind a dynamic id, so
-// it is indexed once as a page (see pages.ts) rather than eleven times here.
+// The Custom Theme card is indexed once as a page (see pages.ts) rather than
+// row by row here: its colour pickers are a `v-for` behind a dynamic id, and
+// its two theme code rows are on the spec's list of uncatalogued ids.
 //
 // `keywords` are untranslated on purpose. They stay out of the locale files, so
 // the 12-locale parity check never sees them, and the docs and forums they echo
@@ -20,9 +21,9 @@
 export interface SettingsEntry {
     /** Matches the `id` on the row in AppSettings.vue. */
     id: string
-    /** Enclosing UiSettingsCard title. */
+    /** Enclosing UiSettingsCard title, or the Daemon section heading. */
     cardKey: string
-    /** Enclosing UiSettingGroup title, when the card has groups. */
+    /** The daemon group card under the Daemon heading. */
     groupKey?: string
     labelKey: string
     keywords?: readonly string[]

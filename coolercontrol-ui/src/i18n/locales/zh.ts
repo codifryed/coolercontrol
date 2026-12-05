@@ -354,6 +354,14 @@ export default {
                 logging: '日志',
                 backups: '备份',
             },
+            scopes: {
+                interface: '界面',
+                interfaceDescription: '此应用的外观和行为。',
+                daemonDescription: '与硬件通信的后台服务。更改将应用于所有已连接的客户端。',
+            },
+            restartRequired: '需要重启',
+            pendingRestart: '等待守护进程重启的更改：{count}',
+            pendingRestartSaveFailed: '无法保存设置，因此未重启守护进程。',
             applySettingsOnStartup: '启动时应用设置',
             deviceDelayAtStartup: '启动时设备延迟',
             pollingRate: '轮询速率',
@@ -429,7 +437,6 @@ export default {
                 configBackups: '配置文件的备份，会自动创建，也可手动创建。可在此处恢复备份。',
                 debugLogging:
                     '记录详细的 DEBUG 输出以便排查问题。\n输出量很大，收集完日志后请关闭。\n日志页面会说明如何收集。',
-                triggersDaemonRestart: '触发自动守护进程重启',
                 copyThemeCode: '复制代表当前自定义主题的紧凑代码。\n可粘贴到聊天或论坛分享。',
                 pasteThemeCode: '通过他人分享的代码 (cct1:...) 应用自定义主题。',
             },

@@ -365,6 +365,16 @@ export default {
                 logging: 'Logging',
                 backups: 'Backups',
             },
+            scopes: {
+                interface: 'Interface',
+                interfaceDescription: 'How this app looks and behaves.',
+                daemonDescription:
+                    'The background service that talks to your hardware. Changes apply to every connected client.',
+            },
+            restartRequired: 'Requires restart',
+            pendingRestart: 'Changes waiting for a daemon restart: {count}',
+            pendingRestartSaveFailed:
+                'The settings could not be saved, so the daemon was not restarted.',
             applySettingsOnStartup: 'Apply Settings on Startup',
             deviceDelayAtStartup: 'Device Delay at Startup',
             pollingRate: 'Polling Rate',
@@ -447,7 +457,6 @@ export default {
                     'Backups of the configuration files, taken automatically and by hand. Restore one from here.',
                 debugLogging:
                     'Log detailed DEBUG output for troubleshooting.\nThe output is large, so turn this off once the logs are collected.\nThe Logs page shows how to collect them.',
-                triggersDaemonRestart: 'Triggers an automatic daemon restart',
                 copyThemeCode:
                     'Copy a compact code representing your current custom theme.\nShare it by pasting into chat or forums.',
                 pasteThemeCode: 'Apply a custom theme from a code (cct1:...) shared with you.',

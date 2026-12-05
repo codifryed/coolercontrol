@@ -4,8 +4,8 @@
 -->
 
 <script setup lang="ts">
-// Marker next to a control whose change only takes effect after a daemon
-// restart. Sits beside the control like UiLockToggle, warning-colored.
+// Tag beside a setting's label whose change only takes effect after a daemon
+// restart. Goes in the row's label slot, warning-colored.
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import { mdiRestart } from '@mdi/js'
@@ -16,11 +16,9 @@ const { t } = useI18n()
 
 <template>
     <span
-        class="inline-flex h-10 w-8 shrink-0 items-center justify-center text-warning"
-        role="img"
-        :aria-label="t('layout.settings.tooltips.triggersDaemonRestart')"
-        v-tooltip.top="t('layout.settings.tooltips.triggersDaemonRestart')"
+        class="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/40 px-2 text-xs font-medium text-warning"
     >
-        <svg-icon type="mdi" :path="mdiRestart" :size="16" />
+        <svg-icon type="mdi" :path="mdiRestart" :size="12" aria-hidden="true" />
+        {{ t('layout.settings.restartRequired') }}
     </span>
 </template>

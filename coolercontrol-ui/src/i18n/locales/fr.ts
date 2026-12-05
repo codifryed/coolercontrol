@@ -375,6 +375,16 @@ export default {
                 logging: 'Journalisation',
                 backups: 'Sauvegardes',
             },
+            scopes: {
+                interface: 'Interface',
+                interfaceDescription: 'Apparence et comportement de cette application.',
+                daemonDescription:
+                    "Le service d'arrière-plan qui communique avec votre matériel. Les modifications s'appliquent à tous les clients connectés.",
+            },
+            restartRequired: 'Redémarrage requis',
+            pendingRestart: "Modifications en attente d'un redémarrage du daemon : {count}",
+            pendingRestartSaveFailed:
+                "Les paramètres n'ont pas pu être enregistrés, le daemon n'a donc pas été redémarré.",
             applySettingsOnStartup: 'Appliquer les paramètres au démarrage',
             deviceDelayAtStartup:
                 "Délai avant de commencer la communication de l'appareil (en secondes).\nAide avec les appareils qui prennent du temps à s'initialiser ou sont détectés de manière intermittente",
@@ -463,7 +473,6 @@ export default {
                     'Sauvegardes des fichiers de configuration, automatiques et manuelles. Vous pouvez en restaurer une ici.',
                 debugLogging:
                     'Journalise une sortie DEBUG détaillée pour le dépannage.\nLa sortie est volumineuse, désactivez-la une fois les journaux collectés.\nLa page Journaux indique comment les collecter.',
-                triggersDaemonRestart: 'Déclenche un redémarrage automatique du daemon',
                 copyThemeCode:
                     'Copier un code compact représentant votre thème personnalisé actuel.\nPartagez-le dans des chats ou forums.',
                 pasteThemeCode:

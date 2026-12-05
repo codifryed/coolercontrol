@@ -369,6 +369,16 @@ export default {
                 logging: 'ログ',
                 backups: 'バックアップ',
             },
+            scopes: {
+                interface: 'インターフェース',
+                interfaceDescription: 'このアプリの外観と動作。',
+                daemonDescription:
+                    'ハードウェアと通信するバックグラウンドサービスです。変更は接続中のすべてのクライアントに適用されます。',
+            },
+            restartRequired: '再起動が必要',
+            pendingRestart: 'デーモンの再起動待ちの変更: {count}',
+            pendingRestartSaveFailed:
+                '設定を保存できなかったため、デーモンは再起動されませんでした。',
             applySettingsOnStartup: '起動時に設定を適用',
             deviceDelayAtStartup: '起動時のデバイス遅延',
             pollingRate: 'ポーリングレート',
@@ -451,7 +461,6 @@ export default {
                     '設定ファイルのバックアップです。自動と手動で作成されます。ここから復元できます。',
                 debugLogging:
                     'トラブルシューティング用に詳細な DEBUG 出力を記録します。\n出力が大きいため、ログを収集したら無効にしてください。\nログページに収集方法が表示されます。',
-                triggersDaemonRestart: '自動デーモン再起動をトリガーします',
                 copyThemeCode:
                     '現在のカスタムテーマを表すコンパクトなコードをコピーします。\nチャットやフォーラムで共有できます。',
                 pasteThemeCode: '共有されたコード (cct1:...) からカスタムテーマを適用します。',

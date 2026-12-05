@@ -375,6 +375,16 @@ export default {
                 logging: 'Logging',
                 backups: 'Sicherungen',
             },
+            scopes: {
+                interface: 'Oberfläche',
+                interfaceDescription: 'Aussehen und Verhalten dieser App.',
+                daemonDescription:
+                    'Der Hintergrunddienst, der mit Ihrer Hardware kommuniziert. Änderungen gelten für alle verbundenen Clients.',
+            },
+            restartRequired: 'Neustart erforderlich',
+            pendingRestart: 'Änderungen, die auf einen Daemon-Neustart warten: {count}',
+            pendingRestartSaveFailed:
+                'Die Einstellungen konnten nicht gespeichert werden, daher wurde der Daemon nicht neu gestartet.',
             applySettingsOnStartup: 'Einstellungen beim Start anwenden',
             deviceDelayAtStartup: 'Geräteverzögerung beim Start',
             pollingRate: 'Abfragerate',
@@ -458,7 +468,6 @@ export default {
                     'Sicherungen der Konfigurationsdateien, automatisch und von Hand erstellt. Hier lässt sich eine wiederherstellen.',
                 debugLogging:
                     'Detaillierte DEBUG-Ausgabe zur Fehlersuche protokollieren.\nDie Ausgabe ist umfangreich, daher nach dem Sammeln der Logs wieder ausschalten.\nDie Logs-Seite zeigt, wie sie gesammelt werden.',
-                triggersDaemonRestart: 'Löst einen automatischen Daemon-Neustart aus',
                 copyThemeCode:
                     'Einen kompakten Code für dein aktuelles benutzerdefiniertes Theme kopieren.\nTeile ihn in Chats oder Foren.',
                 pasteThemeCode:
