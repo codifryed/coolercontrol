@@ -63,6 +63,12 @@ mod modes;
 mod open_files;
 mod overrides;
 mod paths;
+#[cfg(all(test, feature = "gated-tests"))]
+mod property;
+// Only the gated property tests use this dev-dependency. Named here, so cargo does not call it
+// unused in builds without `gated-tests`.
+#[cfg(all(test, not(feature = "gated-tests")))]
+use proptest as _;
 mod repositories;
 mod rt;
 mod sensors_conf;

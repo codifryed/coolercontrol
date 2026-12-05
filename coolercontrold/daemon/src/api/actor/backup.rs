@@ -158,3 +158,13 @@ impl BackupHandle {
         rx.await?
     }
 }
+
+#[cfg(test)]
+impl BackupHandle {
+    /// A handle whose actor is gone, so every request fails as if the actor had stopped.
+    /// For router tests whose requests never reach a handler.
+    pub fn detached() -> Self {
+        let (sender, _) = mpsc::channel(1);
+        Self { sender }
+    }
+}

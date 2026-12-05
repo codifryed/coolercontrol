@@ -216,6 +216,14 @@ pub async fn get_ui_files(
     Ok(response)
 }
 
+/// The spec's `pattern` for what [`sanitize_file_path`] accepts: relative, no `.` or `..`
+/// segment, no NUL, and a last segment with an extension. Stricter only on empty segments,
+/// which the sanitizer drops. No lookaheads, so every client's regex engine reads it.
+pub const PLUGIN_FILE_PATH_PATTERN: &str = concat!(
+    r"^(([^/\x00.][^/\x00]*|\.[^/\x00.][^/\x00]*|\.\.[^/\x00]+)/)*",
+    r"([^/\x00.][^/\x00]*\.[^/\x00]*|\.\.[^/\x00]+|\.[^/\x00.][^/\x00]*\.[^/\x00]*)$",
+);
+
 /// Sanitize a relative file path for safe use in serving plugin UI files.
 /// Rejects absolute paths, directory traversal, null bytes, and paths without extensions.
 fn sanitize_file_path(file_path: &str) -> Result<PathBuf, CCError> {
@@ -322,7 +330,7 @@ pub async fn proxy_plugin_data(
         .await
         .map_err(|e| CCError::InternalError { msg: e.to_string() })?
         .to_bytes();
-    check_proxy_body_size(body_bytes.len(), PROXY_MAX_REQUEST_BYTES, "request")?;
+    check_proxy_body_size(ProxyBody::Request, body_bytes.len())?;
 
     // The upstream connection and response are wrapped in a timeout.
     tokio::time::timeout(
@@ -330,7 +338,7 @@ pub async fn proxy_plugin_data(
         proxy_upstream(port, &upstream_path, method, auth_header, body_bytes),
     )
     .await
-    .map_err(|_| CCError::InternalError {
+    .map_err(|_| CCError::ExternalError {
         msg: "Plugin proxy request timed out".to_string(),
     })?
 }
@@ -345,13 +353,15 @@ async fn proxy_upstream(
 ) -> Result<Response, CCError> {
     let stream = TcpStream::connect(format!("127.0.0.1:{port}"))
         .await
-        .map_err(|e| CCError::InternalError {
+        .map_err(|e| CCError::ExternalError {
             msg: format!("Cannot connect to plugin proxy on port {port}: {e}"),
         })?;
     let io = TokioIo::new(stream);
     let (mut sender, conn) = http1::handshake(io)
         .await
-        .map_err(|e| CCError::InternalError { msg: e.to_string() })?;
+        .map_err(|e| CCError::ExternalError {
+            msg: format!("Plugin proxy handshake failed: {e}"),
+        })?;
     // Drive the connection in the background.
     // Uses tokio::spawn (not spawn_local) because axum handlers run outside a LocalSet.
     tokio::spawn(async move {
@@ -374,7 +384,7 @@ async fn proxy_upstream(
         sender
             .send_request(upstream_req)
             .await
-            .map_err(|e| CCError::InternalError {
+            .map_err(|e| CCError::ExternalError {
                 msg: format!("Plugin proxy request failed: {e}"),
             })?;
 
@@ -384,9 +394,11 @@ async fn proxy_upstream(
         .into_body()
         .collect()
         .await
-        .map_err(|e| CCError::InternalError { msg: e.to_string() })?
+        .map_err(|e| CCError::ExternalError {
+            msg: format!("Plugin proxy response failed: {e}"),
+        })?
         .to_bytes();
-    check_proxy_body_size(resp_bytes.len(), PROXY_MAX_RESPONSE_BYTES, "response")?;
+    check_proxy_body_size(ProxyBody::Response, resp_bytes.len())?;
 
     let mut response = Response::builder()
         .status(status)
@@ -401,13 +413,29 @@ async fn proxy_upstream(
     Ok(response)
 }
 
-fn check_proxy_body_size(len: usize, max: usize, label: &str) -> Result<(), CCError> {
-    if len > max {
-        return Err(CCError::InternalError {
-            msg: format!("Plugin proxy {label} too large: {len} bytes (max {max})"),
-        });
+#[derive(Debug, Clone, Copy)]
+enum ProxyBody {
+    Request,
+    Response,
+}
+
+/// An oversized request is the client's mistake (400); an oversized response is the plugin's
+/// (502).
+fn check_proxy_body_size(body: ProxyBody, len: usize) -> Result<(), CCError> {
+    let (label, max, to_error): (_, _, fn(String) -> CCError) = match body {
+        ProxyBody::Request => ("request", PROXY_MAX_REQUEST_BYTES, |msg| {
+            CCError::UserError { msg }
+        }),
+        ProxyBody::Response => ("response", PROXY_MAX_RESPONSE_BYTES, |msg| {
+            CCError::ExternalError { msg }
+        }),
+    };
+    if len <= max {
+        return Ok(());
     }
-    Ok(())
+    Err(to_error(format!(
+        "Plugin proxy {label} too large: {len} bytes (max {max})"
+    )))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -418,6 +446,8 @@ pub struct PluginPath {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PluginUiPath {
     pub plugin_id: String,
+    /// A relative path to a file with an extension, in the plugin's UI folder.
+    #[schemars(pattern(PLUGIN_FILE_PATH_PATTERN))]
     pub file_path: String,
 }
 
@@ -522,6 +552,48 @@ mod tests {
         );
     }
 
+    /// The spec's file path pattern against the sanitizer the route runs.
+    // Random inputs differ per run, so these run in CI only, not in distro builds.
+    #[cfg(feature = "gated-tests")]
+    mod file_path_pattern_properties {
+        use super::*;
+        use proptest::prelude::*;
+        use regex::Regex;
+        use std::sync::LazyLock;
+
+        static PATTERN: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(PLUGIN_FILE_PATH_PATTERN).unwrap());
+
+        proptest! {
+            #![proptest_config(crate::property::config())]
+
+            /// Goal: the spec never promises a path the route refuses.
+            #[test]
+            fn pattern_accepts_only_sanitized_paths(path in "[a./\\x00]{0,12}") {
+                if PATTERN.is_match(&path) {
+                    prop_assert!(sanitize_file_path(&path).is_ok(), "{path:?}");
+                }
+            }
+
+            /// Goal: without empty or `.` segments, which the sanitizer silently drops, the
+            /// pattern and the route accept the same paths.
+            #[test]
+            fn pattern_matches_the_sanitizer(
+                segments in prop::collection::vec("[a.\\x00]{1,4}", 1..4),
+            ) {
+                prop_assume!(segments.iter().all(|segment| segment != "."));
+                let path = segments.join("/");
+
+                prop_assert_eq!(
+                    PATTERN.is_match(&path),
+                    sanitize_file_path(&path).is_ok(),
+                    "{:?}",
+                    path
+                );
+            }
+        }
+    }
+
     #[test]
     fn test_sanitize_file_path_valid_simple() {
         // A simple file at the root of the ui directory.
@@ -610,44 +682,30 @@ mod tests {
     #[test]
     fn test_proxy_body_size_under_limit() {
         // Body within limit should succeed.
-        assert!(check_proxy_body_size(1024, PROXY_MAX_RESPONSE_BYTES, "response").is_ok());
+        assert!(check_proxy_body_size(ProxyBody::Response, 1024).is_ok());
     }
 
     #[test]
     fn test_proxy_body_size_at_limit() {
         // Body exactly at limit should succeed.
-        assert!(check_proxy_body_size(
-            PROXY_MAX_RESPONSE_BYTES,
-            PROXY_MAX_RESPONSE_BYTES,
-            "response"
-        )
-        .is_ok());
+        assert!(check_proxy_body_size(ProxyBody::Response, PROXY_MAX_RESPONSE_BYTES).is_ok());
     }
 
     #[test]
     fn test_proxy_body_size_over_limit() {
-        // Body exceeding limit should fail.
-        let result = check_proxy_body_size(
-            PROXY_MAX_RESPONSE_BYTES + 1,
-            PROXY_MAX_RESPONSE_BYTES,
-            "response",
-        );
-        assert!(result.is_err());
+        // A response past the limit is the plugin's failure: 502.
+        let result = check_proxy_body_size(ProxyBody::Response, PROXY_MAX_RESPONSE_BYTES + 1);
+        assert!(matches!(result, Err(CCError::ExternalError { .. })));
     }
 
     #[test]
     fn test_proxy_request_body_size_limit() {
-        // Request body exceeding the tighter request limit should fail.
-        assert!(check_proxy_body_size(
-            PROXY_MAX_REQUEST_BYTES + 1,
-            PROXY_MAX_REQUEST_BYTES,
-            "request"
-        )
-        .is_err());
-        assert!(
-            check_proxy_body_size(PROXY_MAX_REQUEST_BYTES, PROXY_MAX_REQUEST_BYTES, "request")
-                .is_ok()
-        );
+        // A request past the tighter request limit is the client's mistake: 400.
+        assert!(matches!(
+            check_proxy_body_size(ProxyBody::Request, PROXY_MAX_REQUEST_BYTES + 1),
+            Err(CCError::UserError { .. })
+        ));
+        assert!(check_proxy_body_size(ProxyBody::Request, PROXY_MAX_REQUEST_BYTES).is_ok());
     }
 
     #[test]

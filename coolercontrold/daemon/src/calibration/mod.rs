@@ -19,8 +19,11 @@ mod state;
 mod store;
 
 pub use augmenter::{install_augmenter_on_all_devices, CalibrationStatusAugmenter};
-pub use batch::{BatchBeginError, BatchEntry, BatchEntryPhase, CalibrationBatchState};
+// Only engine tests read it.
 #[cfg_attr(not(test), allow(unused_imports))]
+pub use batch::MAX_BATCH_CHANNELS;
+pub use batch::{BatchBeginError, BatchEntry, BatchEntryPhase, CalibrationBatchState};
+#[cfg(test)]
 pub use curve::DutySample;
 pub use curve::{effective_speed_options, Calibration, CalibrationWarning, CurveKind};
 pub use diagnoser::{

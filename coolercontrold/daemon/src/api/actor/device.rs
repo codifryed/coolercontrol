@@ -208,6 +208,18 @@ impl DeviceActor {
         Err(hand_back_err)
     }
 
+    /// A setting names its device and channel in the request path, so one that is not there
+    /// is the client's mistake. Checked before the engine runs, which would answer a 500.
+    fn verify_channel_available(&self, device_uid: &DeviceUID, channel_name: &str) -> Result<()> {
+        if channel_is_available(&self.all_devices, device_uid, channel_name) {
+            return Ok(());
+        }
+        Err(CCError::NotFound {
+            msg: format!("No channel {channel_name} on device {device_uid}"),
+        }
+        .into())
+    }
+
     /// Whether applying this Profile hands the channel back, as Unmanaged does.
     async fn is_default_profile(&self, profile_uid: &ProfileUID) -> bool {
         self.config.get_profiles().await.is_ok_and(|profiles| {
@@ -392,6 +404,7 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                 respond_to,
             } => {
                 let result = async {
+                    self.verify_channel_available(&device_uid, &channel_name)?;
                     self.engine
                         .set_fixed_speed(&device_uid, &channel_name, duty)
                         .await?;
@@ -412,6 +425,7 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                 respond_to,
             } => {
                 let result = async {
+                    self.verify_channel_available(&device_uid, &channel_name)?;
                     let applied = self
                         .engine
                         .set_profile(&device_uid, &channel_name, &profile_uid)
@@ -437,6 +451,7 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                 respond_to,
             } => {
                 let result = async {
+                    self.verify_channel_available(&device_uid, &channel_name)?;
                     self.engine
                         .set_lcd(&device_uid, &channel_name, &lcd_settings, log_success)
                         .await?;
@@ -457,6 +472,7 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                 respond_to,
             } => {
                 let result = async {
+                    self.verify_channel_available(&device_uid, &channel_name)?;
                     self.engine
                         .set_lighting(&device_uid, &channel_name, &lighting_settings)
                         .await?;
@@ -506,6 +522,7 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                 respond_to,
             } => {
                 let result = async {
+                    self.verify_channel_available(&device_uid, &channel_name)?;
                     let applied = self.engine.set_reset(&device_uid, &channel_name).await;
                     let config_setting = Setting {
                         channel_name,
@@ -947,6 +964,16 @@ fn apply_name_overrides(overrides: &OverridesController, devices: &mut [DeviceDt
 }
 
 #[cfg(test)]
+impl DeviceHandle {
+    /// A handle whose actor is gone, so every request fails as if the actor had stopped.
+    /// For router tests whose requests never reach a handler.
+    pub fn detached() -> Self {
+        let (sender, _) = mpsc::channel(1);
+        Self { sender }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::api::devices;
@@ -1281,6 +1308,35 @@ mod tests {
                 vec![graph_profile_setting()]
             );
             assert!(is_mode_active(&modes_controller));
+        });
+    }
+
+    fn error_kind(result: Result<()>) -> Option<CCError> {
+        result.unwrap_err().downcast::<CCError>().ok()
+    }
+
+    /// Goal: a setting naming a device, channel or Profile that is not there is the client's
+    /// mistake, answered 404 or 400 rather than 500. Method: send each to a fan device.
+    #[test]
+    #[serial(modes_file)]
+    fn unknown_targets_are_the_clients_mistake() {
+        crate::rt::test_runtime(async {
+            let (mut actor, _config, _modes_controller, device_uid) =
+                actor_with_unreachable_fan().await;
+
+            let unknown_device = "no-such-device".to_string();
+            assert!(matches!(
+                error_kind(send_reset(&mut actor, &unknown_device, "fan1").await),
+                Some(CCError::NotFound { .. })
+            ));
+            assert!(matches!(
+                error_kind(send_reset(&mut actor, &device_uid, "fan9").await),
+                Some(CCError::NotFound { .. })
+            ));
+            assert!(matches!(
+                error_kind(send_profile(&mut actor, &device_uid, "missing-profile").await),
+                Some(CCError::UserError { .. })
+            ));
         });
     }
 

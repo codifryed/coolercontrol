@@ -3,10 +3,11 @@
 
 use crate::api::Json;
 use crate::api::{handle_error, validate_name_string, AppState, CCError};
-use crate::setting::{Profile, ProfileType, ProfileUID};
+use crate::setting::{Profile, ProfileKind, ProfileType, ProfileUID};
 use axum::extract::{Path, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::ops::Not;
 
 /// Retrieves the persisted Profile list
 pub async fn get_all(
@@ -56,7 +57,7 @@ pub async fn delete(
         .map_err(handle_error)
 }
 
-fn validate_profile(profile: &Profile) -> Result<(), CCError> {
+pub fn validate_profile(profile: &Profile) -> Result<(), CCError> {
     validate_name_string(&profile.name)?;
     if profile.uid.is_empty() {
         return Err(CCError::UserError {
@@ -86,54 +87,100 @@ fn validate_profile(profile: &Profile) -> Result<(), CCError> {
             });
         }
     } else if profile.p_type() == ProfileType::Graph {
-        if profile.function_uid.is_empty() {
-            // A Valid function_uid is verified upon entity creation/update
-            return Err(CCError::UserError {
-                msg: "A Graph profile must have a Function".to_string(),
-            });
-        }
-        if profile.temp_source().is_none() {
-            // A Valid temp_source is verified upon entity creation/update
-            return Err(CCError::UserError {
-                msg: "A Graph profile must have a Temp Source".to_string(),
-            });
-        }
-        if profile.temp_source().unwrap().temp_name.is_empty() {
-            return Err(CCError::UserError {
-                msg: "A Graph profile must have a valid Temp Source Name".to_string(),
-            });
-        }
-        if profile.temp_source().unwrap().device_uid.is_empty() {
-            return Err(CCError::UserError {
-                msg: "A Graph profile must have a valid Temp Source DeviceUID".to_string(),
-            });
-        }
-        if profile.speed_profile().is_none() {
-            return Err(CCError::UserError {
-                msg: "A Graph profile must have a Speed Profile set".to_string(),
-            });
-        }
-        if profile.speed_profile().unwrap().is_empty() {
-            return Err(CCError::UserError {
-                msg: "A Graph profile must have a Speed Profile with values".to_string(),
-            });
-        }
+        validate_graph(profile)?;
     } else if profile.p_type() == ProfileType::Overlay {
-        if profile.member_profile_uids().is_empty() {
+        validate_overlay(profile)?;
+    }
+    Ok(())
+}
+
+fn validate_graph(profile: &Profile) -> Result<(), CCError> {
+    if profile.function_uid.is_empty() {
+        // A Valid function_uid is verified upon entity creation/update
+        return Err(CCError::UserError {
+            msg: "A Graph profile must have a Function".to_string(),
+        });
+    }
+    if profile.temp_source().is_none() {
+        // A Valid temp_source is verified upon entity creation/update
+        return Err(CCError::UserError {
+            msg: "A Graph profile must have a Temp Source".to_string(),
+        });
+    }
+    if profile.temp_source().unwrap().temp_name.is_empty() {
+        return Err(CCError::UserError {
+            msg: "A Graph profile must have a valid Temp Source Name".to_string(),
+        });
+    }
+    if profile.temp_source().unwrap().device_uid.is_empty() {
+        return Err(CCError::UserError {
+            msg: "A Graph profile must have a valid Temp Source DeviceUID".to_string(),
+        });
+    }
+    let Some(speed_profile) = profile.speed_profile() else {
+        return Err(CCError::UserError {
+            msg: "A Graph profile must have a Speed Profile set".to_string(),
+        });
+    };
+    if speed_profile.is_empty() {
+        return Err(CCError::UserError {
+            msg: "A Graph profile must have a Speed Profile with values".to_string(),
+        });
+    }
+    // Firmware curves take the steps as sent, without the engine's normalizing.
+    if let Some(&(temp, duty)) = speed_profile.iter().find(|&&(_, duty)| duty > 100) {
+        return Err(CCError::UserError {
+            msg: format!("A Graph profile duty must be 100 or less, not {duty} at {temp}"),
+        });
+    }
+    // The chart's axis bounds. The config loader clamps to these ranges, so a value outside
+    // them would change on the next start.
+    if let ProfileKind::Graph {
+        temp_min, temp_max, ..
+    } = &profile.kind
+    {
+        if temp_min.is_some_and(|temp| (0.0..=100.0).contains(&temp).not()) {
             return Err(CCError::UserError {
-                msg: "An Overlay profile must have at least one member profile".to_string(),
+                msg: "A Graph profile temp_min must be from 0 to 100".to_string(),
             });
         }
-        if profile.offset_profile().is_none() {
+        if temp_max.is_some_and(|temp| (0.0..=200.0).contains(&temp).not()) {
             return Err(CCError::UserError {
-                msg: "An Overlay profile must have an Offset Profile set".to_string(),
+                msg: "A Graph profile temp_max must be from 0 to 200".to_string(),
             });
         }
-        if profile.offset_profile().unwrap().is_empty() {
-            return Err(CCError::UserError {
-                msg: "An Overlay profile must have an Offset Profile with values".to_string(),
-            });
-        }
+    }
+    Ok(())
+}
+
+fn validate_overlay(profile: &Profile) -> Result<(), CCError> {
+    if profile.member_profile_uids().is_empty() {
+        return Err(CCError::UserError {
+            msg: "An Overlay profile must have at least one member profile".to_string(),
+        });
+    }
+    let Some(offset_profile) = profile.offset_profile() else {
+        return Err(CCError::UserError {
+            msg: "An Overlay profile must have an Offset Profile set".to_string(),
+        });
+    };
+    if offset_profile.is_empty() {
+        return Err(CCError::UserError {
+            msg: "An Overlay profile must have an Offset Profile with values".to_string(),
+        });
+    }
+    // The config loader clamps to these ranges, so a value outside them would change on
+    // the next start.
+    if let Some(&(duty, offset)) = offset_profile
+        .iter()
+        .find(|&&(duty, offset)| duty > 100 || (-100..=100).contains(&offset).not())
+    {
+        return Err(CCError::UserError {
+            msg: format!(
+                "An Overlay profile needs duties of 100 or less and offsets from -100 to \
+                 100, not offset {offset} at duty {duty}"
+            ),
+        });
     }
     Ok(())
 }
@@ -151,7 +198,6 @@ pub struct ProfilePath {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setting::ProfileKind;
 
     fn fixed_profile(speed_fixed: Option<u8>) -> Profile {
         Profile {
@@ -177,5 +223,75 @@ mod tests {
     #[test]
     fn a_fixed_profile_without_a_speed_is_rejected() {
         assert!(validate_profile(&fixed_profile(None)).is_err());
+    }
+
+    fn graph_profile(speed_profile: Vec<(f64, u8)>) -> Profile {
+        Profile {
+            uid: "prof-1".to_string(),
+            name: "Graph".to_string(),
+            function_uid: "fn-1".to_string(),
+            kind: ProfileKind::Graph {
+                speed_profile: Some(speed_profile),
+                temp_source: Some(crate::setting::TempSource {
+                    temp_name: "temp1".to_string(),
+                    device_uid: "dev-1".to_string(),
+                }),
+                temp_min: None,
+                temp_max: None,
+            },
+        }
+    }
+
+    /// Goal: firmware curves take the steps as sent, so a duty over 100 is refused at the API.
+    /// Method: validate a curve topping out at 100, then one with 101.
+    #[test]
+    fn a_graph_duty_above_100_is_rejected() {
+        assert!(validate_profile(&graph_profile(vec![(20.0, 0), (60.0, 100)])).is_ok());
+        assert!(matches!(
+            validate_profile(&graph_profile(vec![(20.0, 50), (60.0, 101)])),
+            Err(CCError::UserError { .. })
+        ));
+    }
+
+    /// Goal: axis bounds the config loader would clamp are refused, not changed on restart.
+    /// Method: validate the widest allowed bounds, then each bound one step past it.
+    #[test]
+    fn graph_axis_bounds_must_survive_a_restart() {
+        let with_bounds = |min: f64, max: f64| {
+            let mut profile = graph_profile(vec![(20.0, 50)]);
+            if let ProfileKind::Graph {
+                temp_min, temp_max, ..
+            } = &mut profile.kind
+            {
+                *temp_min = Some(min);
+                *temp_max = Some(max);
+            }
+            validate_profile(&profile)
+        };
+        assert!(with_bounds(0.0, 200.0).is_ok());
+        assert!(with_bounds(-1.0, 100.0).is_err());
+        assert!(with_bounds(101.0, 150.0).is_err());
+        assert!(with_bounds(0.0, 201.0).is_err());
+    }
+
+    /// Goal: offsets the config loader would clamp are refused, not changed on restart.
+    /// Method: validate the extreme allowed steps, then each value one step past its range.
+    #[test]
+    fn overlay_offsets_must_survive_a_restart() {
+        let with_offsets = |offset_profile: Vec<(u8, i8)>| {
+            validate_profile(&Profile {
+                uid: "prof-1".to_string(),
+                name: "Overlay".to_string(),
+                function_uid: "fn-1".to_string(),
+                kind: ProfileKind::Overlay {
+                    member_profile_uids: vec!["prof-2".to_string()],
+                    offset_profile: Some(offset_profile),
+                },
+            })
+        };
+        assert!(with_offsets(vec![(0, -100), (100, 100)]).is_ok());
+        assert!(with_offsets(vec![(0, -101)]).is_err());
+        assert!(with_offsets(vec![(50, 101)]).is_err());
+        assert!(with_offsets(vec![(101, 0)]).is_err());
     }
 }

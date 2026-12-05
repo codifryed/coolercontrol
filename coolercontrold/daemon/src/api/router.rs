@@ -486,6 +486,11 @@ fn device_routes() -> ApiRouter<AppState> {
                     .summary("Retrieve Device Channel LCD")
                     .description("Retrieves the currently applied LCD Image file.")
                     .tag("device")
+                    .with(documented_response(
+                        200,
+                        Some("image/*"),
+                        "The LCD image file.",
+                    ))
                     .security_requirement("CookieAuth")
                     .security_requirement("BearerAuth")
             })
@@ -502,6 +507,11 @@ fn device_routes() -> ApiRouter<AppState> {
                 and is used internally before applying the image to the device.",
                     )
                     .tag("device")
+                    .with(documented_response(
+                        200,
+                        Some("image/*"),
+                        "The processed image file.",
+                    ))
                     .security_requirement("CookieAuth")
                     .security_requirement("BearerAuth")
             })
@@ -657,33 +667,38 @@ fn status_routes() -> ApiRouter<AppState> {
 }
 
 fn stats_routes() -> ApiRouter<AppState> {
-    ApiRouter::new().api_route(
-        "/stats",
-        get_with(stats::get_all, |o| {
-            o.id("getChannelStats")
-                .summary("Retrieve Channel Stats")
-                .description(
-                    "Returns running min/max/avg/count per channel and temp since \
+    ApiRouter::new()
+        .api_route(
+            "/stats",
+            get_with(stats::get_all, |o| {
+                o.id("getChannelStats")
+                    .summary("Retrieve Channel Stats")
+                    .description(
+                        "Returns running min/max/avg/count per channel and temp since \
                          daemon start. Entries are present once observed at least once.",
-                )
-                .tag("stats")
-                .security_requirement("CookieAuth")
-                .security_requirement("BearerAuth")
-        })
-        .delete_with(stats::delete_all, |o| {
-            o.id("resetChannelStats")
-                .summary("Reset Channel Stats")
-                .description(
-                    "Clears all running stats and reseeds each from the most recent \
+                    )
+                    .tag("stats")
+                    .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
+            })
+            .layer(axum::middleware::from_fn(auth::auth_middleware)),
+        )
+        .api_route(
+            "/stats",
+            delete_with(stats::delete_all, |o| {
+                o.id("resetChannelStats")
+                    .summary("Reset Channel Stats")
+                    .description(
+                        "Clears all running stats and reseeds each from the most recent \
                          status with count=1. Channels absent from the most recent status \
                          are dropped and will reseed naturally on their next observation.",
-                )
-                .tag("stats")
-                .security_requirement("CookieAuth")
-                .security_requirement("BearerAuth")
-        })
-        .layer(axum::middleware::from_fn(auth::auth_middleware)),
-    )
+                    )
+                    .tag("stats")
+                    .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
+            })
+            .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
+        )
 }
 
 fn profile_routes() -> ApiRouter<AppState> {
@@ -1286,6 +1301,11 @@ fn plugins_routes() -> ApiRouter<AppState> {
                 o.id("getPluginLib").summary("CoolerControl Plugin UI Library")
                     .description("Returns the CoolerControl plugin UI library for plugins to use in their UI code.")
                     .tag("plugins")
+                    .with(documented_response(
+                        200,
+                        Some("text/javascript"),
+                        "The plugin UI library.",
+                    ))
                     // Due to the request coming from inside an iframe, this needs to be public
             })
         )
@@ -1389,6 +1409,7 @@ fn plugins_routes() -> ApiRouter<AppState> {
                         "Returns the CoolerControl plugin UI file for the given plugin ID. Supports nested paths.",
                     )
                     .tag("plugins")
+                    .with(documented_response(200, Some("*/*"), "The plugin UI file."))
                     .security_requirement("CookieAuth")
             })
             .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
@@ -1402,6 +1423,11 @@ fn plugins_routes() -> ApiRouter<AppState> {
                          The plugin must declare [proxy] in its manifest.",
                     )
                     .tag("plugins")
+                    .with(documented_response(
+                        200,
+                        Some("*/*"),
+                        "The plugin's response, as it sent it.",
+                    ))
                     .security_requirement("CookieAuth")
             })
             .post_with(plugins::proxy_plugin_data, |o| {
@@ -1410,6 +1436,11 @@ fn plugins_routes() -> ApiRouter<AppState> {
                         "Reverse-proxies a POST request to the plugin's local HTTP server.",
                     )
                     .tag("plugins")
+                    .with(documented_response(
+                        200,
+                        Some("*/*"),
+                        "The plugin's response, as it sent it.",
+                    ))
                     .security_requirement("CookieAuth")
             })
             .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
@@ -1514,9 +1545,17 @@ fn calibration_batch_routes() -> ApiRouter<AppState> {
                     .summary("Start a calibration batch")
                     .description(
                         "Queues calibration of the given channels and returns 202. \
-                         Returns 409 when a batch is already active or the request is invalid.",
+                         Returns 400 for an empty or oversized batch, 404 when a channel is \
+                         not found, and 409 when a batch is already active or an alert is \
+                         active on a channel.",
                     )
                     .tag("calibration")
+                    .with(documented_response(202, None, "The batch is queued."))
+                    .with(documented_response(
+                        409,
+                        None,
+                        "Conflict. A batch is already active, or an alert is active on a channel.",
+                    ))
                     .security_requirement("CookieAuth")
                     .security_requirement("BearerAuth")
             })
@@ -1570,6 +1609,12 @@ fn calibration_routes() -> ApiRouter<AppState> {
                          Returns 409 when a diagnosis is already in flight for the channel.",
                     )
                     .tag("calibration")
+                    .with(documented_response(202, None, "The diagnosis is queued."))
+                    .with(documented_response(
+                        409,
+                        None,
+                        "Conflict. A diagnosis is already in flight for the channel.",
+                    ))
                     .security_requirement("CookieAuth")
                     .security_requirement("BearerAuth")
             })
@@ -1617,7 +1662,11 @@ fn calibration_routes() -> ApiRouter<AppState> {
                     .security_requirement("CookieAuth")
                     .security_requirement("BearerAuth")
             })
-            .delete_with(calibration::delete, |o| {
+            .layer(axum::middleware::from_fn(auth::auth_middleware)),
+        )
+        .api_route(
+            "/calibrations/{device_uid}/channels/{channel_name}",
+            delete_with(calibration::delete, |o| {
                 o.id("deleteCalibration")
                     .summary("Delete the stored calibration")
                     .description(
@@ -1628,7 +1677,7 @@ fn calibration_routes() -> ApiRouter<AppState> {
                     .security_requirement("CookieAuth")
                     .security_requirement("BearerAuth")
             })
-            .layer(axum::middleware::from_fn(auth::auth_middleware)),
+            .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
         )
         .api_route(
             "/calibrations/{device_uid}/channels/{channel_name}/overrides",
@@ -1889,6 +1938,11 @@ fn metrics_routes() -> ApiRouter<AppState> {
                 .summary("Prometheus Metrics")
                 .description("Returns device sensor data in Prometheus text exposition format.")
                 .tag("metrics")
+                .with(documented_response(
+                    200,
+                    Some("text/plain"),
+                    "Metrics in Prometheus text format.",
+                ))
                 .security_requirement("CookieAuth")
                 .security_requirement("BearerAuth")
         })
@@ -1935,6 +1989,7 @@ fn legacy_sse_routes() -> ApiRouter<AppState> {
                          Server Sent Events for a Log stream",
                     )
                     .tag("sse")
+                    .response::<200, sse::SseStream>()
                     .security_requirement("CookieAuth")
                     .security_requirement("BearerAuth")
                     .with(deprecated)
@@ -1951,6 +2006,7 @@ fn legacy_sse_routes() -> ApiRouter<AppState> {
                          the Server Sent Events for a Status stream",
                     )
                     .tag("sse")
+                    .response::<200, sse::SseStream>()
                     .security_requirement("CookieAuth")
                     .security_requirement("BearerAuth")
                     .with(deprecated)
@@ -1967,6 +2023,7 @@ fn legacy_sse_routes() -> ApiRouter<AppState> {
                          Server Sent Events for a ModeActivated stream",
                     )
                     .tag("sse")
+                    .response::<200, sse::SseStream>()
                     .security_requirement("CookieAuth")
                     .security_requirement("BearerAuth")
                     .with(deprecated)
@@ -1991,6 +2048,7 @@ fn legacy_sse_event_routes() -> ApiRouter<AppState> {
                          for when an Alert State has changed",
                     )
                     .tag("sse")
+                    .response::<200, sse::SseStream>()
                     .security_requirement("CookieAuth")
                     .security_requirement("BearerAuth")
                     .with(deprecated)
@@ -2007,6 +2065,7 @@ fn legacy_sse_event_routes() -> ApiRouter<AppState> {
                          Events for desktop notifications that should be displayed to the user",
                     )
                     .tag("sse")
+                    .response::<200, sse::SseStream>()
                     .security_requirement("CookieAuth")
                     .security_requirement("BearerAuth")
                     .with(deprecated)
@@ -2019,6 +2078,52 @@ fn legacy_sse_event_routes() -> ApiRouter<AppState> {
 fn deprecated(mut operation: TransformOperation) -> TransformOperation {
     operation.inner_mut().deprecated = true;
     operation
+}
+
+/// Documents a response aide cannot infer: a raw body or a bare status. `media` is the body's
+/// type, which may be a range such as `image/*`, or `None` when there is no body.
+fn documented_response(
+    code: u16,
+    media: Option<&'static str>,
+    description: &'static str,
+) -> impl FnOnce(TransformOperation) -> TransformOperation {
+    use aide::openapi::{MediaType, ReferenceOr, SchemaObject};
+    move |mut operation| {
+        let content = media
+            .map(|media| {
+                let schema = if media.starts_with("text/") {
+                    serde_json::json!({"type": "string"})
+                } else {
+                    serde_json::json!({"type": "string", "format": "binary"})
+                };
+                let media_type = MediaType {
+                    schema: Some(SchemaObject {
+                        json_schema: schema.try_into().expect("a schema object"),
+                        example: None,
+                        external_docs: None,
+                    }),
+                    ..MediaType::default()
+                };
+                (media.to_owned(), media_type)
+            })
+            .into_iter()
+            .collect();
+        let response = aide::openapi::Response {
+            description: description.to_owned(),
+            content,
+            ..aide::openapi::Response::default()
+        };
+        let responses = operation
+            .inner_mut()
+            .responses
+            .get_or_insert_with(Default::default);
+        let previous = responses.responses.insert(
+            aide::openapi::StatusCode::Code(code),
+            ReferenceOr::Item(response),
+        );
+        assert!(previous.is_none(), "status {code} is already documented");
+        operation
+    }
 }
 
 #[cfg(test)]

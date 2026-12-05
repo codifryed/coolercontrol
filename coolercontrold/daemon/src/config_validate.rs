@@ -352,4 +352,84 @@ mod tests {
         let not_text = loader_error("config.toml", &[0xff, 0xfe, b'{']).unwrap();
         assert!(not_text.contains("UTF-8"), "{not_text}");
     }
+
+    /// Validation runs on every start and on every restore, over files a user may have edited
+    /// by hand. A panic there would keep the daemon from starting, so it must answer anything.
+    // Random inputs differ per run, so these run in CI only, not in distro builds.
+    #[cfg(feature = "gated-tests")]
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        const DEFAULT_CONFIG: &str = include_str!("../resources/config-default.toml");
+
+        /// One hand edit: a character replaced, inserted or removed at some position.
+        #[derive(Debug, Clone)]
+        enum Edit {
+            Replace(usize, char),
+            Insert(usize, char),
+            Remove(usize),
+        }
+
+        fn any_edit() -> impl Strategy<Value = Edit> {
+            // Characters that carry TOML structure, so an edit reshapes the document rather
+            // than only breaking it.
+            let structural = prop::sample::select(vec![
+                '[', ']', '{', '}', '=', '"', '\'', ',', '.', '\n', '#', '0', '9', '-', 'e', 't',
+                'f', ' ',
+            ]);
+            prop_oneof![
+                (any::<usize>(), structural.clone()).prop_map(|(at, c)| Edit::Replace(at, c)),
+                (any::<usize>(), structural).prop_map(|(at, c)| Edit::Insert(at, c)),
+                any::<usize>().prop_map(Edit::Remove),
+            ]
+        }
+
+        fn apply(text: &str, edits: &[Edit]) -> String {
+            let mut chars: Vec<char> = text.chars().collect();
+            for edit in edits {
+                match *edit {
+                    Edit::Replace(at, c) if chars.is_empty().not() => {
+                        let at = at % chars.len();
+                        chars[at] = c;
+                    }
+                    Edit::Insert(at, c) => chars.insert(at % (chars.len() + 1), c),
+                    Edit::Remove(at) if chars.is_empty().not() => {
+                        chars.remove(at % chars.len());
+                    }
+                    _ => {}
+                }
+            }
+            chars.into_iter().collect()
+        }
+
+        proptest! {
+            #![proptest_config(crate::property::config())]
+
+            /// Goal: every config file's validator answers any bytes without panicking.
+            #[test]
+            fn any_bytes_are_judged(
+                name in prop::sample::select(CONFIG_FILE_NAMES.to_vec()),
+                bytes in prop::collection::vec(any::<u8>(), 0..512),
+            ) {
+                let _ = loader_error(name, &bytes);
+            }
+
+            /// Goal: a hand-edited config.toml is judged without panicking, however the edits
+            /// land. Method: a few structural edits to the shipped default config, which reach
+            /// the typed parsing of profiles, functions and settings.
+            #[test]
+            fn hand_edited_config_is_judged(edits in prop::collection::vec(any_edit(), 1..6)) {
+                let edited = apply(DEFAULT_CONFIG, &edits);
+
+                let _ = loader_error("config.toml", edited.as_bytes());
+            }
+        }
+
+        /// The edits above start from a file that passes, so they test the typed parsing too.
+        #[test]
+        fn default_config_passes() {
+            assert_eq!(loader_error("config.toml", DEFAULT_CONFIG.as_bytes()), None);
+        }
+    }
 }

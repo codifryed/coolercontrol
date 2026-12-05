@@ -205,6 +205,11 @@ pub async fn generate(
     Json(request): Json<GenerateProfilesRequest>,
 ) -> Result<Json<GenerateProfilesResponse>, CCError> {
     let mut devices = device_handle.devices_get().await?;
+    verify_key_temps(&request.key_temps, |source| {
+        devices.iter().any(|device| {
+            device.uid == source.device_uid && device.info.temps.contains_key(&source.temp_name)
+        })
+    })?;
     let calibration_map = build_calibration_map(&calibration_handle).await;
     apply_effective_speed_options(&mut devices, &calibration_map);
     let calibrated_channels = calibration_map
@@ -218,6 +223,32 @@ pub async fn generate(
     let custom_sensors = custom_sensor_handle.get_all().await?;
     let existing = Existing::from_entities(&profiles, &functions, &custom_sensors);
     generate_proposal(&request, &context, &existing).map(Json)
+}
+
+/// The proposal writes the key temps' names into the names and ids it proposes, so each must
+/// be a temp a device reports now, not any text a client sends. `reports` says whether one is.
+fn verify_key_temps(
+    key_temps: &KeyTemps,
+    reports: impl Fn(&TempSource) -> bool,
+) -> Result<(), CCError> {
+    let sources = [
+        &key_temps.cpu,
+        &key_temps.gpu,
+        &key_temps.liquid,
+        &key_temps.ambient,
+    ];
+    for source in sources.into_iter().flatten() {
+        if reports(source).not() {
+            // Debug form: the name is client text, and may hold control characters.
+            return Err(CCError::UserError {
+                msg: format!(
+                    "Temp {:?} not found on device {:?}",
+                    source.temp_name, source.device_uid
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Builds the proposed entity set for a request. Pure and synchronous: given the request, a device
@@ -1581,6 +1612,26 @@ mod tests {
             preset_overrides: Vec::new(),
             case_pressure: CasePressure::Positive,
         }
+    }
+
+    /// Goal: a key temp must be one a device reports, since its name goes into the proposal.
+    #[test]
+    fn key_temps_must_be_reported() {
+        let source = |temp_name: &str| TempSource {
+            temp_name: temp_name.to_string(),
+            device_uid: "cpu".to_string(),
+        };
+        let key_temps = KeyTemps {
+            cpu: Some(source("Tctl")),
+            gpu: None,
+            liquid: Some(source("bad\u{7}name")),
+            ambient: None,
+        };
+
+        assert!(verify_key_temps(&key_temps, |_| true).is_ok());
+        let refused = verify_key_temps(&key_temps, |s| s.temp_name == "Tctl").unwrap_err();
+        assert!(matches!(refused, CCError::UserError { .. }));
+        assert!(refused.to_string().contains(r"bad\u{7}name"), "{refused}");
     }
 
     /// A context with a custom-sensors device present, no per-channel minimum duties and no

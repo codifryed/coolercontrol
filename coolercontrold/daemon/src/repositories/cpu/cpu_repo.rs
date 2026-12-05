@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::api::CCError;
 use crate::device::health::UnreachableRef;
 use crate::repositories::hwmon::device_io::{self, DeviceHealth, DeviceIo};
 use chrono::{DateTime, Local};
@@ -1365,9 +1366,10 @@ impl Repository for CpuRepo {
         _device_uid: &UID,
         _channel_name: &str,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying settings is not supported for CPU devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying settings is not supported for CPU devices".to_string(),
+        }
+        .into())
     }
 
     async fn apply_setting_speed_fixed(
@@ -1376,9 +1378,10 @@ impl Repository for CpuRepo {
         _channel_name: &str,
         _speed_fixed: u8,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying settings is not supported for CPU devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying settings is not supported for CPU devices".to_string(),
+        }
+        .into())
     }
 
     async fn apply_setting_speed_profile(
@@ -1388,9 +1391,10 @@ impl Repository for CpuRepo {
         _temp_source: &TempSource,
         _speed_profile: &[(f64, u8)],
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying settings is not supported for CPU devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying settings is not supported for CPU devices".to_string(),
+        }
+        .into())
     }
 
     async fn apply_setting_lighting(
@@ -1399,9 +1403,10 @@ impl Repository for CpuRepo {
         _channel_name: &str,
         _lighting: &LightingSettings,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying settings is not supported for CPU devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying settings is not supported for CPU devices".to_string(),
+        }
+        .into())
     }
 
     async fn apply_setting_lcd(
@@ -1410,9 +1415,10 @@ impl Repository for CpuRepo {
         _channel_name: &str,
         _lcd: &LcdSettings,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying settings is not supported for CPU devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying settings is not supported for CPU devices".to_string(),
+        }
+        .into())
     }
 
     async fn apply_setting_pwm_mode(
@@ -1421,9 +1427,10 @@ impl Repository for CpuRepo {
         _channel_name: &str,
         _pwm_mode: u8,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying settings is not supported for CPU devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying settings is not supported for CPU devices".to_string(),
+        }
+        .into())
     }
 
     async fn reinitialize_devices(&self) {

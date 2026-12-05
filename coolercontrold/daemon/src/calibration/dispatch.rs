@@ -32,6 +32,7 @@ use super::curve::{DispatchPlan, MappedDuty};
 use super::state::{ChannelEntry, FanState, FanStateMap};
 use super::store::CalibrationStore;
 use super::ChannelRef;
+use crate::api::CCError;
 use crate::device::{Duty, UID};
 use crate::repositories::repository::Repository;
 use crate::rt;
@@ -103,6 +104,7 @@ impl DutyWriter for RepoWriter {
         self.repo
             .apply_setting_speed_fixed(device_uid, channel_name, device_duty)
             .await
+            .map_err(CCError::external)
     }
 }
 

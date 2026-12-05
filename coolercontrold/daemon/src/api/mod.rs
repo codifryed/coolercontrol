@@ -17,7 +17,7 @@ mod device_health;
 pub mod devices;
 mod dual_protocol;
 mod frame_policy;
-mod functions;
+pub mod functions;
 mod hardware_report;
 mod json;
 mod last_modified;
@@ -28,7 +28,9 @@ pub mod peer;
 mod plugins;
 mod power_profiles;
 mod profile_generation;
-mod profiles;
+pub mod profiles;
+#[cfg(test)]
+mod route_auth;
 mod router;
 mod safe_mode;
 mod session_store;
@@ -1184,6 +1186,54 @@ fn handle_error(err: anyhow::Error) -> CCError {
     err.into()
 }
 
+/// The longest name, in characters as JSON Schema's `maxLength` and the UI count them, so
+/// names in any script get the same room.
+pub const MAX_NAME_CHARS: usize = 50;
+
+/// The characters [`is_forbidden_name_char`] refuses, as a regex class body.
+macro_rules! forbidden_name_chars {
+    () => {
+        r"\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069"
+    };
+}
+
+/// Unicode's `White_Space`, which `str::trim` strips, as a regex class body. Spelled out
+/// because each regex engine's `\s` differs.
+macro_rules! white_space_chars {
+    () => {
+        r"\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+    };
+}
+
+/// The spec's `pattern` for a name: no character [`is_forbidden_name_char`] refuses. Written in
+/// the syntax ECMA-262, Python and the `regex` crate share, so every client reads it alike.
+pub const NAME_PATTERN: &str = concat!("^[^", forbidden_name_chars!(), "]*$");
+
+/// The spec's `pattern` for a value the daemon refuses when blank after `str::trim`: one
+/// character that is not `White_Space`.
+pub const NOT_BLANK_PATTERN: &str = concat!("[^", white_space_chars!(), "]");
+
+/// [`NAME_PATTERN`] for a name the daemon trims first, length included, since `maxLength`
+/// would count the untrimmed text: any whitespace at either end around 1 to
+/// [`MAX_NAME_CHARS`] characters that start and end non-blank. Whitespace is Unicode's
+/// `White_Space`. The `{0,48}` is [`MAX_NAME_CHARS`] less the two ends.
+pub const TRIMMED_NAME_PATTERN: &str = concat!(
+    "^[",
+    white_space_chars!(),
+    "]*[^",
+    white_space_chars!(),
+    forbidden_name_chars!(),
+    "]([^",
+    forbidden_name_chars!(),
+    "]{0,48}[^",
+    white_space_chars!(),
+    forbidden_name_chars!(),
+    "])?[",
+    white_space_chars!(),
+    "]*$"
+);
+const _: () = assert!(MAX_NAME_CHARS == 48 + 2);
+
 /// Validates a user-supplied name. Names are logged, persisted, and
 /// displayed by multiple clients, so every character that enables log,
 /// terminal, or display injection is rejected outright rather than
@@ -1194,9 +1244,9 @@ pub fn validate_name_string(name: &str) -> Result<(), CCError> {
             msg: "name cannot be empty".to_string(),
         });
     }
-    if name.len() > 50 {
+    if name.chars().count() > MAX_NAME_CHARS {
         return Err(CCError::UserError {
-            msg: "name cannot be longer than 50 characters".to_string(),
+            msg: format!("name cannot be longer than {MAX_NAME_CHARS} characters"),
         });
     }
     if let Some(c) = name.chars().find(|c| is_forbidden_name_char(*c)) {
@@ -1403,7 +1453,9 @@ pub enum CCError {
     #[error("Internal Error: {msg}")]
     InternalError { msg: String },
 
-    #[error("Error with external library: {msg}")]
+    /// A device, its driver, or a helper process such as liquidctl or a plugin refused or
+    /// failed. The request and the daemon were fine. The message is the downstream error.
+    #[error("{msg}")]
     ExternalError { msg: String },
 
     #[error("Resource not found: {msg}")]
@@ -1446,8 +1498,9 @@ impl IntoResponse for CCError {
                 (StatusCode::INTERNAL_SERVER_ERROR, err_msg)
             }
             CCError::ExternalError { .. } => {
+                // Where it failed logs it already, at the level it deserves.
                 let err_msg = self.to_string();
-                warn!("{err_msg}");
+                debug!("{err_msg}");
                 (StatusCode::BAD_GATEWAY, err_msg)
             }
             CCError::NotFound { .. } => {
@@ -1504,6 +1557,19 @@ impl From<std::io::Error> for CCError {
         CCError::InternalError {
             msg: err.to_string(),
         }
+    }
+}
+
+impl CCError {
+    /// Marks `err` as downstream, so it answers 502. An error that already says what it is,
+    /// such as a refusal of the request, keeps its own status. The cause chain stays, for the
+    /// code that inspects it.
+    pub fn external(err: anyhow::Error) -> anyhow::Error {
+        if err.downcast_ref::<CCError>().is_some() {
+            return err;
+        }
+        let msg = err.to_string();
+        err.context(CCError::ExternalError { msg })
     }
 }
 
@@ -1598,7 +1664,8 @@ impl OperationOutput for CCError {
                 (
                     Some(502),
                     aide::openapi::Response {
-                        description: "Bad Gateway. An error has occurred with an external library."
+                        description: "Bad Gateway. The device, its driver, or a helper process \
+                                      refused or failed."
                             .to_owned(),
                         ..res
                     },
@@ -1948,6 +2015,30 @@ mod tests {
         );
     }
 
+    /// Goal: `CCError::external` turns a downstream failure into a 502, but leaves an error
+    /// that already has a status alone, and keeps the cause chain for code that inspects it.
+    /// Method: mark an I/O error and a refusal, then convert both.
+    #[test]
+    fn external_marks_only_unclassified_errors() {
+        let io = std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem);
+        let marked = CCError::external(anyhow::Error::new(io).context("Unable to set pwm_enable"));
+        assert!(marked.chain().any(|cause| cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::ReadOnlyFilesystem)));
+        assert!(matches!(
+            CCError::from(marked),
+            CCError::ExternalError { msg } if msg == "Unable to set pwm_enable"
+        ));
+
+        let refusal = CCError::external(
+            CCError::UserError {
+                msg: "not supported".to_string(),
+            }
+            .into(),
+        );
+        assert!(matches!(CCError::from(refusal), CCError::UserError { .. }));
+    }
+
     /// Goal: `OpenAPI` 3.1 allows `bearerFormat` only on the bearer scheme, so a validator
     /// rejected the whole spec over the basic one.
     /// Method: check which schemes carry it.
@@ -1988,6 +2079,75 @@ mod tests {
             ]
         );
         assert!(paths["/sse"]["get"].get("deprecated").is_none());
+    }
+
+    /// Goal: a client can tell success from refusal by the spec alone. Every operation
+    /// documents a 2xx, every secured one the auth layer's 401, and every JSON body the
+    /// extractor's 415 and 422, whatever its handler returns.
+    /// Method: walk every operation in the generated spec.
+    #[test]
+    fn every_operation_documents_its_success_and_layer_refusals() {
+        let spec = serde_json::to_value(openapi_spec()).expect("the spec serializes");
+        let paths = spec["paths"].as_object().expect("the spec has paths");
+        let mut missing = Vec::new();
+        for (path, item) in paths {
+            let item = item.as_object().expect("a path item is an object");
+            for (method, operation) in item {
+                let responses = operation["responses"].as_object().expect("responses");
+                let mut wanted = Vec::new();
+                if responses.keys().any(|code| code.starts_with('2')).not() {
+                    wanted.push("2xx");
+                }
+                let secured = operation["security"]
+                    .as_array()
+                    .is_some_and(|requirements| requirements.is_empty().not());
+                if secured {
+                    wanted.push("401");
+                }
+                if operation["requestBody"]["content"]
+                    .get("application/json")
+                    .is_some()
+                {
+                    wanted.extend(["415", "422"]);
+                }
+                for code in wanted {
+                    if code == "2xx" || responses.contains_key(code).not() {
+                        missing.push(format!("{method} {path}: {code}"));
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "undocumented statuses: {missing:#?}");
+    }
+
+    /// Goal: every unsigned integer in the spec states its maximum, so a client knows the
+    /// value a 422 will refuse. Method: walk every JSON value in the spec for a `format`.
+    #[test]
+    fn every_unsigned_integer_has_a_maximum() {
+        let spec = serde_json::to_value(openapi_spec()).expect("the spec serializes");
+        let mut unbounded = Vec::new();
+        let mut stack = vec![("".to_string(), &spec)];
+        while let Some((at, value)) = stack.pop() {
+            match value {
+                serde_json::Value::Object(map) => {
+                    let format = map.get("format").and_then(serde_json::Value::as_str);
+                    if format.is_some_and(|f| f.starts_with("uint"))
+                        && map.contains_key("maximum").not()
+                    {
+                        unbounded.push(at.clone());
+                    }
+                    stack.extend(
+                        map.iter()
+                            .map(|(key, child)| (format!("{at}/{key}"), child)),
+                    );
+                }
+                serde_json::Value::Array(list) => {
+                    stack.extend(list.iter().map(|child| (at.clone(), child)));
+                }
+                _ => {}
+            }
+        }
+        assert!(unbounded.is_empty(), "unbounded integers: {unbounded:#?}");
     }
 
     /// Goal: generated API clients name their methods after `operationId`, so every operation
@@ -2524,6 +2684,16 @@ mod tests {
     fn test_validate_name_too_long() {
         let result = validate_name_string(&"a".repeat(51));
         assert!(result.is_err());
+    }
+
+    /// Goal: the limit counts characters, so a name in a multibyte script gets the same 50
+    /// as the UI allows it, not a third of that.
+    /// Method: validate 50 and 51 multibyte characters, and 50 four-byte emoji.
+    #[test]
+    fn name_limit_counts_characters_not_bytes() {
+        assert!(validate_name_string(&"水".repeat(50)).is_ok());
+        assert!(validate_name_string(&"水".repeat(51)).is_err());
+        assert!(validate_name_string(&"🎉".repeat(50)).is_ok());
     }
 
     #[test]
@@ -3487,5 +3657,57 @@ mod tests {
                 "Session should still be present when password file is unchanged."
             );
         });
+    }
+
+    /// The spec's name patterns are what clients and Schemathesis read; the validators are what
+    /// the daemon runs. These properties keep the two describing the same names.
+    // Random inputs differ per run, so these run in CI only, not in distro builds.
+    #[cfg(feature = "gated-tests")]
+    mod name_pattern_properties {
+        use super::*;
+        use proptest::prelude::*;
+        use regex::Regex;
+        use std::sync::LazyLock;
+
+        static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(NAME_PATTERN).unwrap());
+        static TRIMMED: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(TRIMMED_NAME_PATTERN).unwrap());
+
+        /// Strings rich in the characters the rules care about: controls, bidi and line
+        /// separators, whitespace, multibyte letters, and plain ASCII.
+        fn any_name_like() -> impl Strategy<Value = String> {
+            let interesting = prop::sample::select(vec![
+                '\0', '\t', '\n', '\u{1b}', '\u{7f}', '\u{85}', '\u{9b}', '\u{a0}', '\u{2028}',
+                '\u{2029}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\u{3000}', ' ', 'a',
+                'Z', '7', '-', '水', 'ü', '🎉', '\u{1c}', '\u{feff}', '\u{1680}', '\u{2000}',
+            ]);
+            prop::collection::vec(prop_oneof![3 => interesting, 1 => any::<char>()], 0..56)
+                .prop_map(|chars| chars.into_iter().collect())
+        }
+
+        proptest! {
+            #![proptest_config(crate::property::config())]
+
+            /// Goal: the spec accepts a name exactly when `validate_name_string` does.
+            /// Method: compare the pattern and length bounds with the validator on generated names.
+            #[test]
+            fn name_pattern_matches_the_validator(name in any_name_like()) {
+                let spec_accepts = NAME.is_match(&name)
+                    && (1..=MAX_NAME_CHARS).contains(&name.chars().count());
+
+                prop_assert_eq!(spec_accepts, validate_name_string(&name).is_ok());
+            }
+
+            /// Goal: for a trimmed field, the spec accepts a value exactly when the trimmed
+            /// value passes `validate_name_string`, length included.
+            /// Method: compare the pattern with the validator on generated, then trimmed, names.
+            #[test]
+            fn trimmed_pattern_matches_the_validator(name in any_name_like()) {
+                prop_assert_eq!(
+                    TRIMMED.is_match(&name),
+                    validate_name_string(name.trim()).is_ok()
+                );
+            }
+        }
     }
 }

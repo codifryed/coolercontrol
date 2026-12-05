@@ -2046,10 +2046,12 @@ impl Config {
                 .as_array_of_tables()
                 .with_context(|| "Profiles should be an array of tables")?;
             if profiles_ordered.len() != profiles_array.len() {
-                return Err(anyhow!(
-                    "The number of stored profiles and requested profiles to order \
-                are not equal. Make sure all profiles have been created/deleted"
-                ));
+                return Err(CCError::UserError {
+                    msg: "The number of stored profiles and requested profiles to order \
+                    are not equal. Make sure all profiles have been created/deleted"
+                        .to_string(),
+                }
+                .into());
             }
             let new_profiles_array = new_profiles_array_item.as_array_of_tables_mut().unwrap();
             for profile in profiles_ordered {
@@ -2075,9 +2077,10 @@ impl Config {
             .iter()
             .any(|p| p.get("uid").unwrap().as_str().unwrap_or_default() == profile.uid);
         if profile_already_exists {
-            return Err(anyhow!(
-                "Profile already exists. Use the patch operation to update it."
-            ));
+            return Err(CCError::UserError {
+                msg: "Profile already exists. Use the patch operation to update it.".to_string(),
+            }
+            .into());
         }
         profiles_array.push(Self::create_profile_table_from(profile));
         Ok(())
@@ -2093,7 +2096,10 @@ impl Config {
             .iter_mut()
             .find(|p| p.get("uid").unwrap().as_str().unwrap_or_default() == profile.uid);
         match found_profile {
-            None => Err(anyhow!("Profile to update not found: {}", profile.uid)),
+            None => Err(CCError::NotFound {
+                msg: format!("Profile to update not found: {}", profile.uid),
+            }
+            .into()),
             Some(profile_table) => {
                 Self::add_profile_properties_to_profile_table(profile, profile_table);
                 Ok(())
@@ -2111,7 +2117,10 @@ impl Config {
             .iter()
             .position(|p| p.get("uid").unwrap().as_str().unwrap_or_default() == profile_uid);
         match index_to_delete {
-            None => Err(anyhow!("Profile to delete not found: {profile_uid}")),
+            None => Err(CCError::NotFound {
+                msg: format!("Profile to delete not found: {profile_uid}"),
+            }
+            .into()),
             Some(position) => {
                 profiles_array.remove(position);
                 Ok(())
@@ -2131,9 +2140,11 @@ impl Config {
                 return Ok(profile_table.clone());
             }
         }
-        Err(anyhow!(
-            "Could not find Profile UID in existing profiles array."
-        ))
+        // Only the order request names UIDs here, so an unknown one is the client's mistake.
+        Err(CCError::UserError {
+            msg: format!("Could not find Profile UID in existing profiles array: {profile_uid}"),
+        }
+        .into())
     }
 
     /// Consumes the Profile and returns a new Profile Table
@@ -2526,10 +2537,12 @@ impl Config {
                 .as_array_of_tables()
                 .with_context(|| "Functions should be an array of tables")?;
             if functions_ordered.len() != functions_array.len() {
-                return Err(anyhow!(
-                    "The number of stored functions and requested functions to order \
-                are not equal. Make sure all functions have been created/deleted"
-                ));
+                return Err(CCError::UserError {
+                    msg: "The number of stored functions and requested functions to order \
+                    are not equal. Make sure all functions have been created/deleted"
+                        .to_string(),
+                }
+                .into());
             }
             let new_functions_array = new_functions_array_item.as_array_of_tables_mut().unwrap();
             for function in functions_ordered {
@@ -2558,9 +2571,10 @@ impl Config {
             .iter()
             .any(|f| f.get("uid").unwrap().as_str().unwrap_or_default() == function.uid);
         if function_already_exists {
-            return Err(anyhow!(
-                "Function already exists. Use the update operation to update it."
-            ));
+            return Err(CCError::UserError {
+                msg: "Function already exists. Use the update operation to update it.".to_string(),
+            }
+            .into());
         }
         functions_array.push(Self::create_function_table_from(function));
         Ok(())
@@ -2576,7 +2590,10 @@ impl Config {
             .iter_mut()
             .find(|f| f.get("uid").unwrap().as_str().unwrap_or_default() == function.uid);
         match found_function {
-            None => Err(anyhow!("Function to update not found: {}", function.uid)),
+            None => Err(CCError::NotFound {
+                msg: format!("Function to update not found: {}", function.uid),
+            }
+            .into()),
             Some(function_table) => {
                 Self::add_function_properties_to_function_table(function, function_table);
                 Ok(())
@@ -2594,7 +2611,10 @@ impl Config {
             .iter()
             .position(|f| f.get("uid").unwrap().as_str().unwrap_or_default() == function_uid);
         match index_to_delete {
-            None => Err(anyhow!("Function to delete not found: {function_uid}")),
+            None => Err(CCError::NotFound {
+                msg: format!("Function to delete not found: {function_uid}"),
+            }
+            .into()),
             Some(position) => {
                 functions_array.remove(position);
                 Ok(())
@@ -2617,9 +2637,11 @@ impl Config {
                 return Ok(function_table.clone());
             }
         }
-        Err(anyhow!(
-            "Could not find function UID in existing functions array."
-        ))
+        // Only the order request names UIDs here, so an unknown one is the client's mistake.
+        Err(CCError::UserError {
+            msg: format!("Could not find Function UID in existing functions array: {function_uid}"),
+        }
+        .into())
     }
 
     /// Consumes the Function and returns a new Function Table
@@ -3199,14 +3221,15 @@ fn write_trusted_proxies(base_settings: &mut Item, trusted_proxies: &[String]) {
 
 #[cfg(test)]
 mod tests {
+    use crate::api::CCError;
     use crate::cc_fs;
     use crate::config::{Config, POWER_PROFILE_MODES_KEY};
     use crate::config_health::{ConfigHealth, StoreFile};
     use crate::device::{Device, DeviceInfo, DeviceType};
     use crate::paths;
     use crate::setting::{
-        CCDeviceSettings, LcdCarouselSettings, LcdModeKind, LcdSettings, LightingSettings, Setting,
-        SettingKind, TempSource,
+        CCDeviceSettings, Function, LcdCarouselSettings, LcdModeKind, LcdSettings,
+        LightingSettings, Profile, Setting, SettingKind, TempSource,
     };
     use serial_test::serial;
     use std::cell::{Cell, RefCell};
@@ -3226,6 +3249,70 @@ mod tests {
             config.save_config_file().await.unwrap();
             assert_eq!(config.generation(), before + 1);
         });
+    }
+
+    fn is_not_found(result: anyhow::Result<()>) -> bool {
+        matches!(
+            result.unwrap_err().downcast_ref::<CCError>(),
+            Some(CCError::NotFound { .. })
+        )
+    }
+
+    fn is_user_error(result: anyhow::Result<()>) -> bool {
+        matches!(
+            result.unwrap_err().downcast_ref::<CCError>(),
+            Some(CCError::UserError { .. })
+        )
+    }
+
+    #[test]
+    #[serial]
+    fn unknown_profiles_are_the_clients_mistake() {
+        // Goal: a request naming a Profile that is not stored answers 404 or 400, not 500.
+        // Method: update, delete and order unknown UIDs on the default config, which holds
+        // only the default Profile, and check the variant the API maps to a status.
+        let config = Config::init_default_config().unwrap();
+        let unknown = Profile {
+            uid: "unknown".to_string(),
+            ..Profile::default()
+        };
+        assert!(is_not_found(config.update_profile(unknown.clone())));
+        assert!(is_not_found(config.delete_profile(&unknown.uid)));
+        assert!(is_user_error(config.set_profiles_order(&[])));
+        assert!(is_user_error(config.set_profiles_order(&[unknown])));
+        // The stored order itself still saves.
+        assert!(config.set_profiles_order(&[Profile::default()]).is_ok());
+        // Creating a UID that is already stored is the client's mistake too.
+        let created = Profile {
+            uid: "created".to_string(),
+            ..Profile::default()
+        };
+        assert!(config.set_profile(created.clone()).is_ok());
+        assert!(is_user_error(config.set_profile(created)));
+    }
+
+    #[test]
+    #[serial]
+    fn unknown_functions_are_the_clients_mistake() {
+        // Goal: as for Profiles, a request naming a Function that is not stored answers 404
+        // or 400. Method: the same calls on the default config, which holds only the default
+        // Function.
+        let config = Config::init_default_config().unwrap();
+        let unknown = Function {
+            uid: "unknown".to_string(),
+            ..Function::default()
+        };
+        assert!(is_not_found(config.update_function(unknown.clone())));
+        assert!(is_not_found(config.delete_function(&unknown.uid)));
+        assert!(is_user_error(config.set_functions_order(&[])));
+        assert!(is_user_error(config.set_functions_order(&[unknown])));
+        assert!(config.set_functions_order(&[Function::default()]).is_ok());
+        let created = Function {
+            uid: "created".to_string(),
+            ..Function::default()
+        };
+        assert!(config.set_function(created.clone()).is_ok());
+        assert!(is_user_error(config.set_function(created)));
     }
 
     #[test]
@@ -5537,5 +5624,205 @@ sample_window = 10
                 "speed_fixed must win over profile_uid by declared precedence"
             );
         });
+    }
+
+    /// What a client sends and the API accepts must be what the daemon loads after a restart.
+    /// The config file is written and read by hand, field by field, so the two can drift.
+    // Random inputs differ per run, so these run in CI only, not in distro builds.
+    #[cfg(feature = "gated-tests")]
+    mod properties {
+        use super::*;
+        use crate::setting::{FunctionKind, ProfileKind, ProfileMixFunctionType};
+        use proptest::prelude::*;
+
+        /// Any number JSON can carry, plus the everyday temperature range.
+        fn any_json_float() -> impl Strategy<Value = f64> {
+            prop_oneof![
+                -50.0..150.0_f64,
+                prop::num::f64::NORMAL | prop::num::f64::SUBNORMAL | prop::num::f64::ZERO,
+            ]
+        }
+
+        fn any_uid() -> impl Strategy<Value = String> {
+            "[a-z0-9-]{1,12}"
+        }
+
+        /// Names of up to 12 characters fit the 50 character limit.
+        fn any_name() -> impl Strategy<Value = String> {
+            "\\PC{1,12}"
+        }
+
+        /// Mostly valid values, a few outside `valid` so the validators stay in the path.
+        fn mostly(valid: std::ops::RangeInclusive<f64>) -> impl Strategy<Value = Option<f64>> {
+            prop::option::of(prop_oneof![4 => valid, 1 => any_json_float()])
+        }
+
+        fn any_profile_kind() -> impl Strategy<Value = ProfileKind> {
+            let mix_type = prop::sample::select(vec![
+                ProfileMixFunctionType::Min,
+                ProfileMixFunctionType::Max,
+                ProfileMixFunctionType::Avg,
+                ProfileMixFunctionType::Diff,
+                ProfileMixFunctionType::Sum,
+            ]);
+            prop_oneof![
+                Just(ProfileKind::Default),
+                prop::option::weighted(0.9, 0..=105_u8)
+                    .prop_map(|speed_fixed| ProfileKind::Fixed { speed_fixed }),
+                (
+                    // Duties around the valid 0 to 100, so few curves are refused.
+                    prop::option::weighted(
+                        0.9,
+                        prop::collection::vec((any_json_float(), 0..=105_u8), 0..6)
+                    ),
+                    prop::option::weighted(0.9, (any_uid(), any_uid())),
+                    mostly(0.0..=100.0),
+                    mostly(0.0..=200.0),
+                )
+                    .prop_map(|(speed_profile, source, temp_min, temp_max)| {
+                        ProfileKind::Graph {
+                            speed_profile,
+                            temp_source: source.map(|(temp_name, device_uid)| TempSource {
+                                temp_name,
+                                device_uid,
+                            }),
+                            temp_min,
+                            temp_max,
+                        }
+                    }),
+                (
+                    prop::collection::vec(any_uid(), 0..4),
+                    prop::option::of(mix_type)
+                )
+                    .prop_map(|(member_profile_uids, mix_function_type)| {
+                        ProfileKind::Mix {
+                            member_profile_uids,
+                            mix_function_type,
+                        }
+                    }),
+                (
+                    prop::collection::vec(any_uid(), 0..4),
+                    prop::option::weighted(
+                        0.9,
+                        prop::collection::vec((0..=105_u8, -105..=105_i8), 0..6)
+                    ),
+                )
+                    .prop_map(|(member_profile_uids, offset_profile)| {
+                        ProfileKind::Overlay {
+                            member_profile_uids,
+                            offset_profile,
+                        }
+                    }),
+            ]
+        }
+
+        fn any_profile() -> impl Strategy<Value = Profile> {
+            (any_uid(), any_name(), any_uid(), any_profile_kind()).prop_map(
+                |(uid, name, function_uid, kind)| Profile {
+                    uid,
+                    name,
+                    function_uid,
+                    kind,
+                },
+            )
+        }
+
+        /// A minimum and maximum step size in the shape validation accepts: a maximum of 0
+        /// means a fixed step of the minimum.
+        fn step_pair(min_floor: u8) -> impl Strategy<Value = (u8, u8)> {
+            (min_floor..=100_u8)
+                .prop_flat_map(|min| (Just(min), prop_oneof![Just(0_u8), min..=100_u8]))
+        }
+
+        fn any_function() -> impl Strategy<Value = Function> {
+            let kind = prop_oneof![
+                Just(FunctionKind::Identity),
+                (
+                    prop::option::of(any_json_float()),
+                    prop::option::of(any::<bool>()),
+                    prop::option::of(any::<u8>()),
+                )
+                    .prop_map(|(deviance, only_downward, response_delay)| {
+                        FunctionKind::Standard {
+                            deviance,
+                            only_downward,
+                            response_delay,
+                        }
+                    }),
+            ];
+            (
+                any_uid(),
+                any_name(),
+                (step_pair(1), step_pair(0)),
+                (any::<bool>(), any::<bool>()),
+                kind,
+            )
+                .prop_map(
+                    |(uid, name, (up, down), (threshold_hopping, bypass_min_at_extremes), kind)| {
+                        Function {
+                            uid,
+                            name,
+                            step_size_min: up.0,
+                            step_size_max: up.1,
+                            step_size_min_decreasing: down.0,
+                            step_size_max_decreasing: down.1,
+                            threshold_hopping,
+                            bypass_min_at_extremes,
+                            kind,
+                        }
+                    },
+                )
+        }
+
+        /// Writes through a config, then loads the rendered file, as a restart would.
+        fn reloaded(write: impl FnOnce(&Config)) -> Config {
+            let written = config_from("");
+            write(&written);
+            let rendered = written.document.borrow().to_string();
+            config_from(&rendered)
+        }
+
+        proptest! {
+            #![proptest_config(crate::property::config())]
+
+            /// Goal: a Profile the API accepts loads back unchanged.
+            #[test]
+            fn accepted_profiles_reload_unchanged(profile in any_profile()) {
+                prop_assume!(crate::api::profiles::validate_profile(&profile).is_ok());
+
+                let config = reloaded(|config| config.set_profile(profile.clone()).unwrap());
+                let loaded = config.get_current_profiles().unwrap();
+
+                prop_assert_eq!(loaded.len(), 1);
+                prop_assert_eq!(&loaded[0].uid, &profile.uid);
+                prop_assert_eq!(&loaded[0].name, &profile.name);
+                prop_assert_eq!(&loaded[0].function_uid, &profile.function_uid);
+                prop_assert_eq!(&loaded[0].kind, &profile.kind);
+            }
+
+            /// Goal: a Function the API accepts loads back unchanged.
+            #[test]
+            fn accepted_functions_reload_unchanged(function in any_function()) {
+                prop_assume!(crate::api::functions::validate_function(&function).is_ok());
+
+                let config = reloaded(|config| config.set_function(function.clone()).unwrap());
+                let loaded = config.get_current_functions().unwrap();
+
+                prop_assert_eq!(loaded.len(), 1);
+                prop_assert_eq!(&loaded[0].uid, &function.uid);
+                prop_assert_eq!(&loaded[0].name, &function.name);
+                prop_assert_eq!(
+                    (loaded[0].step_size_min, loaded[0].step_size_max),
+                    (function.step_size_min, function.step_size_max)
+                );
+                prop_assert_eq!(
+                    (loaded[0].step_size_min_decreasing, loaded[0].step_size_max_decreasing),
+                    (function.step_size_min_decreasing, function.step_size_max_decreasing)
+                );
+                prop_assert_eq!(loaded[0].threshold_hopping, function.threshold_hopping);
+                prop_assert_eq!(loaded[0].bypass_min_at_extremes, function.bypass_min_at_extremes);
+                prop_assert_eq!(&loaded[0].kind, &function.kind);
+            }
+        }
     }
 }

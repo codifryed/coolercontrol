@@ -54,6 +54,7 @@
 //! Shutdown: `shutdown_token.cancel()` unblocks writer tasks and the
 //! preload entry guard; the per-channel reset-to-default loop then
 //! runs synchronously taking the permit directly.
+use crate::api::CCError;
 use crate::cc_fs;
 use crate::cc_fs::ReadIndex;
 use crate::config::Config;
@@ -2948,9 +2949,10 @@ impl Repository for HwmonRepo {
         _channel_name: &str,
         _lighting: &LightingSettings,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying Lighting settings are not supported for HWMON devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying Lighting settings are not supported for HWMON devices".to_string(),
+        }
+        .into())
     }
 
     async fn apply_setting_lcd(
@@ -2959,9 +2961,10 @@ impl Repository for HwmonRepo {
         _channel_name: &str,
         _lcd: &LcdSettings,
     ) -> Result<()> {
-        Err(anyhow!(
-            "Applying LCD settings are not supported for HWMON devices"
-        ))
+        Err(CCError::UserError {
+            msg: "Applying LCD settings are not supported for HWMON devices".to_string(),
+        }
+        .into())
     }
 
     async fn apply_setting_pwm_mode(

@@ -2205,6 +2205,14 @@ mod engine_tests {
 
     fn setup_calibrated_device() -> (DeviceLock, Engine, Rc<crate::calibration::CalibrationStore>) {
         let h = setup_harness();
+        // Calibration requests name their channels, and the engine refuses ones it lacks.
+        for fan in ["fan1", "fan2"] {
+            h.device
+                .borrow_mut()
+                .info
+                .channels
+                .insert(fan.to_string(), ChannelInfo::default());
+        }
         (h.device, h.engine, h.calibration_store)
     }
 
@@ -2738,6 +2746,58 @@ mod engine_tests {
             assert_eq!(status.entries.len(), 2);
             assert_eq!(status.entries[0].phase, "failed");
             assert_eq!(status.entries[1].phase, "failed");
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn calibration_batch_refuses_unknown_channels() {
+        // Goal: a batch naming a device or channel that is not there is the client's mistake,
+        // refused before anything is installed. Method: begin with an unknown channel, then
+        // with an unknown device, then begin a valid batch.
+        cc_fs::test_runtime(async {
+            let (device, engine, _store) = setup_calibrated_device();
+            let device_uid = device.borrow().uid.clone();
+            for unknown in [
+                (device_uid.clone(), "fan9".to_string()),
+                ("no-such-device".to_string(), "fan1".to_string()),
+            ] {
+                let err = engine
+                    .begin_calibration_batch(
+                        vec![(device_uid.clone(), "fan1".to_string()), unknown],
+                        1,
+                    )
+                    .expect_err("an unknown channel refuses the batch");
+                assert!(matches!(
+                    err.downcast_ref::<CCError>(),
+                    Some(CCError::NotFound { .. })
+                ));
+            }
+            engine
+                .begin_calibration_batch(vec![(device_uid, "fan1".to_string())], 1)
+                .expect("a refused batch was never installed");
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn calibration_batch_refuses_empty_and_oversized_as_user_errors() {
+        // Goal: an empty or oversized batch is the client's mistake, a 400, not the busy 409.
+        // Method: begin with no channels, then with one more than the cap.
+        cc_fs::test_runtime(async {
+            let (device, engine, _store) = setup_calibrated_device();
+            let device_uid = device.borrow().uid.clone();
+            let max = crate::calibration::MAX_BATCH_CHANNELS;
+            let oversized = vec![(device_uid, "fan1".to_string()); max + 1];
+            for channels in [Vec::new(), oversized] {
+                let err = engine
+                    .begin_calibration_batch(channels, 1)
+                    .expect_err("a malformed batch is refused");
+                assert!(matches!(
+                    err.downcast_ref::<CCError>(),
+                    Some(CCError::UserError { .. })
+                ));
+            }
         });
     }
 
@@ -3307,6 +3367,33 @@ mod engine_tests {
             assert!(reset.is_err());
             assert!(h.set_speeds.borrow().is_empty());
             assert_eq!(h.fan_state_map.entry(&key), ChannelEntry::default_off());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn device_refusals_are_external_errors() {
+        // Goal: a write the device or its driver refuses answers 502, not 500, and keeps the
+        // driver's message. Method: fail a fixed speed and a reset in the repository.
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let device_uid = h.device.borrow().uid.clone();
+            h.should_fail.set(true);
+            h.reset_should_fail.set(true);
+
+            let fixed = h.engine.set_fixed_speed(&device_uid, "fan1", 50).await;
+            let reset = h.engine.set_reset(&device_uid, "fan1").await;
+
+            for (result, driver_msg) in [
+                (fixed, "Simulated failure to apply speed"),
+                (reset, "Simulated failure to reset"),
+            ] {
+                let err = result.unwrap_err();
+                assert!(matches!(
+                    CCError::from(err),
+                    CCError::ExternalError { msg } if msg == driver_msg
+                ));
+            }
         });
     }
 

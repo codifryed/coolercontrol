@@ -21,7 +21,7 @@ use crate::api::{handle_error, validate_name_string, AppState, CCError};
 use crate::device::{ChannelName, DeviceUID, UID};
 
 /// Field names of the UI settings document, as the UI writes them.
-const KEY_DASHBOARDS: &str = "dashboards";
+pub const KEY_DASHBOARDS: &str = "dashboards";
 const KEY_HOME_DASHBOARD: &str = "homeDashboard";
 const KEY_UID: &str = "uid";
 const KEY_NAME: &str = "name";
@@ -29,9 +29,10 @@ const KEY_DATA_TYPES: &str = "dataTypes";
 const KEY_CHANNELS: &str = "deviceChannelNames";
 
 const CHANNELS_MAX: usize = 256;
-/// In bytes. A device uid is a sha256 in hex, 64 characters: twice that leaves room to grow.
+/// In characters, as `maxLength` counts. A device uid is a sha256 in hex, 64 characters: twice
+/// that leaves room to grow.
 const DEVICE_UID_LEN_MAX: usize = 128;
-/// In bytes. Kernel channel names are a few characters and a custom sensor id is at most 50.
+/// In characters. Kernel channel names are a few characters and a custom sensor id is at most 50.
 /// Plugins name their own channels, so the room is generous.
 const CHANNEL_NAME_LEN_MAX: usize = 256;
 /// One of each `DashboardDataType`.
@@ -52,8 +53,10 @@ pub enum DashboardDataType {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DashboardChannelDto {
+    #[schemars(length(min = 1, max = DEVICE_UID_LEN_MAX))]
     pub device_uid: DeviceUID,
     /// The internal name of a temp or a channel. NOT the label.
+    #[schemars(length(min = 1, max = CHANNEL_NAME_LEN_MAX))]
     pub channel_name: ChannelName,
 }
 
@@ -61,11 +64,17 @@ pub struct DashboardChannelDto {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DashboardSaveRequest {
     /// A Dashboard with this name is replaced, and keeps its uid.
+    #[schemars(
+        length(min = 1, max = crate::api::MAX_NAME_CHARS),
+        pattern(crate::api::NAME_PATTERN)
+    )]
     pub name: String,
     /// The temps and channels to show.
+    #[schemars(length(min = 1, max = CHANNELS_MAX))]
     pub channels: Vec<DashboardChannelDto>,
     /// The kinds of reading to draw. Empty draws every kind.
     #[serde(default)]
+    #[schemars(length(max = DATA_TYPES_MAX))]
     pub data_types: Vec<DashboardDataType>,
     /// Make this the Dashboard shown on the Home page.
     #[serde(default)]
@@ -109,7 +118,7 @@ fn validate(request: &DashboardSaveRequest) -> Result<(), CCError> {
     let has_long_uid = request
         .channels
         .iter()
-        .any(|channel| channel.device_uid.len() > DEVICE_UID_LEN_MAX);
+        .any(|channel| channel.device_uid.chars().count() > DEVICE_UID_LEN_MAX);
     if has_long_uid {
         return Err(CCError::UserError {
             msg: format!("device_uid cannot be longer than {DEVICE_UID_LEN_MAX} characters"),
@@ -118,7 +127,7 @@ fn validate(request: &DashboardSaveRequest) -> Result<(), CCError> {
     let has_long_name = request
         .channels
         .iter()
-        .any(|channel| channel.channel_name.len() > CHANNEL_NAME_LEN_MAX);
+        .any(|channel| channel.channel_name.chars().count() > CHANNEL_NAME_LEN_MAX);
     if has_long_name {
         return Err(CCError::UserError {
             msg: format!("channel_name cannot be longer than {CHANNEL_NAME_LEN_MAX} characters"),
@@ -315,6 +324,9 @@ mod tests {
         assert!(validate(&name).is_ok());
         name.channels[0].channel_name.push('a');
         assert!(validate(&name).is_err());
+        // Characters, as the spec's maxLength counts, not bytes.
+        name.channels[0].channel_name = "é".repeat(CHANNEL_NAME_LEN_MAX);
+        assert!(validate(&name).is_ok());
 
         let mut data_types = request("Cooling", false);
         data_types.data_types = vec![DashboardDataType::Temp; DATA_TYPES_MAX];

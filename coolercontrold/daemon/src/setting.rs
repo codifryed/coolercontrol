@@ -454,8 +454,13 @@ pub enum ChannelExtensions {
 /// Profile Settings
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Profile {
+    #[schemars(length(min = 1))]
     pub uid: ProfileUID,
 
+    #[schemars(
+        length(min = 1, max = crate::api::MAX_NAME_CHARS),
+        pattern(crate::api::NAME_PATTERN)
+    )]
     pub name: String,
 
     /// The function uid to apply to this profile.
@@ -597,28 +602,37 @@ pub enum ProfileType {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Function {
     /// The Unique identifier for this function
+    #[schemars(length(min = 1))]
     pub uid: FunctionUID,
 
     /// The user given name for this function
+    #[schemars(
+        length(min = 1, max = crate::api::MAX_NAME_CHARS),
+        pattern(crate::api::NAME_PATTERN)
+    )]
     pub name: String,
 
     /// The minimum duty change (step size) to apply
     /// Previously `duty_minimum`.
     #[serde(rename = "duty_minimum")]
+    #[schemars(range(min = 1, max = 100))]
     pub step_size_min: Duty,
 
     /// The maximum duty change (step size) to apply
     /// A duty maximum of `0` indicates a fixed step size. Use `duty_minimum` to set the step size.
     /// Previously `duty_maximum`.
     #[serde(rename = "duty_maximum")]
+    #[schemars(range(max = 100))]
     pub step_size_max: Duty,
 
     /// The minimum step size to apply when decreasing.
     /// A value of `0` indicates a symmetric step size. Use `duty_minimum` to set the step size.
+    #[schemars(range(max = 100))]
     pub step_size_min_decreasing: Duty,
 
     /// The maximum step size to apply when decreasing.
     /// A value of `0` indicates a fixed step size. Use `step_size_minimum_decreasing` to set the step size.
+    #[schemars(range(max = 100))]
     pub step_size_max_decreasing: Duty,
 
     /// Whether to temporarily bypass thresholds when fan speed remains unchanged for 30+ seconds to meet curve target.
@@ -918,6 +932,11 @@ pub struct CustomSensor {
     pub parents: Vec<CustomSensorId>,
 }
 
+/// The most sources a Mix Custom Sensor takes. Not a hard limit, just protects the API.
+pub const CUSTOM_SENSOR_SOURCES_MAX: usize = 50;
+/// The longest time window, in seconds, of an averaging Custom Sensor.
+pub const TIME_WINDOW_SECONDS_MAX: u16 = 300;
+
 /// Variant-specific payload of a `CustomSensor`, internally tagged on `cs_type`. Exactly one
 /// variant is valid per sensor. Constraints the type cannot express (single source for
 /// `Offset`/`TimeAverage`/`ExponentialMovingAvg`, `offset` within the metric's limit,
@@ -928,6 +947,7 @@ pub struct CustomSensor {
 pub enum CustomSensorKind<S = SensorSource> {
     Mix {
         mix_function: CustomSensorMixFunctionType,
+        #[schemars(length(min = 1, max = CUSTOM_SENSOR_SOURCES_MAX))]
         sources: Vec<S>,
     },
     File {
@@ -940,14 +960,19 @@ pub enum CustomSensorKind<S = SensorSource> {
         #[schemars(with = "f64")]
         scale: Scale,
         offset: f64,
+        #[schemars(length(min = 1, max = 1))]
         sources: Vec<S>,
     },
     TimeAverage {
+        #[schemars(range(min = 1, max = TIME_WINDOW_SECONDS_MAX))]
         time_window_seconds: u16,
+        #[schemars(length(min = 1, max = 1))]
         sources: Vec<S>,
     },
     ExponentialMovingAvg {
+        #[schemars(range(min = 1, max = TIME_WINDOW_SECONDS_MAX))]
         time_window_seconds: u16,
+        #[schemars(length(min = 1, max = 1))]
         sources: Vec<S>,
     },
 }
@@ -1032,6 +1057,10 @@ impl CustomSensor {
 struct CustomSensorWire {
     /// The ID MUST be unique: it names the sensor's temp or, for any other metric, its channel
     /// on the Custom Sensors device.
+    #[schemars(
+        length(min = 1, max = crate::api::MAX_NAME_CHARS),
+        pattern(crate::api::NAME_PATTERN)
+    )]
     id: CustomSensorId,
 
     /// The channel metric the sensor reads and reports, `Temp` when absent. All sources

@@ -20,7 +20,7 @@ CARGO := $(shell command -v cargo || command -v cargo-1.91 || command -v cargo-1
 	ci-check ci-fmt ci-local pr-check validate-metadata \
 	copyright-check copyright-fix \
 	clean clean-ui install install-data install-source uninstall dev-run dev-install openapi man \
-	openapi-check dev-setup dev-purge dev-shell dev-gui
+	openapi-check api-fuzz fuzz fuzz-all dev-setup dev-purge dev-shell dev-gui
 
 # Run `make help` for the common developer targets.
 help:
@@ -35,6 +35,9 @@ help:
 	@printf '    make test-daemon      Run daemon tests (Rust and liqctld)\n'
 	@printf '    make test-ui          Run UI (Vitest) tests\n'
 	@printf '    make pr-check         Pre-PR gate: lint diff, tests, clippy, Qt build\n'
+	@printf '    make api-fuzz         Fuzz the REST API against a sandboxed daemon (local, slow)\n'
+	@printf '    make fuzz             Fuzz the untrusted input parsers with cargo-fuzz (local, slow)\n'
+	@printf '    make fuzz-all         Run api-fuzz and fuzz, failing if either fails (local, slow)\n'
 	@printf '    make ci-local         Reproduce the CI pipeline locally (full clean, slow)\n\n'
 	@printf '  \033[1mFormat & lint\033[0m\n'
 	@printf '    make ci-fmt           Auto-format all files (trunk)\n'
@@ -119,6 +122,24 @@ openapi-check:
 		echo '    pipx install openapi-spec-validator==$(openapi_validator_version)'; \
 		echo '(or install uv, and it runs through uvx)'; exit 1; }
 	@$(openapi_validator) --schema 3.1 openapi/openapi.json
+
+# Fuzz the REST API with Schemathesis against a sandboxed debug daemon. Local only, never CI: it
+# takes minutes and its generated inputs change every run. Needs uv and user namespaces. See the
+# script's header for the sandbox and the API_FUZZ_* knobs.
+api-fuzz:
+	@./scripts/api-fuzz/run.sh
+
+# Fuzz the parsers of untrusted input with cargo-fuzz (libFuzzer). Local only, never CI: it needs
+# nightly and cargo-fuzz, and runs FUZZ_TIME seconds per target. See the script's header.
+fuzz:
+	@./scripts/fuzz/run.sh
+
+# Both fuzzers. The second runs even when the first fails, so one run reports everything.
+fuzz-all:
+	@status=0; \
+	./scripts/api-fuzz/run.sh || status=1; \
+	./scripts/fuzz/run.sh || status=1; \
+	exit $$status
 
 test-ui:
 	@$(MAKE) -C $(ui_dir) test

@@ -20,6 +20,14 @@ const MAX_PROFILE_NAME_LENGTH: usize = 64;
 pub struct PowerProfileModesDto {
     /// Power profile name to Mode UID. Profiles left out are unmapped and are ignored when the
     /// system switches to them.
+    #[schemars(extend(
+        "maxProperties" = MAX_MAPPED_PROFILES,
+        "propertyNames" = {
+            "maxLength": MAX_PROFILE_NAME_LENGTH,
+            "pattern": crate::api::NOT_BLANK_PATTERN,
+        },
+        "additionalProperties" = { "type": "string", "pattern": crate::api::NOT_BLANK_PATTERN },
+    ))]
     pub modes: HashMap<String, UID>,
 }
 
@@ -85,7 +93,7 @@ fn validate_shape(modes: &HashMap<String, UID>) -> Result<(), CCError> {
                 msg: "A power profile name cannot be empty.".to_string(),
             });
         }
-        if profile.len() > MAX_PROFILE_NAME_LENGTH {
+        if profile.chars().count() > MAX_PROFILE_NAME_LENGTH {
             return Err(CCError::UserError {
                 msg: format!(
                     "Power profile names cannot be longer than {MAX_PROFILE_NAME_LENGTH} \
@@ -170,5 +178,54 @@ mod tests {
         let modes = HashMap::from([(long, "uid-1".to_string())]);
 
         assert!(validate_shape(&modes).is_err());
+    }
+
+    /// Goal: the limit counts characters, as the spec's `maxLength` does, not bytes.
+    /// Method: validate a name of the limit in two-byte characters.
+    #[test]
+    fn profile_name_limit_counts_characters() {
+        let multibyte = "é".repeat(MAX_PROFILE_NAME_LENGTH);
+        let modes = HashMap::from([(multibyte, "uid-1".to_string())]);
+
+        assert!(validate_shape(&modes).is_ok());
+    }
+
+    // Random inputs differ per run, so these run in CI only, not in distro builds.
+    #[cfg(feature = "gated-tests")]
+    mod not_blank_pattern_properties {
+        use super::*;
+        use proptest::prelude::*;
+        use regex::Regex;
+        use std::sync::LazyLock;
+
+        static NOT_BLANK: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(crate::api::NOT_BLANK_PATTERN).unwrap());
+
+        /// Short strings rich in whitespace that some regex engines' `\s` disagrees on.
+        fn any_blankish() -> impl Strategy<Value = String> {
+            let interesting = prop::sample::select(vec![
+                ' ', '\t', '\n', '\u{b}', '\u{c}', '\r', '\u{1c}', '\u{1f}', '\u{85}', '\u{a0}',
+                '\u{1680}', '\u{2000}', '\u{200a}', '\u{200b}', '\u{2028}', '\u{2029}', '\u{202f}',
+                '\u{205f}', '\u{3000}', '\u{feff}', 'a',
+            ]);
+            prop::collection::vec(prop_oneof![4 => interesting, 1 => any::<char>()], 0..8)
+                .prop_map(|chars| chars.into_iter().collect())
+        }
+
+        proptest! {
+            #![proptest_config(crate::property::config())]
+
+            /// Goal: the spec accepts a profile name or Mode UID exactly when `validate_shape`
+            /// does not find it blank.
+            /// Method: match the pattern against generated strings and compare with `trim`.
+            #[test]
+            fn not_blank_pattern_matches_trim(value in any_blankish()) {
+                prop_assert_eq!(NOT_BLANK.is_match(&value), value.trim().is_empty().not());
+                let as_name = HashMap::from([(value.clone(), "uid-1".to_string())]);
+                prop_assert_eq!(NOT_BLANK.is_match(&value), validate_shape(&as_name).is_ok());
+                let as_uid = HashMap::from([("balanced".to_string(), value.clone())]);
+                prop_assert_eq!(NOT_BLANK.is_match(&value), validate_shape(&as_uid).is_ok());
+            }
+        }
     }
 }

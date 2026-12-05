@@ -3,7 +3,10 @@
 
 use crate::api::Json;
 use crate::api::{handle_error, AppState, CCError};
-use crate::setting::{CustomSensor, CustomSensorId, CustomSensorKind, SensorSource};
+use crate::setting::{
+    CustomSensor, CustomSensorId, CustomSensorKind, SensorSource, CUSTOM_SENSOR_SOURCES_MAX,
+    TIME_WINDOW_SECONDS_MAX,
+};
 use axum::extract::{Path, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -121,11 +124,14 @@ fn validate_custom_sensor(custom_sensor: &CustomSensor) -> Result<(), CCError> {
             sources,
         } => {
             validate_single_source(sources)?;
-            if (1..=300).contains(time_window_seconds) {
+            if (1..=TIME_WINDOW_SECONDS_MAX).contains(time_window_seconds) {
                 Ok(())
             } else {
                 Err(CCError::UserError {
-                    msg: "Custom Sensor time_window_seconds must be between 1 and 300".to_string(),
+                    msg: format!(
+                        "Custom Sensor time_window_seconds must be between 1 and \
+                         {TIME_WINDOW_SECONDS_MAX}"
+                    ),
                 })
             }
         }
@@ -135,10 +141,11 @@ fn validate_custom_sensor(custom_sensor: &CustomSensor) -> Result<(), CCError> {
 /// Validates the `sources` constraints the type cannot express: a cap that protects the API,
 /// per-source weight, and non-empty source identifiers.
 fn validate_custom_sensor_sources(sources: &[SensorSource]) -> Result<(), CCError> {
-    // Not a hard limit, just protects the API.
-    if sources.len() > 50 {
+    if sources.len() > CUSTOM_SENSOR_SOURCES_MAX {
         return Err(CCError::UserError {
-            msg: "a Custom Sensor cannot have more than 50 sources".to_string(),
+            msg: format!(
+                "a Custom Sensor cannot have more than {CUSTOM_SENSOR_SOURCES_MAX} sources"
+            ),
         });
     }
     for source in sources {

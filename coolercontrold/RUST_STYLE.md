@@ -42,8 +42,8 @@ machines.
 - Ask "does it touch the host?", not "does it fail anywhere I tried?". Gate a test that uses real
   sockets (loopback included), root or user identity, rlimits, the CPU count or page size, real
   `/proc`, `/sys` or `/dev`, external programs, wall-clock upper bounds or real-time windows, the
-  real date or timezone, host environment variables, allocator or libc behavior, or allocation
-  counts.
+  real date or timezone, host environment variables, allocator or libc behavior, allocation counts,
+  or random inputs that differ per run (property tests).
 - Gate, do not self-skip. A skip still runs in the build, and its check can break too.
 - A test that needs root or real hardware and cannot run in CI at all stays `#[ignore]`d instead.
 - A lower-bound check on the monotonic clock (`Instant`, `elapsed >= delay`) does not depend on the
