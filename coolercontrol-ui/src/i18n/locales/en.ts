@@ -363,6 +363,7 @@ export default {
                 devices: 'Devices & Detection',
                 liquidctl: 'Liquidctl',
                 logging: 'Logging',
+                backups: 'Backups',
             },
             applySettingsOnStartup: 'Apply Settings on Startup',
             deviceDelayAtStartup: 'Device Delay at Startup',
@@ -376,6 +377,7 @@ export default {
             sensorsConfig: 'lm-sensors Configuration',
             deviceListener: 'Device Change Listener',
             debugLogging: 'Debug Logging',
+            configBackups: 'Configuration Backups',
             debugLoggingForcedEnv: 'Enabled by the CC_LOG environment variable',
             debugLoggingForcedFlag: 'Enabled by the --debug flag',
             customTheme: {
@@ -441,6 +443,8 @@ export default {
                     'Use the sensor names and hidden sensors from the lm-sensors\nconfiguration files (/etc/sensors3.conf and /etc/sensors.d).\nNames set in CoolerControl always take precedence.',
                 deviceListener:
                     'Listen for device add/remove events (e.g. USB hotplug)\nand notify when hardware changes are detected.',
+                configBackups:
+                    'Backups of the configuration files, taken automatically and by hand. Restore one from here.',
                 debugLogging:
                     'Log detailed DEBUG output for troubleshooting.\nThe output is large, so turn this off once the logs are collected.\nThe Logs page shows how to collect them.',
                 triggersDaemonRestart: 'Triggers an automatic daemon restart',
@@ -531,6 +535,47 @@ export default {
         },
     },
     views: {
+        backups: {
+            title: 'Configuration Backups',
+            show: 'Show Backups',
+            description:
+                'The daemon backs up its configuration files at startup, before the first change each hour, and before a restore. It keeps the newest 20 automatic backups and 10 manual ones.',
+            backUpNow: 'Back Up Now',
+            taken: 'Taken',
+            reason: 'Reason',
+            version: 'Version',
+            files: 'Files',
+            restore: 'Restore',
+            copyCommand: 'Copy the restore command',
+            commandCopied: 'Restore command copied',
+            restoreHint:
+                'Restoring a backup restarts the daemon. To restore from a terminal instead, copy its command, run it, then restart the daemon.',
+            directory: 'Backups are in',
+            none: 'No backups yet',
+            created: 'Configuration backed up',
+            loadError: 'Could not load the backups',
+            createError: 'Could not back up the configuration',
+            restoreThis: 'Restore this backup',
+            restoreBackup: 'Restore a Backup',
+            restoreConfirmHeader: 'Restore Backup',
+            restoreConfirm:
+                'The daemon restarts and loads the backup taken {taken}. The current configuration is backed up first. Passwords and access tokens stay as they are.',
+            restoreConfirmSafeMode:
+                'The daemon restarts and loads the backup taken {taken}. The current configuration is invalid, so it is not backed up. Passwords and access tokens stay as they are.',
+            restoreError: 'Could not prepare the restore',
+            restorePending: 'A backup will be restored when the daemon restarts.',
+            restartNow: 'Restart Now',
+            cancelRestore: 'Cancel Restore',
+            cancelError: 'Could not cancel the restore',
+            reasons: {
+                manual: 'Manual',
+                startup: 'Startup',
+                upgrade: 'Upgrade',
+                change: 'Before a change',
+                preRestore: 'Before a restore',
+                unknown: 'Unknown',
+            },
+        },
         configHealth: {
             safeModeTitle: 'Safe Mode',
             safeModeIntro:
@@ -547,7 +592,10 @@ export default {
             neverOverwritten:
                 'The daemon never overwrites an invalid file. A change takes effect after a restart.',
             fixRepair: 'Repair the file by hand, then check it:',
-            fixRestore: 'Or restore a backup, if you have one, with the daemon stopped:',
+            notSaved: 'Not Saved',
+            changedOnDisk:
+                'A configuration file changed on disk while the daemon was running, so this change was not saved. Restart the daemon to load the file.',
+            fixRestore: 'Or restore a backup, if you have one:',
             fixMoveAside: 'Or move the file aside to start over with defaults:',
             fixRestart: 'Then restart the daemon, as a service or as a container:',
             docsLink: 'Configuration files documentation',

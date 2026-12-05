@@ -9,6 +9,7 @@ import SvgIcon from '@jamescoyle/vue-icon'
 import { mdiContentCopy } from '@mdi/js'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { copyText } from '@/shell/clipboard'
 import { useI18n } from 'vue-i18n'
 import { useDeviceStore } from '@/stores/DeviceStore.ts'
 import { DaemonStatus, useDaemonState } from '@/stores/DaemonState.ts'
@@ -34,17 +35,13 @@ const debugCommand = computed((): string => {
     return journalCommand(daemonStartedAt(health.current_timestamp, health.details.uptime))
 })
 const copyDebugCommand = async (): Promise<void> => {
-    try {
-        await navigator.clipboard.writeText(debugCommand.value)
-        toast.add({
-            severity: 'success',
-            summary: t('layout.shell.logsPage.commandCopied'),
-            life: 1500,
-        })
-    } catch {
-        // The clipboard can refuse (insecure context, permissions); the command
-        // stays visible and selectable.
-    }
+    // A refused copy says nothing: the command stays visible and selectable.
+    if (!(await copyText(debugCommand.value))) return
+    toast.add({
+        severity: 'success',
+        summary: t('layout.shell.logsPage.commandCopied'),
+        life: 1500,
+    })
 }
 
 // Level filter; ?level=warn|error pre-selects (the status row deep-links to

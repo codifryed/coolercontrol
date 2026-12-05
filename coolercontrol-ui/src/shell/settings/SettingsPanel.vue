@@ -16,16 +16,17 @@ const { t } = useI18n()
 const route = useRoute()
 const deviceStore = useDeviceStore()
 
-// Anchor params match AppSettings' card group ids (single scrolling page).
+// Anchor params match AppSettings' card group ids (single scrolling page), in the
+// page's order.
 const tabs = computed(() => {
     const entries = [
         { tab: 'general', labelKey: 'layout.settings.general', icon: mdiTuneVariant },
         { tab: 'appearance', labelKey: 'layout.settings.appearance', icon: mdiPaletteOutline },
-        { tab: 'daemon', labelKey: 'views.daemon.title', icon: mdiDnsOutline },
     ]
     if (deviceStore.isQtApp()) {
         entries.push({ tab: 'desktop', labelKey: 'layout.settings.desktop', icon: mdiMonitor })
     }
+    entries.push({ tab: 'daemon', labelKey: 'views.daemon.title', icon: mdiDnsOutline })
     return entries
 })
 

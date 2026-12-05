@@ -47,7 +47,8 @@ impl ModeController {
         engine: Rc<Engine>,
         power_profiles: PowerProfiles,
     ) -> Result<Self> {
-        let config_file = StoreFile::new(paths::mode_config_file(), config.health());
+        let config_file = StoreFile::new(paths::mode_config_file(), config.health())
+            .with_backups(config.auto_backups());
         let mode_controller = Self {
             config_file,
             config,
@@ -164,6 +165,7 @@ impl ModeController {
         }
         let path = self.config_file.path();
         let config_contents = read_or_init_mode_config(path).await?;
+        self.config_file.record_read(&config_contents);
         let mode_config: ModeConfigFile = serde_json::from_str(&config_contents)
             .with_context(|| format!("Parsing Mode configuration file {}", path.display()))?;
         {
@@ -582,10 +584,7 @@ impl ModeController {
             previous_active_mode: self.active_modes.borrow().previous.clone(),
         };
         let mode_config_json = serde_json::to_string(&mode_config)?;
-        cc_fs::write_string_atomic(self.config_file.path(), mode_config_json)
-            .await
-            .with_context(|| "Writing Modes Configuration File")?;
-        Ok(())
+        self.config_file.write(mode_config_json).await
     }
 
     /// Handles the deletion of a profile by removing references to it from other modes.

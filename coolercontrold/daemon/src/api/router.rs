@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::api::{
-    alerts, auth, auth_throttle, base, calibration, connection, custom_sensors, dashboards, detect,
-    device_health, functions, hardware_report, metrics, modes, plugins, power_profiles,
-    profile_generation, profiles, settings, sse, stats, status, stress_test, tokens,
+    alerts, auth, auth_throttle, backups, base, calibration, connection, custom_sensors,
+    dashboards, detect, device_health, functions, hardware_report, metrics, modes, plugins,
+    power_profiles, profile_generation, profiles, settings, sse, stats, status, stress_test,
+    tokens,
 };
 use crate::api::{devices, AppState};
 use crate::grpc_api;
@@ -141,6 +142,7 @@ pub fn documented_routes() -> ApiRouter<AppState> {
         .merge(mode_routes())
         .merge(power_profile_routes())
         .merge(settings_routes())
+        .merge(backup_routes())
         .merge(plugins_routes())
         .merge(alert_routes())
         .merge(calibration_routes())
@@ -1044,6 +1046,70 @@ fn mode_routes() -> ApiRouter<AppState> {
                     .security_requirement("BearerAuth")
             })
             .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
+        )
+}
+
+fn backup_routes() -> ApiRouter<AppState> {
+    ApiRouter::new()
+        .api_route(
+            "/backups",
+            get_with(backups::list, |o| {
+                o.id("listBackups")
+                    .summary("List Config Backups")
+                    .description(
+                        "Returns the manual and automatic backups of the configuration files, \
+                        newest first, and whether one is waiting to be restored at the next \
+                        start.",
+                    )
+                    .tag("backup")
+                    .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
+            })
+            .layer(axum::middleware::from_fn(auth::auth_middleware)),
+        )
+        .api_route(
+            "/backups",
+            post_with(backups::create, |o| {
+                o.id("createBackup")
+                    .summary("Back Up Config Now")
+                    .description(
+                        "Takes a manual backup of the configuration files, without the \
+                        credential files. The oldest manual backups beyond ten are removed. \
+                        Session only: each call can prune one.",
+                    )
+                    .tag("backup")
+                    .security_requirement("CookieAuth")
+            })
+            // Session only, like the restore: a token could prune every manual backup.
+            .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
+        )
+        .api_route(
+            "/backups/restore",
+            post_with(backups::restore, |o| {
+                o.id("restoreBackup")
+                    .summary("Restore Config Backup at Next Start")
+                    .description(
+                        "Validates the named backup and copies it to be restored when the \
+                        daemon next starts, replacing a restore already waiting. Restart the \
+                        daemon with `/shutdown` to apply it. The current configuration is \
+                        backed up first. Credential files are never restored this way. \
+                        Allowed in safe mode.",
+                    )
+                    .tag("backup")
+                    .security_requirement("CookieAuth")
+            })
+            .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
+        )
+        .api_route(
+            "/backups/restore",
+            delete_with(backups::cancel_restore, |o| {
+                o.id("cancelBackupRestore")
+                    .summary("Cancel Pending Config Restore")
+                    .description("Drops a restore waiting for the next start, if any.")
+                    .tag("backup")
+                    .security_requirement("CookieAuth")
+            })
+            .layer(axum::middleware::from_fn(auth::session_auth_middleware)),
         )
 }
 

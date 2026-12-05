@@ -19,8 +19,9 @@ use super::CCError;
 use crate::grpc_api;
 
 /// What still works besides reads: signing in and out, credentials, acknowledging
-/// log issues, restarting the daemon, and the status poll, which is a read sent by POST.
-const ALLOWED_PATHS: [&str; 8] = [
+/// log issues, restarting the daemon, restoring a backup at the next start, and the
+/// status poll, which is a read sent by POST.
+const ALLOWED_PATHS: [&str; 9] = [
     "/login",
     "/logout",
     "/verify-session",
@@ -28,6 +29,7 @@ const ALLOWED_PATHS: [&str; 8] = [
     "/tokens",
     "/acknowledge",
     "/shutdown",
+    "/backups/restore",
     "/status",
 ];
 

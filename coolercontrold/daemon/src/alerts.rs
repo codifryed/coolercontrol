@@ -3,6 +3,7 @@
 
 use crate::api::actor::AlertHandle;
 use crate::api::CCError;
+use crate::backup::AutoBackups;
 use crate::calibration::{CalibrationAlertGate, DiagnosisRegistry};
 use crate::config_health::{ConfigHealth, StoreFile};
 use crate::device::UID;
@@ -504,12 +505,14 @@ pub struct AlertController {
 }
 
 impl AlertController {
-    /// A controller for managing and handling Alerts.
+    /// A controller for managing and handling Alerts. A save is backed up first by
+    /// `backups`, when a backup is due.
     pub async fn init(
         all_devices: AllDevices,
         overrides: Rc<OverridesController>,
         diagnosis_registry: Rc<DiagnosisRegistry>,
         config_health: &ConfigHealth,
+        backups: Option<Rc<AutoBackups>>,
     ) -> Result<Self> {
         Self::init_at(
             paths::alert_config_file(),
@@ -517,6 +520,7 @@ impl AlertController {
             overrides,
             diagnosis_registry,
             config_health,
+            backups,
         )
         .await
     }
@@ -527,6 +531,7 @@ impl AlertController {
         overrides: Rc<OverridesController>,
         diagnosis_registry: Rc<DiagnosisRegistry>,
         config_health: &ConfigHealth,
+        backups: Option<Rc<AutoBackups>>,
     ) -> Result<Self> {
         let alert_controller = Self {
             all_devices,
@@ -540,7 +545,7 @@ impl AlertController {
             // Set to a past time so the first state change always flushes immediately.
             #[allow(clippy::unchecked_time_subtraction)]
             last_log_flush: Cell::new(Instant::now() - LOG_FLUSH_COOLDOWN),
-            config_file: StoreFile::new(config_path, config_health),
+            config_file: StoreFile::new(config_path, config_health).with_backups(backups),
             devices_absent: config_health.devices_absent(),
         };
         if alert_controller.config_file.is_usable() {
@@ -592,6 +597,7 @@ impl AlertController {
         }
         let path = self.config_file.path();
         let config_contents = read_or_init_alert_config(path).await?;
+        self.config_file.record_read(&config_contents);
         let alert_config: AlertConfigFile =
             serde_json::from_str(&config_contents).map_err(|err| {
                 anyhow!(
@@ -677,9 +683,7 @@ impl AlertController {
             logs: Vec::new(),
         };
         let alert_config_json = serde_json::to_string(&alert_config)?;
-        cc_fs::write_string_atomic(self.config_file.path(), alert_config_json)
-            .await
-            .map_err(|err| anyhow!("Writing Alert Configuration File - {err}"))
+        self.config_file.write(alert_config_json).await
     }
 
     /// Saves the in-memory alert log buffer to `/var/lib/coolercontrol/alert-logs.json`.
@@ -3097,6 +3101,7 @@ mod tests {
                 Rc::new(OverridesController::empty()),
                 Rc::new(DiagnosisRegistry::new()),
                 &health,
+                None,
             )
             .await
             .unwrap();
@@ -3140,6 +3145,7 @@ mod tests {
                 Rc::new(OverridesController::empty()),
                 Rc::new(DiagnosisRegistry::new()),
                 &health,
+                None,
             )
             .await
             .unwrap();

@@ -373,6 +373,7 @@ export default {
                 devices: 'Geräte & Erkennung',
                 liquidctl: 'Liquidctl',
                 logging: 'Logging',
+                backups: 'Sicherungen',
             },
             applySettingsOnStartup: 'Einstellungen beim Start anwenden',
             deviceDelayAtStartup: 'Geräteverzögerung beim Start',
@@ -386,6 +387,7 @@ export default {
             sensorsConfig: 'lm-sensors-Konfiguration',
             deviceListener: 'Geräteänderungs-Listener',
             debugLogging: 'Debug-Logging',
+            configBackups: 'Konfigurationssicherungen',
             debugLoggingForcedEnv: 'Aktiviert durch die Umgebungsvariable CC_LOG',
             debugLoggingForcedFlag: 'Aktiviert durch das Flag --debug',
             customTheme: {
@@ -452,6 +454,8 @@ export default {
                     'Sensornamen und ausgeblendete Sensoren aus den lm-sensors-\nKonfigurationsdateien (/etc/sensors3.conf und /etc/sensors.d) verwenden.\nIn CoolerControl gesetzte Namen haben immer Vorrang.',
                 deviceListener:
                     'Auf Geräte-Hinzufügen/-Entfernen-Ereignisse lauschen (z. B. USB-Hotplug)\nund benachrichtigen, wenn Hardwareänderungen erkannt werden.',
+                configBackups:
+                    'Sicherungen der Konfigurationsdateien, automatisch und von Hand erstellt. Hier lässt sich eine wiederherstellen.',
                 debugLogging:
                     'Detaillierte DEBUG-Ausgabe zur Fehlersuche protokollieren.\nDie Ausgabe ist umfangreich, daher nach dem Sammeln der Logs wieder ausschalten.\nDie Logs-Seite zeigt, wie sie gesammelt werden.',
                 triggersDaemonRestart: 'Löst einen automatischen Daemon-Neustart aus',
@@ -544,6 +548,48 @@ export default {
         },
     },
     views: {
+        backups: {
+            title: 'Konfigurationssicherungen',
+            show: 'Sicherungen anzeigen',
+            description:
+                'Der Daemon sichert seine Konfigurationsdateien beim Start, vor der ersten Änderung jeder Stunde und vor einer Wiederherstellung. Er behält die neuesten 20 automatischen und 10 manuellen Sicherungen.',
+            backUpNow: 'Jetzt sichern',
+            taken: 'Erstellt',
+            reason: 'Grund',
+            version: 'Version',
+            files: 'Dateien',
+            restore: 'Wiederherstellen',
+            copyCommand: 'Befehl zum Wiederherstellen kopieren',
+            commandCopied: 'Befehl zum Wiederherstellen kopiert',
+            restoreHint:
+                'Beim Wiederherstellen einer Sicherung startet der Daemon neu. Um stattdessen in einem Terminal wiederherzustellen, kopieren Sie ihren Befehl, führen ihn aus und starten dann den Daemon neu.',
+            directory: 'Sicherungen liegen in',
+            none: 'Noch keine Sicherungen',
+            created: 'Konfiguration gesichert',
+            loadError: 'Die Sicherungen konnten nicht geladen werden',
+            createError: 'Die Konfiguration konnte nicht gesichert werden',
+            restoreThis: 'Diese Sicherung wiederherstellen',
+            restoreBackup: 'Sicherung wiederherstellen',
+            restoreConfirmHeader: 'Sicherung wiederherstellen',
+            restoreConfirm:
+                'Der Daemon startet neu und lädt die Sicherung vom {taken}. Die aktuelle Konfiguration wird vorher gesichert. Passwörter und Zugriffstoken bleiben unverändert.',
+            restoreConfirmSafeMode:
+                'Der Daemon startet neu und lädt die Sicherung vom {taken}. Die aktuelle Konfiguration ist ungültig und wird daher nicht gesichert. Passwörter und Zugriffstoken bleiben unverändert.',
+            restoreError: 'Die Wiederherstellung konnte nicht vorbereitet werden',
+            restorePending:
+                'Eine Sicherung wird beim nächsten Neustart des Daemons wiederhergestellt.',
+            restartNow: 'Jetzt neu starten',
+            cancelRestore: 'Wiederherstellung abbrechen',
+            cancelError: 'Die Wiederherstellung konnte nicht abgebrochen werden',
+            reasons: {
+                manual: 'Manuell',
+                startup: 'Start',
+                upgrade: 'Upgrade',
+                change: 'Vor einer Änderung',
+                preRestore: 'Vor einer Wiederherstellung',
+                unknown: 'Unbekannt',
+            },
+        },
         configHealth: {
             safeModeTitle: 'Abgesicherter Modus',
             safeModeIntro:
@@ -560,8 +606,10 @@ export default {
             neverOverwritten:
                 'Der Daemon überschreibt niemals eine ungültige Datei. Eine Änderung wird nach einem Neustart wirksam.',
             fixRepair: 'Reparieren Sie die Datei von Hand und prüfen Sie sie anschließend:',
-            fixRestore:
-                'Oder stellen Sie bei gestopptem Daemon eine Sicherung wieder her, falls vorhanden:',
+            notSaved: 'Nicht gespeichert',
+            changedOnDisk:
+                'Eine Konfigurationsdatei wurde auf der Festplatte geändert, während der Daemon lief, daher wurde diese Änderung nicht gespeichert. Starten Sie den Daemon neu, um die Datei zu laden.',
+            fixRestore: 'Oder stellen Sie eine Sicherung wieder her, falls vorhanden:',
             fixMoveAside:
                 'Oder verschieben Sie die Datei, um mit den Standardwerten neu zu beginnen:',
             fixRestart: 'Starten Sie danach den Daemon neu, als Dienst oder als Container:',

@@ -9,15 +9,17 @@
 <script setup lang="ts">
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
-import { mdiAlertOutline, mdiSync } from '@mdi/js'
+import { mdiAlertOutline, mdiBackupRestore, mdiSync } from '@mdi/js'
 import { useI18n } from 'vue-i18n'
 import { useDaemonState } from '@/stores/DaemonState.ts'
+import { useDeviceStore } from '@/stores/DeviceStore.ts'
 import { useSystemActions } from '@/composables/useSystemActions.ts'
 import ConfigProblems from '@/shell/ConfigProblems.vue'
 import UiButton from '@/shell/ui/UiButton.vue'
 
 const { t } = useI18n()
 const daemonState = useDaemonState()
+const deviceStore = useDeviceStore()
 const { restartDaemonAndUI } = useSystemActions()
 </script>
 
@@ -35,7 +37,11 @@ const { restartDaemonAndUI } = useSystemActions()
                 </p>
             </div>
             <ConfigProblems :problems="daemonState.healthCheck.details.config_problems" />
-            <div class="flex justify-end">
+            <div class="flex flex-wrap justify-end gap-2">
+                <UiButton variant="outline" class="gap-1" @click="deviceStore.showConfigBackups()">
+                    <svg-icon type="mdi" :path="mdiBackupRestore" :size="18" />
+                    {{ t('views.backups.restoreBackup') }}
+                </UiButton>
                 <UiButton class="gap-1" @click="restartDaemonAndUI">
                     <svg-icon type="mdi" :path="mdiSync" :size="18" />
                     {{ t('layout.topbar.restartDaemonAndUI') }}

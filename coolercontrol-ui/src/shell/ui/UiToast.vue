@@ -17,6 +17,7 @@ import {
 } from '@mdi/js'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { copyText } from '@/shell/clipboard'
 import { activeToasts, type StoredToast, useToast } from '@/shell/toast'
 
 const { t } = useI18n()
@@ -52,15 +53,11 @@ const copiedId = ref<number | null>(null)
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
 const copy = async (toast: StoredToast): Promise<void> => {
     const text = [toast.summary, toast.detail].filter(Boolean).join('\n')
-    try {
-        await navigator.clipboard.writeText(text)
-        copiedId.value = toast.id
-        clearTimeout(copiedTimer)
-        copiedTimer = setTimeout(() => (copiedId.value = null), 1500)
-    } catch {
-        // Clipboard is unavailable in insecure contexts; the text stays
-        // selectable, so no fallback is needed.
-    }
+    // A refused copy says nothing: the text stays selectable.
+    if (!(await copyText(text))) return
+    copiedId.value = toast.id
+    clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => (copiedId.value = null), 1500)
 }
 </script>
 

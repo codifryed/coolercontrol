@@ -40,6 +40,7 @@ const PERFORMANCE = 'layout.settings.groups.performance'
 const DEVICES = 'layout.settings.groups.devices'
 const LIQUIDCTL = 'layout.settings.groups.liquidctl'
 const LOGGING = 'layout.settings.groups.logging'
+const BACKUPS = 'layout.settings.groups.backups'
 
 export const SETTINGS_ENTRIES: readonly SettingsEntry[] = Object.freeze([
     {
@@ -197,6 +198,13 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = Object.freeze([
         groupKey: LOGGING,
         labelKey: 'layout.settings.debugLogging',
         keywords: ['debug', 'logs', 'log level', 'journal', 'journalctl', 'support', 'verbose'],
+    },
+    {
+        id: 'setting-config-backups',
+        cardKey: DAEMON,
+        groupKey: BACKUPS,
+        labelKey: 'layout.settings.configBackups',
+        keywords: ['backup', 'restore', 'snapshot', 'config', 'configuration', 'undo'],
     },
     {
         id: 'setting-start-in-tray',

@@ -8,6 +8,7 @@
 
 use super::curve::{Calibration, DispatchPlan};
 use super::ChannelKey;
+use crate::backup::AutoBackups;
 use crate::cc_fs;
 use crate::config_health::{ConfigHealth, StoreFile};
 use crate::device::{ChannelName, DeviceUID, Duty, Temp, RPM};
@@ -94,19 +95,25 @@ pub struct CalibrationStore {
 }
 
 impl CalibrationStore {
-    /// Load from disk, creating an empty file on first run.
-    pub async fn init(overrides: Rc<OverridesController>, health: &ConfigHealth) -> Result<Self> {
+    /// Load from disk, creating an empty file on first run. A save is backed up first
+    /// by `backups`, when a backup is due.
+    pub async fn init(
+        overrides: Rc<OverridesController>,
+        health: &ConfigHealth,
+        backups: Option<Rc<AutoBackups>>,
+    ) -> Result<Self> {
         ensure_config_dir().await?;
-        Self::init_at(paths::calibration_config_file(), overrides, health).await
+        Self::init_at(paths::calibration_config_file(), overrides, health, backups).await
     }
 
     async fn init_at(
         path: &Path,
         overrides: Rc<OverridesController>,
         health: &ConfigHealth,
+        backups: Option<Rc<AutoBackups>>,
     ) -> Result<Self> {
         let mut store = Self::with_overrides(overrides);
-        store.config_file = StoreFile::new(path, health);
+        store.config_file = StoreFile::new(path, health).with_backups(backups);
         if store.config_file.is_usable() {
             store.load_from_disk().await?;
         } else {
@@ -241,9 +248,7 @@ impl CalibrationStore {
             calibrations: entries,
         };
         let json = serde_json::to_string(&file)?;
-        cc_fs::write_string_atomic(self.config_file.path(), json)
-            .await
-            .map_err(|err| anyhow!("Writing Calibration Configuration File - {err}"))
+        self.config_file.write(json).await
     }
 
     /// Reads the JSON file at the configured path and fills the cache.
@@ -254,6 +259,7 @@ impl CalibrationStore {
     async fn load_from_disk(&self) -> Result<()> {
         let path = self.config_file.path();
         let contents = read_or_init_calibration_config(path).await?;
+        self.config_file.record_read(&contents);
         // Parse entries one at a time so a single corrupted/legacy
         // entry (e.g. pre-variable-resolution schema) does not torch
         // the whole store. Failures are logged and skipped; the user
@@ -364,7 +370,7 @@ mod tests {
             let health = crate::config_validate::check_health(dir.path()).await;
             let overrides = Rc::new(OverridesController::empty());
 
-            let store = CalibrationStore::init_at(&path, overrides, &health)
+            let store = CalibrationStore::init_at(&path, overrides, &health, None)
                 .await
                 .unwrap();
 
@@ -386,7 +392,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("calibrations.json");
             let overrides = Rc::new(OverridesController::empty());
-            let store = CalibrationStore::init_at(&path, overrides, &ConfigHealth::default())
+            let store = CalibrationStore::init_at(&path, overrides, &ConfigHealth::default(), None)
                 .await
                 .unwrap();
             store.save_to_disk().await.unwrap();
@@ -877,7 +883,8 @@ mod tests {
                 std::fs::write(&path, contents).unwrap();
                 let overrides = Rc::new(OverridesController::empty());
                 let loaded =
-                    CalibrationStore::init_at(&path, overrides, &ConfigHealth::default()).await;
+                    CalibrationStore::init_at(&path, overrides, &ConfigHealth::default(), None)
+                        .await;
                 assert!(loaded.is_err(), "{contents}");
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
             }
@@ -888,7 +895,7 @@ mod tests {
             validate_loadable("{\"calibrations\":[]}").unwrap();
             std::fs::write(&path, partly).unwrap();
             let overrides = Rc::new(OverridesController::empty());
-            let store = CalibrationStore::init_at(&path, overrides, &ConfigHealth::default())
+            let store = CalibrationStore::init_at(&path, overrides, &ConfigHealth::default(), None)
                 .await
                 .unwrap();
             assert_eq!(store.len(), 0);

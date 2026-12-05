@@ -9,6 +9,7 @@
 // app itself. The daemon excludes serials and uuids when building the text.
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { copyText } from '@/shell/clipboard'
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon'
 import { mdiLoading } from '@mdi/js'
@@ -57,18 +58,10 @@ watch(full, () => {
 })
 
 async function copy(): Promise<void> {
-    try {
-        // trimEnd first: the report ends in a newline, which would otherwise
-        // put a blank line inside the block.
-        await navigator.clipboard.writeText(
-            `${CODE_FENCE}\n${report.value.trimEnd()}\n${CODE_FENCE}`,
-        )
-        copied.value = true
-    } catch {
-        // Clipboard access can be denied; the text is on screen and
-        // selectable, so this is not worth interrupting the user for.
-        copied.value = false
-    }
+    // trimEnd first: the report ends in a newline, which would otherwise put a
+    // blank line inside the block. A refused copy says nothing: the text is on
+    // screen and selectable.
+    copied.value = await copyText(`${CODE_FENCE}\n${report.value.trimEnd()}\n${CODE_FENCE}`)
 }
 </script>
 

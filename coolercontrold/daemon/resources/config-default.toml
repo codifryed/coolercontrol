@@ -1,6 +1,6 @@
 # This is the CoolerControl configuration file.
 # Comments and most formatting is preserved.
-# Most of this file you can edit by hand, but it is recommended to stop the daemon when doing so.
+# Most of this file you can edit by hand. Restart the daemon afterwards to apply the edit.
 # -------------------------------
 
 

@@ -6,6 +6,7 @@
 <script setup lang="ts">
 import { inject, nextTick, ref, watch, type Ref } from 'vue'
 import type { DynamicDialogInstance } from '@/shell/dialog'
+import { copyText } from '@/shell/clipboard'
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import { mdiCloseCircle, mdiContentCopy } from '@mdi/js'
@@ -41,17 +42,13 @@ const toggleForgotPasswordHelp = (): void => {
 }
 
 const copyResetCommand = async (command: string): Promise<void> => {
-    try {
-        await navigator.clipboard.writeText(command)
-        toast.add({
-            severity: 'success',
-            summary: t('components.password.forgotPasswordCommandCopied'),
-            life: 1500,
-        })
-    } catch {
-        // Clipboard write may fail (insecure context, permissions); silently
-        // ignore: the command is still visible for manual selection.
-    }
+    // A refused copy says nothing: the command is still visible for manual selection.
+    if (!(await copyText(command))) return
+    toast.add({
+        severity: 'success',
+        summary: t('components.password.forgotPasswordCommandCopied'),
+        life: 1500,
+    })
 }
 
 const reloadAfterReset = (): void => {

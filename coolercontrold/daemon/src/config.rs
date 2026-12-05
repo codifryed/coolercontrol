@@ -14,8 +14,9 @@ use log::{debug, error, info, trace, warn};
 use toml_edit::{ArrayOfTables, DocumentMut, Formatted, Item, Table, TableLike, Value};
 
 use crate::api::CCError;
+use crate::backup::AutoBackups;
 use crate::cc_fs;
-use crate::config_health::ConfigHealth;
+use crate::config_health::{ConfigHealth, StoreFile};
 use crate::device::{ChannelName, DeviceUID, Duty, Temp, UID};
 use crate::paths;
 use crate::repositories::repository::DeviceLock;
@@ -46,8 +47,11 @@ const UID_KEYED_TABLES: [&str; 4] = [
 ];
 
 pub struct Config {
-    path: PathBuf,
-    path_ui: PathBuf,
+    /// `config.toml`, which every save goes through.
+    file: StoreFile,
+    /// `config-ui.json`, read at startup only: a client's read does not count, so a
+    /// change on disk is refused until the restart that every UI reloads from.
+    ui_file: StoreFile,
     document: RefCell<DocumentMut>,
     /// Bumped on every save. Every runtime mutation ends in `save_config_file`,
     /// so consumers can cache config-derived views and re-read only when this
@@ -57,8 +61,12 @@ pub struct Config {
 }
 
 impl Config {
-    /// loads the configuration file data into memory
-    pub async fn load_config_file(health: Rc<ConfigHealth>) -> Result<Self> {
+    /// Loads the configuration file data into memory. Every save, of this file and of the
+    /// stores built from `auto_backups()`, is backed up first when a backup is due.
+    pub async fn load_config_file(
+        health: Rc<ConfigHealth>,
+        backups: Rc<AutoBackups>,
+    ) -> Result<Self> {
         let config_dir = crate::paths::config_dir();
         if !config_dir.exists() {
             info!(
@@ -69,29 +77,39 @@ impl Config {
         }
         let path = crate::paths::config_file().to_path_buf();
         let path_ui = crate::paths::ui_config_file().to_path_buf();
-        Self::load_at(path, path_ui, health).await
+        Self::load_at(path, path_ui, health, Some(backups)).await
     }
 
     /// An invalid config file is neither read nor replaced: the daemon runs on the default
     /// settings in memory and every save is refused.
-    async fn load_at(path: PathBuf, path_ui: PathBuf, health: Rc<ConfigHealth>) -> Result<Self> {
-        let config_content = if health.problem_at(&path).is_some() {
+    async fn load_at(
+        path: PathBuf,
+        path_ui: PathBuf,
+        health: Rc<ConfigHealth>,
+        backups: Option<Rc<AutoBackups>>,
+    ) -> Result<Self> {
+        let file = StoreFile::new(&path, &health).with_backups(backups);
+        let ui_file = StoreFile::new(&path_ui, &health);
+        let config_content = if file.is_usable() {
+            let content =
+                crate::config_health::read_or_init(&path, DEFAULT_CONFIG_FILE_BYTES).await?;
+            file.record_read(&content);
+            content
+        } else {
             warn!(
                 "The configuration file is invalid. Using the default settings in memory, so \
                 the API listens on the default address and port without the saved TLS \
                 settings. Set CC_HOST_IP4, CC_HOST_IP6, CC_PORT or CC_TLS to change that."
             );
             String::from_utf8(DEFAULT_CONFIG_FILE_BYTES.to_vec())?
-        } else {
-            crate::config_health::read_or_init(&path, DEFAULT_CONFIG_FILE_BYTES).await?
         };
         let document = config_content
             .parse::<DocumentMut>()
             .with_context(|| "Parsing configuration file")?;
         trace!("Loaded configuration file: {document}");
         let config = Self {
-            path,
-            path_ui,
+            file,
+            ui_file,
             document: RefCell::new(document),
             generation: Cell::new(0),
             health,
@@ -102,6 +120,7 @@ impl Config {
             .await
             .inspect_err(|err| error!("Configuration File contains invalid settings: {err}"))?;
         info!("Configuration file check successful");
+        config.record_ui_file().await;
         Ok(config)
     }
 
@@ -155,8 +174,8 @@ impl Config {
             .parse::<DocumentMut>()
             .with_context(|| "Parsing configuration file")?;
         let config = Self {
-            path: PathBuf::new(),
-            path_ui: PathBuf::new(),
+            file: StoreFile::new(Path::new(""), &ConfigHealth::default()),
+            ui_file: StoreFile::new(Path::new(""), &ConfigHealth::default()),
             document: RefCell::new(document),
             generation: Cell::new(0),
             health: Rc::default(),
@@ -187,8 +206,8 @@ impl Config {
             .with_context(|| "Parsing configuration file")?;
         trace!("Loaded configuration file: {document}");
         Ok(Self {
-            path,
-            path_ui,
+            file: StoreFile::new(&path, &ConfigHealth::default()),
+            ui_file: StoreFile::new(&path_ui, &ConfigHealth::default()),
             document: RefCell::new(document),
             generation: Cell::new(0),
             health: Rc::default(),
@@ -200,10 +219,18 @@ impl Config {
         &self.health
     }
 
+    /// What backs the config up before a store's save, for the stores built on this
+    /// config. None in tests.
+    pub fn auto_backups(&self) -> Option<Rc<AutoBackups>> {
+        self.file.backups()
+    }
+
     /// Swaps in the given health, for tests of what an invalid file switches off.
     #[cfg(test)]
     #[must_use]
     pub fn with_health(mut self, health: ConfigHealth) -> Self {
+        self.file = StoreFile::new(self.file.path(), &health);
+        self.ui_file = StoreFile::new(self.ui_file.path(), &health);
         self.health = Rc::new(health);
         self
     }
@@ -213,19 +240,15 @@ impl Config {
     }
 
     pub fn verify_writeability(&self) -> Result<()> {
-        cc_fs::metadata(&self.path)
+        let path = self.file.path();
+        cc_fs::metadata(path)
             .inspect_err(|err| {
                 error!(
                     "Config file metadata is not readable: {} - {err}",
-                    self.path.display()
+                    path.display()
                 );
             })
-            .with_context(|| {
-                format!(
-                    "Verifying Config file writeability: {}",
-                    self.path.display()
-                )
-            })
+            .with_context(|| format!("Verifying Config file writeability: {}", path.display()))
             .and_then(|att| {
                 if att.permissions().readonly() {
                     Err(anyhow!("Config file is not writable"))
@@ -234,9 +257,10 @@ impl Config {
                 }
             })
     }
-    /// saves any changes to the configuration file - preserving formatting and comments
+    /// Saves any changes to the configuration file - preserving formatting and comments.
+    /// Refused when the file changed on disk since it was loaded: see `StoreFile`.
     pub async fn save_config_file(&self) -> Result<()> {
-        self.health.ensure_usable(&self.path)?;
+        self.file.ensure_usable()?;
         // The in-memory document was already mutated by the caller, so bump the
         // generation even if the disk write below fails.
         self.generation.set(self.generation.get().wrapping_add(1));
@@ -245,25 +269,49 @@ impl Config {
             error!("Config Document is empty. Something has gone wrong, saving aborted.");
             return Err(anyhow!("Config Document is empty. Saving aborted."));
         }
-        cc_fs::write_string_atomic(&self.path, document_content)
-            .await
-            .with_context(|| format!("Saving configuration file: {}", self.path.display()))
+        self.file.write(document_content).await
     }
 
+    /// Records the UI file as startup found it, so a later save can tell a change on
+    /// disk, such as a restore, from its own last write.
+    async fn record_ui_file(&self) {
+        if self.ui_file.is_usable().not() {
+            return;
+        }
+        let path = self.ui_file.path();
+        match cc_fs::read_txt(path).await {
+            Ok(contents) => self.ui_file.record_read(&contents),
+            Err(err) if crate::config_health::is_not_found(&err) => self.ui_file.record_missing(),
+            // Left unread: saves go through unchecked, as before the guard.
+            Err(err) => warn!("Reading UI configuration file {}: {err:#}", path.display()),
+        }
+    }
+
+    /// Refused when the file changed on disk since startup or the last save: see
+    /// `StoreFile`.
     pub async fn save_ui_config_file(&self, ui_settings: String) -> Result<()> {
-        self.health.ensure_usable(&self.path_ui)?;
-        cc_fs::write_string_atomic(&self.path_ui, ui_settings)
+        self.ui_file.ensure_usable()?;
+        if ui_settings.trim().is_empty() {
+            return Err(CCError::UserError {
+                msg: "UI settings are empty".to_string(),
+            }
+            .into());
+        }
+        self.ui_file
+            .write(ui_settings)
             .await
-            .with_context(|| format!("Saving UI configuration file: {}", self.path_ui.display()))
+            .with_context(|| "Saving UI configuration file")
     }
 
     /// Fails with `ConfigFileInvalid` when startup found the file invalid, which a client
     /// can tell apart from a missing file (an empty document).
+    /// Never records what it read: only startup and saves do.
     pub async fn load_ui_config_file(&self) -> Result<String> {
-        self.health.ensure_usable(&self.path_ui)?;
-        let ui_result = cc_fs::read_txt(&self.path_ui)
+        self.ui_file.ensure_usable()?;
+        let path_ui = self.ui_file.path();
+        let ui_result = cc_fs::read_txt(path_ui)
             .await
-            .with_context(|| format!("Loading UI configuration file {}", self.path_ui.display()));
+            .with_context(|| format!("Loading UI configuration file {}", path_ui.display()));
         match ui_result {
             Ok(ui_settings) => Ok(ui_settings),
             Err(err) => {
@@ -279,7 +327,7 @@ impl Config {
                 }
                 error!(
                     "Error reading UI configuration file: {} - {err}",
-                    self.path_ui.display()
+                    path_ui.display()
                 );
                 Err(err)
             }
@@ -3153,6 +3201,7 @@ fn write_trusted_proxies(base_settings: &mut Item, trusted_proxies: &[String]) {
 mod tests {
     use crate::cc_fs;
     use crate::config::{Config, POWER_PROFILE_MODES_KEY};
+    use crate::config_health::{ConfigHealth, StoreFile};
     use crate::device::{Device, DeviceInfo, DeviceType};
     use crate::paths;
     use crate::setting::{
@@ -3188,8 +3237,14 @@ mod tests {
             .parse::<DocumentMut>()
             .unwrap();
         let config = Config {
-            path: crate::paths::config_dir().join("config.toml"),
-            path_ui: crate::paths::config_dir().join("config-ui.json"),
+            file: StoreFile::new(
+                &crate::paths::config_dir().join("config.toml"),
+                &ConfigHealth::default(),
+            ),
+            ui_file: StoreFile::new(
+                &crate::paths::config_dir().join("config-ui.json"),
+                &ConfigHealth::default(),
+            ),
             document: RefCell::new(document),
             generation: Cell::new(0),
             health: Rc::default(),
@@ -3300,8 +3355,14 @@ mod tests {
 
     fn config_from(document: &str) -> Config {
         Config {
-            path: crate::paths::config_dir().join("config.toml"),
-            path_ui: crate::paths::config_dir().join("config-ui.json"),
+            file: StoreFile::new(
+                &crate::paths::config_dir().join("config.toml"),
+                &ConfigHealth::default(),
+            ),
+            ui_file: StoreFile::new(
+                &crate::paths::config_dir().join("config-ui.json"),
+                &ConfigHealth::default(),
+            ),
             document: RefCell::new(document.parse::<DocumentMut>().unwrap()),
             generation: Cell::new(0),
             health: Rc::default(),
@@ -3764,8 +3825,14 @@ mod tests {
                 .parse::<DocumentMut>()
                 .unwrap();
             let config = Config {
-                path: crate::paths::config_dir().join("config.toml"),
-                path_ui: crate::paths::config_dir().join("config-ui.json"),
+                file: StoreFile::new(
+                    &crate::paths::config_dir().join("config.toml"),
+                    &ConfigHealth::default(),
+                ),
+                ui_file: StoreFile::new(
+                    &crate::paths::config_dir().join("config-ui.json"),
+                    &ConfigHealth::default(),
+                ),
                 document: RefCell::new(document),
                 generation: Cell::new(0),
                 health: Rc::default(),
@@ -3804,7 +3871,9 @@ mod tests {
             let path = tmp.path().join("config.toml");
             std::fs::write(&path, &trimmed).unwrap();
             let path_ui = tmp.path().join("config-ui.json");
-            let config = Config::load_at(path, path_ui, Rc::default()).await.unwrap();
+            let config = Config::load_at(path, path_ui, Rc::default(), None)
+                .await
+                .unwrap();
             let profiles = config.get_current_profiles().unwrap();
             assert!(profiles
                 .iter()
@@ -3813,6 +3882,50 @@ mod tests {
             assert!(functions
                 .iter()
                 .any(|f| f.uid == *crate::setting::DEFAULT_FUNCTION_UID));
+        });
+    }
+
+    /// Goal: config.toml edited by hand while the daemon runs is never overwritten by
+    /// a save, though the daemon's own writes during the load, such as adding the
+    /// default profile, are not mistaken for an edit. Method: load a file without a
+    /// default profile, save a change, edit the file, then save another change.
+    #[test]
+    fn save_keeps_a_hand_edit_made_while_running() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("config.toml");
+            let mut document = String::from_utf8(super::DEFAULT_CONFIG_FILE_BYTES.to_vec())
+                .unwrap()
+                .parse::<DocumentMut>()
+                .unwrap();
+            document.remove("profiles");
+            std::fs::write(&path, document.to_string()).unwrap();
+            let path_ui = tmp.path().join("config-ui.json");
+            let config = Config::load_at(path.clone(), path_ui, Rc::default(), None)
+                .await
+                .unwrap();
+            assert!(std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("[[profiles]]"));
+
+            let mut settings = config.get_settings().unwrap();
+            settings.apply_on_boot = settings.apply_on_boot.not();
+            config.set_settings(&settings);
+            config.save_config_file().await.unwrap();
+
+            let hand_edit = format!(
+                "{}\n# edited by hand\n",
+                std::fs::read_to_string(&path).unwrap()
+            );
+            std::fs::write(&path, &hand_edit).unwrap();
+            settings.apply_on_boot = settings.apply_on_boot.not();
+            config.set_settings(&settings);
+            let generation = config.generation();
+            let err = config.save_config_file().await.unwrap_err();
+            assert!(crate::config_health::is_changed_on_disk(&err), "{err:?}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), hand_edit);
+            // The change stays in memory, so the generation still moves.
+            assert_eq!(config.generation(), generation + 1);
         });
     }
 
@@ -3848,7 +3961,7 @@ mod tests {
                 let path = tmp.path().join("config.toml");
                 std::fs::write(&path, &content).unwrap();
                 let path_ui = tmp.path().join("config-ui.json");
-                let config = Config::load_at(path.clone(), path_ui.clone(), Rc::default())
+                let config = Config::load_at(path.clone(), path_ui.clone(), Rc::default(), None)
                     .await
                     .unwrap();
                 config.clear_device_settings(CURRENT_UID);
@@ -3868,7 +3981,9 @@ mod tests {
 
                 let saved = std::fs::read_to_string(&path).unwrap();
                 Config::validate_str(&saved).unwrap();
-                let config = Config::load_at(path, path_ui, Rc::default()).await.unwrap();
+                let config = Config::load_at(path, path_ui, Rc::default(), None)
+                    .await
+                    .unwrap();
                 assert!(config.legacy690_ids().unwrap()[CURRENT_UID]);
                 assert_eq!(
                     config.get_all_devices_settings().unwrap()[CURRENT_UID],
@@ -3921,9 +4036,14 @@ mod tests {
             let health = Rc::new(crate::config_validate::check_health(tmp.path()).await);
             assert!(health.safe_mode());
 
-            let config = Config::load_at(path.clone(), tmp.path().join("config-ui.json"), health)
-                .await
-                .unwrap();
+            let config = Config::load_at(
+                path.clone(),
+                tmp.path().join("config-ui.json"),
+                health,
+                None,
+            )
+            .await
+            .unwrap();
 
             assert!(config.get_settings().is_ok());
             assert!(config.get_profiles().await.is_ok());
@@ -3950,8 +4070,8 @@ mod tests {
             std::fs::write(&path_ui, "{ not json").unwrap();
             let health = crate::config_validate::check_health(tmp.path()).await;
             let config = Config {
-                path: tmp.path().join("config.toml"),
-                path_ui: path_ui.clone(),
+                file: StoreFile::new(&tmp.path().join("config.toml"), &ConfigHealth::default()),
+                ui_file: StoreFile::new(&path_ui, &health),
                 document: RefCell::new(DocumentMut::new()),
                 generation: Cell::new(0),
                 health: Rc::new(health),
@@ -3979,8 +4099,11 @@ mod tests {
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let config = Config {
-                path: tmp.path().join("config.toml"),
-                path_ui: tmp.path().join("config-ui.json"),
+                file: StoreFile::new(&tmp.path().join("config.toml"), &ConfigHealth::default()),
+                ui_file: StoreFile::new(
+                    &tmp.path().join("config-ui.json"),
+                    &ConfigHealth::default(),
+                ),
                 document: RefCell::new(DocumentMut::new()),
                 generation: Cell::new(0),
                 health: Rc::default(),
@@ -3988,6 +4111,84 @@ mod tests {
             assert_eq!(config.load_ui_config_file().await.unwrap(), "");
             config.save_ui_config_file("{}".to_string()).await.unwrap();
             assert_eq!(config.load_ui_config_file().await.unwrap(), "{}");
+        });
+    }
+
+    /// Goal: a UI save never overwrites a config-ui.json changed on disk since startup,
+    /// such as by a restore, and a client's read does not clear that. Method: load,
+    /// save, replace the file, then save, read, and save again.
+    #[test]
+    fn ui_save_refused_after_disk_change_even_after_read() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path_ui = tmp.path().join("config-ui.json");
+            std::fs::write(&path_ui, "{\"a\":1}").unwrap();
+            let config = Config::load_at(
+                tmp.path().join("config.toml"),
+                path_ui.clone(),
+                Rc::default(),
+                None,
+            )
+            .await
+            .unwrap();
+            // Its own writes are tracked.
+            config
+                .save_ui_config_file("{\"a\":2}".to_string())
+                .await
+                .unwrap();
+            config
+                .save_ui_config_file("{\"a\":3}".to_string())
+                .await
+                .unwrap();
+
+            std::fs::write(&path_ui, "{\"restored\":1}").unwrap();
+            let changed = |err: anyhow::Error| crate::config_health::is_changed_on_disk(&err);
+            let err = config
+                .save_ui_config_file("{}".to_string())
+                .await
+                .unwrap_err();
+            assert!(changed(err));
+            assert_eq!(
+                config.load_ui_config_file().await.unwrap(),
+                "{\"restored\":1}"
+            );
+            let err = config
+                .save_ui_config_file("{}".to_string())
+                .await
+                .unwrap_err();
+            assert!(changed(err));
+            assert_eq!(
+                std::fs::read_to_string(&path_ui).unwrap(),
+                "{\"restored\":1}"
+            );
+        });
+    }
+
+    /// Goal: a config-ui.json missing at startup is saved over, but one that appears
+    /// later is kept. Method: load with no file, write one, save.
+    #[test]
+    fn ui_save_refused_when_missing_file_appears() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path_ui = tmp.path().join("config-ui.json");
+            let config = Config::load_at(
+                tmp.path().join("config.toml"),
+                path_ui.clone(),
+                Rc::default(),
+                None,
+            )
+            .await
+            .unwrap();
+            std::fs::write(&path_ui, "{\"restored\":1}").unwrap();
+            let err = config
+                .save_ui_config_file("{}".to_string())
+                .await
+                .unwrap_err();
+            assert!(crate::config_health::is_changed_on_disk(&err));
+
+            std::fs::remove_file(&path_ui).unwrap();
+            config.save_ui_config_file("{}".to_string()).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&path_ui).unwrap(), "{}");
         });
     }
 
@@ -4001,8 +4202,8 @@ mod tests {
             let config_content = Config::create_new_config_file(&path).await.unwrap();
             let document = config_content.parse::<DocumentMut>().unwrap();
             let config = Config {
-                path: path.clone(),
-                path_ui: path_ui.clone(),
+                file: StoreFile::new(&path, &ConfigHealth::default()),
+                ui_file: StoreFile::new(&path_ui, &ConfigHealth::default()),
                 document: RefCell::new(document),
                 generation: Cell::new(0),
                 health: Rc::default(),
@@ -4065,8 +4266,14 @@ mod tests {
             parents: vec![],
         };
         let config = Config {
-            path: crate::paths::config_dir().join("cs-roundtrip.toml"),
-            path_ui: crate::paths::config_dir().join("cs-roundtrip-ui.json"),
+            file: StoreFile::new(
+                &crate::paths::config_dir().join("cs-roundtrip.toml"),
+                &ConfigHealth::default(),
+            ),
+            ui_file: StoreFile::new(
+                &crate::paths::config_dir().join("cs-roundtrip-ui.json"),
+                &ConfigHealth::default(),
+            ),
             document: RefCell::new(DocumentMut::new()),
             generation: Cell::new(0),
             health: Rc::default(),
@@ -4412,8 +4619,14 @@ mix_function = "Min"
 offset = 5
 "#;
         let config = Config {
-            path: crate::paths::config_dir().join("cs-legacy.toml"),
-            path_ui: crate::paths::config_dir().join("cs-legacy-ui.json"),
+            file: StoreFile::new(
+                &crate::paths::config_dir().join("cs-legacy.toml"),
+                &ConfigHealth::default(),
+            ),
+            ui_file: StoreFile::new(
+                &crate::paths::config_dir().join("cs-legacy-ui.json"),
+                &ConfigHealth::default(),
+            ),
             document: RefCell::new(legacy.parse::<DocumentMut>().unwrap()),
             generation: Cell::new(0),
             health: Rc::default(),
@@ -4434,8 +4647,14 @@ offset = 5
         use std::path::PathBuf;
 
         let config = Config {
-            path: crate::paths::config_dir().join("cs-change.toml"),
-            path_ui: crate::paths::config_dir().join("cs-change-ui.json"),
+            file: StoreFile::new(
+                &crate::paths::config_dir().join("cs-change.toml"),
+                &ConfigHealth::default(),
+            ),
+            ui_file: StoreFile::new(
+                &crate::paths::config_dir().join("cs-change-ui.json"),
+                &ConfigHealth::default(),
+            ),
             document: RefCell::new(DocumentMut::new()),
             generation: Cell::new(0),
             health: Rc::default(),
@@ -4498,8 +4717,8 @@ offset = 5
             let config_content = Config::create_new_config_file(&path).await.unwrap();
             let document = config_content.parse::<DocumentMut>().unwrap();
             let config = Config {
-                path: path.clone(),
-                path_ui,
+                file: StoreFile::new(&path, &ConfigHealth::default()),
+                ui_file: StoreFile::new(&path_ui, &ConfigHealth::default()),
                 document: RefCell::new(document),
                 generation: Cell::new(0),
                 health: Rc::default(),
@@ -4569,8 +4788,8 @@ offset = 5
             let config_content = Config::create_new_config_file(&path).await.unwrap();
             let document = config_content.parse::<DocumentMut>().unwrap();
             let config = Config {
-                path: path.clone(),
-                path_ui,
+                file: StoreFile::new(&path, &ConfigHealth::default()),
+                ui_file: StoreFile::new(&path_ui, &ConfigHealth::default()),
                 document: RefCell::new(document),
                 generation: Cell::new(0),
                 health: Rc::default(),
@@ -4594,8 +4813,8 @@ offset = 5
             let config_content = Config::create_new_config_file(&path).await.unwrap();
             let document = config_content.parse::<DocumentMut>().unwrap();
             let config = Config {
-                path: path.clone(),
-                path_ui,
+                file: StoreFile::new(&path, &ConfigHealth::default()),
+                ui_file: StoreFile::new(&path_ui, &ConfigHealth::default()),
                 document: RefCell::new(document),
                 generation: Cell::new(0),
                 health: Rc::default(),
@@ -4622,8 +4841,8 @@ offset = 5
             let config_content = Config::create_new_config_file(&path).await.unwrap();
             let document = config_content.parse::<DocumentMut>().unwrap();
             let config = Config {
-                path: path.clone(),
-                path_ui,
+                file: StoreFile::new(&path, &ConfigHealth::default()),
+                ui_file: StoreFile::new(&path_ui, &ConfigHealth::default()),
                 document: RefCell::new(document),
                 generation: Cell::new(0),
                 health: Rc::default(),
@@ -4660,8 +4879,8 @@ offset = 5
             let config_content = Config::create_new_config_file(&path).await.unwrap();
             let document = config_content.parse::<DocumentMut>().unwrap();
             let config = Config {
-                path: path.clone(),
-                path_ui,
+                file: StoreFile::new(&path, &ConfigHealth::default()),
+                ui_file: StoreFile::new(&path_ui, &ConfigHealth::default()),
                 document: RefCell::new(document),
                 generation: Cell::new(0),
                 health: Rc::default(),
@@ -4695,8 +4914,8 @@ offset = 5
             let config_content = Config::create_new_config_file(&path).await.unwrap();
             let document = config_content.parse::<DocumentMut>().unwrap();
             let config = Config {
-                path: path.clone(),
-                path_ui,
+                file: StoreFile::new(&path, &ConfigHealth::default()),
+                ui_file: StoreFile::new(&path_ui, &ConfigHealth::default()),
                 document: RefCell::new(document),
                 generation: Cell::new(0),
                 health: Rc::default(),
@@ -4727,8 +4946,8 @@ offset = 5
             let config_content = Config::create_new_config_file(&path).await.unwrap();
             let document = config_content.parse::<DocumentMut>().unwrap();
             let config = Config {
-                path: path.clone(),
-                path_ui,
+                file: StoreFile::new(&path, &ConfigHealth::default()),
+                ui_file: StoreFile::new(&path_ui, &ConfigHealth::default()),
                 document: RefCell::new(document),
                 generation: Cell::new(0),
                 health: Rc::default(),
@@ -4771,8 +4990,14 @@ offset = 5
             ..Default::default()
         };
         let config = Config {
-            path: crate::paths::config_dir().join("fn-roundtrip.toml"),
-            path_ui: crate::paths::config_dir().join("fn-roundtrip-ui.json"),
+            file: StoreFile::new(
+                &crate::paths::config_dir().join("fn-roundtrip.toml"),
+                &ConfigHealth::default(),
+            ),
+            ui_file: StoreFile::new(
+                &crate::paths::config_dir().join("fn-roundtrip-ui.json"),
+                &ConfigHealth::default(),
+            ),
             document: RefCell::new(DocumentMut::new()),
             generation: Cell::new(0),
             health: Rc::default(),
@@ -4822,8 +5047,14 @@ duty_maximum = 100
 sample_window = 10
 "#;
         let config = Config {
-            path: crate::paths::config_dir().join("fn-ema-convert.toml"),
-            path_ui: crate::paths::config_dir().join("fn-ema-convert-ui.json"),
+            file: StoreFile::new(
+                &crate::paths::config_dir().join("fn-ema-convert.toml"),
+                &ConfigHealth::default(),
+            ),
+            ui_file: StoreFile::new(
+                &crate::paths::config_dir().join("fn-ema-convert-ui.json"),
+                &ConfigHealth::default(),
+            ),
             document: RefCell::new(DocumentMut::from_str(legacy_toml).unwrap()),
             generation: Cell::new(0),
             health: Rc::default(),
@@ -4860,8 +5091,14 @@ sample_window = 10
         use std::ops::Not;
 
         let config = Config {
-            path: crate::paths::config_dir().join("fn-scrub.toml"),
-            path_ui: crate::paths::config_dir().join("fn-scrub-ui.json"),
+            file: StoreFile::new(
+                &crate::paths::config_dir().join("fn-scrub.toml"),
+                &ConfigHealth::default(),
+            ),
+            ui_file: StoreFile::new(
+                &crate::paths::config_dir().join("fn-scrub-ui.json"),
+                &ConfigHealth::default(),
+            ),
             document: RefCell::new(DocumentMut::new()),
             generation: Cell::new(0),
             health: Rc::default(),
@@ -4909,8 +5146,8 @@ sample_window = 10
         let config_content = Config::create_new_config_file(&path).await.unwrap();
         let document = config_content.parse::<DocumentMut>().unwrap();
         let config = Config {
-            path,
-            path_ui,
+            file: StoreFile::new(&path, &ConfigHealth::default()),
+            ui_file: StoreFile::new(&path_ui, &ConfigHealth::default()),
             document: RefCell::new(document),
             generation: Cell::new(0),
             health: Rc::default(),

@@ -373,6 +373,7 @@ export default {
                 devices: 'Périphériques et détection',
                 liquidctl: 'Liquidctl',
                 logging: 'Journalisation',
+                backups: 'Sauvegardes',
             },
             applySettingsOnStartup: 'Appliquer les paramètres au démarrage',
             deviceDelayAtStartup:
@@ -391,6 +392,7 @@ export default {
             sensorsConfig: 'Configuration lm-sensors',
             deviceListener: "Surveillance des changements d'appareils",
             debugLogging: 'Journalisation de débogage',
+            configBackups: 'Sauvegardes de la configuration',
             debugLoggingForcedEnv: "Activée par la variable d'environnement CC_LOG",
             debugLoggingForcedFlag: "Activée par l'option --debug",
             customTheme: {
@@ -457,6 +459,8 @@ export default {
                     'Utiliser les noms de capteurs et les capteurs masqués des fichiers\nde configuration lm-sensors (/etc/sensors3.conf et /etc/sensors.d).\nLes noms définis dans CoolerControl sont toujours prioritaires.',
                 deviceListener:
                     "Surveiller les événements d'ajout/suppression d'appareils (ex. branchement USB)\net notifier lorsque des changements matériels sont détectés.",
+                configBackups:
+                    'Sauvegardes des fichiers de configuration, automatiques et manuelles. Vous pouvez en restaurer une ici.',
                 debugLogging:
                     'Journalise une sortie DEBUG détaillée pour le dépannage.\nLa sortie est volumineuse, désactivez-la une fois les journaux collectés.\nLa page Journaux indique comment les collecter.',
                 triggersDaemonRestart: 'Déclenche un redémarrage automatique du daemon',
@@ -549,6 +553,47 @@ export default {
         },
     },
     views: {
+        backups: {
+            title: 'Sauvegardes de la configuration',
+            show: 'Afficher les sauvegardes',
+            description:
+                'Le daemon sauvegarde ses fichiers de configuration au démarrage, avant la première modification de chaque heure et avant une restauration. Il conserve les 20 sauvegardes automatiques et les 10 sauvegardes manuelles les plus récentes.',
+            backUpNow: 'Sauvegarder maintenant',
+            taken: 'Date',
+            reason: 'Motif',
+            version: 'Version',
+            files: 'Fichiers',
+            restore: 'Restaurer',
+            copyCommand: 'Copier la commande de restauration',
+            commandCopied: 'Commande de restauration copiée',
+            restoreHint:
+                'Restaurer une sauvegarde redémarre le daemon. Pour restaurer depuis un terminal, copiez sa commande, exécutez-la, puis redémarrez le daemon.',
+            directory: 'Les sauvegardes sont dans',
+            none: 'Aucune sauvegarde pour le moment',
+            created: 'Configuration sauvegardée',
+            loadError: 'Impossible de charger les sauvegardes',
+            createError: 'Impossible de sauvegarder la configuration',
+            restoreThis: 'Restaurer cette sauvegarde',
+            restoreBackup: 'Restaurer une sauvegarde',
+            restoreConfirmHeader: 'Restaurer la sauvegarde',
+            restoreConfirm:
+                'Le daemon redémarre et charge la sauvegarde du {taken}. La configuration actuelle est sauvegardée avant. Les mots de passe et les jetons d’accès restent inchangés.',
+            restoreConfirmSafeMode:
+                'Le daemon redémarre et charge la sauvegarde du {taken}. La configuration actuelle est invalide, elle n’est donc pas sauvegardée. Les mots de passe et les jetons d’accès restent inchangés.',
+            restoreError: 'Impossible de préparer la restauration',
+            restorePending: 'Une sauvegarde sera restaurée au prochain redémarrage du daemon.',
+            restartNow: 'Redémarrer maintenant',
+            cancelRestore: 'Annuler la restauration',
+            cancelError: 'Impossible d’annuler la restauration',
+            reasons: {
+                manual: 'Manuelle',
+                startup: 'Démarrage',
+                upgrade: 'Mise à niveau',
+                change: 'Avant une modification',
+                preRestore: 'Avant une restauration',
+                unknown: 'Inconnu',
+            },
+        },
         configHealth: {
             safeModeTitle: 'Mode sans échec',
             safeModeIntro:
@@ -565,8 +610,10 @@ export default {
             neverOverwritten:
                 'Le daemon n’écrase jamais un fichier invalide. Une modification prend effet après un redémarrage.',
             fixRepair: 'Réparez le fichier à la main, puis vérifiez-le :',
-            fixRestore:
-                'Ou restaurez une sauvegarde, si vous en avez une, le daemon étant arrêté :',
+            notSaved: 'Non enregistré',
+            changedOnDisk:
+                'Un fichier de configuration a été modifié sur le disque pendant que le daemon fonctionnait, cette modification n’a donc pas été enregistrée. Redémarrez le daemon pour charger le fichier.',
+            fixRestore: 'Ou restaurez une sauvegarde, si vous en avez une :',
             fixMoveAside: 'Ou déplacez le fichier pour repartir des valeurs par défaut :',
             fixRestart: 'Redémarrez ensuite le daemon, en tant que service ou conteneur :',
             docsLink: 'Documentation des fichiers de configuration',

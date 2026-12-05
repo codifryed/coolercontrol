@@ -9,6 +9,7 @@ import { useDeviceStore } from '@/stores/DeviceStore'
 import { useSettingsStore } from '@/stores/SettingsStore'
 import { useConfirm } from '@/shell/confirm'
 import { useToast } from '@/shell/toast'
+import { copyText } from '@/shell/clipboard'
 import { useI18n } from 'vue-i18n'
 import { ErrorResponse } from '@/models/ErrorResponse'
 import type { AccessTokenInfo, CreateTokenResponse } from '@/models/AccessToken'
@@ -105,28 +106,12 @@ async function deleteToken(tokenId: string): Promise<void> {
 
 function copyToken(): void {
     if (!createdToken.value) return
-    const text = createdToken.value.token
-    if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(text).catch(() => fallbackCopy(text))
-    } else {
-        fallbackCopy(text)
-    }
+    void copyText(createdToken.value.token)
     toast.add({
         severity: 'info',
         summary: t('auth.tokenCopied'),
         life: 2000,
     })
-}
-
-function fallbackCopy(text: string): void {
-    const textarea = document.createElement('textarea')
-    textarea.value = text
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-    textarea.select()
-    document.execCommand('copy')
-    document.body.removeChild(textarea)
 }
 
 function formatDate(dateStr: string | null): string {

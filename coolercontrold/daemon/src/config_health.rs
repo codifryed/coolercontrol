@@ -7,15 +7,19 @@
 //! The rule: only a missing or empty file gets defaults. A file that cannot be
 //! read or parsed is the user's to repair and is never overwritten.
 
+use std::cell::Cell;
 use std::ops::Not;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use anyhow::{Context, Result};
 use log::{error, info, warn};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::api::CCError;
+use crate::backup::AutoBackups;
 use crate::cc_fs;
 
 /// Where the user reads how to repair a config file.
@@ -147,12 +151,36 @@ impl ConfigHealth {
     }
 }
 
+/// SHA-256 of a config file's bytes.
+type Digest = [u8; 32];
+
+/// What a store last saw of its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    /// Never read: the store holds no copy of the file to go stale.
+    Unread,
+    Missing,
+    Read(Digest),
+}
+
 /// A config file one store loads and saves, with what startup found out about it.
+///
+/// It also guards the file against the store's own saves: a save is refused when
+/// the file changed on disk since the store last read or wrote it, such as by a hand
+/// edit or a restore, so that change is kept for the next start to load.
 #[derive(Debug)]
 pub struct StoreFile {
     path: PathBuf,
     /// Set when the file is invalid: the store starts empty and never saves.
     refusal: Option<CCError>,
+    /// The file as the store last read or wrote it.
+    known: Cell<Known>,
+    /// Held from the check to the record, so a second save cannot see the first's
+    /// write before it is recorded and take it for a change on disk.
+    write_lock: tokio::sync::Mutex<()>,
+    /// Backs the config up before a write, when one is due. None in tests and in
+    /// stores that never write.
+    backups: Option<Rc<AutoBackups>>,
 }
 
 impl StoreFile {
@@ -160,7 +188,54 @@ impl StoreFile {
         Self {
             path: path.to_path_buf(),
             refusal: health.ensure_usable(path).err(),
+            known: Cell::new(Known::Unread),
+            write_lock: tokio::sync::Mutex::new(()),
+            backups: None,
         }
+    }
+
+    /// Takes an automatic backup before a write, when one is due.
+    #[must_use]
+    pub fn with_backups(mut self, backups: Option<Rc<AutoBackups>>) -> Self {
+        self.backups = backups;
+        self
+    }
+
+    pub fn backups(&self) -> Option<Rc<AutoBackups>> {
+        self.backups.clone()
+    }
+
+    /// Replaces the file with `contents`. Refused when the file is invalid, or when
+    /// it changed on disk since the store last read or wrote it.
+    pub async fn write(&self, contents: String) -> Result<()> {
+        self.ensure_usable()?;
+        assert!(
+            contents.trim().is_empty().not(),
+            "a store never saves nothing"
+        );
+        let _writing = self.write_lock.lock().await;
+        self.ensure_unchanged().await?;
+        if let Some(backups) = &self.backups {
+            backups.before_change().await;
+        }
+        let written = digest(contents.as_bytes());
+        cc_fs::write_string_atomic(&self.path, contents)
+            .await
+            .with_context(|| format!("Writing {}", self.path.display()))?;
+        self.known.set(Known::Read(written));
+        assert_ne!(self.known.get(), Known::Unread);
+        Ok(())
+    }
+
+    /// Records `contents` as the file the store loaded. Every load calls this, so a
+    /// later save can tell a change on disk from the store's own last write.
+    pub fn record_read(&self, contents: &str) {
+        self.known.set(Known::Read(digest(contents.as_bytes())));
+    }
+
+    /// Records that the file was missing, so a file that appears later is a change.
+    pub fn record_missing(&self) {
+        self.known.set(Known::Missing);
     }
 
     pub fn path(&self) -> &Path {
@@ -179,6 +254,47 @@ impl StoreFile {
             None => Ok(()),
         }
     }
+
+    /// Fails with `ConfigFileChanged` when the file on disk is not the one the store
+    /// last read or wrote, a removed file included.
+    async fn ensure_unchanged(&self) -> Result<()> {
+        assert!(self.refusal.is_none(), "only a usable file is saved");
+        let known = match self.known.get() {
+            Known::Unread => return Ok(()),
+            Known::Missing => None,
+            Known::Read(read) => Some(read),
+        };
+        let on_disk = match cc_fs::read_bytes(&self.path).await {
+            Ok(bytes) => Some(digest(&bytes)),
+            Err(err) if is_not_found(&err) => None,
+            Err(err) => {
+                return Err(err.context(format!("Checking {} for changes", self.path.display())));
+            }
+        };
+        if on_disk == known {
+            return Ok(());
+        }
+        Err(CCError::ConfigFileChanged {
+            msg: format!(
+                "{} changed on disk since the daemon read it, so this change was not saved. \
+                Restart the daemon to load the file.",
+                self.path.display()
+            ),
+        }
+        .into())
+    }
+}
+
+/// True when `err` is a save refused because the file changed on disk.
+pub fn is_changed_on_disk(err: &anyhow::Error) -> bool {
+    matches!(
+        err.downcast_ref::<CCError>(),
+        Some(CCError::ConfigFileChanged { .. })
+    )
+}
+
+fn digest(bytes: &[u8]) -> Digest {
+    Sha256::digest(bytes).into()
 }
 
 /// What a config file holds on disk.
@@ -225,7 +341,7 @@ pub async fn read_or_init(path: &Path, default: &[u8]) -> Result<String> {
     Ok(contents)
 }
 
-fn is_not_found(err: &anyhow::Error) -> bool {
+pub fn is_not_found(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         cause
             .downcast_ref::<std::io::Error>()
@@ -370,6 +486,181 @@ mod tests {
         let healthy = StoreFile::new(Path::new("alerts.json"), &health);
         assert!(healthy.is_usable());
         assert!(healthy.ensure_usable().is_ok());
+    }
+
+    /// Goal: a store's save replaces a file only while it is as the store last read
+    /// or wrote it, so a hand edit is never overwritten. Method: read, save, edit the
+    /// file behind the store's back, save again, then put the store's own last write
+    /// back and save once more.
+    #[test]
+    fn store_file_refuses_a_save_over_a_change_on_disk() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("modes.json");
+            std::fs::write(&path, "read").unwrap();
+            let file = StoreFile::new(&path, &ConfigHealth::default());
+            file.record_read("read");
+
+            file.write("first".to_string()).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+            file.write("second".to_string()).await.unwrap();
+
+            std::fs::write(&path, "hand edit").unwrap();
+            let err = file.write("third".to_string()).await.unwrap_err();
+            assert!(is_changed_on_disk(&err), "{err:?}");
+            let Some(CCError::ConfigFileChanged { msg }) = err.downcast_ref::<CCError>() else {
+                panic!("expected ConfigFileChanged, got {err:?}");
+            };
+            assert!(msg.contains("modes.json"), "{msg}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "hand edit");
+
+            std::fs::write(&path, "second").unwrap();
+            file.write("fourth".to_string()).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "fourth");
+        });
+    }
+
+    /// Goal: a removed file counts as a change, and a store that never read its file
+    /// saves without a check. Method: remove a read file and save; then save through
+    /// a store that read nothing.
+    #[test]
+    fn store_file_treats_a_removal_as_a_change_and_skips_unread_files() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("alerts.json");
+            std::fs::write(&path, "read").unwrap();
+            let file = StoreFile::new(&path, &ConfigHealth::default());
+            file.record_read("read");
+            std::fs::remove_file(&path).unwrap();
+            let err = file.write("new".to_string()).await.unwrap_err();
+            assert!(is_changed_on_disk(&err), "{err:?}");
+            assert!(path.exists().not());
+
+            let unread = StoreFile::new(&path, &ConfigHealth::default());
+            unread.write("new".to_string()).await.unwrap();
+            std::fs::write(&path, "edited").unwrap();
+            // Its own write is now known, so the edit after it is caught.
+            assert!(unread.write("again".to_string()).await.is_err());
+        });
+    }
+
+    /// Goal: saves of one file at once never take each other's write for a change on
+    /// disk. Method: run several saves concurrently, then one more.
+    #[test]
+    fn store_file_saves_at_once_do_not_refuse_each_other() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("calibrations.json");
+            std::fs::write(&path, "read").unwrap();
+            let file = StoreFile::new(&path, &ConfigHealth::default());
+            file.record_read("read");
+
+            let saves = (0..8).map(|index| file.write(format!("save {index}")));
+            for result in futures_util::future::join_all(saves).await {
+                result.unwrap();
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "save 7");
+            file.write("after".to_string()).await.unwrap();
+        });
+    }
+
+    /// Goal: a save that starts while another's write has landed on disk, but is not
+    /// yet recorded, is not refused. Without the write lock it compares against the
+    /// old digest and is. Method: poll the first save by hand until its write is on
+    /// disk, start the second, then finish both. Gated: waits on the blocking pool
+    /// with a real-time bound.
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn store_file_save_waits_for_a_write_in_flight() {
+        use futures_util::FutureExt;
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("modes.json");
+            std::fs::write(&path, "read").unwrap();
+            let file = StoreFile::new(&path, &ConfigHealth::default());
+            file.record_read("read");
+
+            let mut first = Box::pin(file.write("first".to_string()));
+            let mut landed = false;
+            for _ in 0..10_000 {
+                assert!(first.as_mut().now_or_never().is_none(), "finished too soon");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                if std::fs::read_to_string(&path).unwrap() == "first" {
+                    landed = true;
+                    break;
+                }
+            }
+            assert!(landed, "the first write never reached the disk");
+
+            let mut second = Box::pin(file.write("second".to_string()));
+            assert!(second.as_mut().now_or_never().is_none());
+            first.await.unwrap();
+            second.await.unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        });
+    }
+
+    /// Goal: a save takes the due backup first, so it holds the file as it was before
+    /// the save, and a refused save takes none. Method: save through a store with a
+    /// backup due, read the backup; then edit the file by hand and save again.
+    #[test]
+    fn store_file_backs_up_the_old_file_before_a_write() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("modes.json");
+            let old = "{\"modes\":[],\"order\":[]}";
+            std::fs::write(&path, old).unwrap();
+            let backups_dir = dir.path().join("backups");
+            let backups = Rc::new(AutoBackups::new(dir.path(), &backups_dir));
+            let file = StoreFile::new(&path, &ConfigHealth::default()).with_backups(Some(backups));
+            file.record_read(old);
+
+            file.write("{\"modes\":[],\"order\":[],\"new\":1}".to_string())
+                .await
+                .unwrap();
+            let auto = std::fs::read_dir(backups_dir.join("auto"))
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+                .collect::<Vec<_>>();
+            assert_eq!(auto.len(), 1);
+            assert_eq!(
+                std::fs::read_to_string(auto[0].join("modes.json")).unwrap(),
+                old
+            );
+
+            // A fresh clock, so a backup is due, over a valid hand edit it could take.
+            let backups = Rc::new(AutoBackups::new(dir.path(), &backups_dir));
+            let stale = StoreFile::new(&path, &ConfigHealth::default()).with_backups(Some(backups));
+            stale.record_read(old);
+            std::fs::write(&path, "{\"modes\":[],\"order\":[],\"hand\":1}").unwrap();
+            let err = stale.write("{}".to_string()).await.unwrap_err();
+            assert!(is_changed_on_disk(&err), "{err:?}");
+            assert_eq!(
+                std::fs::read_dir(backups_dir.join("auto")).unwrap().count(),
+                1
+            );
+        });
+    }
+
+    /// Goal: an invalid file is refused before it is even compared, and is left as it
+    /// is. Method: save through a store whose file startup found invalid.
+    #[test]
+    fn store_file_never_writes_an_invalid_file() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("modes.json");
+            std::fs::write(&path, "{ broken").unwrap();
+            let mut broken = problem("modes.json");
+            broken.path.clone_from(&path);
+            let file = StoreFile::new(&path, &ConfigHealth::new(vec![broken]));
+            let err = file.write("{}".to_string()).await.unwrap_err();
+            assert!(matches!(
+                err.downcast_ref::<CCError>(),
+                Some(CCError::ConfigFileInvalid { .. })
+            ));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
+        });
     }
 
     /// Goal: the three on-disk states are told apart. Method: read a missing path, a

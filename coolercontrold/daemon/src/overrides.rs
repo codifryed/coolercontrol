@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, Value};
 
 use crate::api::{is_forbidden_name_char, validate_name_string};
+use crate::backup::AutoBackups;
 use crate::cc_fs;
 use crate::config::Config;
 use crate::device::{ChannelName, DeviceName, DeviceUID};
@@ -67,6 +68,8 @@ pub struct OverridesController {
     /// renames, the custom sensor delete cascade) and a cycle spans await
     /// points, so unserialized writes could interleave and lose one.
     write_lock: tokio::sync::Mutex<()>,
+    /// Backs the config up before a write, when one is due. None in tests.
+    backups: Option<Rc<AutoBackups>>,
     /// The layers below lm-sensors, captured at startup. See [`Self::capture_detected_names`].
     detected: OnceCell<DetectedNames>,
 }
@@ -126,6 +129,7 @@ impl OverridesController {
                     sensors_conf: Rc::new(SensorsConf::default()),
                     document: RefCell::new(document),
                     write_lock: tokio::sync::Mutex::new(()),
+                    backups: None,
                     detected: OnceCell::new(),
                 };
             }
@@ -156,6 +160,7 @@ impl OverridesController {
             sensors_conf: Rc::new(SensorsConf::default()),
             document: RefCell::new(document),
             write_lock: tokio::sync::Mutex::new(()),
+            backups: None,
             detected: OnceCell::new(),
         }
     }
@@ -168,6 +173,13 @@ impl OverridesController {
         self
     }
 
+    /// Takes an automatic backup before a write, when one is due.
+    #[must_use]
+    pub fn with_backups(mut self, backups: Rc<AutoBackups>) -> Self {
+        self.backups = Some(backups);
+        self
+    }
+
     /// An empty store not backed by a file, for tests of components that
     /// hold the controller but do not exercise name persistence.
     #[cfg(test)]
@@ -177,6 +189,7 @@ impl OverridesController {
             sensors_conf: Rc::new(SensorsConf::default()),
             document: RefCell::new(OverridesDocument::default()),
             write_lock: tokio::sync::Mutex::new(()),
+            backups: None,
             detected: OnceCell::new(),
         }
     }
@@ -524,6 +537,9 @@ impl OverridesController {
         apply(&mut document)?;
         prune(&mut document);
         debug_assert!(is_pruned(&document));
+        if let Some(backups) = &self.backups {
+            backups.before_change().await;
+        }
         save(&self.path, &document).await?;
         debug_assert!(self.document.try_borrow_mut().is_ok());
         self.document.replace(document);

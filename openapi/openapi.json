@@ -4356,6 +4356,193 @@
         ]
       }
     },
+    "/backups": {
+      "get": {
+        "tags": [
+          "backup"
+        ],
+        "summary": "List Config Backups",
+        "description": "Returns the manual and automatic backups of the configuration files, newest first, and whether one is waiting to be restored at the next start.",
+        "operationId": "listBackups",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupsDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. The request is invalid"
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "404": {
+            "description": "Whatever you're looking for, it's not here."
+          },
+          "500": {
+            "description": "An internal error has occurred."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
+          },
+          "502": {
+            "description": "Bad Gateway. An error has occurred with an external library."
+          }
+        },
+        "security": [
+          {
+            "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "backup"
+        ],
+        "summary": "Back Up Config Now",
+        "description": "Takes a manual backup of the configuration files, without the credential files. The oldest manual backups beyond ten are removed. Session only: each call can prune one.",
+        "operationId": "createBackup",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. The request is invalid"
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "404": {
+            "description": "Whatever you're looking for, it's not here."
+          },
+          "500": {
+            "description": "An internal error has occurred."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
+          },
+          "502": {
+            "description": "Bad Gateway. An error has occurred with an external library."
+          }
+        },
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ]
+      }
+    },
+    "/backups/restore": {
+      "post": {
+        "tags": [
+          "backup"
+        ],
+        "summary": "Restore Config Backup at Next Start",
+        "description": "Validates the named backup and copies it to be restored when the daemon next starts, replacing a restore already waiting. Restart the daemon with `/shutdown` to apply it. The current configuration is backed up first. Credential files are never restored this way. Allowed in safe mode.",
+        "operationId": "restoreBackup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreBackupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "no content"
+          },
+          "400": {
+            "description": "Bad Request. The request is invalid"
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "404": {
+            "description": "Whatever you're looking for, it's not here."
+          },
+          "500": {
+            "description": "An internal error has occurred."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
+          },
+          "502": {
+            "description": "Bad Gateway. An error has occurred with an external library."
+          }
+        },
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "backup"
+        ],
+        "summary": "Cancel Pending Config Restore",
+        "description": "Drops a restore waiting for the next start, if any.",
+        "operationId": "cancelBackupRestore",
+        "responses": {
+          "200": {
+            "description": "no content"
+          },
+          "400": {
+            "description": "Bad Request. The request is invalid"
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "404": {
+            "description": "Whatever you're looking for, it's not here."
+          },
+          "500": {
+            "description": "An internal error has occurred."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
+          },
+          "502": {
+            "description": "Bad Gateway. An error has occurred with an external library."
+          }
+        },
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ]
+      }
+    },
     "/plugins": {
       "get": {
         "tags": [
@@ -7527,6 +7714,130 @@
         },
         "required": [
           "is_legacy690"
+        ]
+      },
+      "BackupDto": {
+        "type": "object",
+        "properties": {
+          "automatic": {
+            "description": "Taken by the daemon on its own: at startup, before a change, or before a\n restore.",
+            "type": "boolean"
+          },
+          "created": {
+            "description": "When it was taken, in RFC 3339.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "daemon_version": {
+            "description": "The version of the daemon that took it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "files": {
+            "description": "The config files it holds.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "includes_secrets": {
+            "description": "Whether it holds the password and access token files.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "The backup's path under the backups directory: the time it was taken, under\n `auto/` for an automatic backup.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The full path, as `coolercontrold restore <path>` takes it.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Null when the backup's manifest is unreadable, as are `created` and\n `daemon_version`.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BackupReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "name",
+          "path",
+          "automatic",
+          "reason",
+          "created",
+          "daemon_version",
+          "files",
+          "includes_secrets",
+          "size_bytes"
+        ]
+      },
+      "BackupReason": {
+        "description": "Why a backup was taken.",
+        "oneOf": [
+          {
+            "description": "Asked for by the user. Manifests written before reasons existed read as this.",
+            "type": "string",
+            "const": "manual"
+          },
+          {
+            "description": "Taken when the daemon started.",
+            "type": "string",
+            "const": "startup"
+          },
+          {
+            "description": "Taken when the daemon started as another version than the newest backup's.",
+            "type": "string",
+            "const": "upgrade"
+          },
+          {
+            "description": "Taken before the daemon changed a config file.",
+            "type": "string",
+            "const": "change"
+          },
+          {
+            "description": "Taken by `restore` before it overwrote the config.",
+            "type": "string",
+            "const": "pre-restore"
+          }
+        ]
+      },
+      "BackupsDto": {
+        "type": "object",
+        "properties": {
+          "backups": {
+            "description": "Manual and automatic backups, newest first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackupDto"
+            }
+          },
+          "directory": {
+            "description": "Where the backups are kept.",
+            "type": "string"
+          },
+          "restore_pending": {
+            "description": "A backup is restored when the daemon next starts.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "directory",
+          "backups",
+          "restore_pending"
         ]
       },
       "BaseDriver": {
@@ -12544,6 +12855,18 @@
           "report"
         ]
       },
+      "RestoreBackupRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "description": "The backup's `name`, as listed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
       "SetPasswdRequest": {
         "type": "object",
         "properties": {
@@ -13776,6 +14099,10 @@
     {
       "name": "metrics",
       "description": "Prometheus Metrics"
+    },
+    {
+      "name": "backup",
+      "description": "Configuration Backups"
     }
   ]
 }

@@ -352,6 +352,7 @@ export default {
                 devices: '设备与检测',
                 liquidctl: 'Liquidctl',
                 logging: '日志',
+                backups: '备份',
             },
             applySettingsOnStartup: '启动时应用设置',
             deviceDelayAtStartup: '启动时设备延迟',
@@ -365,6 +366,7 @@ export default {
             sensorsConfig: 'lm-sensors 配置',
             deviceListener: '设备变更监听器',
             debugLogging: '调试日志',
+            configBackups: '配置备份',
             debugLoggingForcedEnv: '由 CC_LOG 环境变量启用',
             debugLoggingForcedFlag: '由 --debug 参数启用',
             customTheme: {
@@ -424,6 +426,7 @@ export default {
                     '使用 lm-sensors 配置文件 (/etc/sensors3.conf 和 /etc/sensors.d)\n中的传感器名称和隐藏的传感器。\nCoolerControl 中设置的名称始终优先。',
                 deviceListener:
                     '监听设备添加/移除事件（例如USB热插拔）\n并在检测到硬件变更时发送通知。',
+                configBackups: '配置文件的备份，会自动创建，也可手动创建。可在此处恢复备份。',
                 debugLogging:
                     '记录详细的 DEBUG 输出以便排查问题。\n输出量很大，收集完日志后请关闭。\n日志页面会说明如何收集。',
                 triggersDaemonRestart: '触发自动守护进程重启',
@@ -511,6 +514,47 @@ export default {
         },
     },
     views: {
+        backups: {
+            title: '配置备份',
+            show: '显示备份',
+            description:
+                '守护进程会在启动时、每小时的首次更改前以及恢复前备份其配置文件。它保留最新的 20 个自动备份和 10 个手动备份。',
+            backUpNow: '立即备份',
+            taken: '创建时间',
+            reason: '原因',
+            version: '版本',
+            files: '文件',
+            restore: '恢复',
+            copyCommand: '复制恢复命令',
+            commandCopied: '已复制恢复命令',
+            restoreHint:
+                '恢复备份会重启守护进程。如需改用终端恢复，请复制其命令并运行，然后重启守护进程。',
+            directory: '备份位于',
+            none: '暂无备份',
+            created: '配置已备份',
+            loadError: '无法加载备份',
+            createError: '无法备份配置',
+            restoreThis: '恢复此备份',
+            restoreBackup: '恢复备份',
+            restoreConfirmHeader: '恢复备份',
+            restoreConfirm:
+                '守护进程将重启并加载创建于 {taken} 的备份。当前配置会先被备份。密码和访问令牌保持不变。',
+            restoreConfirmSafeMode:
+                '守护进程将重启并加载创建于 {taken} 的备份。当前配置无效，因此不会被备份。密码和访问令牌保持不变。',
+            restoreError: '无法准备恢复',
+            restorePending: '守护进程重启时将恢复一个备份。',
+            restartNow: '立即重启',
+            cancelRestore: '取消恢复',
+            cancelError: '无法取消恢复',
+            reasons: {
+                manual: '手动',
+                startup: '启动',
+                upgrade: '升级',
+                change: '更改前',
+                preRestore: '恢复前',
+                unknown: '未知',
+            },
+        },
         configHealth: {
             safeModeTitle: '安全模式',
             safeModeIntro:
@@ -525,7 +569,10 @@ export default {
             fixTitle: '如何修复',
             neverOverwritten: '守护进程绝不会覆盖无效的文件。更改在重启后生效。',
             fixRepair: '手动修复文件，然后进行检查：',
-            fixRestore: '或在守护进程停止时恢复备份（如果有）：',
+            notSaved: '未保存',
+            changedOnDisk:
+                '守护进程运行期间，磁盘上的配置文件已被更改，因此此更改未保存。请重启守护进程以加载该文件。',
+            fixRestore: '或恢复备份（如果有）：',
             fixMoveAside: '或将文件移走，以默认设置重新开始：',
             fixRestart: '然后以服务或容器方式重启守护进程：',
             docsLink: '配置文件文档',

@@ -335,9 +335,17 @@ fn main() -> Result<()> {
         // Backup/restore/check/list run before config load so they work even on a broken config.
         handle_config_commands(&cmd_args).await?;
         remove_stale_tmp_files().await;
+        // Before anything reads the config, so the restored files are what loads.
+        backup::apply_pending_restore(paths::config_dir(), paths::backups_dir()).await;
         // Judged once, before any loader or device is touched.
         let config_health = Rc::new(config_validate::check_health(paths::config_dir()).await);
         config_health.log();
+        // Before the daemon writes any config file, so the backup holds them as left.
+        let auto_backups = Rc::new(backup::AutoBackups::new(
+            paths::config_dir(),
+            paths::backups_dir(),
+        ));
+        auto_backups.at_startup().await;
         let safe_mode = config_health.safe_mode();
         if safe_mode {
             warn!(
@@ -347,7 +355,9 @@ fn main() -> Result<()> {
         }
         // With an invalid config file the daemon runs on defaults and touches no device.
         let config_usable = config_health.problem_at(paths::config_file()).is_none();
-        let config = Rc::new(Config::load_config_file(Rc::clone(&config_health)).await?);
+        let config = Rc::new(
+            Config::load_config_file(Rc::clone(&config_health), Rc::clone(&auto_backups)).await?,
+        );
         parse_cmd_args(&cmd_args).await?;
         if config_usable {
             prepare_config_file(&config).await?;
@@ -380,7 +390,8 @@ fn main() -> Result<()> {
         let overrides_controller = Rc::new(
             overrides::OverridesController::init()
                 .await
-                .with_sensors_conf(sensors_conf),
+                .with_sensors_conf(sensors_conf)
+                .with_backups(auto_backups),
         );
         // Before the device workers start, which go beside the main thread's CPU.
         affinity::pin_main_thread().await?;
@@ -475,8 +486,12 @@ async fn run_daemon(parts: DaemonParts) -> Result<()> {
     config.create_device_list(&all_devices);
     overrides_controller.capture_detected_names(&all_devices, &config);
     let calibration_store = Rc::new(
-        calibration::CalibrationStore::init(Rc::clone(&overrides_controller), &config_health)
-            .await?,
+        calibration::CalibrationStore::init(
+            Rc::clone(&overrides_controller),
+            &config_health,
+            config.auto_backups(),
+        )
+        .await?,
     );
     let fan_state_map = Rc::new(calibration::FanStateMap::new());
     let engine = Rc::new(Engine::new(
@@ -526,6 +541,7 @@ async fn run_daemon(parts: DaemonParts) -> Result<()> {
                     Rc::clone(&overrides_controller),
                     engine.diagnosis_registry(),
                     &config_health,
+                    config.auto_backups(),
                 )
                 .await?,
             );
@@ -700,7 +716,7 @@ enum SubCommands {
         #[arg(long)]
         include_secrets: bool,
     },
-    /// Restore configuration from a backup (stop the daemon first)
+    /// Restore configuration from a backup, then restart the daemon to apply it
     Restore {
         /// Backup to restore: a backup directory or .tar.gz. Defaults to the most recent
         source: Option<PathBuf>,
@@ -1299,7 +1315,15 @@ async fn shutdown(repos: Repos, config: Rc<Config>) -> Result<()> {
         info!("Safe mode: no settings are saved at shutdown.");
     } else {
         // verifies all config document locks have been released before shutdown:
-        config.save_config_file().await.unwrap_or_default();
+        match config.save_config_file().await {
+            Ok(()) => {}
+            // A hand edit or restore while running, which the next start loads.
+            Err(err) if config_health::is_changed_on_disk(&err) => info!(
+                "The configuration file changed on disk while the daemon ran. It is kept \
+                as it is, for the next start to load."
+            ),
+            Err(err) => warn!("Saving the configuration at shutdown failed: {err:#}"),
+        }
     }
     for repo in repos.iter() {
         if let Err(err) = repo.shutdown().await {

@@ -18,6 +18,7 @@ use crate::calibration::{
     CALIBRATION_TEMP_HINT,
 };
 use crate::config::Config;
+use crate::config_health::is_changed_on_disk;
 use crate::device::{
     ChannelAttribute, ChannelExtensionNames, ChannelInfo, ChannelName, DeviceType, DeviceUID, Duty,
     MAX_CHANNEL_ATTRIBUTES, RPM, UID,
@@ -786,7 +787,11 @@ impl Engine {
         }
         if dropped_stale {
             if let Err(err) = self.config.save_config_file().await {
-                warn!("Failed to save config after dropping stale LCD shutdown settings: {err}");
+                log_save_failure(
+                    "Stale LCD shutdown settings not dropped",
+                    "Failed to save config after dropping stale LCD shutdown settings",
+                    &err,
+                );
             }
         }
         self.apply_default_lcd_shutdown_images(&channels_with_settings)
@@ -839,7 +844,11 @@ impl Engine {
                         }
                         .await
                         .inspect_err(|err| {
-                            warn!("Failed to save LCD shutdown setting as current: {err}");
+                            log_save_failure(
+                                "LCD shutdown setting not saved as current",
+                                "Failed to save LCD shutdown setting as current",
+                                err,
+                            );
                         });
                     }
                     debug!(
@@ -2118,6 +2127,16 @@ impl Engine {
             CalibrationStatus::InProgress { percent, stage, .. } => (Some(percent), Some(stage)),
             _ => (None, None),
         }
+    }
+}
+
+/// Logs a failed config save: at DEBUG when refused because the file changed on
+/// disk, which the user did on purpose, else at WARN.
+fn log_save_failure(not_saved: &str, failed: &str, err: &anyhow::Error) {
+    if is_changed_on_disk(err) {
+        debug!("{not_saved}: {err}");
+    } else {
+        warn!("{failed}: {err}");
     }
 }
 
