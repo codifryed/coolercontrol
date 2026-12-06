@@ -10,11 +10,11 @@
 //!
 //! # Architecture
 //!
-//! - **CPU**: Spawns N OS threads each running a tight matrix product
-//!   loop (C = A x B, 128x128 f64). The triple-nested multiply
-//!   balances sustained FMA compute with L1->L2 cache traffic for
-//!   maximum heat. Inspired by stress-ng's matrixprod method.
-//! - **RAM**: Similar to CPU but uses non-temporal stores (AVX2) to
+//! - **CPU**: Spawns N OS threads, each running a scalar matrix product
+//!   (L2 traffic, calls, branches) with a step of independent vector FMA
+//!   chains (AVX2 where available) before every multiply-add, so every
+//!   part of the core is busy at once.
+//! - **RAM**: Streams FMA results with non-temporal stores (AVX2) to
 //!   bypass cache and stream directly to DRAM, stressing DIMMs and the
 //!   memory controller.
 //! - **GPU**: Uses wgpu compute shaders streaming through a ring of
@@ -51,16 +51,25 @@ use anyhow::{anyhow, Result};
 /// consistent.
 const NICE_LEVEL: i32 = 0;
 
-/// Matrix dimension for CPU stress. Three 128x128 f64 matrices total
-/// 384 KiB, which fits in L2 cache (typically 256 KiB to 1 MiB per core)
-/// but not L1 (32 KiB). This creates sustained L1 miss -> L2 hit traffic
-/// that exercises the cache hierarchy alongside FPU compute, generating
-/// more heat than either pure register loops or pure memory streaming.
-/// Inspired by stress-ng's matrixprod method, which benchmarks as the
-/// highest heat generator on `x86_64` (Colin Ian King, GPL-2+).
+/// Independent FMA chains per CPU stress thread. FMA latency is ~4 cycles
+/// on 2 ports, so 8 chains saturate a core; 12 leaves headroom and still
+/// fits the 16 AVX2 registers.
+const CPU_STRESS_CHAINS: usize = 12;
+/// Widest vector the CPU kernels use (AVX2: 4 f64). AVX-512 measured no
+/// hotter than AVX2 on Zen 5, so it is not used.
+const CPU_STRESS_MAX_LANES: usize = 4;
+/// Accumulator state, sized for the widest kernel.
+const CPU_STRESS_ACC_F64S: usize = CPU_STRESS_CHAINS * CPU_STRESS_MAX_LANES;
+/// Input buffer: 16 widest steps, 6 KiB. Stays in L1 even with two SMT
+/// threads sharing a 32 KiB L1D, so loads never stall the FMA chains.
+const CPU_STRESS_BUF_F64S: usize = CPU_STRESS_ACC_F64S * 16;
+/// Per-step chain decay. `acc = acc * k + x` settles at `x / (1 - k)`,
+/// so values stay normal: no overflow, no denormal microcode assists.
+const CPU_STRESS_DECAY: f64 = 0.999_999;
+/// Matrix dimension for the scalar half of CPU stress. Three 128x128 f64
+/// matrices total 384 KiB: the column walk of B misses L1 and hits L2.
+/// One product is ~2M steps, a few ms between deadline checks.
 const MAT_SIZE: usize = 128;
-/// Total element count per matrix (128 x 128 = 16,384 f64 values).
-const MAT_ELEMENTS: usize = MAT_SIZE * MAT_SIZE;
 /// 32 bytes = 256 bits, matching AVX2 register width. Required for
 /// `_mm256_load_pd`/`_mm256_store_pd` which fault on unaligned addresses.
 const SIMD_ALIGN: usize = 32;
@@ -154,16 +163,29 @@ pub fn available_memory_bytes() -> Result<u64> {
 /// Reset CPU affinity to all online CPUs.
 /// The daemon may be restricted to a single CPU by systemd, and child
 /// processes inherit that mask. We need full access for stress testing.
-fn reset_cpu_affinity() -> Result<()> {
-    let cpu_count = online_cpu_count();
-    let mut cpu_set = nix::sched::CpuSet::new();
-    for i in 0..cpu_count {
-        cpu_set
-            .set(i as usize)
-            .map_err(|e| anyhow!("Failed to set CPU {i} in affinity mask: {e}"))?;
-    }
+///
+/// Sets every bit: online IDs can be sparse (SMT off at runtime), and the
+/// kernel drops offline and cpuset excluded CPUs itself. Does not allocate
+/// on success, so it is safe in `pre_exec`; only the error path allocates.
+///
+/// # Errors
+///
+/// Returns an error if the affinity mask cannot be applied.
+pub fn reset_cpu_affinity() -> Result<()> {
+    let cpu_set = full_cpu_mask()?;
     nix::sched::sched_setaffinity(nix::unistd::Pid::from_raw(0), &cpu_set)
         .map_err(|e| anyhow!("Failed to reset CPU affinity: {e}"))
+}
+
+/// Affinity mask with every bit set. Built on the stack.
+fn full_cpu_mask() -> Result<nix::sched::CpuSet> {
+    let mut cpu_set = nix::sched::CpuSet::new();
+    for i in 0..nix::sched::CpuSet::count() {
+        cpu_set
+            .set(i)
+            .map_err(|e| anyhow!("Failed to set CPU {i} in affinity mask: {e}"))?;
+    }
+    Ok(cpu_set)
 }
 
 /// Lower this process's scheduling priority so stress workloads do not
@@ -246,6 +268,13 @@ impl AlignedBuffer {
         self.ptr
     }
 
+    /// Safe read-only slice view.
+    fn as_slice(&self) -> &[f64] {
+        // SAFETY: ptr points to self.len initialized f64 elements that
+        // remain valid until drop. The slice borrows &self.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
     /// Safe slice view for scalar (non-SIMD) code paths.
     fn as_mut_slice(&mut self) -> &mut [f64] {
         // SAFETY: ptr points to self.len initialized f64 elements that
@@ -264,12 +293,62 @@ impl Drop for AlignedBuffer {
     }
 }
 
-/// Run CPU stress test using matrix product on N threads.
+/// CPU stress kernel, picked once per run by runtime feature detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CpuKernel {
+    #[cfg(target_arch = "x86_64")]
+    Avx2,
+    Scalar,
+}
+
+impl CpuKernel {
+    /// The widest kernel this CPU can run. AVX-512 measured no hotter
+    /// than AVX2 on Zen 5, so it is not used.
+    fn detect() -> Self {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+                return Self::Avx2;
+            }
+        }
+        Self::Scalar
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2 => "avx2",
+            Self::Scalar => "scalar",
+        }
+    }
+
+    /// One matrix product, carrying the vector chains in `acc`.
+    fn multiply<const N: usize>(
+        self,
+        buf: &AlignedBuffer,
+        acc: &mut [f64; CPU_STRESS_ACC_F64S],
+        mats: &mut Matrices<N>,
+    ) {
+        assert_eq!(buf.len, CPU_STRESS_BUF_F64S);
+        match self {
+            // SAFETY: detect() only returns Avx2 when avx2 and fma are
+            // present. buf is SIMD_ALIGN aligned and holds
+            // CPU_STRESS_BUF_F64S f64s.
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2 => unsafe { cpu_multiply_avx2(buf.ptr, acc, mats) },
+            Self::Scalar => cpu_multiply_scalar(buf.as_slice(), acc, mats),
+        }
+    }
+}
+
+/// Run CPU stress test on N threads.
 ///
-/// Each thread repeatedly computes C = A x B on 128x128 f64 matrices.
-/// This generates maximum sustained heat by balancing FPU compute
-/// (one FMA per inner-loop iteration) with L1->L2 cache traffic
-/// (column-wise B access defeats the L1 prefetcher).
+/// Each thread computes C = A x B with a scalar multiply-add chain and,
+/// before every multiply-add, advances `CPU_STRESS_CHAINS` independent
+/// vector FMA chains fed from L1. The out-of-order engine overlaps the two,
+/// so FMA ports, load ports, L2, and the branch front end all stay busy.
+/// Neither half alone draws as much: the scalar chain leaves the FP units
+/// idle, and pure FMA concentrates heat until the cores throttle.
 ///
 /// # Errors
 ///
@@ -279,8 +358,10 @@ pub fn run_cpu_stress(threads: Option<u16>, timeout_secs: u16) -> Result<()> {
     set_nice_level()?;
 
     let num_threads = threads.unwrap_or_else(online_cpu_count);
+    let kernel = CpuKernel::detect();
     eprintln!(
-        "CPU stress: {num_threads} threads, {timeout_secs}s (pid: {})",
+        "CPU stress: {num_threads} threads, {timeout_secs}s, {} (pid: {})",
+        kernel.name(),
         std::process::id()
     );
 
@@ -288,9 +369,9 @@ pub fn run_cpu_stress(threads: Option<u16>, timeout_secs: u16) -> Result<()> {
     let deadline = Instant::now() + duration;
     let mut handles = Vec::with_capacity(num_threads as usize);
 
-    for _ in 0..num_threads {
+    for i in 0..num_threads {
         handles.push(std::thread::spawn(move || {
-            cpu_stress_matrixprod(deadline);
+            cpu_stress_thread(kernel, u64::from(i), deadline);
         }));
     }
 
@@ -301,56 +382,164 @@ pub fn run_cpu_stress(threads: Option<u16>, timeout_secs: u16) -> Result<()> {
     Ok(())
 }
 
-/// Matrix product loop for maximum sustained CPU heat generation.
-///
-/// Computes C = A x B repeatedly using a triple-nested loop. The inner
-/// multiply-accumulate (`sum += A[i][k] * B[k][j]`) keeps the FMA unit
-/// busy every cycle. Column-wise access to B (stride = 1 KiB between
-/// consecutive k values) defeats the L1 prefetcher, creating steady
-/// L1 miss -> L2 hit traffic that exercises the cache coherency
-/// hardware. The total working set (384 KiB for three matrices) fits
-/// in L2 but not L1, so misses resolve quickly (~12 cycles) without
-/// long DRAM stalls.
-///
-/// After each multiply, A and C are swapped so the result feeds back
-/// as input. This creates cross-iteration data dependencies that
-/// prevent the compiler from hoisting or eliminating the computation.
-fn cpu_stress_matrixprod(deadline: Instant) {
-    let mut a = vec![0.0_f64; MAT_ELEMENTS];
-    let mut b = vec![0.0_f64; MAT_ELEMENTS];
-    let mut c = vec![0.0_f64; MAT_ELEMENTS];
+fn cpu_stress_thread(kernel: CpuKernel, seed: u64, deadline: Instant) {
+    let buf = cpu_stress_buffer(seed);
+    let mut acc = [1.0_f64; CPU_STRESS_ACC_F64S];
+    let mut mats = Matrices::<MAT_SIZE>::new();
+    while Instant::now() < deadline {
+        kernel.multiply(&buf, &mut acc, &mut mats);
+    }
+    std::hint::black_box(&acc);
+}
 
-    // Initialize with small positive values. Varying per-element avoids
-    // degenerate patterns (all-zeros, all-ones) that could let the CPU
-    // skip work via fast-path detection.
-    for i in 0..MAT_ELEMENTS {
+/// Fills the input buffer with random values in [0.5, 1.5). Varied bits
+/// toggle more transistors per FMA than a near-constant pattern.
+fn cpu_stress_buffer(seed: u64) -> AlignedBuffer {
+    let mut buf = AlignedBuffer::new(CPU_STRESS_BUF_F64S);
+    let mut rng = XorShift64::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    for elem in buf.as_mut_slice() {
+        // Top 53 bits form an exact f64 fraction in [0, 1).
+        #[allow(clippy::cast_precision_loss)]
+        let unit = (rng.next() >> 11) as f64 / (1_u64 << 53) as f64;
+        *elem = 0.5 + unit;
+    }
+    debug_assert_eq!(buf.len, CPU_STRESS_BUF_F64S);
+    buf
+}
+
+/// Row-major N x N matrices for the scalar half of CPU stress.
+struct Matrices<const N: usize> {
+    a: Vec<f64>,
+    b: Vec<f64>,
+    c: Vec<f64>,
+}
+
+impl<const N: usize> Matrices<N> {
+    /// A near 1 and B near 1/N, so each product C = A x B stays near 1:
+    /// values remain normal across any run length.
+    fn new() -> Self {
         // Precision loss is intentional; exact init values do not matter.
         #[allow(clippy::cast_precision_loss)]
-        let v = 1.0 + (i as f64) * 1e-10;
-        a[i] = v;
-        b[i] = v;
+        let a: Vec<f64> = (0..N * N).map(|i| 1.0 + (i as f64) * 1e-10).collect();
+        #[allow(clippy::cast_precision_loss)]
+        let b = a.iter().map(|v| v / N as f64).collect();
+        Self {
+            a,
+            b,
+            c: vec![0.0; N * N],
+        }
     }
 
-    while Instant::now() < deadline {
-        // C = A x B. Each multiply does MAT_SIZE^3 = ~2M FMA ops,
-        // taking ~1-5 ms depending on CPU frequency.
-        for i in 0..MAT_SIZE {
-            for j in 0..MAT_SIZE {
+    /// C = A x B, calling `step(k)` before every multiply-add, then A = C so
+    /// the next product depends on this one.
+    // Inlined so the step closure compiles inside each kernel's target features.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn multiply(&mut self, mut step: impl FnMut(usize)) {
+        debug_assert!(N > 0);
+        debug_assert!(self.a.len() == N * N && self.b.len() == N * N && self.c.len() == N * N);
+        for i in 0..N {
+            for j in 0..N {
                 let mut sum = 0.0_f64;
-                for k in 0..MAT_SIZE {
-                    // mul_add compiles to a single FMA instruction on
-                    // hardware that supports it (x86_64 FMA3, aarch64).
-                    sum = a[i * MAT_SIZE + k].mul_add(b[k * MAT_SIZE + j], sum);
+                for k in 0..N {
+                    // Step first: measured 6% more package power on Zen 5
+                    // than stepping after the call.
+                    step(k);
+                    sum = scalar_madd(self.a[i * N + k], self.b[k * N + j], sum);
                 }
-                c[i * MAT_SIZE + j] = sum;
+                self.c[i * N + j] = sum;
             }
         }
-        // Prevent dead-code elimination of the result matrix.
-        std::hint::black_box(&c);
-        // Feed result back as input for the next iteration. This
-        // creates a data dependency across iterations, preventing the
-        // compiler from optimizing away repeated identical multiplies.
-        std::mem::swap(&mut a, &mut c);
+        std::mem::swap(&mut self.a, &mut self.c);
+    }
+}
+
+/// Scalar multiply-add behind an opaque call. The call and return keep the
+/// front end and branch units busy beside the vector chains: measured on
+/// Zen 5 at +5% package power over an inlined FMA. On baseline `x86_64`,
+/// `mul_add` is itself a libm call.
+#[inline(never)]
+fn scalar_madd(a: f64, b: f64, sum: f64) -> f64 {
+    a.mul_add(b, sum)
+}
+
+/// `a * k + x`, fused where the target has a hardware FMA. On baseline
+/// `x86_64`, `mul_add` would be a libm call per element.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn fused(a: f64, k: f64, x: f64) -> f64 {
+    #[cfg(any(target_arch = "aarch64", target_feature = "fma"))]
+    {
+        a.mul_add(k, x)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_feature = "fma")))]
+    {
+        a * k + x
+    }
+}
+
+/// Portable kernel. Independent chains let LLVM vectorize it (NEON on aarch64).
+fn cpu_multiply_scalar<const N: usize>(
+    buf: &[f64],
+    acc: &mut [f64; CPU_STRESS_ACC_F64S],
+    mats: &mut Matrices<N>,
+) {
+    // as_chunks drops a remainder; steps.len() must be nonzero.
+    const _: () = assert!(CPU_STRESS_BUF_F64S.is_multiple_of(CPU_STRESS_CHAINS));
+    const _: () = assert!(CPU_STRESS_BUF_F64S >= CPU_STRESS_CHAINS);
+    debug_assert_eq!(buf.len(), CPU_STRESS_BUF_F64S);
+    let k = std::hint::black_box(CPU_STRESS_DECAY);
+    let steps = buf.as_chunks::<CPU_STRESS_CHAINS>().0;
+    let mut chains = [0.0_f64; CPU_STRESS_CHAINS];
+    chains.copy_from_slice(&acc[..CPU_STRESS_CHAINS]);
+    mats.multiply(|n| {
+        // Opaque per step, or LLVM hoists the invariant loads into registers.
+        let steps = std::hint::black_box(steps);
+        for (a, x) in chains.iter_mut().zip(&steps[n % steps.len()]) {
+            *a = fused(*a, k, *x);
+        }
+    });
+    acc[..CPU_STRESS_CHAINS].copy_from_slice(&chains);
+}
+
+/// AVX2 kernel: 12 ymm chains, each FMA taking its addend from L1.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+// buf is SIMD_ALIGN aligned with CPU_STRESS_BUF_F64S elements, so every
+// aligned load below stays in bounds.
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn cpu_multiply_avx2<const N: usize>(
+    buf: *const f64,
+    acc: &mut [f64; CPU_STRESS_ACC_F64S],
+    mats: &mut Matrices<N>,
+) {
+    use std::arch::x86_64::{
+        _mm256_fmadd_pd, _mm256_load_pd, _mm256_loadu_pd, _mm256_set1_pd, _mm256_setzero_pd,
+        _mm256_storeu_pd,
+    };
+    const STEP: usize = CPU_STRESS_CHAINS * F64S_PER_AVX2;
+    const STEPS: usize = CPU_STRESS_BUF_F64S / STEP;
+    // Soundness: STEPS * STEP <= buf len, chain loads fit acc, and every
+    // aligned load offset is a SIMD_ALIGN multiple. k takes one ymm.
+    const _: () = assert!(STEPS > 0);
+    const _: () = assert!(F64S_PER_AVX2 <= CPU_STRESS_MAX_LANES);
+    const _: () = assert!((F64S_PER_AVX2 * size_of::<f64>()).is_multiple_of(SIMD_ALIGN));
+    const _: () = assert!(CPU_STRESS_CHAINS < 16);
+
+    let k = _mm256_set1_pd(std::hint::black_box(CPU_STRESS_DECAY));
+    let mut chains = [_mm256_setzero_pd(); CPU_STRESS_CHAINS];
+    for (i, chain) in chains.iter_mut().enumerate() {
+        *chain = _mm256_loadu_pd(acc.as_ptr().add(i * F64S_PER_AVX2));
+    }
+    mats.multiply(|n| {
+        // Opaque per step, or LLVM hoists the invariant loads into registers.
+        let base = std::hint::black_box(buf).add((n % STEPS) * STEP);
+        for (i, chain) in chains.iter_mut().enumerate() {
+            *chain = _mm256_fmadd_pd(*chain, k, _mm256_load_pd(base.add(i * F64S_PER_AVX2)));
+        }
+    });
+    for (i, chain) in chains.iter().enumerate() {
+        _mm256_storeu_pd(acc.as_mut_ptr().add(i * F64S_PER_AVX2), *chain);
     }
 }
 
@@ -1294,45 +1483,124 @@ mod tests {
     }
 
     #[test]
-    fn aligned_buffer_is_32_byte_aligned() {
-        // AlignedBuffer is used by RAM stress. Verify SIMD alignment.
+    fn full_cpu_mask_sets_every_bit() {
+        // Online IDs can be sparse, so every mask bit must be set, not 0..online.
+        let mask = full_cpu_mask().unwrap();
+        for i in 0..nix::sched::CpuSet::count() {
+            assert!(mask.is_set(i).unwrap(), "CPU {i}");
+        }
+    }
+
+    #[test]
+    fn aligned_buffer_is_simd_aligned() {
+        // Aligned AVX2 loads fault otherwise: check the pointer and length.
         let buf = AlignedBuffer::new(1024);
         assert_eq!(buf.ptr as usize % SIMD_ALIGN, 0);
         assert_eq!(buf.len, 1024);
     }
 
-    #[test]
-    fn cpu_stress_matrixprod_runs_briefly() {
-        // Verify the matrix product loop runs and terminates on deadline.
-        let deadline = Instant::now() + Duration::from_millis(200);
-        cpu_stress_matrixprod(deadline);
+    /// Every CPU kernel this host can run, with its f64 lanes per chain.
+    fn host_cpu_kernels() -> Vec<(CpuKernel, usize)> {
+        let mut kernels = vec![(CpuKernel::Scalar, 1)];
+        #[cfg(target_arch = "x86_64")]
+        {
+            if CpuKernel::detect() == CpuKernel::Avx2 {
+                kernels.push((CpuKernel::Avx2, F64S_PER_AVX2));
+            }
+        }
+        kernels
     }
 
     #[test]
-    fn cpu_stress_matrixprod_produces_nonzero_result() {
-        // Guard against the compiler optimizing away the computation.
-        // A single matrix multiply of positive inputs must produce
-        // positive, non-zero results.
-        let mut a = vec![0.0_f64; MAT_ELEMENTS];
-        let mut b = vec![0.0_f64; MAT_ELEMENTS];
-        let mut c = vec![0.0_f64; MAT_ELEMENTS];
-        for i in 0..MAT_ELEMENTS {
-            #[allow(clippy::cast_precision_loss)]
-            let v = 1.0 + (i as f64) * 1e-10;
-            a[i] = v;
-            b[i] = v;
+    #[cfg(feature = "gated-tests")]
+    fn cpu_stress_thread_stops_at_deadline() {
+        // A short deadline must end every kernel loop well within bounds.
+        for (kernel, _) in host_cpu_kernels() {
+            let start = Instant::now();
+            cpu_stress_thread(kernel, 7, start + Duration::from_millis(200));
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "{}",
+                kernel.name()
+            );
         }
-        for i in 0..MAT_SIZE {
-            for j in 0..MAT_SIZE {
-                let mut sum = 0.0_f64;
-                for k in 0..MAT_SIZE {
-                    sum = a[i * MAT_SIZE + k].mul_add(b[k * MAT_SIZE + j], sum);
+    }
+
+    #[test]
+    fn cpu_kernels_match_a_plain_reference() {
+        // Catches indexing bugs and computation the compiler dropped.
+        // Above every kernel's step count, so the step index wraps.
+        const N: usize = 72;
+        let buf = cpu_stress_buffer(11);
+        for (kernel, lanes) in host_cpu_kernels() {
+            let width = CPU_STRESS_CHAINS * lanes;
+            let steps = CPU_STRESS_BUF_F64S / width;
+            // Same rounding as the kernel, so results match exactly.
+            let chain_madd: fn(f64, f64, f64) -> f64 = match kernel {
+                CpuKernel::Scalar => fused,
+                #[cfg(target_arch = "x86_64")]
+                CpuKernel::Avx2 => f64::mul_add,
+            };
+            let start = Matrices::<N>::new();
+            let mut want_c = vec![0.0_f64; N * N];
+            let mut want_acc = [1.0_f64; CPU_STRESS_ACC_F64S];
+            for i in 0..N {
+                for j in 0..N {
+                    let mut sum = 0.0_f64;
+                    for k in 0..N {
+                        sum = start.a[i * N + k].mul_add(start.b[k * N + j], sum);
+                        let base = (k % steps) * width;
+                        for (a, x) in want_acc[..width]
+                            .iter_mut()
+                            .zip(&buf.as_slice()[base..base + width])
+                        {
+                            *a = chain_madd(*a, CPU_STRESS_DECAY, *x);
+                        }
+                    }
+                    want_c[i * N + j] = sum;
                 }
-                c[i * MAT_SIZE + j] = sum;
             }
+            let mut mats = Matrices::<N>::new();
+            let mut acc = [1.0_f64; CPU_STRESS_ACC_F64S];
+            kernel.multiply(&buf, &mut acc, &mut mats);
+            // The product lands in A for the next pass.
+            assert_eq!(mats.a, want_c, "{}", kernel.name());
+            assert_eq!(acc[..width], want_acc[..width], "{}", kernel.name());
         }
-        // Every element of C should be positive and finite.
-        assert!(c.iter().all(|v| v.is_finite() && *v > 0.0));
+    }
+
+    #[test]
+    fn cpu_kernels_keep_values_normal() {
+        // Long runs must not overflow or drift into denormals.
+        const N: usize = 32;
+        let buf = cpu_stress_buffer(3);
+        for (kernel, lanes) in host_cpu_kernels() {
+            let mut mats = Matrices::<N>::new();
+            let mut acc = [1.0_f64; CPU_STRESS_ACC_F64S];
+            for _ in 0..64 {
+                kernel.multiply(&buf, &mut acc, &mut mats);
+            }
+            let width = CPU_STRESS_CHAINS * lanes;
+            assert!(
+                acc[..width].iter().all(|v| v.is_normal() && *v > 1.0),
+                "{}",
+                kernel.name()
+            );
+            assert!(
+                mats.a
+                    .iter()
+                    .all(|v| v.is_normal() && (0.5..2.0).contains(v)),
+                "{}",
+                kernel.name()
+            );
+        }
+    }
+
+    #[test]
+    fn cpu_stress_buffer_stays_in_half_open_range() {
+        // Inputs near 1 keep the chains bounded: check every element.
+        let buf = cpu_stress_buffer(5);
+        assert!(buf.as_slice().iter().all(|v| (0.5..1.5).contains(v)));
     }
 
     #[test]

@@ -447,20 +447,11 @@ impl StressTestActor {
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         // SAFETY: pre_exec runs after fork() in the child, before exec().
-        // sched_setaffinity is async-signal-safe on Linux and only
-        // modifies the calling process's affinity mask.
+        // On success, reset_cpu_affinity builds its mask on the stack and only
+        // calls sched_setaffinity, which is async-signal-safe on Linux. Only
+        // its error path allocates.
         unsafe {
-            cmd.pre_exec(|| {
-                let online = cc_stress::online_cpu_count();
-                let mut set = nix::sched::CpuSet::new();
-                for i in 0..online {
-                    set.set(i as usize)
-                        .map_err(|e| std::io::Error::other(e.to_string()))?;
-                }
-                nix::sched::sched_setaffinity(nix::unistd::Pid::from_raw(0), &set)
-                    .map_err(|e| std::io::Error::other(e.to_string()))?;
-                Ok(())
-            });
+            cmd.pre_exec(|| cc_stress::reset_cpu_affinity().map_err(std::io::Error::other));
         }
         cmd.spawn()
             .map_err(|e| anyhow!("Failed to start {label} stress-ng subprocess: {e}"))
