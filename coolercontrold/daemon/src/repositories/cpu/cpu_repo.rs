@@ -39,7 +39,7 @@ use crate::setting::{CCDeviceSettings, LcdSettings, LightingSettings, TempSource
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use heck::ToTitleCase;
-use log::{debug, error, info, log, trace};
+use log::{debug, error, info, trace};
 use std::time::Instant;
 
 const SINGLE_CPU_LOAD_NAME: &str = "CPU Load";
@@ -731,16 +731,9 @@ impl CpuRepo {
         identity: &IdentityReader,
     ) -> HashMap<CpuAssociation, HwmonDriverInfo> {
         let mut hwmon_devices = HashMap::new();
-        let num_of_cpus = self.topology.package_count();
         let mut cpu_freqs = self.collect_freq().await;
         if cpu_freqs.is_empty() {
-            // should warn for multi-cpus, but info otherwise
-            let lvl = if num_of_cpus > 1 {
-                log::Level::Warn
-            } else {
-                log::Level::Info
-            };
-            log!(lvl, "No CPU frequencies found in cpuinfo");
+            info!("No CPU frequencies found in cpuinfo");
         }
         for cpu_device_name in CPU_DEVICE_NAMES_ORDERED {
             let Ok(census) =

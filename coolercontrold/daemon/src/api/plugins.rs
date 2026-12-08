@@ -211,7 +211,7 @@ pub async fn get_ui_files(
     if is_html {
         headers.insert(
             axum::http::header::CACHE_CONTROL,
-            axum::http::HeaderValue::from_static("no-cache, max-age=60"),
+            axum::http::HeaderValue::from_static("no-cache"),
         );
     }
     Ok(response)
@@ -957,6 +957,38 @@ mod tests {
                     unframed[0].headers["content-security-policy"],
                     framed[0].headers["content-security-policy"]
                 );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    /// Goal: a plugin page revalidates on every load, so a plugin update shows at once.
+    /// Method: the real handler over a plugin on disk; the page carries exactly `no-cache`,
+    /// and a script carries no cache policy of its own.
+    #[test]
+    #[serial_test::serial(modes_file)]
+    #[cfg(feature = "gated-tests")]
+    fn plugin_html_is_revalidated_on_every_load() {
+        const FILES: [&str; 2] = ["index.html", "app.js"];
+        crate::rt::test_runtime(async {
+            let plugin_dir = tempfile::tempdir().unwrap();
+            let controller = Rc::new(controller_with_ui(plugin_dir.path()));
+            let cancel_token = CancellationToken::new();
+            moro_local::async_scope!(|main_scope| -> anyhow::Result<()> {
+                let state = AppState {
+                    plugin_handle: PluginHandle::new(controller, cancel_token.clone(), main_scope),
+                    ..crate::api::empty_app_state(&cancel_token, main_scope).await
+                };
+                let responses = ui_file_responses(state, &FILES).await;
+                // Stops the actors so the scope can finish.
+                cancel_token.cancel();
+
+                assert_eq!(responses[0].status, axum::http::StatusCode::OK);
+                assert_eq!(responses[0].headers[CACHE_CONTROL], "no-cache");
+                assert_eq!(responses[1].status, axum::http::StatusCode::OK);
+                assert!(responses[1].headers.get(CACHE_CONTROL).is_none());
                 Ok(())
             })
             .await

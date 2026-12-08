@@ -8,13 +8,13 @@ use std::path::Path;
 
 use crate::cc_fs::ProcFile;
 
-/// Sane upper bound for logical CPUs. Prevents unbounded allocation
-/// if /proc/stat is somehow corrupted or pathological.
-pub const MAX_LOGICAL_CPUS: usize = 2048;
+/// Bound on logical CPUs, at the largest `NR_CPUS` distro kernels build with. Prevents unbounded
+/// allocation if /proc/stat is somehow corrupted or pathological.
+pub const MAX_LOGICAL_CPUS: usize = 8192;
 
 /// Bound on /proc/stat. `MAX_LOGICAL_CPUS` cpu lines fill at most a quarter of it, leaving the
 /// rest for the interrupt and softirq counters that follow them.
-const STAT_MAX_BYTES: usize = 4 * 1024 * 1024;
+const STAT_MAX_BYTES: usize = 8 * 1024 * 1024;
 const _: () = assert!(STAT_MAX_BYTES >= 4 * MAX_LOGICAL_CPUS * STAT_CPU_LINE_MAX_BYTES);
 
 /// Bound on one cpu line: `cpu` and a `u16` id, `MAX_STAT_FIELDS` space-led `u64`s, a newline.
@@ -346,6 +346,31 @@ mod tests {
         let cpus = parsed(&content);
         // cpu0 has "abc" → skipped, cpu1 is valid, cpu2 has too few → skipped.
         assert_eq!(cpus.len(), 1);
+    }
+
+    fn stat_with_cpus(count: usize) -> String {
+        let mut content = String::from("cpu 1 2 3 4\n");
+        for cpu_id in 0..count {
+            content.push_str(&format!("cpu{cpu_id} 1 2 3 4\n"));
+        }
+        content
+    }
+
+    #[test]
+    fn parse_stat_content_accepts_8192_cpus() {
+        // Goal: the largest distro NR_CPUS parses. Method: a generated /proc/stat with
+        // 8192 cpu lines keeps every one, ids intact.
+        let cpus = parsed(&stat_with_cpus(8192));
+        assert_eq!(cpus.len(), 8192);
+        assert_eq!(cpus[8191].cpu_id, 8191);
+    }
+
+    #[test]
+    #[should_panic(expected = "/proc/stat reports more than")]
+    fn parse_stat_content_panics_past_max_logical_cpus() {
+        // Goal: one cpu line past the bound still trips the assert. Method: a generated
+        // /proc/stat with `MAX_LOGICAL_CPUS + 1` cpu lines must panic.
+        let _ = parsed(&stat_with_cpus(MAX_LOGICAL_CPUS + 1));
     }
 
     // -- compute_percents tests --

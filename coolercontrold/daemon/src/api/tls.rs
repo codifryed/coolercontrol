@@ -92,6 +92,15 @@ pub async fn ensure_certificates(
 }
 
 fn generate_self_signed_cert() -> Result<CertifiedKey<KeyPair>> {
+    let params = self_signed_params()?;
+    let signing_key = KeyPair::generate()?;
+    let cert = params
+        .self_signed(&signing_key)
+        .context("Failed to generate self-signed certificate")?;
+    Ok(CertifiedKey { cert, signing_key })
+}
+
+fn self_signed_params() -> Result<CertificateParams> {
     let mut distinguished_name = DistinguishedName::new();
     distinguished_name.push(DnType::CommonName, "CoolerControl self signed cert");
     distinguished_name.push(DnType::OrganizationName, "CoolerControl");
@@ -105,22 +114,17 @@ fn generate_self_signed_cert() -> Result<CertifiedKey<KeyPair>> {
         "localhost6.localdomain6".to_string(),
         "127.0.0.1".to_string(),
         "::1".to_string(),
-        // catch-all IPs
-        "0.0.0.0".to_string(),
-        "::".to_string(),
     ];
     let mut params = CertificateParams::new(subject_alt_names)?;
     params.distinguished_name = distinguished_name;
-    let signing_key = KeyPair::generate()?;
-    let cert = params
-        .self_signed(&signing_key)
-        .context("Failed to generate self-signed certificate")?;
-    Ok(CertifiedKey { cert, signing_key })
+    Ok(params)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rcgen::SanType;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::os::unix::fs::PermissionsExt;
     use tempfile::tempdir;
 
@@ -176,6 +180,52 @@ mod tests {
             assert!(created_names.iter().any(|name| name == "test.crt"));
             assert!(created_names.iter().any(|name| name == "test.key").not());
         });
+    }
+
+    /// Goal: a change to the generated names never churns a certificate already in use, which
+    /// a remote daemon may have pinned. Method: an existing pair comes back byte for byte.
+    #[test]
+    fn existing_certificates_are_kept() {
+        crate::rt::test_runtime(async {
+            let temp_dir = tempdir().unwrap();
+            let cert_path = temp_dir.path().join("test.crt");
+            let key_path = temp_dir.path().join("test.key");
+            std::fs::write(&cert_path, "existing cert").unwrap();
+            std::fs::write(&key_path, "existing key").unwrap();
+
+            let (result_cert, result_key) = ensure_certificates(
+                Some(cert_path.to_str().unwrap().to_string()),
+                Some(key_path.to_str().unwrap().to_string()),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(result_cert, cert_path);
+            assert_eq!(result_key, key_path);
+            assert_eq!(
+                std::fs::read_to_string(&cert_path).unwrap(),
+                "existing cert"
+            );
+            assert_eq!(std::fs::read_to_string(&key_path).unwrap(), "existing key");
+        });
+    }
+
+    /// Goal: the certificate names only addresses a client can connect to. Method: every IP SAN
+    /// of the generated params is loopback, and both loopback addresses are there.
+    #[test]
+    fn self_signed_cert_ip_names_are_loopback_only() {
+        let params = self_signed_params().unwrap();
+        let ips: Vec<IpAddr> = params
+            .subject_alt_names
+            .iter()
+            .filter_map(|san| match san {
+                SanType::IpAddress(ip) => Some(*ip),
+                _ => None,
+            })
+            .collect();
+        assert!(ips.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(ips.contains(&IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert!(ips.iter().all(IpAddr::is_loopback), "{ips:?}");
     }
 
     /// Goal: the TLS half of the claim that gRPC needs no transport of its own. gRPC
