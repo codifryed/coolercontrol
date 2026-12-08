@@ -25,7 +25,6 @@ use crate::repositories::hwmon::device_io::{DeviceHealth, HealthState, QUEUE_DEP
 use crate::rt;
 use crate::rt::reply::{ReplyPool, ReplySender};
 
-/// One unit of work for a GPU's thread.
 pub enum NvmlJob {
     /// Any call. It owns its own reply channel, so every NVML call shape fits one queue without
     /// a variant per setter.
@@ -39,20 +38,16 @@ pub enum NvmlJob {
     },
 }
 
-/// The main-thread half of a GPU's NVML worker.
 pub struct NvmlIo {
     tx: mpsc::Sender<NvmlJob>,
     reply_timeout: Duration,
     state: HealthState,
     /// Reply channels for fan duty writes, kept so a warm one allocates nothing.
     fan_speed_replies: ReplyPool<Result<(), NvmlError>>,
-    /// How long fan duty writes take.
     write_time: Rc<TimeStats>,
 }
 
 impl NvmlIo {
-    /// Move `device` onto a thread of its own and return the handle that talks to it.
-    ///
     /// # Errors
     ///
     /// When the OS refuses the thread. The GPU is then unusable rather than un-isolated: NVML
@@ -79,8 +74,6 @@ impl NvmlIo {
         })
     }
 
-    /// A handle with no worker behind it, for tests.
-    ///
     /// The handle never owned the device: the worker thread does. So a test can hold one without
     /// NVML, an NVIDIA driver, or a card. Nothing drains the returned receiver, so every call
     /// times out, which is also what a wedged GPU looks like from here.
@@ -100,8 +93,6 @@ impl NvmlIo {
         )
     }
 
-    /// Run one NVML call on the device's thread, within its budget. `what` names it for logs.
-    ///
     /// Only a timeout counts against the GPU's health; an error from NVML means it answered.
     ///
     /// # Errors
@@ -135,8 +126,6 @@ impl NvmlIo {
         .await
     }
 
-    /// Sets one fan's duty, within the per-tick reply timeout.
-    ///
     /// # Errors
     ///
     /// As `call`. NVML's own answer is the inner result.
@@ -166,13 +155,11 @@ impl NvmlIo {
         result
     }
 
-    /// Where this GPU's fan duty writes are timed, for its `Device` to share.
     pub fn write_time(&self) -> Rc<TimeStats> {
         Rc::clone(&self.write_time)
     }
 
-    /// Queues one job and waits for its reply, within `budget`. `channel` makes the reply
-    /// channel, and is called only once the job will be sent.
+    /// `channel` makes the reply channel, and is called only once the job will be sent.
     async fn dispatch<T, Tx, Rx, E>(
         &self,
         what: &str,
@@ -217,13 +204,11 @@ impl NvmlIo {
         }
     }
 
-    /// The GPU's name, as detection resolved it.
     #[must_use]
     pub fn device_name(&self) -> &str {
         self.state.device_name()
     }
 
-    /// Whether this GPU is answering.
     #[must_use]
     pub fn health(&self) -> DeviceHealth {
         self.state.health()
@@ -243,8 +228,6 @@ impl NvmlIo {
     }
 }
 
-/// The worker thread body: own the device, serve one call at a time until the queue closes.
-///
 /// A plain blocking loop. NVML is a synchronous FFI, so there is nothing here for a reactor to do.
 fn run_worker(mut device: nvml_wrapper::Device<'static>, mut rx: mpsc::Receiver<NvmlJob>) {
     while let Some(job) = rx.blocking_recv() {
@@ -263,7 +246,7 @@ fn run_worker(mut device: nvml_wrapper::Device<'static>, mut rx: mpsc::Receiver<
     debug!("NVML worker stopped");
 }
 
-/// Logs a worker that could not start. The GPU is dropped rather than run un-isolated.
+/// The GPU is dropped rather than run un-isolated.
 pub fn log_spawn_failure(device_name: &str, err: &anyhow::Error) {
     error!("Could not start an NVML thread for GPU {device_name}: {err}. This GPU is unmanaged.");
 }
@@ -272,8 +255,7 @@ pub fn log_spawn_failure(device_name: &str, err: &anyhow::Error) {
 mod tests {
     use super::*;
 
-    /// Answers each fan duty job from `rx` as NVML would, recording the write, until the queue
-    /// closes. Stands in for the worker, which needs a GPU.
+    /// Stands in for the worker, which needs a GPU.
     async fn answer_fan_speed_jobs(
         mut rx: mpsc::Receiver<NvmlJob>,
         written: std::rc::Rc<std::cell::Cell<Option<(u32, u32)>>>,
@@ -292,8 +274,6 @@ mod tests {
         }
     }
 
-    /// Goal: a fan duty write reaches the worker as its own job, carrying the fan and the duty.
-    /// Method: answer the queue as the worker would and check what it was asked.
     #[test]
     fn a_fan_duty_write_carries_its_fan_and_duty() {
         rt::test_runtime(async {
@@ -308,9 +288,6 @@ mod tests {
         });
     }
 
-    /// Goal: a fan duty write the GPU answered is timed, and one it never answered is not,
-    /// since that only says how long the daemon waited. Method: one write with the queue
-    /// answered, and one with nobody draining it.
     #[test]
     fn an_answered_fan_duty_write_is_timed_and_an_unanswered_one_is_not() {
         rt::test_runtime(async {
@@ -329,8 +306,6 @@ mod tests {
         });
     }
 
-    /// Goal: a warm fan duty write costs the main thread no allocation. Method: write once to
-    /// warm the reply channel, then count a second write's round trip.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_warm_fan_duty_write_allocates_nothing() {

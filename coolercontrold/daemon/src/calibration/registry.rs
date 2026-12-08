@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Per-channel `CancellationToken` registry. The REST cancel handler
-//! looks up the token and triggers it; the diagnoser polls for it
-//! between sweep steps. Parallel to `FanStateMap::under_diagnosis`
-//! but exposes the handle so external callers can interrupt.
+//! Per-channel `CancellationToken` registry. Parallel to
+//! `FanStateMap::under_diagnosis`, but exposes the handle so the REST cancel
+//! handler can interrupt a sweep.
 
 use super::ChannelKey;
 use std::cell::RefCell;
@@ -36,7 +35,6 @@ impl DiagnosisRegistry {
         token
     }
 
-    /// Returns `true` if a diagnosis was found and cancelled.
     pub fn cancel(&self, key: &ChannelKey) -> bool {
         let token = self.in_flight.borrow().get(key).cloned();
         if let Some(token) = token {
@@ -47,7 +45,6 @@ impl DiagnosisRegistry {
         }
     }
 
-    /// Idempotent.
     pub fn clear(&self, key: &ChannelKey) {
         self.in_flight.borrow_mut().remove(key);
     }
@@ -56,8 +53,7 @@ impl DiagnosisRegistry {
         self.in_flight.borrow().contains_key(key)
     }
 
-    /// Allocation-free variant for per-tick callers (alert suppression):
-    /// avoids building an owned `ChannelKey` on the hot path. The map holds
+    /// Allocation-free for per-tick callers (alert suppression). The map holds
     /// at most a handful of concurrent sweeps, so iteration beats hashing.
     pub fn is_in_flight_parts(&self, device_uid: &str, channel_name: &str) -> bool {
         self.in_flight
@@ -87,8 +83,6 @@ mod tests {
 
     #[test]
     fn fresh_registry_is_empty() {
-        // Goal: a brand new registry reports zero in-flight and not
-        // in flight for any key.
         let registry = DiagnosisRegistry::new();
         assert!(registry.is_empty());
         assert_eq!(registry.len(), 0);
@@ -97,8 +91,6 @@ mod tests {
 
     #[test]
     fn register_inserts_and_marks_in_flight() {
-        // Goal: registering a key returns a token, reports
-        // is_in_flight = true, and len = 1.
         let registry = DiagnosisRegistry::new();
         let _token = registry.register(key("dev-a", "fan1"));
         assert!(registry.is_in_flight(&key("dev-a", "fan1")));
@@ -107,9 +99,6 @@ mod tests {
 
     #[test]
     fn cancel_triggers_token_and_returns_true() {
-        // Goal: cancel(key) on an in-flight diagnosis triggers the
-        // returned token and returns true. The token signal is what
-        // the diagnoser polls between sweep steps to bail.
         let registry = DiagnosisRegistry::new();
         let token = registry.register(key("dev-a", "fan1"));
         assert!(!token.is_cancelled());
@@ -119,17 +108,12 @@ mod tests {
 
     #[test]
     fn cancel_unknown_returns_false() {
-        // Goal: cancelling a channel with no in-flight diagnosis
-        // returns false so the REST handler can return a 404.
         let registry = DiagnosisRegistry::new();
         assert!(!registry.cancel(&key("dev-a", "fan1")));
     }
 
     #[test]
     fn clear_removes_registration() {
-        // Goal: clear(key) removes the entry; subsequent is_in_flight
-        // returns false. Called by the diagnoser cleanup after the
-        // sweep terminates (success or failure).
         let registry = DiagnosisRegistry::new();
         let _token = registry.register(key("dev-a", "fan1"));
         registry.clear(&key("dev-a", "fan1"));
@@ -139,9 +123,6 @@ mod tests {
 
     #[test]
     fn clear_idempotent_on_unknown_key() {
-        // Goal: clearing an unknown key is a no-op. Useful since the
-        // diagnoser cleanup runs even on early-failure paths where
-        // register() may not have been called.
         let registry = DiagnosisRegistry::new();
         registry.clear(&key("dev-a", "fan1"));
         assert!(registry.is_empty());
@@ -149,14 +130,9 @@ mod tests {
 
     #[test]
     fn register_replaces_existing_token() {
-        // Goal: registering twice with the same key replaces the
-        // existing token. The old token reference held by the caller
-        // is now orphaned (not in the map). This matches the engine
-        // contract: only one in-flight diagnosis per channel.
         let registry = DiagnosisRegistry::new();
         let first = registry.register(key("dev-a", "fan1"));
         let second = registry.register(key("dev-a", "fan1"));
-        // Cancelling via the registry hits `second`, not `first`.
         assert!(registry.cancel(&key("dev-a", "fan1")));
         assert!(second.is_cancelled());
         assert!(!first.is_cancelled());
@@ -164,8 +140,6 @@ mod tests {
 
     #[test]
     fn is_in_flight_parts_matches_without_key_allocation() {
-        // Goal: verify the borrowed-parts lookup used by the per-tick alert
-        // suppression agrees with the owned-key variant.
         let registry = DiagnosisRegistry::new();
         assert!(!registry.is_in_flight_parts("dev-a", "fan1"));
         let _token = registry.register(key("dev-a", "fan1"));
@@ -178,9 +152,6 @@ mod tests {
 
     #[test]
     fn multiple_channels_are_independent() {
-        // Goal: the parallel-diagnosis use case. Different channels
-        // get independent tokens; cancelling one does not affect the
-        // other.
         let registry = DiagnosisRegistry::new();
         let token_a = registry.register(key("dev-a", "fan1"));
         let token_b = registry.register(key("dev-b", "fan1"));

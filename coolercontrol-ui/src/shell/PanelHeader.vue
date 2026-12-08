@@ -7,10 +7,9 @@
 import { RouterLink } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
 
-// Section header for the rail panels: underlined in the heading color
-// (device headers pass the device color). Given `to`, the whole label band is
-// the link and carries the padding with it, so the header answers a click
-// anywhere in it the way a channel row does. The trailing slot stays outside.
+// Given `to`, the whole label band is the link and carries the padding with it,
+// so the header answers a click anywhere in it the way a channel row does. The
+// trailing slot stays outside.
 withDefaults(defineProps<{ label?: string; color?: string; to?: RouteLocationRaw }>(), {
     label: '',
     color: '',

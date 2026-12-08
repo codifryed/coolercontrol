@@ -32,10 +32,8 @@ impl DeviceSupport for H1V2Support {
     }
 
     fn extract_info(&self, device_response: &DeviceResponse) -> DeviceInfo {
-        // We need to keep track of each device's speed channel names when mapping the status
-        //  as for ex. when the fan duty is set to 0, it no longer comes in the status response.
-        //  This is a workaround for that so that we always have a status for each fan.
-        //  caveat: this doesn't occur anymore if the hwmon driver is present
+        // The speed channel names are kept because a fan set to duty 0 drops out of the status
+        // response, unless the hwmon driver is present.
         let mut init_speed_channel_names = Vec::new();
         let mut channels = HashMap::new();
         for channel_name in &device_response.properties.speed_channels {
@@ -57,8 +55,8 @@ impl DeviceSupport for H1V2Support {
             .borrow_mut()
             .insert(device_response.id, init_speed_channel_names);
 
-        // There is a pump channel from which rpms come, but it is not yet controllable.
-        // The H1V2 doesn't have any color channels
+        // The pump reports rpm but is not user controllable, per liquidctl's H1 V2 notes. The H1V2
+        // has no color channels.
         DeviceInfo {
             channels,
             lighting_speeds: Vec::new(),
@@ -83,10 +81,8 @@ impl DeviceSupport for H1V2Support {
         refill: &mut StatusRefill<'_>,
     ) {
         self.add_multiple_fans_status(status_map, refill);
-        // Same workaround as the SmartDevice2, since it uses the same base implementation:
-        // fan speeds set to 0 will make it disappear from liquidctl status for this driver,
-        // (non-0 check) unfortunately that also happens when no fan is attached.
-        // caveat: not an issue if hwmon driver is present
+        // Same as the SmartDevice2: a fan set to 0 disappears from this driver's liquidctl status,
+        // as does one with no fan attached. Not an issue if the hwmon driver is present.
         if let Some(speed_channel_names) = self.init_speed_channel_map.borrow().get(&device_index) {
             self.add_missing_speed_channels(speed_channel_names, refill);
         }

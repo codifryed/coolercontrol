@@ -18,7 +18,6 @@ const MAX_DUTY: u8 = 100;
 
 #[derive(Debug)]
 pub struct ControlHubSupport {}
-// control_hub.py
 
 impl ControlHubSupport {
     pub fn new() -> Self {

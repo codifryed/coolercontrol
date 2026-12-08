@@ -62,8 +62,6 @@ import HelpIcon from '@/components/info/HelpIcon.vue'
 
 interface Props {
     dashboardUID?: UID
-    // When both are set, the view renders the channel's private quick-chart
-    // dashboard (channelDashboard) with the filter controls hidden.
     deviceUID?: UID
     channelName?: string
 }
@@ -80,7 +78,6 @@ const sensorMode: boolean = props.deviceUID != null && props.channelName != null
 
 const coolingLabel = computed(() => t('layout.shell.cooling'))
 
-// Entity-first companion link: fan/pump channels also have a Cooling page.
 const hasCoolingPage = computed((): boolean => {
     if (!sensorMode) return false
     for (const device of deviceStore.allDevices()) {
@@ -91,7 +88,6 @@ const hasCoolingPage = computed((): boolean => {
     return false
 })
 
-// Custom sensors are edited under Devices.
 const isCustomSensor = computed((): boolean => {
     if (!sensorMode) return false
     for (const device of deviceStore.allDevices()) {
@@ -109,7 +105,6 @@ const channelLabel = ref(sensorMode ? (channelSettings?.name ?? props.channelNam
 const createChannelDashboard = (): Dashboard => {
     const dash = new Dashboard(channelLabel.value)
     dash.timeRangeSeconds = 300
-    // needed due to reduced default data type range:
     dash.dataTypes = []
     dash.deviceChannelNames.push(new DashboardDeviceChannel(props.deviceUID!, props.channelName!))
     channelSettings!.channelDashboard = dash
@@ -117,7 +112,6 @@ const createChannelDashboard = (): Dashboard => {
     return channelSettings!.channelDashboard!
 }
 
-// Sensors fall back to their detected label; a dashboard keeps its own name.
 const fallbackName = computed(() =>
     sensorMode
         ? settingsStore.defaultChannelLabel(props.deviceUID!, props.channelName!)
@@ -126,9 +120,8 @@ const fallbackName = computed(() =>
 
 const saveNameFunction = async (newName: string): Promise<boolean> => {
     if (sensorMode) {
-        // User names are persisted as daemon name overrides. An empty name
-        // removes the override and falls back to the detected label, which has
-        // to be read before saving drops the override it is derived from.
+        // An empty name falls back to the detected label, which has to be read
+        // before saving drops the override it is derived from.
         const applied = newName.length > 0 ? newName : fallbackName.value
         const success = await settingsStore.saveChannelName(
             props.deviceUID!,
@@ -147,17 +140,16 @@ const saveNameFunction = async (newName: string): Promise<boolean> => {
 
 const homeDashboard: Dashboard =
     settingsStore.dashboards.find((dashboard) => dashboard.uid === settingsStore.homeDashboard) ??
-    settingsStore.dashboards[0] // show first dashboard if no Home Dashboard set
+    settingsStore.dashboards[0]
 const dashboard: Dashboard = sensorMode
     ? (channelSettings!.channelDashboard ?? createChannelDashboard())
     : props.dashboardUID != null
       ? (settingsStore.dashboards.find((d) => d.uid === props.dashboardUID) ?? homeDashboard)
       : homeDashboard
 
-// Migrates removed chart types, such as Controls, to Time Chart.
+// Removed chart types, such as Controls, fall back to Time Chart.
 dashboard.chartType = knownChartType(dashboard.chartType)
-// A saved types filter on a channel dashboard would annoyingly hide some
-// metrics like i.e. RPMs.
+// A saved types filter on a channel dashboard would hide metrics such as RPM.
 if (sensorMode && dashboard.dataTypes.length > 0) {
     dashboard.dataTypes = []
 }
@@ -256,7 +248,7 @@ const fullPage = ref(false)
 
 interface AvailableSensor {
     name: string
-    deviceUID: UID // This is needed for the dropdown selector (it only holds children)
+    deviceUID: UID
     label: string
     color: Color
 }
@@ -380,7 +372,6 @@ const updateDashboardSensorsFilter = (sensorSources: Array<AvailableSensor>): vo
     dashboard.deviceChannelNames = newSensorsFilter
 }
 
-// Tag filter options for MultiSelect
 interface TagOption {
     name: string
     color: string
@@ -392,7 +383,6 @@ const tagOptions = computed<Array<TagOption>>(() =>
     })),
 )
 
-// Channels resolved from selected tags (computed reactively)
 const tagResolvedChannels = computed<Array<DashboardDeviceChannel>>(() => {
     const channels: Array<DashboardDeviceChannel> = []
     for (const tagName of dashboard.selectedTags) {
@@ -405,7 +395,6 @@ const tagResolvedChannels = computed<Array<DashboardDeviceChannel>>(() => {
     return channels
 })
 
-// Effective channels = tag channels union manual channels
 const effectiveChannels = computed<Array<DashboardDeviceChannel>>(() => {
     const merged = [...tagResolvedChannels.value]
     for (const ch of dashboard.deviceChannelNames) {
@@ -416,7 +405,6 @@ const effectiveChannels = computed<Array<DashboardDeviceChannel>>(() => {
     return merged
 })
 
-// Filter channel MultiSelect options to exclude tag-covered channels
 const filteredSensorSources = computed<Array<AvailableSensorSource>>(() => {
     if (tagResolvedChannels.value.length === 0) return sensorSources.value
     return sensorSources.value
@@ -432,7 +420,6 @@ const filteredSensorSources = computed<Array<AvailableSensorSource>>(() => {
         .filter((source) => source.sensors.length > 0)
 })
 
-// Remove stale tags that no longer exist from the dashboard's selection
 const cleanupStaleTags = (): void => {
     const validTags = new Set(settingsStore.tags.keys())
     const remaining = dashboard.selectedTags.filter((t) => validTags.has(t))
@@ -444,12 +431,11 @@ const cleanupStaleTags = (): void => {
 }
 cleanupStaleTags()
 
-// When tags change, remove tag-covered channels from manual selection for clarity
+// Tags take over the channels they cover, so those manual picks are dropped for good.
 watch(
     () => dashboard.selectedTags,
     () => {
         if (tagResolvedChannels.value.length === 0) return
-        // Remove from manual channel list any channels now covered by tags
         dashboard.deviceChannelNames = dashboard.deviceChannelNames.filter(
             (ch) =>
                 !tagResolvedChannels.value.some(
@@ -461,7 +447,6 @@ watch(
     { deep: true },
 )
 
-// Dashboard view with effective channels (tag union manual) for chart/table components
 const viewDashboard = computed(() => ({
     ...dashboard,
     deviceChannelNames: effectiveChannels.value,
@@ -569,9 +554,8 @@ const updateResponsiveGraphHeight = (): void => {
             graphEl.style.height = 'calc(100vh - 1rem)'
             return
         }
-        // Fill the viewport from wherever the chart starts; works both at the page
-        // top and inside the shell content area. On mobile the bottom nav sits at the
-        // viewport foot, so subtract its height or the chart runs under it.
+        // On mobile the bottom nav sits at the viewport foot, so subtract its
+        // height or the chart runs under it.
         const top = Math.ceil(graphEl.getBoundingClientRect().top)
         const bottomNav = document.getElementById('shell-bottom-nav')
         const bottomNavHeight = bottomNav ? Math.ceil(bottomNav.getBoundingClientRect().height) : 0
@@ -611,7 +595,6 @@ onMounted(async () => {
         await nextTick()
         updateResponsiveGraphHeight()
     })
-    // This forces a debounced chart redraw for any dashboard settings change:
     watch(
         [settingsStore.dashboards, settingsStore.allUIDeviceSettings],
         _.debounce(() => (chartKey.value = uuidV4()), 400, { leading: true }),

@@ -5,10 +5,7 @@ export type OverdriveState = 'not_configured' | 'applying' | 'reboot_required' |
 
 export type OverdriveAction = 'enable' | 'disable'
 
-/**
- * The AMD GPU overdrive setup state, one for the whole system. Served by
- * `GET /amd-gpu-overdrive` and pushed on the SSE `amd-gpu-overdrive` event.
- */
+/** One for the whole system, not per GPU. */
 export class AmdGpuOverdriveStatus {
     state: OverdriveState = 'not_configured'
 
@@ -29,10 +26,6 @@ export class AmdGpuOverdriveStatus {
 
 export type OverdriveRoute = 'rebuild' | 'kernel_argument' | 'config_only'
 
-/**
- * What enabling or disabling would do on this system, from `GET /amd-gpu-overdrive/plan`, shown
- * for the user to confirm first.
- */
 export class AmdGpuOverdrivePlan {
     route: OverdriveRoute | null = null
 
@@ -100,10 +93,7 @@ export interface OverdriveToast {
     detail: OverdriveMessage | undefined
 }
 
-/**
- * The state the row shows. Before the first load it falls back to the device info, which only
- * knows active or not.
- */
+/** Before the first load it falls back to the device info, which only knows active or not. */
 export function overdriveRowState(
     status: AmdGpuOverdriveStatus | undefined,
     infoActive: boolean,
@@ -112,7 +102,6 @@ export function overdriveRowState(
     return status.state
 }
 
-/** What the user should know about the current state, if anything beyond its label. */
 export function overdriveHint(status: AmdGpuOverdriveStatus): OverdriveMessage | undefined {
     const command = status.manual_command ?? ''
     switch (status.state) {
@@ -138,7 +127,6 @@ export function overdriveHint(status: AmdGpuOverdriveStatus): OverdriveMessage |
     }
 }
 
-/** The row's label. */
 export function overdriveStateLabelKey(state: OverdriveState): string {
     switch (state) {
         case 'applying':
@@ -154,7 +142,6 @@ export function overdriveStateLabelKey(state: OverdriveState): string {
     }
 }
 
-/** What the Enable or Retry button does: Retry repeats a failed disable, and all else enables. */
 export function overdriveButtonAction(
     state: OverdriveState,
     action: OverdriveAction | null | undefined,
@@ -162,7 +149,6 @@ export function overdriveButtonAction(
     return state === 'failed' && action === 'disable' ? 'disable' : 'enable'
 }
 
-/** Whether to offer Disable: CoolerControl's conf is there and nothing is running. */
 export function overdriveCanDisable(status: AmdGpuOverdriveStatus | undefined): boolean {
     return status != null && status.removable && status.state !== 'applying'
 }
@@ -172,7 +158,6 @@ export function overdrivePlanTakesTime(plan: AmdGpuOverdrivePlan): boolean {
     return plan.route === 'rebuild' || plan.route === 'kernel_argument'
 }
 
-/** The files the change writes or deletes. Undefined when there are none. */
 export function overdrivePlanFiles(
     plan: AmdGpuOverdrivePlan,
     action: OverdriveAction,
@@ -194,7 +179,6 @@ export function overdrivePlanRecovery(
     return { key: `${KEYS}overdrivePlanRecovery`, params: {} }
 }
 
-/** The toast for a status a run ended in. Undefined for a state that is no outcome. */
 export function overdriveOutcomeToast(status: AmdGpuOverdriveStatus): OverdriveToast | undefined {
     const detail = overdriveHint(status)
     const disabling = status.action === 'disable'
@@ -222,8 +206,8 @@ export function overdriveOutcomeToast(status: AmdGpuOverdriveStatus): OverdriveT
 }
 
 /**
- * Whether a pushed status ends a background run. A rebuild that outlasts the wait stays
- * applying with an error, and counts once, when the error first shows.
+ * A rebuild that outlasts the wait stays applying with an error, and counts once, when the
+ * error first shows.
  */
 export function overdriveEventIsOutcome(
     previous: AmdGpuOverdriveStatus | undefined,

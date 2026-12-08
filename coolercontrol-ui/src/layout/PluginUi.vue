@@ -93,7 +93,6 @@ const copyCommand = (text: string): void => {
                             />
                             {{ t('layout.settings.plugins.pluginUrl') }}
                         </button>
-                        <!-- Not a link the UI may open, so it is shown rather than followed. -->
                         <code v-else class="select-all break-all">{{ plugin.url }}</code>
                     </td>
                 </tr>

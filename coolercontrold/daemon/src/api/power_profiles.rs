@@ -31,8 +31,6 @@ pub struct PowerProfileModesDto {
     pub modes: HashMap<String, UID>,
 }
 
-/// The available system power profiles, the active one, and the profile to Mode mapping.
-///
 /// `available` is empty when no power profile daemon is reachable, which is how a client decides
 /// whether to offer the feature at all.
 pub async fn get(
@@ -41,8 +39,6 @@ pub async fn get(
     Json(power_profiles.snapshot())
 }
 
-/// Replaces the power profile to Mode mapping.
-///
 /// Every referenced Mode is verified to exist first, and `ModeController::delete_mode` prunes
 /// any mapping that pointed at a deleted Mode, so a mapping can never point at a Mode that is
 /// gone and silently do nothing when the profile changes.
@@ -80,7 +76,6 @@ pub async fn update_modes(
     Ok(())
 }
 
-/// Rejects a mapping that is malformed regardless of which Modes exist.
 fn validate_shape(modes: &HashMap<String, UID>) -> Result<(), CCError> {
     if modes.len() > MAX_MAPPED_PROFILES {
         return Err(CCError::UserError {
@@ -119,8 +114,6 @@ fn validate_shape(modes: &HashMap<String, UID>) -> Result<(), CCError> {
 mod tests {
     use super::*;
 
-    /// Goal: a normal three-profile mapping is accepted, since that is what the UI sends.
-    /// Methodology: validate the shape ppd actually offers.
     #[test]
     fn a_normal_mapping_passes_validation() {
         let modes = HashMap::from([
@@ -132,16 +125,13 @@ mod tests {
         assert!(validate_shape(&modes).is_ok());
     }
 
-    /// Goal: an empty mapping is how a client clears the feature and must be accepted.
-    /// Methodology: validate an empty map.
+    /// An empty mapping is how a client clears the feature.
     #[test]
     fn an_empty_mapping_passes_validation() {
         assert!(validate_shape(&HashMap::new()).is_ok());
     }
 
-    /// Goal: blank names and blank UIDs must be rejected at the boundary rather than written to
-    /// the config, where they would be silently skipped on the next read.
-    /// Methodology: submit each blank form on its own.
+    /// Written to the config, a blank name or UID would be silently skipped on the next read.
     #[test]
     fn blank_names_and_uids_are_rejected() {
         let blank_profile = HashMap::from([("   ".to_string(), "uid-1".to_string())]);
@@ -154,8 +144,6 @@ mod tests {
         assert!(validate_shape(&blank_uid).is_err(), "blank mode uid");
     }
 
-    /// Goal: the mapping is bounded, so a crafted request cannot grow the config without limit.
-    /// Methodology: submit one entry more than the cap, and confirm the cap itself is allowed.
     #[test]
     fn an_oversized_mapping_is_rejected() {
         let at_cap: HashMap<String, UID> = (0..MAX_MAPPED_PROFILES)
@@ -169,9 +157,6 @@ mod tests {
         assert!(validate_shape(&over_cap).is_err());
     }
 
-    /// Goal: an over-long profile name is rejected, since it only ever comes from a hand-crafted
-    /// request and would bloat the config file.
-    /// Methodology: submit a name one character past the limit.
     #[test]
     fn an_overlong_profile_name_is_rejected() {
         let long = "p".repeat(MAX_PROFILE_NAME_LENGTH + 1);
@@ -180,8 +165,7 @@ mod tests {
         assert!(validate_shape(&modes).is_err());
     }
 
-    /// Goal: the limit counts characters, as the spec's `maxLength` does, not bytes.
-    /// Method: validate a name of the limit in two-byte characters.
+    /// The limit counts characters, as the spec's `maxLength` does, not bytes.
     #[test]
     fn profile_name_limit_counts_characters() {
         let multibyte = "é".repeat(MAX_PROFILE_NAME_LENGTH);
@@ -215,9 +199,6 @@ mod tests {
         proptest! {
             #![proptest_config(crate::property::config())]
 
-            /// Goal: the spec accepts a profile name or Mode UID exactly when `validate_shape`
-            /// does not find it blank.
-            /// Method: match the pattern against generated strings and compare with `trim`.
             #[test]
             fn not_blank_pattern_matches_trim(value in any_blankish()) {
                 prop_assert_eq!(NOT_BLANK.is_match(&value), value.trim().is_empty().not());

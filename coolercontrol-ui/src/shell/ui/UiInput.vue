@@ -12,10 +12,8 @@ const props = withDefaults(
     { placeholder: '', disabled: false, autofocus: false },
 )
 
-// Mirror PrimeVue InputText's `autofocus`. Two mechanisms cover both hosts:
-// rendering the `[autofocus]` attribute lets the PrimeVue Dialog's open-focus
-// logic pick it (its own focus runs after our onMounted, so a plain focus()
-// gets overridden); the onMounted focus() covers non-dialog / kit contexts.
+// The browser honours the `autofocus` attribute once per page load, so an input
+// mounted later needs the explicit focus().
 const inputRef = ref<HTMLInputElement | null>(null)
 onMounted(() => {
     if (props.autofocus) inputRef.value?.focus()

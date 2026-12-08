@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Enforces the new-shell dependency discipline from ui-ia-redesign-plan.md:
-// shell code may only use reka-ui, the vendored kit, and Tailwind utilities.
+// Shell code may only use reka-ui, the vendored kit, and Tailwind utilities.
 
 import { describe, expect, it } from 'vitest'
 
@@ -14,8 +13,6 @@ const shellFiles = import.meta.glob('../**/*.{ts,vue}', {
 
 const FORBIDDEN = ['primevue', 'element-plus', '@vue-flow', 'radix-vue', '@/presets']
 
-// element-plus, radix-vue, primevue and primeicons were fully removed (kit-chrome
-// complete; icons are @mdi/js only); nothing anywhere may reimport them.
 const allSrcFiles = import.meta.glob('../../**/*.{ts,vue}', {
     query: '?raw',
     import: 'default',

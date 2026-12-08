@@ -10,8 +10,6 @@
 #include <QString>
 
 /*
-  Whether to trust the daemon's TLS certificate.
-
   The daemon ships a self-signed certificate, so a plain "reject anything unsigned by a
   CA" rule would break every default install. The policy instead splits by where the
   daemon is:
@@ -30,10 +28,10 @@
 namespace tls_trust {
 
 enum class Decision {
-  Accept,       ///< Trusted: loopback, a matching pin, or a valid chain.
-  Reject,       ///< Strict mode, or the user declined.
-  AskFirstUse,  ///< Remote and unpinned; confirm, then pin.
-  AskChanged,   ///< Remote, pinned, and the certificate changed.
+  Accept,
+  Reject,
+  AskFirstUse,
+  AskChanged,
 };
 
 /// Canonical "host:port" key for one daemon, IPv6 literals bracketed. Pins use it, and
@@ -44,15 +42,13 @@ bool isLoopback(const QString& host);
 
 bool strictModeEnabled();
 
-/// Lowercase hex SHA-256 of the leaf certificate, grouped for reading aloud.
 QString fingerprint(const QSslCertificate& certificate);
 
-/// Pin recorded for `host:port`, or an empty string when there is none.
 QString storedPin(const QString& host, int port);
 
 void storePin(const QString& host, int port, const QString& fingerprint);
 
-/// Every pin, as ("host:port", fingerprint), so the user can see what they trusted.
+/// As ("host:port", fingerprint) pairs.
 QList<QPair<QString, QString>> allPins();
 
 void forgetAllPins();

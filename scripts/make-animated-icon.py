@@ -29,11 +29,11 @@ ROOT = Path(__file__).resolve().parent.parent
 SVG_PATH = ROOT / "packaging/metadata/org.coolercontrol.CoolerControl.svg"
 OUTPUT_PATH = ROOT / "packaging/metadata/coolercontrol-animated.gif"
 
-# Original gradient colors (as they appear in the SVG)
+# Must match the SVG's gradient stops verbatim: each frame swaps them by text replace.
 COLORS = ["#4d8cff", "#ff21ff"]
 
 NUM_FRAMES = 36  # 10° hue steps → full 360° rotation
-FRAME_MS = 80  # medium speed (~2.9 s loop)
+FRAME_MS = 80  # ~2.9 s loop
 SIZE = 512
 
 
@@ -81,7 +81,6 @@ def main() -> None:
         )
         frames.append(Image.open(io.BytesIO(png)).convert("RGBA"))
 
-    # Convert to palette mode with transparency at index 255
     palette_frames = [_to_gif_frame(f) for f in frames]
 
     palette_frames[0].save(

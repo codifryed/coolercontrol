@@ -180,9 +180,6 @@ mod tests {
         Rc::new(map)
     }
 
-    /// `snapshot()` must return one `DTO` per device with the channel and
-    /// temp maps populated from each device's `stats()`, without mutating
-    /// any device state.
     #[test]
     fn snapshot_returns_one_dto_per_device() {
         let all_devices = make_all_devices();
@@ -195,7 +192,6 @@ mod tests {
         let fan1 = dto.channels.get("fan1").unwrap();
         assert_eq!(fan1.get(&ChannelDataType::Duty).unwrap().avg, 60.0);
         assert_eq!(fan1.get(&ChannelDataType::Rpm).unwrap().avg, 1500.0);
-        // Source device untouched.
         assert_eq!(
             all_devices
                 .values()
@@ -211,8 +207,6 @@ mod tests {
         );
     }
 
-    /// Goal: `/stats` carries each device's poll time and the whole tick's, and a reset
-    /// clears both. Method: record one poll on each, snapshot, then drive `ResetAll`.
     #[tokio::test(flavor = "current_thread")]
     async fn poll_times_are_reported_and_reset() {
         let all_devices = make_all_devices();
@@ -239,13 +233,11 @@ mod tests {
         assert_eq!(snap.poll_time_ms.count, 0);
     }
 
-    /// Driving the actor's `ResetAll` handler must reset each device's
-    /// stats and the returned snapshot reflects the post-reset state
-    /// (count=1, min=max=avg=most-recent-value).
+    /// A reset reseeds stats from the most recent status, so count is 1, not 0.
     #[tokio::test(flavor = "current_thread")]
     async fn reset_all_resets_each_device_and_returns_new_snapshot() {
         let all_devices = make_all_devices();
-        // Push a second status so count = 2 before reset.
+        // Count is 2 before the reset.
         for dev in all_devices.values() {
             dev.borrow_mut().set_status(make_status(80.0, 90.0, 2400));
         }

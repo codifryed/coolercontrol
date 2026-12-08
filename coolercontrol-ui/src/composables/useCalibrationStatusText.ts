@@ -5,16 +5,11 @@ import { useI18n } from 'vue-i18n'
 import type { Calibration, CalibrationWarning } from '@/models/Calibration'
 
 /**
- * Shared formatters for calibration result text. Used by the popover
- * panel that lists the result and by surfaces that show only a short
- * tooltip (e.g. the trigger button on the controls overview), so all
- * sites agree on whether mapping is actually active.
+ * Shared so every site agrees on whether mapping is actually active.
  *
- * The `completed` text branches three ways: warnings win (because they
- * imply the mapping is degraded or off), then `Stepped` curves (which
- * are explicit passthrough), then plain smooth. The `NoTachometer`
- * case from the daemon arrives as a Stepped record with a warning, so
- * it correctly falls into the "with warnings" branch.
+ * Warnings win over `Stepped` because they imply the mapping is degraded or
+ * off. `NoTachometer` arrives as a Stepped record with a warning, so it falls
+ * into the "with warnings" branch.
  */
 export function useCalibrationStatusText() {
     const { t } = useI18n()

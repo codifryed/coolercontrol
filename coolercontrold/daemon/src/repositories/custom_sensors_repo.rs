@@ -45,7 +45,6 @@ use crate::setting::{
 use crate::{cc_fs, VERSION};
 
 const MAX_CUSTOM_SENSOR_FILE_SIZE_BYTES: usize = 15;
-// The largest value a File sensor takes, in the hwmon unit of its metric.
 const FILE_MILLIDEGREES_MAX: i64 = 120_000;
 const FILE_PWM_MAX: i64 = u8::MAX as i64;
 const FILE_RPM_MAX: i64 = u32::MAX as i64;
@@ -70,12 +69,9 @@ type Relationships = RefCell<HashMap<ChildId, Vec<ParentId>>>;
 type ChildId = CustomSensorId;
 type ParentId = CustomSensorId;
 
-/// Rolling per-tick source-sample window for one `TimeAverage`/`ExponentialMovingAvg`
-/// sensor. One slot per tick, oldest first; `None` when the source had no reading that
-/// tick, mirroring how the old full-history collection skipped absent entries. The `None`
-/// is window bookkeeping, not a data-plane sentinel: the folds skip those slots.
+/// One slot per tick, oldest first; `None` when the source had no reading that tick. The
+/// `None` is window bookkeeping, not a data-plane sentinel: the folds skip those slots.
 struct SampleWindow {
-    /// Oldest first, bounded by `sample_count`.
     samples: VecDeque<Option<f64>>,
     /// Window size this state was built for. A mismatch (sensor setting change) forces a
     /// reseed from history.
@@ -83,7 +79,6 @@ struct SampleWindow {
 }
 
 impl SampleWindow {
-    /// Appends the current tick's sample, evicting the oldest once the window is full.
     fn push(&mut self, sample: Option<f64>) {
         debug_assert!(self.sample_count >= 1);
         debug_assert!(self.sample_count <= SAMPLE_WINDOW_MAX_SLOTS);
@@ -95,7 +90,6 @@ impl SampleWindow {
     }
 }
 
-/// A Repository for Custom Sensors defined by the user
 pub struct CustomSensorsRepo {
     config: Rc<Config>,
     custom_sensor_device: Option<DeviceLock>,
@@ -103,26 +97,23 @@ pub struct CustomSensorsRepo {
     all_devices: HashMap<UID, DeviceLock>,
     sensors: CustomSensors,
     relationships: Relationships,
-    /// Captured from the Config at construction. `TimeAverage` derives the number of history
-    /// samples from `time_window_seconds / poll_rate`, avoiding any wall-clock comparisons.
-    /// `poll_rate` is fixed at runtime, so a plain `f64` is enough.
+    /// `poll_rate` is fixed at runtime, so a copy taken at construction is enough. Windowed
+    /// sensors count samples as `time_window_seconds / poll_rate`, avoiding wall-clock
+    /// comparisons.
     poll_rate: f64,
     overrides: Rc<OverridesController>,
-    /// Sensor IDs currently emitting their metric's failsafe because their source is
-    /// structurally absent (device removed, source renamed, history empty, child not yet
-    /// processed), mapped to the reason they entered failsafe. Membership drives
-    /// once-per-occurrence entry / recovery logging so a flaky or misconfigured source
-    /// does not flood the log every poll; the reason is surfaced via `failsafing()`.
+    /// Sensors currently emitting their metric's failsafe, mapped to the reason they entered
+    /// it. Membership drives once-per-occurrence entry and recovery logging, so a flaky or
+    /// misconfigured source does not flood the log every poll; the reason is surfaced via
+    /// `failsafing()`.
     failsafing_sensors: RefCell<HashMap<CustomSensorId, String>>,
-    /// Rolling sample windows for `TimeAverage`/`ExponentialMovingAvg` sensors, keyed by
-    /// sensor id. Lets each tick fetch only the current source sample instead of
-    /// rescanning up to `SAMPLE_WINDOW_MAX_SLOTS` history entries per sensor.
+    /// Lets each tick fetch only the current source sample instead of rescanning up to
+    /// `SAMPLE_WINDOW_MAX_SLOTS` history entries per sensor.
     sample_windows: RefCell<HashMap<CustomSensorId, SampleWindow>>,
     /// Ticks since startup or the last history zeroing. Every device starts reading on the
     /// same tick then, so each source history holds this many readings and, before them, the
     /// zeros startup and wake pad it with, which the windowed sensors must not average.
     reading_count_since_reset: Cell<usize>,
-    /// Transient read state for `File` sensors. See [`FileReadState`].
     file_read_state: RefCell<HashMap<CustomSensorId, FileReadState>>,
     /// Every sensor's value this tick, in processing order, kept across ticks so each id is
     /// written over the last tick's in place.
@@ -132,7 +123,7 @@ pub struct CustomSensorsRepo {
     /// Every File sensor's source, rebuilt whenever the sensors change. A read pass keeps the
     /// list it started with, so a pass that outlives a change can tell and drops its results.
     file_sources: RefCell<Rc<[FileSource]>>,
-    /// Where File sources are read during preload. Inline until `with_isolated_file_reads`.
+    /// Inline until `with_isolated_file_reads`.
     io: DeviceIo,
     /// Whether `io` was last announced unreachable, so going and coming back log once each.
     file_io_unreachable: Cell<bool>,
@@ -145,7 +136,7 @@ pub struct CustomSensorsRepo {
     /// Check workers retired after a check got no answer, kept until their threads exit. At most
     /// `CHECK_WORKERS_MAX`.
     retired_check_workers: RefCell<Vec<WorkerLiveness>>,
-    /// Starts a check worker. A field so tests can count starts without a thread.
+    /// A field so tests can count starts without a thread.
     start_check_worker: fn(&str, Duration) -> Result<DeviceIo>,
     /// Cancelled by `abort_pending`, so an in-flight read pass cannot hold the main loop's
     /// scope open at shutdown.
@@ -164,7 +155,6 @@ struct FileReadState {
     fresh: Option<f64>,
 }
 
-/// One File sensor's source, as the read pass needs it.
 struct FileSource {
     id: CustomSensorId,
     metric: CustomSensorMetric,
@@ -312,7 +302,6 @@ impl CustomSensorsRepo {
         self.verify_metric_is_unchanged(&custom_sensor)?;
         self.verify_sensor_relationships(&custom_sensor)?;
         let file_value = match &custom_sensor.kind {
-            // Make sure the file exists and its value is properly formatted
             CustomSensorKind::File { file_path } => Some(
                 self.check_file_value(custom_sensor.metric, file_path)
                     .await?,
@@ -356,7 +345,6 @@ impl CustomSensorsRepo {
             .collect()
     }
 
-    /// The parents whose every source is `child_id`.
     fn parents_left_without_source(&self, child_id: &str) -> Vec<ParentId> {
         let relationships = self.relationships.borrow();
         let Some(parents) = relationships.get(child_id) else {
@@ -452,7 +440,6 @@ impl CustomSensorsRepo {
         parents_stripped
     }
 
-    /// Swaps each given sensor in for the stored one with its id.
     fn replace_sensors(&self, replacements: Vec<CustomSensor>) {
         let mut sensors = self.sensors.borrow_mut();
         for replacement in replacements {
@@ -471,8 +458,6 @@ impl CustomSensorsRepo {
         device.info.channels = channels;
     }
 
-    /// A temperature sensor is a temp of the device, a sensor of any other metric an
-    /// info-only channel. Both are named after their id and numbered by their place.
     #[allow(clippy::cast_possible_truncation)]
     fn sensor_infos(
         sensors: &[CustomSensor],
@@ -535,7 +520,6 @@ impl CustomSensorsRepo {
         let mut values = Vec::with_capacity(history_len);
         let mut held: Option<f64> = None;
         let mut misses: usize = 0;
-        // A windowed sensor's samples, oldest index first.
         let mut window: Option<SampleWindow> = None;
         for index in 0..history_len {
             let raw = match file_value {
@@ -630,8 +614,7 @@ impl CustomSensorsRepo {
         }
     }
 
-    /// A channel sensor's value as the channel the device reports. `reported_value` left
-    /// rpm and freq whole and inside the u32 range.
+    /// `reported_value` left rpm and freq whole and inside the u32 range.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn channel_sample(metric: CustomSensorMetric, value: f64) -> ChannelSample {
         match metric {
@@ -655,9 +638,8 @@ impl CustomSensorsRepo {
         }
     }
 
-    /// A new sensor's computed value at history `index`, from its sources' values there.
-    /// `None` when a present source has no value there.
-    /// `window` carries a windowed sensor's samples from one index to the next.
+    /// `None` when a present source has no value at `index`. `window` carries a windowed
+    /// sensor's samples from one index to the next.
     fn backfill_value(
         &self,
         sensor: &CustomSensor,
@@ -706,10 +688,9 @@ impl CustomSensorsRepo {
         }
     }
 
-    /// A new `TimeAverage` or `ExponentialMovingAvg` sensor's value at history `index`, over
-    /// the source readings in the window ending there. `None` when the window holds none.
-    /// Called for every index in order, with `window` sliding along: each entry reads one
-    /// new sample instead of rescanning its window.
+    /// `None` when the window ending at `index` holds no reading. Called for every index in
+    /// order, with `window` sliding along: each entry reads one new sample instead of
+    /// rescanning its window.
     fn backfill_windowed(
         &self,
         metric: CustomSensorMetric,
@@ -738,7 +719,7 @@ impl CustomSensorsRepo {
             sample_count,
         });
         debug_assert_eq!(window.sample_count, sample_count);
-        // Past the source's history the slot is `None`, as the rescan skipped those entries.
+        // Past the source's history the slot is `None`.
         window.push(metric.read_at(&device, index, &source.name));
         // In-order calls keep the slots on the newest entries from `first_reading` to `index`.
         debug_assert_eq!(
@@ -753,10 +734,9 @@ impl CustomSensorsRepo {
         }
     }
 
-    /// Reduces a Mix or Scale & Offset sensor's sources at history `index` with `reduce`. A
-    /// source whose device is absent is skipped; if none resolve, the data is zero-filled
-    /// (prior back-fill behavior) so the chart shows a value rather than aborting the fill.
-    /// `None` when a present device lacks the value at `index`.
+    /// A source whose device is absent is skipped; if none resolve, the data is zero-filled
+    /// so the chart shows a value rather than aborting the fill. `None` when a present
+    /// device lacks the value at `index`.
     fn process_reduced_indexed(
         &self,
         sensor: &CustomSensor,
@@ -790,11 +770,10 @@ impl CustomSensorsRepo {
         Some(reduce(&source_data))
     }
 
-    /// Computes the current-tick value of a Mix or Scale & Offset Custom Sensor by reducing
-    /// the collected source data with `reduce`. If any source is structurally absent (device
-    /// removed, temp or channel renamed, child not yet processed this tick), or there is no
-    /// source data, short-circuits to the metric's failsafe so a fan curve driven by this
-    /// sensor reacts to the missing reading rather than silently reporting a fake-cool value.
+    /// A structurally absent source (device removed, temp or channel renamed, child not yet
+    /// processed this tick), or no source data, short-circuits to the metric's failsafe, so a
+    /// fan curve driven by this sensor reacts to the missing reading rather than a fake-cool
+    /// value.
     fn process_reduced_current(
         &self,
         sensor: &CustomSensor,
@@ -821,9 +800,7 @@ impl CustomSensorsRepo {
         self.emit_real(&sensor.id, sensor.metric, reduce(&source_data))
     }
 
-    /// Computes one sensor's current-tick value from the sensors processed before it, in
-    /// `values`. Shared by the children-first and parents passes of `update_statuses`; parents
-    /// are never `File`, so that arm is inert for them.
+    /// `values` holds the sensors processed before this one. Parents are never `File`.
     fn process_live_sensor(&self, sensor: &CustomSensor, values: &[SensorValue]) -> f64 {
         let metric = sensor.metric;
         let value = match &sensor.kind {
@@ -892,14 +869,11 @@ impl CustomSensorsRepo {
         debug_assert_eq!(values[index].id, sensor.id);
     }
 
-    /// Current-tick processing for the windowed sensors: `TimeAverage` (the arithmetic mean
-    /// over the window) and `ExponentialMovingAvg` (a single EMA over it, oldest first).
-    /// Maintains a rolling per-sensor sample window so each tick fetches only the current
-    /// source sample instead of rescanning up to `SAMPLE_WINDOW_MAX_SLOTS` history entries.
-    /// Missing or size-mismatched window state (first tick, setting change, wake from sleep,
-    /// restart) reseeds from the source's history readings, skipping the placeholder zeros
-    /// a startup or wake fills it with. If the source is structurally absent, emits the
-    /// metric's failsafe so downstream control reacts to the missing reading.
+    /// Keeps a rolling per-sensor sample window so each tick fetches only the current source
+    /// sample instead of rescanning up to `SAMPLE_WINDOW_MAX_SLOTS` history entries. Missing
+    /// or size-mismatched window state (first tick, setting change, wake from sleep, restart)
+    /// reseeds from the source's history readings, skipping the placeholder zeros a startup
+    /// or wake fills it with.
     fn process_windowed_current(
         &self,
         sensor: &CustomSensor,
@@ -948,10 +922,9 @@ impl CustomSensorsRepo {
         }
     }
 
-    /// The current value of `source` for a sensor of `metric`: a child sensor's value from
-    /// this tick's `values`, any other source from its device's newest status (source repos
-    /// update before this one). `None` when the device, the temp or channel, or the metric's
-    /// value on it is absent.
+    /// A child sensor's value comes from this tick's `values`, any other source from its
+    /// device's newest status (source repos update before this one). `None` when the device,
+    /// the temp or channel, or the metric's value on it is absent.
     fn source_value(
         &self,
         metric: CustomSensorMetric,
@@ -959,14 +932,13 @@ impl CustomSensorsRepo {
         values: &[SensorValue],
     ) -> Option<f64> {
         if source.device_uid == self.device_uid {
-            // parents get the child's value from the recent push to values
             return Self::child_value(metric, &source.name, values);
         }
         let source_device = self.all_devices.get(&source.device_uid)?;
         metric.read_latest(&source_device.borrow(), &source.name)
     }
 
-    /// A child sensor's value this tick. A child of another metric is no source.
+    /// A child of another metric is no source.
     fn child_value(
         metric: CustomSensorMetric,
         child_id: &str,
@@ -995,7 +967,7 @@ impl CustomSensorsRepo {
         // writes its own only after the sensors are processed.
         let reading_count = self.reading_count_since_reset.get();
         debug_assert!(reading_count >= 1);
-        // Collect newest-first as the old walk did, then reverse into window order.
+        // Collected newest-first, then reversed into window order.
         let push_newest = |samples: &mut VecDeque<Option<f64>>, device: &Device, count: usize| {
             let len = device.history_len();
             for index in (len.saturating_sub(count)..len).rev() {
@@ -1022,14 +994,10 @@ impl CustomSensorsRepo {
         }
     }
 
-    /// How many samples fit in `window_seconds` at the current `poll_rate`. Always at least
-    /// 1 and never more than `SAMPLE_WINDOW_MAX_SLOTS`. Pure helper so it's directly
-    /// testable without setting up a Repo.
-    ///
     /// The API caps `window_seconds` at 300 and clamps `poll_rate` to 0.5, which is exactly
-    /// the maximum. A hand-edited config.toml reaches this without passing either check, so
-    /// the ceiling is enforced here too rather than only by the `debug_assert!` on
-    /// `SampleWindow`, which compiles out of a release build.
+    /// `SAMPLE_WINDOW_MAX_SLOTS`. A hand-edited config.toml reaches this without passing
+    /// either check, so the ceiling is enforced here too rather than only by the
+    /// `debug_assert!` on `SampleWindow`, which compiles out of a release build.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn window_sample_count(window_seconds: u16, poll_rate: f64) -> usize {
         debug_assert!(window_seconds >= 1);
@@ -1038,8 +1006,6 @@ impl CustomSensorsRepo {
         count.clamp(1, SAMPLE_WINDOW_MAX_SLOTS)
     }
 
-    /// Returns the arithmetic mean of the samples in iteration order, or `None` if empty.
-    /// Pure function — callers compose their own sample collection.
     #[allow(clippy::cast_precision_loss)]
     fn compute_time_average_iter(samples: impl Iterator<Item = f64>) -> Option<f64> {
         let mut sum: f64 = 0.0;
@@ -1054,17 +1020,13 @@ impl CustomSensorsRepo {
         Some(sum / count as f64)
     }
 
-    /// Slice form of `compute_time_average_iter`, for tests.
     #[cfg(test)]
     fn compute_time_average(samples: &[f64]) -> Option<f64> {
         Self::compute_time_average_iter(samples.iter().copied())
     }
 
-    /// Computes a single Exponential Moving Average over the samples (oldest first, newest
-    /// last). `alpha = 2 / (period + 1)`, the standard EMA smoothing factor for an
-    /// equivalent simple-moving-average window of `period` samples. The EMA is initialized
-    /// with the first sample and iteratively updated. Returns `None` if `samples` is empty.
-    /// Pure function — callers compose their own sample collection and ordering.
+    /// `alpha = 2 / (period + 1)`, the standard EMA smoothing factor for an equivalent
+    /// simple-moving-average window of `period` samples. Samples are oldest first.
     #[allow(clippy::cast_precision_loss)]
     fn compute_ema_iter(samples: impl Iterator<Item = f64>, period: usize) -> Option<f64> {
         debug_assert!(period >= 1);
@@ -1081,7 +1043,6 @@ impl CustomSensorsRepo {
         ema
     }
 
-    /// Slice form of `compute_ema_iter`, for tests.
     #[cfg(test)]
     fn compute_ema(samples: &[f64], period: usize) -> Option<f64> {
         Self::compute_ema_iter(samples.iter().copied(), period)
@@ -1176,9 +1137,6 @@ impl CustomSensorsRepo {
             .value
     }
 
-    /// Returns the first source's value scaled, then offset, or 0 if there is no source
-    /// data. A scale of 1 leaves the value untouched, so a temperature result is the same as
-    /// before the scale existed.
     fn process_scale_offset(
         metric: CustomSensorMetric,
         scale: Scale,
@@ -1191,12 +1149,11 @@ impl CustomSensorsRepo {
         Self::readable_temp(metric, source_data[0].value * scale.get() + offset)
     }
 
-    /// Takes a File-type Custom Sensor's newest read from the preload pass. An unreadable or
-    /// malformed file, or a read that has not landed, holds the last good value for
-    /// `MISSING_STATUS_THRESHOLD` consecutive failures, then emits the metric's failsafe (and a
-    /// once-per-occurrence warn log): a fan curve rides out a writer caught mid-truncate, or a
-    /// slow read, but still reacts to a genuinely lost source. Live-tick path only; backfill
-    /// reads `check_file_value` directly so it does not interact with the failsafing-state set.
+    /// An unreadable or malformed file, or a read that has not landed, holds the last good
+    /// value for `MISSING_STATUS_THRESHOLD` consecutive failures, then emits the metric's
+    /// failsafe: a fan curve rides out a writer caught mid-truncate, or a slow read, but still
+    /// reacts to a genuinely lost source. Live-tick path only; backfill reads
+    /// `check_file_value` directly so it does not interact with the failsafing-state set.
     fn process_file_current(&self, id: &CustomSensorId, metric: CustomSensorMetric) -> f64 {
         let fresh = self
             .file_read_state
@@ -1220,7 +1177,6 @@ impl CustomSensorsRepo {
         value
     }
 
-    /// Clears the failure run and holds `value` as the value to emit if the next reads fail.
     fn record_file_read_success(&self, id: &CustomSensorId, value: f64) {
         let mut states = self.file_read_state.borrow_mut();
         let state = file_read_state_of(&mut states, id);
@@ -1228,8 +1184,6 @@ impl CustomSensorsRepo {
         state.last_good_value = Some(value);
     }
 
-    /// Returns the held value while inside the tolerance window, or `None` once the run
-    /// of failures passes `MISSING_STATUS_THRESHOLD` and the caller must failsafe.
     fn tolerate_file_read_failure(&self, id: &CustomSensorId) -> Option<f64> {
         let mut states = self.file_read_state.borrow_mut();
         let state = file_read_state_of(&mut states, id);
@@ -1253,8 +1207,7 @@ impl CustomSensorsRepo {
         self.file_read_state.borrow_mut().insert(id.clone(), state);
     }
 
-    /// Rebuilds the File source list from the sensors. Called wherever the sensor set changes,
-    /// beside `reconstruct_relationships`.
+    /// Called wherever the sensor set changes, beside `reconstruct_relationships`.
     fn refresh_file_sources(&self) {
         let sources: Rc<[FileSource]> = self
             .sensors
@@ -1277,9 +1230,6 @@ impl CustomSensorsRepo {
         *self.file_sources.borrow_mut() = sources;
     }
 
-    /// Reads every File source through `io`, all queued at once, and leaves each result for the
-    /// next snapshot as it lands.
-    ///
     /// Skipped while the previous pass is still in flight: another read queued behind a file
     /// that has not answered is a read nobody waits for. A skipped pass leaves nothing fresh,
     /// which the snapshot counts as a failure.
@@ -1308,8 +1258,8 @@ impl CustomSensorsRepo {
         }
     }
 
-    /// Logs the File worker going unreachable and answering again, once each, naming the File
-    /// sensors it reads. The worker leaves this to us, as only we know them.
+    /// The worker leaves the announcement to us, as only we can name the File sensors it
+    /// reads.
     fn announce_file_io_health(&self, sources: &[FileSource]) {
         let timeouts = match self.io.health() {
             DeviceHealth::Unreachable {
@@ -1365,8 +1315,6 @@ impl CustomSensorsRepo {
         states.insert(id.clone(), state);
     }
 
-    /// Reads a File sensor's value for a create or update check, on the check worker.
-    ///
     /// The File worker serves every File sensor's tick read, so a new file that blocks (a FIFO
     /// with no writer) would fail them all; on the check worker it costs only the request. A
     /// check that gets no answer retires the worker, parked in the kernel, for a fresh one.
@@ -1379,7 +1327,7 @@ impl CustomSensorsRepo {
         Self::parse_file_value(metric, read)
     }
 
-    /// The check worker, started if there is none. Inline when File reads are, as in tests.
+    /// Inline when File reads are, as in tests.
     ///
     /// # Errors
     ///
@@ -1409,7 +1357,6 @@ impl CustomSensorsRepo {
         Ok(io)
     }
 
-    /// Retired check workers still parked, after letting go of those whose read has returned.
     fn parked_check_workers(&self) -> usize {
         let mut retired = self.retired_check_workers.borrow_mut();
         retired.retain(WorkerLiveness::is_running);
@@ -1417,8 +1364,8 @@ impl CustomSensorsRepo {
         retired.len()
     }
 
-    /// Drops `stalled` as the check worker. Checks that stalled together on one worker retire it
-    /// once, so the next check starts one worker, not one per stall.
+    /// Checks that stalled together on one worker retire it once, so the next check starts
+    /// one worker, not one per stall.
     fn retire_check_worker(&self, stalled: &DeviceIo) {
         let mut worker = self.check_worker.borrow_mut();
         let is_current = match (worker.as_ref(), stalled) {
@@ -1439,8 +1386,6 @@ impl CustomSensorsRepo {
         }
     }
 
-    /// Reads a File sensor's value through `io`: a whole number in the hwmon unit of the sensor's
-    /// metric.
     #[cfg(test)]
     async fn read_file_value(
         io: &DeviceIo,
@@ -1450,7 +1395,6 @@ impl CustomSensorsRepo {
         Self::parse_file_value(metric, io.read_value(file_path).await)
     }
 
-    /// Checks a File sensor's read and converts it, whichever path read it.
     fn parse_file_value(
         metric: CustomSensorMetric,
         read: Result<cc_fs::SysfsValue>,
@@ -1517,9 +1461,6 @@ impl CustomSensorsRepo {
             })
     }
 
-    /// Converts a file's whole number from the hwmon unit of `metric` to the status unit:
-    /// millidegrees to degrees, rpm as is, pwm (0 to 255) to a duty percentage, microwatts
-    /// to watts, hertz to megahertz. A negative or out-of-range number is no reading.
     #[allow(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
@@ -1559,14 +1500,10 @@ impl CustomSensorsRepo {
             .remove_status_name(sensor_id);
     }
 
-    /// Verifies that the sensor is not already a child of another sensor
-    /// and that any sensor children are not already parents
-    /// This makes sure we maintain a 1-level hierarchy and don't end up with cyclic relationships.
+    /// Keeps the hierarchy one level deep, so relationships cannot be cyclic.
     fn verify_sensor_relationships(&self, custom_sensor: &CustomSensor) -> Result<()> {
-        // Variant-specific source cardinality (File has none, Offset/TimeAverage/EMA have
-        // exactly one) is now enforced by the type, the API validator, and the config reader,
-        // so this function only verifies the parent-child hierarchy.
-        // The children vector is not necessarily filled at this point, so we check directly.
+        // `children` is not necessarily filled at this point, so the sources are checked
+        // directly.
         for source in custom_sensor.sources() {
             if source.device_uid != self.device_uid {
                 continue;
@@ -1669,16 +1606,13 @@ impl CustomSensorsRepo {
         Ok(())
     }
 
-    /// This constructs the parent-child relationships between custom sensors.
     fn reconstruct_relationships(&self) {
-        // clear relationships on start, as this may be called on any sensor change
         self.relationships.borrow_mut().clear();
-        // add children and relationships
         for sensor in self.sensors.borrow_mut().iter_mut() {
             sensor.children.clear();
             sensor.parents.clear();
-            // Collect first so the borrow of the sources is released before we mutate
-            // sensor.children. Only sources on the Custom Sensors device create relationships.
+            // Collected first so the borrow of the sources is released before
+            // `sensor.children` is mutated.
             let child_ids: Vec<ChildId> = sensor
                 .sources()
                 .iter()
@@ -1694,7 +1628,6 @@ impl CustomSensorsRepo {
                     .push(sensor.id.clone());
             }
         }
-        // add parent relationships to children
         for (child_id, parents) in self.relationships.borrow().iter() {
             if let Some(child_sensor) = self
                 .sensors
@@ -1712,10 +1645,8 @@ impl CustomSensorsRepo {
         }
     }
 
-    /// Records `sensor_id` as failsafing with its entry reason. Returns `true` if this is
-    /// the first time this sensor entered failsafe (caller should emit a `warn!` line);
-    /// `false` if it was already failsafing on a previous tick. The reason is fixed at
-    /// entry so the reported reason always matches the logged transition.
+    /// `true` on the first entry, when the caller should warn. The reason is fixed at entry
+    /// so the reported reason always matches the logged transition.
     fn note_failsafing_sensor(&self, sensor_id: &str, reason: &str) -> bool {
         let mut failsafing = self.failsafing_sensors.borrow_mut();
         if failsafing.contains_key(sensor_id) {
@@ -1725,8 +1656,6 @@ impl CustomSensorsRepo {
         true
     }
 
-    /// Removes `sensor_id` from the failsafing-sensors map. Returns `true` if it was present
-    /// (caller should emit a recovery `info!` line); `false` if it was not failsafing.
     fn clear_failsafing_sensor(&self, sensor_id: &str) -> bool {
         self.failsafing_sensors
             .borrow_mut()
@@ -1790,7 +1719,6 @@ impl CustomSensorsRepo {
         self.overrides.log_channel_name(&self.device_uid, sensor_id)
     }
 
-    /// Several sensors by label, each quoted, for a message that lists them.
     fn quoted_sensor_labels(&self, sensor_ids: &[ParentId]) -> String {
         sensor_ids
             .iter()
@@ -1811,10 +1739,7 @@ impl CustomSensorsRepo {
         }
     }
 
-    /// The value a sensor of `metric` reports for a computed `raw`, bounded to what the
-    /// status can carry: duty stays a percentage, rpm and frequency are whole and
-    /// non-negative, power is non-negative. A temperature passes as computed. `None` when
-    /// the computation left the numbers.
+    /// Bounded to what the status can carry. `None` when the computation left the numbers.
     fn reported_value(metric: CustomSensorMetric, raw: f64) -> Option<f64> {
         if raw.is_finite().not() {
             return None;
@@ -1831,8 +1756,6 @@ impl CustomSensorsRepo {
         Some(value)
     }
 
-    /// Writes a sensor's value into `writer`'s entry: a temperature among the temps, any other
-    /// metric as a channel carrying that one value.
     fn write_value(writer: &mut StatusWriter<'_>, sensor_value: &SensorValue) {
         let SensorValue { id, metric, value } = sensor_value;
         debug_assert!(value.is_finite());
@@ -1843,9 +1766,9 @@ impl CustomSensorsRepo {
         }
     }
 
-    /// Failsafes a sensor whose source is gone. The reason names the source, for the user
-    /// by its labels and for the log with its raw keys. Both are built on entry only: this
-    /// runs on every tick for as long as the source stays missing.
+    /// The reason names the source, for the user by its labels and for the log with its raw
+    /// keys. Both are built on entry only: this runs on every tick for as long as the source
+    /// stays missing.
     fn emit_source_missing_failsafe(&self, sensor: &CustomSensor, source: &SensorSource) -> f64 {
         if self.failsafing_sensors.borrow().contains_key(&sensor.id) {
             return Self::failsafe_value(sensor.metric);
@@ -1855,9 +1778,6 @@ impl CustomSensorsRepo {
         self.emit_failsafe_logged(&sensor.id, sensor.metric, &reason, &log_reason)
     }
 
-    /// Builds the failsafe value and emits the entry log line on the first occurrence.
-    /// `reason` is included in the log so a future operator can tell the cs_type-specific
-    /// cause apart (for example "all sources missing" vs "file unreadable").
     fn emit_failsafe(&self, sensor_id: &str, metric: CustomSensorMetric, reason: &str) -> f64 {
         self.emit_failsafe_logged(sensor_id, metric, reason, reason)
     }
@@ -1881,8 +1801,6 @@ impl CustomSensorsRepo {
         value
     }
 
-    /// Computes every sensor's value for this tick and writes them into the device's history,
-    /// stamped `timestamp`.
     fn write_tick(&self, timestamp: DateTime<Local>) {
         let Some(device_cell) = self.custom_sensor_device.as_ref() else {
             return;
@@ -1917,10 +1835,8 @@ impl CustomSensorsRepo {
         );
     }
 
-    /// Wraps a computed value as the sensor reports it and emits the recovery log line on the
-    /// first non-failsafing tick after a failsafe state. Cheap to call on every successful
-    /// tick: `HashMap::remove` returns `None` when the id is absent. A result that is not a
-    /// number is no reading, so it failsafes instead.
+    /// Cheap to call on every successful tick: `HashMap::remove` returns `None` when the id
+    /// is absent. A result that is not a number is no reading, so it failsafes instead.
     fn emit_real(&self, sensor_id: &str, metric: CustomSensorMetric, raw: f64) -> f64 {
         let Some(value) = Self::reported_value(metric, raw) else {
             return self.emit_failsafe(sensor_id, metric, "result is not a number");
@@ -1951,7 +1867,6 @@ impl Repository for CustomSensorsRepo {
         failsafing
             .iter()
             .map(|(sensor_id, reason)| {
-                // A sensor is a temp of the device or one of its channels, by its metric.
                 let is_channel = sensors
                     .iter()
                     .find(|sensor| &sensor.id == sensor_id)
@@ -1986,6 +1901,7 @@ impl Repository for CustomSensorsRepo {
                 channels: channel_infos,
                 temp_min: 0,
                 temp_max: 150,
+                // One point per 5 C over 0 to 100.
                 profile_max_length: 21,
                 driver_info: DriverInfo {
                     drv_type: DriverType::CoolerControl,
@@ -2209,8 +2125,6 @@ mod tests {
         Rc::new(OverridesController::empty())
     }
 
-    // Calculates the delta between the minimum and maximum temperature values in the given
-    // vector of SourceData.
     #[test]
     #[allow(clippy::float_cmp)]
     fn test_calculate_delta() {
@@ -2232,7 +2146,6 @@ mod tests {
         assert_eq!(result, 5.0);
     }
 
-    // Returns the absolute value of the delta.
     #[test]
     #[allow(clippy::float_cmp)]
     fn test_absolute_value() {
@@ -2254,7 +2167,6 @@ mod tests {
         assert_eq!(result.abs(), result);
     }
 
-    // Returns 0.0 if the given vector of SourceData is empty.
     #[test]
     #[allow(clippy::float_cmp)]
     fn test_empty_vector() {
@@ -2263,7 +2175,6 @@ mod tests {
         assert_eq!(result, 0.0);
     }
 
-    // Returns 0.0 if all temperature values in the given vector of SourceData are the same.
     #[test]
     #[allow(clippy::float_cmp)]
     fn test_same_temperatures() {
@@ -2285,8 +2196,6 @@ mod tests {
         assert_eq!(result, 0.0);
     }
 
-    // Returns the difference between the only two temperature values in the given vector of
-    // SourceData if it contains exactly two elements.
     #[test]
     #[allow(clippy::float_cmp)]
     fn test_two_elements() {
@@ -2346,8 +2255,7 @@ mod tests {
         );
     }
 
-    // A scale of 1 must leave temperature results bit-identical to the plain offset the
-    // sensor applied before the scale existed. Method: compare bits over a sweep.
+    // Bit-identical to the plain offset the sensor applied before the scale existed.
     #[test]
     fn scale_offset_with_identity_scale_matches_the_plain_offset() {
         for temp in [0., 0.1, 33.3, 59.999, 100., 149.9_f64] {
@@ -2364,8 +2272,6 @@ mod tests {
         }
     }
 
-    // The scale applies before the offset, a negative scale inverts, and the result stays
-    // inside the readable temperature range.
     #[test]
     #[allow(clippy::float_cmp)]
     fn scale_offset_scales_then_offsets() {
@@ -2392,8 +2298,6 @@ mod tests {
         );
     }
 
-    // Sum adds every source and ignores the weights. As a temperature it is clamped to
-    // the readable range, on both ends.
     #[test]
     #[allow(clippy::float_cmp)]
     fn mix_sum_adds_the_sources() {
@@ -2422,7 +2326,6 @@ mod tests {
         assert_eq!(sum(&[-5.0, 2.0]), 0.0);
     }
 
-    // No data is 0 for every fold, as it already was for Delta, Avg and Max.
     #[test]
     #[allow(clippy::float_cmp)]
     fn mix_folds_return_zero_without_data() {
@@ -2431,7 +2334,6 @@ mod tests {
         assert_eq!(CustomSensorsRepo::process_mix_delta(&[]), 0.0);
     }
 
-    // Returns the minimum temperature from a vector of temperature data.
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_minimum_temperature() {
@@ -2453,7 +2355,6 @@ mod tests {
         assert_eq!(result, 20.0);
     }
 
-    // Returns 0 when all temperatures in the vector are 0.
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_zero_when_all_temperatures_are_zero() {
@@ -2475,7 +2376,6 @@ mod tests {
         assert_eq!(result, 0.0);
     }
 
-    // Returns the only temperature in the vector when there is only one temperature.
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_single_temperature_when_only_one_temperature() {
@@ -2487,7 +2387,6 @@ mod tests {
         assert_eq!(result, 25.0);
     }
 
-    // Returns the minimum temperature when there are multiple temperatures in the vector that are the same.
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_minimum_temperature_with_multiple_same_temperatures() {
@@ -2509,8 +2408,6 @@ mod tests {
         assert_eq!(result, 20.0);
     }
 
-    // Returns the maximum temperature value from a vector of SourceData structs with positive
-    // values
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_max_temp_from_positive_values() {
@@ -2532,7 +2429,6 @@ mod tests {
         assert_eq!(result, 30.0);
     }
 
-    // Returns 0 when all temperature values in the vector are 0
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_0_when_all_temps_are_0() {
@@ -2554,7 +2450,6 @@ mod tests {
         assert_eq!(result, 0.0);
     }
 
-    // Returns the maximum temperature value when all temperature values in the vector are the same
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_max_temp_when_all_temps_are_same() {
@@ -2576,7 +2471,6 @@ mod tests {
         assert_eq!(result, 25.0);
     }
 
-    // Returns 0 when the vector is empty
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_0_when_vector_is_empty() {
@@ -2585,7 +2479,6 @@ mod tests {
         assert_eq!(result, 0.0);
     }
 
-    // Returns the maximum temperature value when the vector has only one element
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_max_temp_when_vector_has_one_element() {
@@ -2597,8 +2490,6 @@ mod tests {
         assert_eq!(result, 30.0);
     }
 
-    // Returns the maximum temperature value when the vector has two elements with different
-    // temperature values
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_max_temp_when_vector_has_two_elements_with_different_temps() {
@@ -2616,7 +2507,6 @@ mod tests {
         assert_eq!(result, 30.0);
     }
 
-    // Calculates the weighted average of a list of temperature data with weights.
     #[test]
     #[allow(clippy::float_cmp)]
     fn calculates_weighted_average() {
@@ -2638,7 +2528,6 @@ mod tests {
         assert_eq!(result, 22.222_222_222_222_22);
     }
 
-    // Returns the correct weighted average for a list of temperature data with weights.
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_correct_weighted_average() {
@@ -2660,7 +2549,6 @@ mod tests {
         assert_eq!(result, 11.666_666_666_666_666);
     }
 
-    // Returns 0 when given an empty list of temperature data.
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_zero_for_empty_list() {
@@ -2669,7 +2557,6 @@ mod tests {
         assert_eq!(result, 0.0);
     }
 
-    // Calculates the average temperature correctly when given a vector of valid temperature data.
     #[test]
     #[allow(clippy::float_cmp)]
     fn calculates_average_temperature_correctly() {
@@ -2691,7 +2578,6 @@ mod tests {
         assert_eq!(result, 20.0);
     }
 
-    // Returns 0 when given an empty vector of temperature data.
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_zero_for_empty_vector() {
@@ -2700,7 +2586,6 @@ mod tests {
         assert_eq!(result, 0.0);
     }
 
-    // Returns the only temperature value in the vector when given a vector of length 1.
     #[test]
     #[allow(clippy::float_cmp)]
     fn returns_single_value_for_vector_of_length_one() {
@@ -2717,38 +2602,28 @@ mod tests {
     #[allow(clippy::float_cmp)]
     fn test_file_temp_status_valid() {
         cc_fs::test_runtime(async {
-            // given:
             let dir = tempfile::tempdir().unwrap();
             let test_file = dir.path().join("sensor");
-            cc_fs::write(
-                &test_file,
-                b"30000".to_vec(), // millidegree temp
-            )
-            .await
-            .unwrap();
+            cc_fs::write(&test_file, b"30000".to_vec()).await.unwrap();
             let cs_name = "test_sensor1".to_string();
             let repo = repo_with(vec![]).await;
             repo.set_custom_sensor(file_sensor(&cs_name, test_file))
                 .await
                 .unwrap();
 
-            // when:
             tick(&repo).await;
 
-            // then:
             assert_eq!(current_temp_for(&repo, &cs_name), 30.);
         });
     }
 
-    // A failed read emits MISSING_TEMP_FAILSAFE (not 0.) when nothing is held, so a fan curve
-    // driven by this sensor reacts to the lost source rather than a fake-cool value. The
-    // sensor is also recorded in the failsafing-sensors set so the once-per-occurrence warn
-    // fires. The read is planted as the pass would leave it, so no file is involved.
+    // With nothing held, a failed read emits MISSING_TEMP_FAILSAFE, not 0, so a fan curve
+    // reacts to the lost source. The read is planted as the pass would leave it, so no file
+    // is involved.
     #[test]
     #[serial]
     fn test_file_temp_status_invalid() {
         cc_fs::test_runtime(async {
-            // given:
             let cs_name = "test_sensor1".to_string();
             let test_config = Rc::new(Config::init_default_config().unwrap());
             let repo = CustomSensorsRepo::new(test_config, vec![], test_overrides()).unwrap();
@@ -2757,10 +2632,8 @@ mod tests {
                 .borrow_mut()
                 .insert(cs_name.clone(), failed);
 
-            // when:
             let temp = repo.process_file_current(&cs_name, CustomSensorMetric::Temp);
 
-            // then:
             assert!((temp - MISSING_TEMP_FAILSAFE).abs() < f64::EPSILON);
             assert_eq!(
                 repo.failsafing_sensors.borrow()[cs_name.as_str()],
@@ -2774,16 +2647,9 @@ mod tests {
     #[allow(clippy::float_cmp)]
     fn test_file_temp_valid() {
         cc_fs::test_runtime(async {
-            // given:
             let dir = tempfile::tempdir().unwrap();
             let test_file = dir.path().join("sensor");
-            cc_fs::write(
-                &test_file,
-                b"30000".to_vec(), // millidegree temp
-            )
-            .await
-            .unwrap();
-            // when:
+            cc_fs::write(&test_file, b"30000".to_vec()).await.unwrap();
             let temp_result = CustomSensorsRepo::read_file_value(
                 &DeviceIo::default(),
                 CustomSensorMetric::Temp,
@@ -2791,7 +2657,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(temp_result.is_ok());
             let temp = temp_result.unwrap();
             assert_eq!(temp, 30.);
@@ -2803,13 +2668,11 @@ mod tests {
     #[allow(clippy::float_cmp)]
     fn test_file_temp_valid_with_return() {
         cc_fs::test_runtime(async {
-            // given:
             let dir = tempfile::tempdir().unwrap();
             let test_file = dir.path().join("sensor");
             cc_fs::write(&test_file, b" 30000\n\r".to_vec())
                 .await
                 .unwrap();
-            // when:
             let temp_result = CustomSensorsRepo::read_file_value(
                 &DeviceIo::default(),
                 CustomSensorMetric::Temp,
@@ -2817,7 +2680,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(temp_result.is_ok());
             let temp = temp_result.unwrap();
             assert_eq!(temp, 30.);
@@ -2829,10 +2691,8 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     fn test_file_temp_not_exist() {
         cc_fs::test_runtime(async {
-            // given:
             let test_file = Path::new("/tmp/does_not_exist").to_path_buf();
 
-            // when:
             let temp_result = CustomSensorsRepo::read_file_value(
                 &DeviceIo::default(),
                 CustomSensorMetric::Temp,
@@ -2840,7 +2700,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(temp_result.is_err());
             assert!(temp_result
                 .map_err(|err| err.to_string().contains("File not found"))
@@ -2848,8 +2707,7 @@ mod tests {
         });
     }
 
-    /// Goal: a File sensor path that cannot be opened is the client's mistake, answered 400,
-    /// not 500. Method: read a name past the filesystem's limit, and a directory.
+    /// A path that cannot be opened is the client's mistake: answered 400, not 500.
     #[test]
     #[serial]
     fn unreadable_file_paths_are_user_errors() {
@@ -2880,16 +2738,9 @@ mod tests {
     #[serial]
     fn test_file_temp_invalid_out_of_range_1() {
         cc_fs::test_runtime(async {
-            // given:
             let dir = tempfile::tempdir().unwrap();
             let test_file = dir.path().join("sensor");
-            cc_fs::write(
-                &test_file,
-                b"-1000".to_vec(), // millidegree temp
-            )
-            .await
-            .unwrap();
-            // when:
+            cc_fs::write(&test_file, b"-1000".to_vec()).await.unwrap();
             let temp_result = CustomSensorsRepo::read_file_value(
                 &DeviceIo::default(),
                 CustomSensorMetric::Temp,
@@ -2897,7 +2748,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(temp_result.is_err());
             assert!(temp_result
                 .map_err(|err| err
@@ -2911,16 +2761,9 @@ mod tests {
     #[serial]
     fn test_file_temp_invalid_out_of_range_2() {
         cc_fs::test_runtime(async {
-            // given:
             let dir = tempfile::tempdir().unwrap();
             let test_file = dir.path().join("sensor");
-            cc_fs::write(
-                &test_file,
-                b"1000000".to_vec(), // millidegree temp
-            )
-            .await
-            .unwrap();
-            // when:
+            cc_fs::write(&test_file, b"1000000".to_vec()).await.unwrap();
             let temp_result = CustomSensorsRepo::read_file_value(
                 &DeviceIo::default(),
                 CustomSensorMetric::Temp,
@@ -2928,7 +2771,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(temp_result.is_err());
             assert!(temp_result
                 .map_err(|err| err
@@ -2942,11 +2784,9 @@ mod tests {
     #[serial]
     fn test_file_temp_invalid_format() {
         cc_fs::test_runtime(async {
-            // given:
             let dir = tempfile::tempdir().unwrap();
             let test_file = dir.path().join("sensor");
             cc_fs::write(&test_file, b"asdf".to_vec()).await.unwrap();
-            // when:
             let temp_result = CustomSensorsRepo::read_file_value(
                 &DeviceIo::default(),
                 CustomSensorMetric::Temp,
@@ -2954,7 +2794,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(temp_result.is_err());
             assert!(temp_result
                 .map_err(|err| err.to_string().contains("invalid digit"))
@@ -2962,19 +2801,17 @@ mod tests {
         });
     }
 
-    // A number past 32 bits parses now that power values need it, and is refused as a
-    // temperature by its range instead of by the parse.
+    // A number past 32 bits parses, as power values need it, so a temperature is refused by
+    // its range instead of by the parse.
     #[test]
     #[serial]
     fn test_file_temp_invalid_beyond_32_bits() {
         cc_fs::test_runtime(async {
-            // given:
             let dir = tempfile::tempdir().unwrap();
             let test_file = dir.path().join("sensor");
             cc_fs::write_string(&test_file, (i64::from(i32::MAX) + 1).to_string())
                 .await
                 .unwrap();
-            // when:
             let temp_result = CustomSensorsRepo::read_file_value(
                 &DeviceIo::default(),
                 CustomSensorMetric::Temp,
@@ -2982,7 +2819,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(temp_result.is_err());
             assert!(temp_result
                 .map_err(|err| err
@@ -2996,7 +2832,6 @@ mod tests {
     #[serial]
     fn test_file_temp_invalid_file_size_too_large() {
         cc_fs::test_runtime(async {
-            // given:
             let dir = tempfile::tempdir().unwrap();
             let test_file = dir.path().join("sensor");
             cc_fs::write(
@@ -3006,7 +2841,6 @@ mod tests {
             )
             .await
             .unwrap();
-            // when:
             let temp_result = CustomSensorsRepo::read_file_value(
                 &DeviceIo::default(),
                 CustomSensorMetric::Temp,
@@ -3014,8 +2848,6 @@ mod tests {
             )
             .await;
 
-            // then:
-            // println!("{temp_result:?}");
             assert!(temp_result.is_err());
             assert!(temp_result
                 .map_err(|err| err.to_string().contains("File size too large"))
@@ -3027,11 +2859,9 @@ mod tests {
     #[serial]
     fn test_file_temp_invalid_number_format() {
         cc_fs::test_runtime(async {
-            // given:
             let dir = tempfile::tempdir().unwrap();
             let test_file = dir.path().join("sensor");
             cc_fs::write(&test_file, b"32.5".to_vec()).await.unwrap();
-            // when:
             let temp_result = CustomSensorsRepo::read_file_value(
                 &DeviceIo::default(),
                 CustomSensorMetric::Temp,
@@ -3039,7 +2869,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(temp_result.is_err());
             assert!(temp_result
                 .map_err(|err| err.to_string().contains("invalid digit"))
@@ -3051,11 +2880,9 @@ mod tests {
     #[serial]
     fn test_file_temp_invalid_empty() {
         cc_fs::test_runtime(async {
-            // given:
             let dir = tempfile::tempdir().unwrap();
             let test_file = dir.path().join("sensor");
             cc_fs::write(&test_file, b"".to_vec()).await.unwrap();
-            // when:
             let temp_result = CustomSensorsRepo::read_file_value(
                 &DeviceIo::default(),
                 CustomSensorMetric::Temp,
@@ -3063,7 +2890,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(temp_result.is_err());
             assert!(temp_result
                 .map_err(|err| err.to_string().contains("empty string"))
@@ -3075,11 +2901,9 @@ mod tests {
     #[serial]
     fn test_file_temp_invalid_blank() {
         cc_fs::test_runtime(async {
-            // given:
             let dir = tempfile::tempdir().unwrap();
             let test_file = dir.path().join("sensor");
             cc_fs::write(&test_file, b" ".to_vec()).await.unwrap();
-            // when:
             let temp_result = CustomSensorsRepo::read_file_value(
                 &DeviceIo::default(),
                 CustomSensorMetric::Temp,
@@ -3087,7 +2911,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(temp_result.is_err());
             assert!(temp_result
                 .map_err(|err| err.to_string().contains("empty string"))
@@ -3099,7 +2922,6 @@ mod tests {
     #[serial]
     fn test_verify_relationship_no_parents_of_parents() {
         cc_fs::test_runtime(async {
-            // given:
             let test_config = Rc::new(Config::init_default_config().unwrap());
             let mut repo = CustomSensorsRepo::new(test_config, vec![], test_overrides()).unwrap();
             repo.initialize_devices()
@@ -3127,7 +2949,6 @@ mod tests {
                 }],
             );
 
-            // when:
             repo.set_custom_sensor(child_sensor)
                 .await
                 .expect("Failed to set child sensor");
@@ -3136,7 +2957,6 @@ mod tests {
                 .expect("Failed to set parent sensor");
             let result = repo.set_custom_sensor(grandparent_sensor).await;
 
-            // then:
             assert!(result.is_err());
             assert!(result
                 .map_err(|err| err.to_string().contains("already a parent"))
@@ -3148,7 +2968,6 @@ mod tests {
     #[serial]
     fn test_verify_relationship_no_children_of_children() {
         cc_fs::test_runtime(async {
-            // given:
             let test_config = Rc::new(Config::init_default_config().unwrap());
             let mut repo = CustomSensorsRepo::new(test_config, vec![], test_overrides()).unwrap();
             repo.initialize_devices()
@@ -3169,7 +2988,6 @@ mod tests {
             );
             let standalone_sensor = file_sensor("standalone_sensor", test_file);
 
-            // when: A child tries to become a parent/add a child
             repo.set_custom_sensor(child_sensor.clone())
                 .await
                 .expect("Failed to set child sensor");
@@ -3189,7 +3007,7 @@ mod tests {
                 });
             let result = repo.update_custom_sensor(child_sensor).await;
 
-            // then: the refusal names the sensor that reads the child, not the child twice.
+            // The refusal names the sensor that reads the child, not the child twice.
             let message = result.unwrap_err().to_string();
             assert!(message.contains("cannot become a parent"), "{message}");
             assert!(
@@ -3203,7 +3021,6 @@ mod tests {
     #[serial]
     fn test_verify_relationship_parent_multiple_children() {
         cc_fs::test_runtime(async {
-            // given:
             let test_config = Rc::new(Config::init_default_config().unwrap());
             let mut repo = CustomSensorsRepo::new(test_config, vec![], test_overrides()).unwrap();
             repo.initialize_devices()
@@ -3231,7 +3048,6 @@ mod tests {
                 ],
             );
 
-            // when:
             repo.set_custom_sensor(child_sensor)
                 .await
                 .expect("Failed to set child sensor");
@@ -3240,7 +3056,6 @@ mod tests {
                 .expect("Failed to set child sensor");
             let result = repo.set_custom_sensor(parent_sensor).await;
 
-            // then:
             assert!(result.is_ok());
         });
     }
@@ -3248,11 +3063,7 @@ mod tests {
     #[test]
     #[serial]
     fn delete_rejected_by_one_parent_leaves_the_others_untouched() {
-        // Goal: a delete that a later parent rejects must not have already stripped an
-        // earlier one. Method: give the shared child two parents, one that can spare it
-        // (two children) and one that cannot (only child). The delete must fail and the
-        // two-child parent must still hold both children and both sources, because the
-        // config write never ran and the in-memory set must match what is on disk.
+        // The config write never ran, so the in-memory set must still match what is on disk.
         cc_fs::test_runtime(async {
             let test_config = Rc::new(Config::init_default_config().unwrap());
             let mut repo = CustomSensorsRepo::new(test_config, vec![], test_overrides()).unwrap();
@@ -3314,7 +3125,6 @@ mod tests {
     #[serial]
     fn test_verify_relationship_child_multiple_parents() {
         cc_fs::test_runtime(async {
-            // given:
             let test_config = Rc::new(Config::init_default_config().unwrap());
             let mut repo = CustomSensorsRepo::new(test_config, vec![], test_overrides()).unwrap();
             repo.initialize_devices()
@@ -3342,7 +3152,6 @@ mod tests {
                 }],
             );
 
-            // when:
             repo.set_custom_sensor(child_sensor)
                 .await
                 .expect("Failed to set child sensor");
@@ -3351,7 +3160,6 @@ mod tests {
                 .expect("Failed to set parent sensor");
             let result = repo.set_custom_sensor(second_parent_sensor).await;
 
-            // then:
             assert!(
                 result.is_ok(),
                 "Failed to set second parent sensor: {}",
@@ -3364,7 +3172,6 @@ mod tests {
     #[serial]
     fn test_delete_removes_child_from_parent() {
         cc_fs::test_runtime(async {
-            // given:
             let test_config = Rc::new(Config::init_default_config().unwrap());
             let mut repo =
                 CustomSensorsRepo::new(Rc::clone(&test_config), vec![], test_overrides()).unwrap();
@@ -3393,7 +3200,6 @@ mod tests {
                 ],
             );
 
-            // when:
             repo.set_custom_sensor(child_sensor)
                 .await
                 .expect("Failed to set child sensor");
@@ -3405,7 +3211,6 @@ mod tests {
                 .expect("Failed to set parent sensor");
             let result = repo.delete_custom_sensor("child_sensor");
 
-            // then:
             assert!(
                 result.is_ok(),
                 "Failed to delete child sensor: {}",
@@ -3466,7 +3271,6 @@ mod tests {
     #[serial]
     fn test_delete_cannot_if_only_child() {
         cc_fs::test_runtime(async {
-            // given:
             let test_config = Rc::new(Config::init_default_config().unwrap());
             let mut repo = CustomSensorsRepo::new(test_config, vec![], test_overrides()).unwrap();
             repo.initialize_devices()
@@ -3486,7 +3290,6 @@ mod tests {
                 }],
             );
 
-            // when:
             repo.set_custom_sensor(child_sensor)
                 .await
                 .expect("Failed to set child sensor");
@@ -3495,7 +3298,6 @@ mod tests {
                 .expect("Failed to set parent sensor");
             let result = repo.delete_custom_sensor("child_sensor");
 
-            // then:
             assert_eq!(
                 result.unwrap_err().to_string(),
                 "Custom Sensor \"child_sensor\" is the only source of: \
@@ -3509,7 +3311,6 @@ mod tests {
     #[allow(clippy::float_cmp)]
     fn test_update_children_first() {
         cc_fs::test_runtime(async {
-            // given:
             let test_config = Rc::new(Config::init_default_config().unwrap());
             let mut repo = CustomSensorsRepo::new(test_config, vec![], test_overrides()).unwrap();
             repo.initialize_devices()
@@ -3542,7 +3343,6 @@ mod tests {
                 }],
             );
 
-            // when:
             repo.set_custom_sensor(child_sensor)
                 .await
                 .expect("Failed to set child sensor");
@@ -3559,7 +3359,6 @@ mod tests {
             repo.read_file_sources().await;
             let result = repo.update_statuses(Local::now());
 
-            // then:
             assert!(result.is_ok());
             let all_status_temps = repo
                 .custom_sensor_device
@@ -3588,7 +3387,6 @@ mod tests {
     #[allow(clippy::float_cmp)]
     fn test_parent_cannot_be_its_own_child() {
         cc_fs::test_runtime(async {
-            // given:
             let test_config = Rc::new(Config::init_default_config().unwrap());
             let mut repo = CustomSensorsRepo::new(test_config, vec![], test_overrides()).unwrap();
             repo.initialize_devices()
@@ -3597,7 +3395,6 @@ mod tests {
 
             let mut sensor = mix_sensor("sensor", vec![]);
 
-            // when:
             repo.set_custom_sensor(sensor.clone())
                 .await
                 .expect("Failed to set child sensor");
@@ -3607,12 +3404,10 @@ mod tests {
                 .push(SensorSource {
                     weight: 1,
                     device_uid: repo.device_uid.clone(),
-                    // itself:
                     name: "sensor".to_string(),
                 });
             let result = repo.update_custom_sensor(sensor).await;
 
-            // then:
             assert!(result.is_err());
             assert!(result
                 .map_err(|err| err.to_string().contains("cannot have itself as a child"))
@@ -3620,13 +3415,12 @@ mod tests {
         });
     }
 
-    // Creating a sensor under an id that is already in use is refused, and the refused
-    // attempt must not backfill: every history slot keeps exactly one entry for the id.
+    // A backfill before the refusal would leave a second entry for the id in every history
+    // slot.
     #[test]
     #[serial]
     fn test_duplicate_id_is_rejected_before_backfill() {
         cc_fs::test_runtime(async {
-            // given:
             let test_config = Rc::new(Config::init_default_config().unwrap());
             let mut repo = CustomSensorsRepo::new(test_config, vec![], test_overrides()).unwrap();
             repo.initialize_devices()
@@ -3636,10 +3430,8 @@ mod tests {
                 .await
                 .expect("Failed to set sensor");
 
-            // when:
             let result = repo.set_custom_sensor(mix_sensor("sensor", vec![])).await;
 
-            // then:
             assert!(result.is_err());
             assert_eq!(repo.sensors.borrow().len(), 1);
             let device = repo.custom_sensor_device.as_ref().unwrap().borrow();
@@ -3651,18 +3443,12 @@ mod tests {
         });
     }
 
-    // ==================== TimeAverage helper tests ====================
-
-    // Empty slice => None. The caller treats this as a fallback case (emit 0, since the source
-    // device is gone). When the source device exists, the slice is always non-empty because
-    // status_history is guaranteed filled.
     #[test]
     fn time_average_compute_empty_returns_none() {
         let samples: Vec<f64> = Vec::new();
         assert!(CustomSensorsRepo::compute_time_average(&samples).is_none());
     }
 
-    // Basic arithmetic mean across multiple samples.
     #[test]
     #[allow(clippy::float_cmp)]
     fn time_average_compute_basic_mean() {
@@ -3673,8 +3459,6 @@ mod tests {
         );
     }
 
-    // Single sample => the sample itself (degenerate but must work, e.g. the very first tick
-    // where N=1 makes sense conceptually).
     #[test]
     #[allow(clippy::float_cmp)]
     fn time_average_compute_single_sample() {
@@ -3685,33 +3469,28 @@ mod tests {
         );
     }
 
-    // window_sample_count: 10s window @ 1s poll = 10 samples.
     #[test]
     fn time_average_window_sample_count_basic() {
         assert_eq!(CustomSensorsRepo::window_sample_count(10, 1.0), 10);
     }
 
-    // window_sample_count: ceiling division — 10s @ 0.3s poll = 34 samples (33.33 rounded up).
+    // 10 / 0.3 = 33.33, rounded up.
     #[test]
     fn time_average_window_sample_count_ceiling() {
         assert_eq!(CustomSensorsRepo::window_sample_count(10, 0.3), 34);
     }
 
-    // window_sample_count never returns 0 — guards against division-by-zero in mean computation
-    // even at extreme poll rates (e.g. a 1s window with a 10s poll rate would round down to 0).
     #[test]
     fn time_average_window_sample_count_min_one() {
         assert_eq!(CustomSensorsRepo::window_sample_count(1, 10.0), 1);
     }
 
-    // 300s window @ 1s poll = 300 samples — the upper-bound case the validator allows.
     #[test]
     fn time_average_window_sample_count_max_window() {
         assert_eq!(CustomSensorsRepo::window_sample_count(300, 1.0), 300);
     }
 
-    // The API's own limits meet exactly at the declared ceiling: a 300s window at the
-    // fastest allowed 0.5s poll rate is 600 slots, no more.
+    // 300 s at the fastest allowed poll rate, 0.5 s, is exactly 600 slots.
     #[test]
     fn time_average_window_sample_count_api_maximum_is_the_ceiling() {
         assert_eq!(
@@ -3720,9 +3499,8 @@ mod tests {
         );
     }
 
-    // A hand-edited config.toml bypasses the API's 1..=300 check, so the ceiling has to
-    // hold here too: the `debug_assert!` on SampleWindow compiles out of a release build,
-    // which would otherwise allocate ~131k slots per sensor for a u16 window.
+    // A hand-edited config.toml bypasses the API's 1..=300 check; unclamped, a u16 window
+    // would allocate ~131k slots per sensor.
     #[test]
     fn time_average_window_sample_count_clamps_beyond_the_api_range() {
         assert_eq!(
@@ -3735,19 +3513,12 @@ mod tests {
         );
     }
 
-    // ==================== EMA helper tests ====================
-
-    // Empty slice => None. Mirrors compute_time_average's empty contract: callers compose
-    // their own collection; an empty result signals "no samples available" and routes to
-    // failsafe at the call site.
     #[test]
     fn ema_compute_empty_returns_none() {
         let samples: Vec<f64> = Vec::new();
         assert!(CustomSensorsRepo::compute_ema(&samples, 8).is_none());
     }
 
-    // Single sample => the sample itself (degenerate but must work, e.g. the very first
-    // tick where no prior history exists).
     #[test]
     #[allow(clippy::float_cmp)]
     fn ema_compute_single_sample() {
@@ -3755,8 +3526,6 @@ mod tests {
         assert_eq!(CustomSensorsRepo::compute_ema(&samples, 8), Some(42.0));
     }
 
-    // Constant-value input => the EMA collapses to that constant exactly. Verifies the
-    // recurrence is idempotent on a flat signal regardless of period.
     #[test]
     #[allow(clippy::float_cmp)]
     fn ema_compute_constant_input_returns_constant() {
@@ -3764,16 +3533,13 @@ mod tests {
         assert_eq!(CustomSensorsRepo::compute_ema(&samples, 10), Some(50.0));
     }
 
-    // Step input from 0 to 100 over a long history: the EMA must converge upward toward
-    // 100 but stay strictly below the latest sample (the recurrence is asymptotic, not
-    // overshooting). Catches sign or operand-order flips in the mul_add update.
+    // A single EMA converges toward a bounded input without overshooting it. Catches sign or
+    // operand-order flips in the mul_add update.
     #[test]
     fn ema_compute_step_input_converges_below_target() {
         let mut samples = vec![0.0; 50];
         samples.extend(std::iter::repeat_n(100.0, 50));
         let result = CustomSensorsRepo::compute_ema(&samples, 5).unwrap();
-        // After 50 samples of "100" with period 5, EMA should be very close to 100 but not
-        // exceed it — single EMA cannot overshoot a bounded input.
         assert!(
             result > 95.0,
             "EMA should converge close to 100, got {result}"
@@ -3784,9 +3550,7 @@ mod tests {
         );
     }
 
-    // Period 1 => alpha = 1.0 => the EMA is the most recent sample with no smoothing at
-    // all. This is the upper-alpha edge of the recurrence and a useful regression check
-    // that the algorithm reduces to identity at period 1.
+    // Period 1 gives alpha = 1: no smoothing.
     #[test]
     #[allow(clippy::float_cmp)]
     fn ema_compute_period_one_is_latest_sample() {
@@ -3794,9 +3558,6 @@ mod tests {
         assert_eq!(CustomSensorsRepo::compute_ema(&samples, 1), Some(40.0));
     }
 
-    // Order matters: reversing the sample order produces a different EMA because recent
-    // samples weigh more. Guards against accidental order-invariance refactors that would
-    // make EMA behave like TimeAverage.
     #[test]
     fn ema_compute_is_order_dependent() {
         let ascending = vec![10.0, 20.0, 30.0, 40.0, 50.0];
@@ -3807,18 +3568,12 @@ mod tests {
             (ema_ascending - ema_descending).abs() > 1.0,
             "EMA must be order-dependent: {ema_ascending} vs {ema_descending}"
         );
-        // Ascending data: most recent sample is the highest, EMA pulls up toward it.
-        // Descending data: most recent sample is the lowest, EMA pulls down toward it.
+        // The EMA pulls toward the most recent sample: the highest when ascending.
         assert!(ema_ascending > ema_descending);
     }
 
-    // ==================== failsafe state tracking helpers ====================
-
-    // note_failsafing_sensor returns true only on the first insert per sensor id.
-    // Subsequent inserts of an existing key return false and must NOT overwrite the
-    // stored reason: the reported reason stays the one from the logged transition.
-    // The bool is what gates the once-per-occurrence warn log so the caller can
-    // distinguish "newly entered failsafe" from "already failsafing".
+    // A repeat must not overwrite the stored reason: the reported reason stays the one from
+    // the logged transition.
     #[test]
     #[serial]
     fn note_failsafing_returns_true_only_first_time() {
@@ -3835,10 +3590,6 @@ mod tests {
         });
     }
 
-    // clear_failsafing_sensor returns true only when the sensor was actually in the
-    // failsafing set. Calling clear on a sensor that is not failsafing is a no-op
-    // and returns false, which is the gate the caller uses to skip the recovery
-    // info log on the common (already-fine) path.
     #[test]
     #[serial]
     fn clear_failsafing_returns_true_only_when_was_failsafing() {
@@ -3852,18 +3603,12 @@ mod tests {
         });
     }
 
-    // ==================== integration tests: failsafe substitution ====================
-
-    /// Builds a mock source device whose `status_history` is filled with as many ticks as
-    /// the repo's poll-rate-derived stack size: older positions are zeroed copies of the
-    /// given temps (matching `Device::initialize_status_history_with`'s semantics) and the
-    /// most recent tick carries the real values. Returns `(uid, device_lock)` ready to pass
-    /// into `CustomSensorsRepo::new`'s `all_other_devices` argument.
+    /// The history is as long as the repo's: zeroed copies of `temps`, with the real values
+    /// in the newest entry.
     fn make_mock_source_device(temps: Vec<TempStatus>) -> (UID, DeviceLock) {
         make_mock_source_device_at(temps, 1.0)
     }
 
-    /// `make_mock_source_device` with a history sized for `poll_rate`.
     #[allow(clippy::cast_possible_truncation)]
     fn make_mock_source_device_at(temps: Vec<TempStatus>, poll_rate: f64) -> (UID, DeviceLock) {
         let temp_infos: HashMap<TempName, TempInfo> = temps
@@ -3911,7 +3656,6 @@ mod tests {
         repo.update_statuses(Local::now()).unwrap();
     }
 
-    /// Reads the latest temp the Custom Sensors device is reporting for `cs_id`.
     fn current_temp_for(repo: &CustomSensorsRepo, cs_id: &str) -> f64 {
         let device = repo.custom_sensor_device.as_ref().unwrap().borrow();
         let status = device.latest_status().unwrap();
@@ -3944,8 +3688,8 @@ mod tests {
         }
     }
 
-    // A tick's entry carries the tick's timestamp, the one instant the main loop takes for
-    // every device, rather than the moment this repository happened to run.
+    // The main loop takes one instant for every device; an entry must not carry the moment
+    // this repository happened to run.
     #[test]
     #[serial]
     fn update_stamps_the_entry_with_the_tick_timestamp() {
@@ -3968,12 +3712,8 @@ mod tests {
         });
     }
 
-    // Mix sensor pointing at a non-existent source device short-circuits to
-    // MISSING_TEMP_FAILSAFE on the live tick (any-miss-fails-the-sensor per Q6c) and is
-    // recorded in the failsafing-sensors set so the once-per-occurrence warn fires.
-    // A missing source DEVICE is what production-relevant cases look like (device removed
-    // mid-session); a present-device-with-missing-temp_name is rejected at backfill time
-    // by process_custom_sensor_data_indexed and so cannot reach the live path.
+    // The source device is missing rather than its temp: creation refuses a present device
+    // that lacks the temp.
     #[test]
     #[serial]
     fn mix_sensor_with_missing_source_emits_failsafe_on_live_tick() {
@@ -3981,14 +3721,12 @@ mod tests {
             let test_config = Rc::new(Config::init_default_config().unwrap());
             let mut repo = CustomSensorsRepo::new(test_config, vec![], test_overrides()).unwrap();
             repo.initialize_devices().await.unwrap();
-            // No source device registered; the device_uid here is unknown to the repo.
             let sensor = mix_sensor(
                 "mix1",
                 vec![temp_source("nonexistent_device_uid", "any_temp")],
             );
 
-            // Backfill skips a missing source device and falls through to the empty
-            // source_data dummy (0); set_custom_sensor therefore succeeds.
+            // Backfill skips a missing source device, so the create succeeds.
             repo.set_custom_sensor(sensor).await.unwrap();
             repo.update_statuses(Local::now()).unwrap();
 
@@ -3997,9 +3735,8 @@ mod tests {
         });
     }
 
-    /// Goal: once warm, a tick of Mix sensors allocates nothing: the values and their ids are
-    /// kept across ticks, and each sensor's sources are gathered into a kept buffer. Method: two
-    /// Mix sensors over a source device's temps, ticked twice to warm, then a third counted.
+    /// The values and their ids are kept across ticks, and each sensor's sources are gathered
+    /// into a kept buffer. Two ticks warm them.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -4043,11 +3780,8 @@ mod tests {
         });
     }
 
-    /// Goal: the first tick after a windowed sensor is created pushes onto the handed-over
-    /// backfill window instead of reseeding one, so it allocates nothing. Method: windowed
-    /// sensors over an external and a child source created partway through a run, the tick's
-    /// value buffer and the device's stats keys warmed as a warm tick leaves them, then that
-    /// first tick counted.
+    /// The first tick pushes onto the handed-over backfill window instead of reseeding one,
+    /// so it allocates nothing.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -4107,8 +3841,6 @@ mod tests {
         });
     }
 
-    /// Goal: a File sensor's read bookkeeping copies its id only when the sensor is first
-    /// tracked. Method: record a good read, then count a second one and a tolerated failure.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -4127,8 +3859,6 @@ mod tests {
         assert_eq!(held, Some(41.0));
     }
 
-    // Mix sensor with all sources present emits the real Max value and does not enter the
-    // failsafing set. Regression check that the happy path is unaffected by the refactor.
     #[test]
     #[serial]
     fn mix_sensor_with_all_sources_present_emits_real_value() {
@@ -4158,13 +3888,11 @@ mod tests {
             repo.set_custom_sensor(sensor).await.unwrap();
             repo.update_statuses(Local::now()).unwrap();
 
-            // Max(70, 60) = 70
             assert!((current_temp_for(&repo, "mix1") - 70.0).abs() < f64::EPSILON);
             assert!(repo.failsafing_sensors.borrow().contains_key("mix1").not());
         });
     }
 
-    /// Pushes `count` source entries, with `cpu` at `temp` or without it.
     fn push_source_ticks(source_dev: &DeviceLock, count: usize, cpu: Option<f64>) {
         for _ in 0..count {
             let mut temps = vec![TempStatus {
@@ -4202,9 +3930,6 @@ mod tests {
             .collect()
     }
 
-    // A source that stops reporting partway through the history is backfilled as the live
-    // sensor would have reported it: the last value held for `MISSING_STATUS_THRESHOLD`
-    // entries, then the failsafe, then real values again once the source returns.
     #[test]
     #[serial]
     fn backfill_holds_then_failsafes_a_source_that_went_missing() {
@@ -4235,8 +3960,8 @@ mod tests {
         });
     }
 
-    // A source first reported recently no longer refuses the sensor. Entries from before it
-    // existed have nothing to hold, so they carry the failsafe, as a live tick would.
+    // Entries from before the source existed have nothing to hold, so they carry the
+    // failsafe, as a live tick would.
     #[test]
     #[serial]
     fn backfill_failsafes_entries_before_a_source_first_reported() {
@@ -4262,11 +3987,9 @@ mod tests {
         });
     }
 
-    // Mix-Delta with one missing source: today's old behavior would silently emit 0 (delta
-    // over a one-element [70] = 0). The refactor short-circuits to failsafe so the
-    // delta-driven control logic reacts. This is the case Q6c was specifically built for.
-    // The second source uses a non-existent device_uid so backfill skips it (rather than
-    // erroring on a present device with an unknown temp_name).
+    // Delta over the one remaining source would silently be 0. The second source uses a
+    // non-existent device_uid so backfill skips it rather than refusing a present device with
+    // an unknown temp.
     #[test]
     #[serial]
     fn mix_delta_with_one_source_missing_emits_failsafe() {
@@ -4303,9 +4026,8 @@ mod tests {
         });
     }
 
-    // Offset sensor with source missing: arithmetic substitution would emit
-    // (100 + offset).clamp(0, 150) which is *not* the failsafe value. Short-circuit
-    // ensures the actual MISSING_TEMP_FAILSAFE reaches the consuming control logic.
+    // Offsetting a substituted failsafe would emit 75, not MISSING_TEMP_FAILSAFE: the
+    // short-circuit must bypass the arithmetic.
     #[test]
     #[serial]
     fn offset_sensor_with_source_missing_emits_failsafe() {
@@ -4328,15 +4050,11 @@ mod tests {
             repo.set_custom_sensor(sensor).await.unwrap();
             repo.update_statuses(Local::now()).unwrap();
 
-            // -25 offset on the failsafe would have been 75 under arithmetic substitution;
-            // short-circuit must produce exactly MISSING_TEMP_FAILSAFE.
             assert!((current_temp_for(&repo, "off1") - MISSING_TEMP_FAILSAFE).abs() < f64::EPSILON);
             assert!(repo.failsafing_sensors.borrow().contains_key("off1"));
         });
     }
 
-    // TimeAverage with no collectible samples (source's history has no matching temp_name):
-    // process_time_average_current's compute_time_average returns None and emits failsafe.
     #[test]
     #[serial]
     fn time_average_with_no_samples_emits_failsafe() {
@@ -4368,10 +4086,6 @@ mod tests {
         });
     }
 
-    // EMA with no collectible samples (source's history has no matching temp_name):
-    // process_ema_current's compute_ema returns None and emits failsafe — same contract as
-    // TimeAverage so a missing source produces a single warning rather than a misleading
-    // value drifting through the EMA recurrence.
     #[test]
     #[serial]
     fn ema_with_no_samples_emits_failsafe() {
@@ -4403,9 +4117,8 @@ mod tests {
         });
     }
 
-    // EMA with window_seconds == 0 is an invariant break (validator enforces 1..=300), but
-    // the live path defensively emits failsafe and logs error per tick. Direct injection
-    // bypasses the set_custom_sensor backfill which would also debug_assert on the zero.
+    // Injected directly: the set_custom_sensor backfill would debug_assert on the zero
+    // window.
     #[test]
     #[serial]
     fn ema_with_window_zero_emits_failsafe() {
@@ -4439,11 +4152,6 @@ mod tests {
         });
     }
 
-    // EMA with present source emits a bounded real value and does not enter failsafe.
-    // make_mock_source_device's history is zeros except the most recent tick (carries the
-    // 70.0); the EMA over those last 10 samples is therefore < 70 but > 0. Exact-value
-    // correctness is covered by the compute_ema unit tests; this test only verifies the
-    // live integration path runs cleanly on a healthy source.
     #[test]
     #[serial]
     fn ema_with_present_source_emits_real_value() {
@@ -4487,10 +4195,8 @@ mod tests {
         });
     }
 
-    // TimeAverage with window_seconds == 0 is an invariant break (validator enforces
-    // 1..=300), but the live path defensively emits failsafe and logs error per tick.
-    // Bypasses set_custom_sensor because that path's debug_assert on window_seconds >= 1
-    // would panic on 0; we inject the sensor directly to exercise the live defensive path.
+    // Injected directly: set_custom_sensor's debug_assert on window_seconds >= 1 would panic
+    // on 0.
     #[test]
     #[serial]
     fn time_average_with_window_zero_emits_failsafe() {
@@ -4503,8 +4209,6 @@ mod tests {
             let mut repo =
                 CustomSensorsRepo::new(test_config, vec![source_dev], test_overrides()).unwrap();
             repo.initialize_devices().await.unwrap();
-            // Direct injection bypasses validation and backfill; we only exercise the live
-            // path here.
             let sensor = CustomSensor {
                 id: "ta_bad".to_string(),
                 metric: CustomSensorMetric::Temp,
@@ -4526,10 +4230,6 @@ mod tests {
         });
     }
 
-    // File sensor entering failsafe and recovering: write valid file, run a live tick,
-    // delete the file, exhaust the tolerance window (the held value is emitted until the
-    // failure run passes MISSING_STATUS_THRESHOLD), then confirm failsafe + set entry, and
-    // finally restore the file with a new value and confirm recovery.
     #[test]
     #[serial]
     fn file_sensor_recovers_from_failsafe() {
@@ -4544,13 +4244,12 @@ mod tests {
             let sensor = file_sensor("file1", test_file.clone());
             repo.set_custom_sensor(sensor).await.unwrap();
 
-            // Tick 1: file readable, real value
             tick(&repo).await;
             assert!((current_temp_for(&repo, "file1") - 45.0).abs() < f64::EPSILON);
             assert!(repo.failsafing_sensors.borrow().contains_key("file1").not());
 
-            // Remove the file. Reads inside the tolerance window hold the last good value
-            // rather than commanding a fan curve to 100 C on one unlucky read.
+            // Inside the tolerance window the last good value is held, rather than
+            // commanding a fan curve to 100 C on one unlucky read.
             cc_fs::remove_file(&test_file).await.ok();
             for _ in 0..MISSING_STATUS_THRESHOLD {
                 tick(&repo).await;
@@ -4558,8 +4257,8 @@ mod tests {
                 assert!(repo.failsafing_sensors.borrow().contains_key("file1").not());
             }
 
-            // One more failure passes the threshold: now it failsafes, and the repository
-            // must report the ref with the reason from the entry transition.
+            // One more failure passes the threshold; the reported reason is the one from the
+            // entry transition.
             tick(&repo).await;
             assert!(
                 (current_temp_for(&repo, "file1") - MISSING_TEMP_FAILSAFE).abs() < f64::EPSILON
@@ -4570,7 +4269,6 @@ mod tests {
             assert_eq!(refs[0].name, "file1");
             assert_eq!(refs[0].reason, "file unreadable");
 
-            // Restore the file with a new value: next tick recovers.
             cc_fs::write(&test_file, b"55000".to_vec()).await.unwrap();
             tick(&repo).await;
             assert!((current_temp_for(&repo, "file1") - 55.0).abs() < f64::EPSILON);
@@ -4578,9 +4276,8 @@ mod tests {
         });
     }
 
-    // Goal: the reporter's actual symptom. Their script rewrites the file, so reads land
-    // mid-truncate and each one used to command 100 C for a tick. Method: one good tick,
-    // one failed read, assert the held value is emitted and no failsafe is entered.
+    // The reporter's symptom: their script rewrites the file, so reads land mid-truncate and
+    // each one used to command 100 C for a tick.
     #[test]
     #[serial]
     fn file_sensor_holds_last_good_value_on_transient_failure() {
@@ -4605,11 +4302,8 @@ mod tests {
         });
     }
 
-    // Goal: negative space for the tolerance window. A sensor that has never read
-    // successfully has nothing to hold, so it must failsafe on its first failed tick
-    // instead of reporting a stale-but-plausible value it never had. Adding a sensor reads
-    // its file, so only a stored sensor can start without a good read. Method: store a
-    // sensor whose file is absent, then start the repository.
+    // A sensor that has never read successfully has nothing to hold. Adding a sensor reads
+    // its file, so only a stored sensor can start without a good read.
     #[test]
     #[serial]
     fn file_sensor_failsafes_immediately_when_never_read_successfully() {
@@ -4630,9 +4324,6 @@ mod tests {
         });
     }
 
-    // Goal: a stored File sensor whose file is readable reports its value in the first
-    // status after startup, before any tick has read it. Method: store a sensor whose file
-    // exists, then start the repository.
     #[test]
     #[serial]
     fn stored_file_sensor_reports_its_value_on_startup() {
@@ -4653,9 +4344,8 @@ mod tests {
         });
     }
 
-    // Goal: the window is a run of CONSECUTIVE failures, not a lifetime budget. A flapping
-    // writer must not eventually exhaust it. Method: fail almost to the threshold, succeed
-    // once, then fail again and assert the held value is still emitted.
+    // The window is a run of consecutive failures, not a lifetime budget: a flapping writer
+    // must not eventually exhaust it.
     #[test]
     #[serial]
     fn file_sensor_failure_run_resets_after_a_good_read() {
@@ -4675,7 +4365,6 @@ mod tests {
                 cc_fs::write(&test_file, Vec::new()).await.unwrap();
                 tick(&repo).await;
             }
-            // A good read clears the run.
             cc_fs::write(&test_file, b"55000".to_vec()).await.unwrap();
             tick(&repo).await;
             assert!((current_temp_for(&repo, "file1") - 55.0).abs() < f64::EPSILON);
@@ -4688,8 +4377,6 @@ mod tests {
         });
     }
 
-    // delete_custom_sensor must drop the sensor's id from failsafing_sensors so a future
-    // sensor reusing the same id starts fresh and its first failsafe entry logs cleanly.
     #[test]
     #[serial]
     fn delete_custom_sensor_clears_failsafing_state() {
@@ -4702,8 +4389,6 @@ mod tests {
             repo.initialize_devices().await.unwrap();
             let sensor = file_sensor("to_delete", test_file);
             repo.set_custom_sensor(sensor).await.unwrap();
-            // Plant a failsafing-state entry directly to simulate the sensor having entered
-            // failsafe at some prior point.
             repo.note_failsafing_sensor("to_delete", "file unreadable");
             assert!(repo.failsafing_sensors.borrow().contains_key("to_delete"));
 
@@ -4717,9 +4402,6 @@ mod tests {
         });
     }
 
-    // update_custom_sensor must drop the prior failsafing-state entry so a reconfigured
-    // sensor starts fresh; if it failsafes on the next tick the warn log fires for the
-    // newly configured cause rather than being suppressed by the stale flag.
     #[test]
     #[serial]
     fn update_custom_sensor_clears_failsafing_state() {
@@ -4735,7 +4417,6 @@ mod tests {
             repo.note_failsafing_sensor("to_update", "file unreadable");
             assert!(repo.failsafing_sensors.borrow().contains_key("to_update"));
 
-            // Update with the same content; the cleanup hook must drop the failsafing entry.
             repo.update_custom_sensor(sensor).await.unwrap();
 
             assert!(repo
@@ -4746,12 +4427,9 @@ mod tests {
         });
     }
 
-    // Backfill of a brand-new Mix sensor with a missing source must keep emitting 0 in
-    // status_history (the historical placeholder), not MISSING_TEMP_FAILSAFE. Backfill is
-    // out of scope for the safety contract (Q2a) and substituting failsafe in history would
-    // create phantom 100°C spikes at sensor-creation time on charts. Uses a non-existent
-    // device_uid so backfill skips the source and falls through to the empty-source_data
-    // dummy push (0); a present-device-with-missing-temp_name would error at backfill.
+    // Failsafe in backfilled history would draw phantom 100 C spikes on charts at sensor
+    // creation. A non-existent device_uid makes backfill skip the source; a present device
+    // missing the temp would be refused.
     #[test]
     #[serial]
     fn backfill_with_missing_source_uses_zero_not_failsafe() {
@@ -4764,12 +4442,9 @@ mod tests {
                 vec![temp_source("nonexistent_device_uid", "any_temp")],
             );
 
-            // set_custom_sensor only does backfill via process_custom_sensor_data_indexed.
-            // We do NOT call update_statuses here, so the live path is never exercised.
+            // No update_statuses: the live path is never exercised.
             repo.set_custom_sensor(sensor).await.unwrap();
 
-            // status_history entries for mix_bf (all backfilled) must be 0, not failsafe.
-            // The sensor must NOT be in the failsafing set: backfill bypasses emit_failsafe.
             let device = repo.custom_sensor_device.as_ref().unwrap().borrow();
             for status in device.history_statuses().iter() {
                 let entry = status
@@ -4790,8 +4465,6 @@ mod tests {
                 .not());
         });
     }
-
-    // ============== integration tests: windowed sensors (TimeAverage / EMA) ==============
 
     fn time_average_sensor(id: &str, window_seconds: u16, source: SensorSource) -> CustomSensor {
         CustomSensor {
@@ -4819,8 +4492,7 @@ mod tests {
         }
     }
 
-    /// Pushes one new tick onto the mock source device: `Some` publishes the temp, `None`
-    /// publishes a status without it (a gap tick).
+    /// `None` publishes a status without the temp (a gap tick).
     fn push_source_tick(source_dev: &DeviceLock, temp_name: &str, temp: Option<f64>) {
         let temps = temp.map_or_else(Vec::new, |t| {
             vec![TempStatus {
@@ -4834,10 +4506,9 @@ mod tests {
         });
     }
 
-    /// The pre-window algorithm: a full newest-first rescan of the device's history, over
-    /// at most its newest `reading_count` entries. Used as the bit-exact reference the
-    /// rolling windows must reproduce every tick. The caller counts the readings it pushed
-    /// since init, so the init padding before them stays out of the window.
+    /// The pre-window algorithm, the bit-exact reference the rolling windows must reproduce:
+    /// a full newest-first rescan over at most the newest `reading_count` entries. The caller
+    /// counts the readings it pushed since init, so the init padding stays out of the window.
     fn reference_windowed(
         device: &DeviceLock,
         temp_name: &str,
@@ -4867,13 +4538,9 @@ mod tests {
         }
     }
 
-    // The rolling windows must reproduce the old full-rescan outputs bit-for-bit, for
-    // external and child sources alike. Drives ticks with a varied temp stream at window
-    // sizes 1, 5, and 300 (poll rate 1.0, so sample_count == window_seconds) and compares
-    // every tick's TimeAverage and EMA emissions, via to_bits, against the pre-window
-    // algorithm re-run over the same history. Child sources go through a Mix child so the
-    // parent windowed sensors read this tick's custom_temps; their post-tick reference is
-    // the Custom Sensors device's own history, whose newest entry is the current tick.
+    // Poll rate 1.0, so sample_count == window_seconds. Child sources go through a Mix child
+    // so the windowed parents read this tick's values; their reference is the Custom Sensors
+    // device's own history, whose newest entry is the current tick.
     #[test]
     #[serial]
     fn windowed_output_matches_from_scratch_reference() {
@@ -4964,11 +4631,6 @@ mod tests {
         });
     }
 
-    // A tick where the source publishes no reading must shrink the effective window
-    // (matching the old skip-absent walk), never inject a sentinel; a fully absent window
-    // must failsafe. Interleaves gap ticks with real ones asserting reference equality,
-    // then drains the window with gaps and asserts MISSING_TEMP_FAILSAFE plus the recorded
-    // reason.
     #[test]
     #[serial]
     fn gap_ticks_are_holes_not_sentinels() {
@@ -5013,7 +4675,6 @@ mod tests {
                 assert_eq!(current_temp_for(&repo, "avg").to_bits(), avg_ref.to_bits());
                 assert_eq!(current_temp_for(&repo, "ema").to_bits(), ema_ref.to_bits());
             }
-            // Drain the whole window with gaps: all-None slots must failsafe.
             for _ in 0..5 {
                 push_source_tick(&source_dev, "cpu", None);
                 repo.update_statuses(Local::now()).unwrap();
@@ -5031,8 +4692,6 @@ mod tests {
         });
     }
 
-    // Changing a sensor's window must rebuild its state from history so the next tick is
-    // output-identical to a from-scratch computation at the new size.
     #[test]
     #[serial]
     fn window_change_reseeds_from_history() {
@@ -5080,8 +4739,6 @@ mod tests {
         });
     }
 
-    // A removed (unknown) source device must failsafe immediately and drop any window
-    // state, so a returning device reseeds instead of averaging stale samples.
     #[test]
     #[serial]
     fn removed_source_device_failsafes_immediately_and_drops_state() {
@@ -5111,8 +4768,6 @@ mod tests {
         });
     }
 
-    // Invalidation must always be output-safe: clearing all window state mid-stream and
-    // continuing must still match the from-scratch reference on the very next tick.
     #[test]
     #[serial]
     fn seed_equals_steady_state() {
@@ -5143,8 +4798,7 @@ mod tests {
     }
 
     // Wake can zero the histories without a sleep ever being seen, such as a daemon started
-    // mid-sleep. Warms a window, zeroes histories with no prepare_for_sleep call, then checks
-    // the windows and the reading count restart with the history.
+    // mid-sleep.
     #[test]
     #[serial]
     fn zeroing_histories_resets_windows_and_reading_count() {
@@ -5175,10 +4829,8 @@ mod tests {
         });
     }
 
-    // At startup every source history is init padding plus one reading. Windowed sensors
-    // must start from that reading, not average the padding and climb from zero. Loads an
-    // EMA and a TimeAverage from config as the daemon does, then holds the source steady
-    // through a full window and checks both report the source on every tick.
+    // At startup every source history is init padding plus one reading; windowed sensors
+    // must not average the padding and climb from zero.
     #[test]
     #[serial]
     fn windowed_sensors_start_from_the_first_reading() {
@@ -5216,9 +4868,7 @@ mod tests {
     }
 
     // Wake zeroes every history, the Custom Sensors device's included, so the reseed after
-    // wake must skip that padding too. Warms external and child-source windowed sensors at
-    // 40, zeroes histories as the engine does on wake with no sleep seen, then checks the
-    // first tick after reports the new 55.
+    // wake must skip that padding too.
     #[test]
     #[serial]
     fn windowed_sensors_restart_from_the_first_reading_after_wake() {
@@ -5269,10 +4919,8 @@ mod tests {
         });
     }
 
-    // A windowed sensor created soon after startup back-fills the hour of history. Over the
-    // source's init padding it must show the same placeholder zero, not the failsafe a
-    // window with no readings would give. Creates an EMA right after init and reads its
-    // back-filled column at the oldest and newest entries.
+    // Over the source's init padding a new windowed sensor shows the same placeholder zero,
+    // not the failsafe a window with no readings would give.
     #[test]
     #[serial]
     fn backfill_over_init_padding_is_a_placeholder_zero() {
@@ -5321,11 +4969,7 @@ mod tests {
         .unwrap()
     }
 
-    // A new windowed sensor's backfill slides one window down the history, so every entry
-    // must match a fresh rescan of the window ending there: the placeholder zero over init
-    // padding, then the TimeAverage or EMA of the readings in the window. Pushes a varied
-    // stream with gaps shorter than the window, creates both sensors, and compares each
-    // back-filled entry bit for bit with the rescan.
+    // The stream's gaps are shorter than the window.
     #[test]
     #[serial]
     fn windowed_backfill_matches_a_rescan_of_each_window() {
@@ -5395,10 +5039,6 @@ mod tests {
         });
     }
 
-    // The backfill's window ends at the newest entry, so it becomes the live window instead
-    // of the first tick reseeding one. Creates windowed sensors over an external and a child
-    // source partway through a run, checks each window was handed over full, then ticks and
-    // compares the outputs bit for bit with the from-scratch rescan.
     #[test]
     #[serial]
     fn new_windowed_sensor_hands_its_backfill_window_to_the_first_tick() {
@@ -5467,9 +5107,8 @@ mod tests {
         });
     }
 
-    // A source whose history is not as long as the Custom Sensors device's does not end the
-    // backfill's window at its newest entry, so the window is not handed over and the first
-    // tick reseeds from the source's newest readings. Uses a source sized for a 2.0 poll rate.
+    // A source sized for a 2.0 poll rate has a shorter history than the Custom Sensors
+    // device.
     #[test]
     #[serial]
     fn backfill_window_of_a_shorter_source_history_is_not_handed_over() {
@@ -5507,8 +5146,6 @@ mod tests {
         });
     }
 
-    // The window length is bounded by its sample_count on every tick of a long run
-    // (backstop for the push/evict logic; the code also debug_asserts it).
     #[test]
     #[serial]
     fn window_len_never_exceeds_sample_count() {
@@ -5539,10 +5176,7 @@ mod tests {
         });
     }
 
-    // ==================== Channel metric tests ====================
-
-    /// A source device with a fan (rpm and duty), a frequency and a power channel. Its
-    /// history is as long as the repo's, so a backfill can read every entry.
+    /// Its history is as long as the repo's, so a backfill can read every entry.
     fn make_mock_channel_device(type_index: u8, channels: Vec<ChannelStatus>) -> (UID, DeviceLock) {
         let mut device = Device::new(
             "MockChannels".to_string(),
@@ -5631,7 +5265,6 @@ mod tests {
         )
     }
 
-    /// The channel the Custom Sensors device currently reports for `cs_id`.
     fn current_channel_for(repo: &CustomSensorsRepo, cs_id: &str) -> ChannelStatus {
         let device = repo.custom_sensor_device.as_ref().unwrap().borrow();
         let status = device.latest_status().unwrap();
@@ -5652,8 +5285,7 @@ mod tests {
     }
 
     // The ticket's example: a pressure in microbar on a fan input, scaled by 0.001, reads
-    // 438. The sensor is a channel of the device carrying only rpm, with an info-only
-    // channel info, and is no temp anywhere.
+    // 438.
     #[test]
     #[serial]
     fn scale_offset_on_rpm_reports_a_channel() {
@@ -5685,8 +5317,6 @@ mod tests {
         });
     }
 
-    // Each metric reads its own value of the source channel and reports it in its own field:
-    // duty and rpm come off the same fan channel without mixing.
     #[test]
     #[serial]
     fn each_metric_reads_and_reports_its_own_field() {
@@ -5741,8 +5371,7 @@ mod tests {
         });
     }
 
-    // Total power: a Sum over the power channels of two devices. A sum of a non-temperature
-    // metric is not held to the temperature range.
+    // A sum of a non-temperature metric is not held to the temperature range.
     #[test]
     #[serial]
     fn sum_of_power_channels_across_devices() {
@@ -5769,8 +5398,7 @@ mod tests {
         });
     }
 
-    // Results are bounded to what the status can carry: a duty stays a percentage, rpm is
-    // whole and never negative, power never negative. Halves round away from zero.
+    // Halves round away from zero.
     #[test]
     #[serial]
     fn channel_results_are_bounded_and_rounded() {
@@ -5799,7 +5427,6 @@ mod tests {
         });
     }
 
-    // The pure bounds, including a result that left the numbers: no reading at all.
     #[test]
     fn reported_value_bounds_each_metric() {
         let reported = CustomSensorsRepo::reported_value;
@@ -5819,8 +5446,6 @@ mod tests {
         }
     }
 
-    // A lost source reports the metric's failsafe, zero for every non-temperature metric,
-    // and the sensor is recorded as failsafing. A later reading recovers it.
     #[test]
     #[serial]
     fn missing_channel_source_reports_the_zero_failsafe() {
@@ -5847,8 +5472,6 @@ mod tests {
         });
     }
 
-    // A channel that does not report the sensor's metric is no source: creating a power
-    // sensor on a fan channel is refused, and leaves no trace on the device.
     #[test]
     #[serial]
     fn creating_a_sensor_on_a_channel_without_the_metric_is_refused() {
@@ -5872,8 +5495,6 @@ mod tests {
         });
     }
 
-    // The windowed sensors average a channel metric like a temperature: the mean of the
-    // window for Time Average, an EMA for the other, each reported as a whole rpm.
     #[test]
     #[serial]
     fn windowed_sensors_smooth_a_channel_metric() {
@@ -5909,8 +5530,6 @@ mod tests {
         });
     }
 
-    // A parent reads its child's value of this tick as the status reports it. A child of
-    // another metric is no source, so such a parent cannot be created.
     #[test]
     #[serial]
     fn parent_reads_a_child_channel_sensor() {
@@ -5936,9 +5555,6 @@ mod tests {
         });
     }
 
-    // A new channel sensor gets exactly one entry in every history slot, a temperature
-    // sensor beside it stays among the temps, and deleting the channel sensor removes it
-    // from the history and the device info.
     #[test]
     #[serial]
     fn backfill_and_delete_cover_channel_sensors() {
@@ -5983,8 +5599,6 @@ mod tests {
         });
     }
 
-    // A stored channel sensor comes back on startup as a channel of the device, with its
-    // history shaped for it from the first status on.
     #[test]
     #[serial]
     fn initialize_devices_restores_channel_sensors() {
@@ -6012,8 +5626,6 @@ mod tests {
         });
     }
 
-    // The health registry is told what kind of node is failsafing: a temperature sensor is a
-    // temp of the device, a sensor of any other metric one of its channels.
     #[test]
     #[serial]
     fn failsafing_reports_the_kind_of_each_sensor() {
@@ -6041,8 +5653,6 @@ mod tests {
         });
     }
 
-    // A sensor's metric is fixed: an update naming another metric is refused before
-    // anything changes, and an update keeping it goes through.
     #[test]
     #[serial]
     fn update_cannot_change_the_metric() {
@@ -6071,8 +5681,8 @@ mod tests {
         });
     }
 
-    // A parent and its child share a metric. An update cannot point a sensor at a child of
-    // another metric, which the creation backfill would not have caught.
+    // The creation backfill would not have caught an update pointing a sensor at a child of
+    // another metric.
     #[test]
     #[serial]
     fn update_cannot_take_a_child_of_another_metric() {
@@ -6103,8 +5713,6 @@ mod tests {
             assert_eq!(repo.sensors.borrow()[2].children, vec!["rpm_child"]);
         });
     }
-
-    // ==================== label tests ====================
 
     /// A repo over `devices` whose overrides are kept in `dir`, so a test can name things.
     async fn named_repo(
@@ -6140,9 +5748,6 @@ mod tests {
     #[test]
     #[serial]
     fn a_refused_change_names_sensors_by_their_labels() {
-        // Goal: a refusal tells the user which sensors it is about in the names they gave
-        // them, as an id means nothing to them. Method: name a parent and its child, ask
-        // the child to take a source of its own, read the refusal.
         cc_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let (repo, overrides) = named_repo(&dir, vec![]).await;
@@ -6172,9 +5777,6 @@ mod tests {
     #[test]
     #[serial]
     fn a_source_without_a_value_is_refused_in_the_users_names() {
-        // Goal: creating a sensor on a source that reports no such value says which source,
-        // by the device name the user set and not by its uid. Method: rename a device, ask
-        // for a temp it does not have.
         cc_fs::test_runtime(async {
             let (source_uid, source_dev) = make_mock_source_device(vec![TempStatus {
                 name: "temp1".to_string(),
@@ -6200,9 +5802,7 @@ mod tests {
     #[test]
     #[serial]
     fn a_missing_source_is_reported_in_the_users_names() {
-        // Goal: the failsafe reason is shown in the UI, so it names the lost source as the
-        // user named it. Method: a sensor on a renamed temp of a renamed device, the temp
-        // stops reporting, read the reason after a tick.
+        // The failsafe reason is shown in the UI.
         cc_fs::test_runtime(async {
             let (source_uid, source_dev) = make_mock_source_device(vec![TempStatus {
                 name: "temp1".to_string(),
@@ -6234,9 +5834,7 @@ mod tests {
     #[test]
     #[serial]
     fn a_log_line_names_a_source_by_labels_and_raw_names() {
-        // Goal: a log line about a lost source keeps the device and channel names the
-        // config file holds beside the user's own. Method: rename a device and its temp,
-        // read the source's log name, then that of a source on a device nothing knows.
+        // The log keeps the names the config file holds beside the user's own.
         cc_fs::test_runtime(async {
             let (source_uid, source_dev) = make_mock_source_device(vec![TempStatus {
                 name: "temp1".to_string(),
@@ -6267,8 +5865,6 @@ mod tests {
     #[test]
     #[serial]
     fn a_log_line_names_a_sensor_by_label_and_id() {
-        // Goal: a log line names a sensor as the user does and keeps the id, which is what
-        // the config file holds. Method: name one of two sensors, read both log names.
         cc_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let (repo, overrides) = named_repo(&dir, vec![]).await;
@@ -6285,9 +5881,6 @@ mod tests {
     #[test]
     #[serial]
     fn sensors_reading_only_names_the_parents_a_delete_would_strand() {
-        // Goal: only a parent with no other source stands in the way of a delete, and the
-        // user is told which one by its label. Method: one child under a parent that reads
-        // it alone and under one that reads a device temp too; then a sensor nothing reads.
         cc_fs::test_runtime(async {
             let (source_uid, source_dev) = make_mock_source_device(vec![TempStatus {
                 name: "temp1".to_string(),
@@ -6319,9 +5912,6 @@ mod tests {
     #[serial]
     #[allow(clippy::float_cmp)]
     fn delete_leaves_a_parent_its_device_source() {
-        // Goal: a parent that reads a device besides the deleted sensor keeps working on
-        // the device alone, in memory and in the config. Method: a parent on a device temp
-        // and one child, delete the child, read the parent's sources and its next value.
         cc_fs::test_runtime(async {
             let (source_uid, source_dev) = make_mock_source_device(vec![TempStatus {
                 name: "temp1".to_string(),
@@ -6357,10 +5947,6 @@ mod tests {
         });
     }
 
-    // ==================== File per metric tests ====================
-
-    // Each metric's file holds a whole number in its hwmon unit and converts to the status
-    // unit: millidegrees, pwm, rpm, hertz and microwatts.
     #[test]
     fn convert_file_value_converts_each_hwmon_unit() {
         let convert = |metric, raw| CustomSensorsRepo::convert_file_value(metric, raw).unwrap();
@@ -6382,7 +5968,6 @@ mod tests {
         );
     }
 
-    // A negative number, or one past the metric's range, is no reading for any metric.
     #[test]
     fn convert_file_value_rejects_out_of_range_numbers() {
         for (metric, past_max) in [
@@ -6432,9 +6017,7 @@ mod tests {
         });
     }
 
-    // A File sensor of a channel metric reports its file's value as a channel: a frequency
-    // in hertz rounds to whole megahertz. When the file goes away the last value is held for
-    // the tolerance window, then the zero failsafe takes over.
+    // A frequency in hertz rounds to whole megahertz: 3600.5 reports 3601.
     #[test]
     #[serial]
     fn file_sensor_reports_holds_and_failsafes_a_channel_metric() {
@@ -6469,8 +6052,7 @@ mod tests {
         });
     }
 
-    // A File sensor is checked against its own metric when created: a pwm file holding a
-    // number past 255 is refused for a duty sensor, though it is a fine rpm.
+    // 1200 is past the pwm range of a duty sensor, though a fine rpm.
     #[test]
     #[serial]
     fn file_sensor_is_checked_against_its_metric_on_create() {
@@ -6501,7 +6083,6 @@ mod tests {
         });
     }
 
-    /// Polls `future` once, leaving it where it stopped.
     async fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
         let mut future = Some(future);
         std::future::poll_fn(|cx| Poll::Ready(future.take().unwrap().poll(cx))).await
@@ -6526,11 +6107,8 @@ mod tests {
         (repo, rx)
     }
 
-    // Goal: the check reads on create and update run on a worker of their own, not the shared
-    // File worker, so a file that blocks costs only that request and never the File sensors
-    // already ticking. Method: wedge the File worker, then repoint a sensor and create one, and
-    // require both to succeed with nothing reaching the wedged worker's queue. Gated: the check
-    // worker is a real thread.
+    // A file that blocks in a check must cost only that request, never the File sensors
+    // already ticking on the shared worker. Gated: the check worker is a real thread.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -6583,12 +6161,10 @@ mod tests {
         })
     }
 
-    /// Check workers `start_wedged_check_worker` started.
     fn check_workers_started() -> usize {
         CHECK_QUEUES.with_borrow(Vec::len)
     }
 
-    /// A started repository whose File reads and check reads are both on wedged workers.
     async fn repo_with_wedged_checks(dir: &Path) -> (CustomSensorsRepo, mpsc::Receiver<Request>) {
         CHECK_QUEUES.with_borrow_mut(Vec::clear);
         let (mut repo, rx) = repo_with_wedged_file(dir, "45000").await;
@@ -6596,9 +6172,6 @@ mod tests {
         (repo, rx)
     }
 
-    // Goal: repeated checks of a file that never answers park at most `CHECK_WORKERS_MAX`
-    // workers, and past that a check fails without a read. Method: wedge every check worker,
-    // run checks past the cap, and count the workers started and the reads queued.
     #[test]
     #[serial]
     fn stalled_checks_start_at_most_the_cap_of_workers() {
@@ -6624,9 +6197,8 @@ mod tests {
         });
     }
 
-    // Goal: the cap counts workers still parked, not workers ever started, so checks that were
-    // only slow cannot lock checks out until a restart. Method: park workers up to the cap, let
-    // one of them exit as a worker whose read returned does, and check again.
+    // The cap counts workers still parked, not workers ever started, so checks that were only
+    // slow cannot lock checks out until a restart.
     #[test]
     #[serial]
     fn a_parked_check_worker_that_exits_frees_its_place() {
@@ -6660,8 +6232,6 @@ mod tests {
         });
     }
 
-    // Goal: checks that stall together on one worker replace it once, not once each. Method:
-    // run several checks at once on a wedged check worker, then one more, and count starts.
     #[test]
     #[serial]
     fn concurrent_stalled_checks_replace_the_worker_once() {
@@ -6690,9 +6260,7 @@ mod tests {
         Err(anyhow::anyhow!("thread refused"))
     }
 
-    // Goal: when the check worker cannot start, the check fails rather than reading on the
-    // main thread. Method: refuse every check worker, create a File sensor over a readable,
-    // valid file, and require the create to fail with no worker counted or kept.
+    // A check never falls back to reading on the main thread.
     #[test]
     #[serial]
     fn a_refused_check_worker_fails_the_check() {
@@ -6712,9 +6280,6 @@ mod tests {
         });
     }
 
-    // Goal: a read that has not landed by the snapshot is a miss like a failed read: held for
-    // the tolerance window, then the failsafe. Method: one good tick, then keep a read pass in
-    // flight on a queue nobody drains and take snapshots past the threshold.
     #[test]
     #[serial]
     fn a_read_not_landed_holds_then_failsafes() {
@@ -6738,9 +6303,6 @@ mod tests {
         });
     }
 
-    // Goal: while a pass is in flight, the next one must not queue a second read behind the
-    // file that has not answered. Method: keep one pass in flight on a queue nobody drains,
-    // run another to its end, and count what reached the queue.
     #[test]
     #[serial]
     fn an_in_flight_pass_enqueues_nothing() {
@@ -6760,9 +6322,8 @@ mod tests {
         });
     }
 
-    // Goal: shutdown must not wait out a read that never lands, or the main loop's scope stays
-    // open past liqctld's grace window. Method: keep a pass in flight on a queue nobody
-    // drains, abort, and poll the pass again.
+    // Shutdown must not wait out a read that never lands, or the main loop's scope stays
+    // open past liqctld's grace window.
     #[test]
     #[serial]
     fn abort_pending_ends_an_in_flight_pass() {
@@ -6779,9 +6340,6 @@ mod tests {
         });
     }
 
-    // Goal: the File worker going unreachable and answering again must each be announced once,
-    // not on every pass. Method: time a wedged worker out to the threshold one pass at a time,
-    // run a pass it refuses, then let a probe through and answer it.
     #[test]
     #[serial]
     fn the_file_worker_announces_each_transition_once() {
@@ -6817,9 +6375,6 @@ mod tests {
         });
     }
 
-    // Goal: a sensor added or repointed between ticks must report its file on its first
-    // snapshot, before any read pass included it, instead of failsafing. Method: add a sensor
-    // and take a snapshot with no read pass, then repoint it at another file and do the same.
     #[test]
     #[serial]
     fn a_new_or_repointed_sensor_reports_on_its_first_snapshot() {
@@ -6846,9 +6401,6 @@ mod tests {
         });
     }
 
-    // Goal: a read pass that began before the sensors changed must not deliver into the new
-    // set, as its read may be of a file the sensor no longer names. Method: keep the list a
-    // pass would hold, change the sensors, then deliver a read against the old and new lists.
     #[test]
     #[serial]
     fn a_pass_that_outlives_a_sensor_change_is_dropped() {
@@ -6875,7 +6427,6 @@ mod tests {
         });
     }
 
-    /// A started repository whose File sources are read on a worker thread.
     #[cfg(feature = "gated-tests")]
     async fn isolated_repo() -> CustomSensorsRepo {
         let test_config = Rc::new(Config::init_default_config().unwrap());
@@ -6887,8 +6438,6 @@ mod tests {
         repo
     }
 
-    // Goal: on the worker thread, each poll reads the file as it is now. Method: start a
-    // repository with isolated reads, add a File sensor, rewrite the file in place and poll.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -6910,10 +6459,8 @@ mod tests {
         });
     }
 
-    // Goal: a file replaced by rename, as editors and scripts write it, must be read on the
-    // next poll: File sources are read uncached, never through a held descriptor. Method:
-    // start a repository with isolated reads, add a File sensor, rename a new file over it
-    // and poll.
+    // Editors and scripts replace a file by rename: File sources are read uncached, never
+    // through a held descriptor.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]

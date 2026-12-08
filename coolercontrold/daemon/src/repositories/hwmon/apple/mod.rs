@@ -4,8 +4,7 @@
 //! Fan control for Apple Macs: picks the driver behind a hwmon device and hands off to it.
 //!
 //! Each driver has its own sysfs files and its own way of taking and returning control, so each
-//! has its own module. This file decides which module applies, remembers which fans the daemon
-//! has taken, and holds the few file helpers the modules share.
+//! has its own module.
 
 pub mod apple_smc_7_3;
 pub mod apple_smc_legacy;
@@ -32,7 +31,6 @@ use std::ops::Not;
 use std::path::Path;
 use std::rc::Rc;
 
-/// Which Apple fan driver a hwmon device is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppleDriver {
     /// `applesmc` on Intel Macs, with the `fanN_manual` files it had before Linux 7.3.
@@ -43,7 +41,6 @@ pub enum AppleDriver {
     Silicon,
 }
 
-/// The fan handler of one Apple device, built once its channels are settled.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppleFans {
     handler: AppleHandler,
@@ -60,7 +57,6 @@ enum AppleHandler {
     Silicon(MacSmcHwmon),
 }
 
-/// The Apple driver behind a hwmon device, or `None` for every other device.
 pub fn detect(device_name: &str, base_path: &Path) -> Option<AppleDriver> {
     match device_name {
         DEVICE_NAME_APPLE_SMC => Some(detect_intel(base_path)),
@@ -69,8 +65,6 @@ pub fn detect(device_name: &str, base_path: &Path) -> Option<AppleDriver> {
     }
 }
 
-/// Which generation of `applesmc` this is.
-///
 /// Decided by the files the driver exposes and never by the kernel version, so a backported
 /// driver is handled right. Only a positive match is the newer driver: anything else stays with
 /// the module that has always handled `applesmc`.
@@ -130,8 +124,7 @@ impl AppleDriver {
         }
     }
 
-    /// The names of one fan's control files that the driver registered read-only. Any one of
-    /// them keeps the fan from being controlled.
+    /// Any one of them keeps the fan from being controlled.
     pub fn read_only_control_files(self, base_path: &Path, channel_number: u8) -> Vec<String> {
         self.control_files()
             .iter()
@@ -149,8 +142,8 @@ impl AppleDriver {
         }
     }
 
-    /// The handler for the fans that were kept. Repository init only: this is also where a
-    /// device says why its fans cannot be controlled.
+    /// Repository init only: this is also where a device says why its fans cannot be
+    /// controlled.
     pub async fn fans(
         self,
         base_path: &Path,
@@ -241,8 +234,6 @@ impl AppleFans {
         result
     }
 
-    /// Returns the fan to automatic control if the daemon took it, for shutdown. A fan the
-    /// daemon never drove is left exactly as it is.
     pub async fn release_fan(&self, channel_number: u8, io: &DeviceIo) -> Result<()> {
         if self.is_taken(channel_number) {
             self.set_to_auto_control(channel_number, io).await
@@ -273,8 +264,6 @@ impl AppleFans {
     }
 }
 
-/// The number in a `<prefix>N<suffix>` file name, such as `fan2_target`, or `None` for any
-/// other file.
 pub fn file_number(file_name: &str, prefix: &str, suffix: &str) -> Option<u8> {
     file_name
         .strip_prefix(prefix)?
@@ -283,8 +272,6 @@ pub fn file_number(file_name: &str, prefix: &str, suffix: &str) -> Option<u8> {
         .ok()
 }
 
-/// The diagnosis of an Apple driver's fan, or `None` for any other device.
-///
 /// These fans are judged by the driver's own control files and carry no pwm evidence: no Apple
 /// driver has a `pwmN`, so its absence says nothing about them.
 pub fn diagnose_fan(device_name: &str, channel: &HwmonChannelInfo) -> Option<ChannelDiagnosis> {
@@ -303,13 +290,11 @@ pub fn diagnose_fan(device_name: &str, channel: &HwmonChannelInfo) -> Option<Cha
     ))
 }
 
-/// Whether the driver registered the file read-only. A missing file is not read-only.
 pub fn is_read_only(path: &Path) -> bool {
     cc_fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly())
 }
 
-/// Whether the driver registered the file writable. Running as root, the mode bits are the
-/// whole answer.
+/// Running as root, the mode bits are the whole answer.
 pub fn is_writable(path: &Path) -> bool {
     cc_fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly().not())
 }
@@ -327,11 +312,8 @@ pub async fn write_number(path: &Path, value: u32, io: &DeviceIo) -> Result<()> 
         .map_err(|err| anyhow!("Unable to write {value} to {}: {err}", path.display()))
 }
 
-/// Every fan in the directory of a driver that controls its fans through `fanN_target`.
-///
-/// `files_allow_control` is the driver's own answer for one such fan. The fan is controllable
-/// when they do and its speed reads, since the duty shown for it is derived from that speed.
-/// Every other fan is still listed with its speed.
+/// A fan is controllable when `files_allow_control` says so and its speed reads, since the duty
+/// shown for it is derived from that speed. Every other fan is still listed with its speed.
 pub async fn detect_target_fans(
     base_path: &Path,
     io: &DeviceIo,
@@ -363,7 +345,6 @@ pub async fn detect_target_fans(
     Ok(fan_channels(base_path, fan_caps, io).await)
 }
 
-/// The channels of the fans found, in fan order. Every one has a readable speed.
 pub async fn fan_channels(
     base_path: &Path,
     fan_caps: HashMap<u8, HwmonChannelCapabilities>,
@@ -386,8 +367,6 @@ pub async fn fan_channels(
     fans
 }
 
-/// A fan's speed, and the duty that speed stands for when the fan is controllable.
-///
 /// One read serves both, as these drivers report no duty. `None` when the speed cannot be read,
 /// so the failsafe can stand in for the whole channel.
 pub async fn read_fan_status(
@@ -455,8 +434,6 @@ mod tests {
         }
     }
 
-    /// Goal: only a file of the exact shape names a fan. Method: a target file's neighbours in
-    /// the directory, and names that only resemble it.
     #[test]
     fn only_a_matching_file_name_carries_a_fan_number() {
         assert_eq!(file_number("fan1_target", "fan", "_target"), Some(1));
@@ -469,8 +446,6 @@ mod tests {
         assert_eq!(file_number("fan300_target", "fan", "_target"), None);
     }
 
-    /// Goal: only Apple drivers get an Apple handler. Method: the Apple names and an ordinary
-    /// motherboard chip, with a directory that cannot be read.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn only_apple_drivers_are_detected() {
@@ -483,9 +458,6 @@ mod tests {
         assert_eq!(detect("", nowhere), None);
     }
 
-    /// Goal: the two generations of `applesmc` are told apart by their files, and only a
-    /// positive match is the newer one. Method: the fan files of each generation, a directory
-    /// with both mode files, and one with neither. Other drivers' files do not matter.
     #[test]
     #[serial]
     fn applesmc_generations_are_told_apart_by_their_files() {
@@ -526,9 +498,6 @@ mod tests {
         });
     }
 
-    /// Goal: a driver is asked only about a fan with a target file, and its yes counts only
-    /// when the fan's speed reads, while every fan with a speed is listed either way. Method:
-    /// one fan per case, detected with a driver that allows all but the last.
     #[test]
     #[serial]
     fn a_target_fan_is_controllable_when_allowed_and_its_speed_reads() {
@@ -564,9 +533,6 @@ mod tests {
         });
     }
 
-    /// Goal: a device that cannot be read is the caller's to report, since the repository logs
-    /// it and the hardware report must not. Method: every driver against a directory that is
-    /// missing, and against an empty one for contrast.
     #[test]
     #[serial]
     fn an_unreadable_device_is_an_error_for_the_caller() {
@@ -653,9 +619,8 @@ mod tests {
         )
     }
 
-    /// Goal: a fan the driver locked is told apart from one it offers no control for, since
-    /// the two mean different things to the user. Method: for every driver a complete fan,
-    /// then each of its control files read-only in turn, then each one missing.
+    /// A fan the driver locked is told apart from one it offers no control for, since the two
+    /// mean different things to the user.
     #[test]
     #[serial]
     fn a_read_only_control_file_is_recorded_on_the_fan() {
@@ -700,9 +665,6 @@ mod tests {
         });
     }
 
-    /// Goal: an Apple fan's verdict comes from its driver's own control and never carries pwm
-    /// evidence, and no other device is judged this way. Method: a fan in each state under
-    /// both Apple names, and the same fans under another name.
     #[test]
     fn an_apple_fan_is_diagnosed_without_pwm_evidence() {
         let fan = |caps: HwmonChannelCapabilities| HwmonChannelInfo {
@@ -735,9 +697,6 @@ mod tests {
         }
     }
 
-    /// Goal: shutdown leaves a fan the daemon never drove alone, and returns one it took.
-    /// Method: an `applesmc` fan another tool holds in manual. Releasing it writes nothing
-    /// until the daemon has taken manual control itself, and nothing again once returned.
     #[test]
     #[serial]
     fn release_only_returns_fans_the_daemon_took() {
@@ -782,10 +741,7 @@ mod tests {
         });
     }
 
-    /// Goal: an Apple Silicon reset that fails leaves the fan recorded as taken, so shutdown
-    /// tries the hand-back again, and one that succeeds leaves nothing to return. Method: a fan
-    /// the daemon never drove, reset while its target is a directory, which no write can land
-    /// on. Then the file is put back and the fan released twice.
+    /// The reset fails because the target is a directory, which no write can land on.
     #[test]
     #[serial]
     fn a_failed_silicon_reset_is_retried_at_shutdown() {
@@ -825,9 +781,6 @@ mod tests {
         });
     }
 
-    /// Goal: a duty write alone counts as taking the fan, and `set_to_auto_control` itself
-    /// returns a fan whether or not the daemon took it. Method: write a duty then release, and
-    /// call it on a fan that was never driven.
     #[test]
     #[serial]
     fn a_duty_write_takes_the_fan_and_a_reset_always_returns_it() {

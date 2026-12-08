@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The live readout beside a running stress test. Pure, so it is tested without a store.
+// Pure, so it is tested without a store.
 
 import { type Device, DeviceType, type UID } from '@/models/Device'
 import type { ChannelValues } from '@/stores/DeviceStore.ts'
@@ -19,11 +19,8 @@ export const isGpu = (device: Device): boolean => device.type === DeviceType.GPU
 export const isDimm = (device: Device): boolean =>
     device.type === DeviceType.HWMON && DIMM_DRIVERS.includes(device.info?.driver_info.name ?? '')
 
-// Hottest temperature and total power draw across the devices a given test
-// targets. Utilization is useless for judging a stress test: it reads ~100%
-// whether the hardware is near its power limit or nowhere close, so the
-// numbers that tell you whether cooling is actually being exercised are
-// temperature and watts.
+// Utilization reads ~100% whether the hardware is near its power limit or nowhere
+// close, so temperature and watts are what show whether cooling is being exercised.
 export const liveLoad = (
     devices: Iterable<Device>,
     statuses: Map<UID, Map<string, ChannelValues>>,
@@ -50,7 +47,6 @@ export const liveLoad = (
 
 export const formatTemp = (temp: number): string => `${temp.toFixed(0)}°C`
 
-// The hottest reading seen so far. A missing reading leaves the peak where it was.
 export const raisePeak = (
     peak: number | undefined,
     temp: number | undefined,
@@ -59,8 +55,7 @@ export const raisePeak = (
     return peak === undefined ? temp : Math.max(peak, temp)
 }
 
-// The peak after a reading. A test going from idle to running starts a fresh peak, whoever
-// started it. An idle test keeps the peak it ended with.
+// A test going from idle to running starts a fresh peak, whoever started it.
 export const trackedPeak = (
     peak: number | undefined,
     temp: number | undefined,
@@ -75,7 +70,6 @@ export interface LoadFormat {
     label?: string
 }
 
-// `71°C · 95W`, or with a label `CPU 71°C · 95W`. Empty when there is nothing to show.
 export const formatLoad = (load: LiveLoad, { label }: LoadFormat = {}): string => {
     const parts: string[] = []
     if (load.tempMax !== undefined) parts.push(formatTemp(load.tempMax))
@@ -91,8 +85,7 @@ export interface RamLoadLabels {
     cpu: string
 }
 
-// The RAM test's readout. The modules themselves come first where they have a sensor. The
-// memory controller sits on the CPU package, so the CPU sensors reflect RAM stress as well.
+// The memory controller sits on the CPU package, so the CPU sensors reflect RAM stress too.
 export const formatRamLoad = (dimm: LiveLoad, cpu: LiveLoad, labels: RamLoadLabels): string => {
     if (dimm.tempMax === undefined) return formatLoad(cpu)
     return [

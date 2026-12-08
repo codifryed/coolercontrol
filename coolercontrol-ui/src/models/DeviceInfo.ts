@@ -12,7 +12,7 @@ export enum DriverType {
     NVML = 'NVML',
     NVIDIA_CLI = 'NvidiaCLI',
     COOLERCONTROL = 'CoolerControl', // For things like CustomSensors
-    EXTERNAL = 'External', // For external device services
+    EXTERNAL = 'External',
 }
 
 export class DriverInfo {
@@ -22,7 +22,7 @@ export class DriverInfo {
     readonly locations: string[] = []
 }
 
-// What a DeviceDetail states. The daemon may know kinds this client does not yet.
+// The daemon may know kinds this client does not yet.
 export enum DeviceDetailKey {
     MANUFACTURER = 'MANUFACTURER',
     PRODUCT = 'PRODUCT',
@@ -88,7 +88,7 @@ export class DeviceInfo {
     readonly lighting_speeds: string[] = []
     readonly temp_min: number = 20
     readonly temp_max: number = 100
-    readonly profile_max_length: number = 17 // reasonable default, one control point every 5 degrees for 20-100 range
+    readonly profile_max_length: number = 17 // one point per 5 degrees over 20-100
     readonly profile_min_length: number = 2
     readonly model?: string
     readonly thinkpad_fan_control?: boolean
@@ -108,7 +108,7 @@ export class DeviceInfo {
         lighting_speeds: string[] = [],
         temp_min: number = 20,
         temp_max: number = 100,
-        profile_max_length: number = 17, // reasonable default, one control point every 5 degrees for 20-100 range
+        profile_max_length: number = 17, // one point per 5 degrees over 20-100
         profile_min_length: number = 2,
         model?: string,
         thinkpad_fan_control?: boolean,
@@ -128,11 +128,6 @@ export class DeviceInfo {
     }
 }
 
-/**
- * 获取DriverType的本地化显示名称
- * @param type DriverType枚举值
- * @returns 本地化的显示名称
- */
 export function getDriverTypeDisplayName(type: DriverType): string {
     const { t } = i18n.global
     switch (type) {
@@ -154,8 +149,8 @@ export function getDriverTypeDisplayName(type: DriverType): string {
 }
 
 /**
- * The label for a device detail. Each key is spelled out so that the unused-key sweep
- * of the locales can see it. A kind this client does not know shows as its raw key.
+ * Each key is spelled out so that the unused-key sweep of the locales can see it.
+ * A kind this client does not know shows as its raw key.
  */
 export function getDeviceDetailLabel(key: DeviceDetailKey): string {
     const { t } = i18n.global

@@ -49,7 +49,7 @@ export function getPluginStatusDisplayName(status: PluginStatus): string {
 
 export type PluginTagSeverity = 'success' | 'danger' | 'secondary' | 'warn'
 
-// The plugin's state tag. A pending restart outranks Disabled, since a device plugin
+// A pending restart outranks Disabled, since a device plugin
 // disabled while running keeps its devices until then. Both outrank the service status:
 // a plugin awaiting a restart can report Stopped, which would read as a failure.
 export function getPluginStatusTag(

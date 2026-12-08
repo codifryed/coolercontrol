@@ -9,7 +9,7 @@ use std::ops::Not;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-/// File types worth gzipping. Images and fonts are compressed formats already.
+/// Images and fonts are compressed formats already.
 const GZIP_EXTENSIONS: [&str; 6] = ["js", "css", "html", "webmanifest", "svg", "json"];
 /// Below this, the saving is not worth a second copy in the binary.
 const GZIP_MIN_BYTES: usize = 1024;
@@ -17,8 +17,8 @@ const GZIP_MIN_BYTES: usize = 1024;
 const PLUGIN_LIB: &str = "resources/lib/cc-plugin-lib.js";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Rerun only when these change. Without any rerun directive cargo reruns this script on
-    // every edit anywhere in the package, and it now compresses the whole UI.
+    // Without any rerun directive cargo reruns this script on every edit anywhere in the
+    // package, and it compresses the whole UI.
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=resources/app");
     println!("cargo:rerun-if-changed={PLUGIN_LIB}");
@@ -27,11 +27,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
 
-    // Guard: the web UI is embedded into the binary from resources/app via
-    // include_dir! (see api/base.rs). Building the daemon without first building
-    // the UI embeds an empty directory, yielding a binary that serves a blank
-    // web UI with no other error. Fail packaging (release) builds early here;
-    // warn for debug builds so daemon-only iteration still works.
+    // include_dir! embeds resources/app (see api/base.rs). Without a UI build it embeds an
+    // empty directory, and the binary serves a blank web UI with no other error. Release
+    // builds fail here; debug builds only warn so daemon-only iteration still works.
     let app_index =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?).join("resources/app/index.html");
     if !app_index.exists() {
@@ -50,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR")?);
     embed_app_assets(&manifest_dir, &out_dir)?;
 
-    // Query pkg-config for hwdata's pkgdatadir at build time (e.g., NixOS).
+    // NixOS keeps hwdata outside the fixed paths in `pci_ids::DB_PATHS`.
     if let Ok(output) = std::process::Command::new("pkg-config")
         .args(["hwdata", "--variable", "pkgdatadir"])
         .output()
@@ -63,8 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Compile the protos with the pure-Rust protox compiler, then hand tonic the resulting descriptor
-    // set for code generation. This removes protoc as a system build dependency. protox supports
+    // The pure-Rust protox compiler removes protoc as a system build dependency. It supports
     // proto3 optional natively, so no experimental protoc arg is needed.
     let file_descriptor_set = protox::compile(
         [
@@ -80,7 +77,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Gzips the UI for api/base.rs and records the embedded assets' validators.
 fn embed_app_assets(manifest_dir: &Path, out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let app_dir = manifest_dir.join("resources/app");
     let app_files = list_files(&app_dir)?;
@@ -99,8 +95,7 @@ fn embed_app_assets(manifest_dir: &Path, out_dir: &Path) -> Result<(), Box<dyn s
     Ok(())
 }
 
-/// The hash behind the strong `ETag`s, over every embedded file's path and bytes. Packagers
-/// can pin `SOURCE_DATE_EPOCH` to one value for every release (nixpkgs does), so
+/// Packagers can pin `SOURCE_DATE_EPOCH` to one value for every release (nixpkgs does), so
 /// Last-Modified alone would let a browser keep the old index.html after an upgrade.
 fn assets_hash(
     manifest_dir: &Path,
@@ -139,14 +134,12 @@ fn assets_hash(
     Ok(hash)
 }
 
-/// Every file under `dir`, at any depth. Empty when `dir` does not exist, as in a
-/// daemon-only build.
+/// Empty when `dir` does not exist, as in a daemon-only build.
 fn list_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     if dir.is_dir().not() {
         return Ok(files);
     }
-    // Iterative rather than recursive: a stack of directories still to visit.
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
         for entry in fs::read_dir(&dir)? {
@@ -180,9 +173,8 @@ fn assets_modified_unix_secs<'a>(
     Ok(newest_unix_secs)
 }
 
-/// Writes a gzip copy of each compressible UI file to `target`, mirroring its path with a
-/// `.gz` suffix. `api/base.rs` embeds `target` and serves these to clients that accept gzip,
-/// so the daemon never compresses a static file per request.
+/// `api/base.rs` embeds `target` and serves these to clients that accept gzip, so the daemon
+/// never compresses a static file per request.
 ///
 /// Built from the exact bytes being embedded, the copies cannot go stale, and vendored builds
 /// that ship a prebuilt `resources/app` get them too. `target` is rebuilt from scratch, since
@@ -209,7 +201,6 @@ fn precompress_app(app_dir: &Path, app_files: &[PathBuf], target: &Path) -> io::
     Ok(())
 }
 
-/// The gzip of `path` when its type compresses and the result saves at least a tenth.
 fn gzip_if_worthwhile(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let compressible = path
         .extension()

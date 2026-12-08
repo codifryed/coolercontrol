@@ -1,20 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Our custom Dual protocol support for HTTP and HTTPS on the same port.
+//! HTTP and HTTPS on the same port, told apart by the first byte of each connection.
 //!
-//! This module provides a custom acceptor that detects whether an incoming
-//! connection is TLS or plain HTTP by peeking at the first byte, and handles
-//! each protocol appropriately.
-//!
-//! When TLS is detected, the connection is handled via rustls.
-//! When plain HTTP is detected from a non-localhost address, a redirect to HTTPS is sent.
-//! Plain HTTP is allowed for:
-//! - Requests from localhost (`127.0.0.1`, `::1`)
-//! - Requests to the /health endpoint (handled at middleware level)
-//!
-//! This implementation can possibly be replaced with axum-server-dual-protocol in the future
-//! once they support the current axum version and will work with our custom logic.
+//! Hand-rolled because axum-server-dual-protocol's last release (0.7.0) targets axum-server 0.7.
 
 use crate::api::peer;
 use axum::body::Body;
@@ -39,26 +28,18 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tower::{Layer, Service};
 
-/// Protocol detected for the connection
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
-    /// Plain HTTP connection
     Http,
-    /// TLS/HTTPS connection
     Https,
 }
 
-/// A dual-protocol acceptor that handles both HTTP and HTTPS on the same port.
-///
-/// It peeks at the first byte of incoming connections to determine if they're
-/// TLS (starts with 0x16) or plain HTTP (starts with ASCII letter like 'G' for GET).
 #[derive(Clone)]
 pub struct DualProtocolAcceptor {
     rustls_acceptor: RustlsAcceptor,
 }
 
 impl DualProtocolAcceptor {
-    /// Create a new dual-protocol acceptor with the given TLS configuration.
     pub fn new(config: RustlsConfig) -> Self {
         Self {
             rustls_acceptor: RustlsAcceptor::new(config),
@@ -79,10 +60,8 @@ where
         let acceptor = self.rustls_acceptor.clone();
 
         Box::pin(async move {
-            // Wrap the stream to peek at the first byte
             let mut peekable = PeekableStream::new(stream);
 
-            // Peek at the first byte to detect protocol
             let first_byte = peekable.peek_first_byte().await?;
             let protocol = if is_tls_handshake(first_byte) {
                 Protocol::Https
@@ -94,14 +73,11 @@ where
 
             match protocol {
                 Protocol::Https => {
-                    // Handle TLS connection
                     let (tls_stream, service) = acceptor.accept(peekable, service).await?;
-                    // Add protocol extension to service
                     let service = DualProtocolService::Tls(Extension(protocol).layer(service));
                     Ok((DualProtocolStream::Tls { inner: tls_stream }, service))
                 }
                 Protocol::Http => {
-                    // Pass through plain HTTP with protocol extension
                     let service = DualProtocolService::Plain(Extension(protocol).layer(service));
                     Ok((DualProtocolStream::Plain { inner: peekable }, service))
                 }
@@ -142,7 +118,6 @@ where
     }
 }
 
-/// Check if the first byte indicates a TLS handshake.
 /// TLS handshakes start with a `ContentType` byte, where 0x16 (22) indicates a Handshake.
 #[inline]
 fn is_tls_handshake(first_byte: u8) -> bool {
@@ -150,7 +125,6 @@ fn is_tls_handshake(first_byte: u8) -> bool {
 }
 
 pin_project! {
-    /// A stream that can be either plain HTTP or TLS.
     #[project = DualProtocolStreamProj]
     pub enum DualProtocolStream<I> {
         Plain {
@@ -211,7 +185,6 @@ where
 }
 
 pin_project! {
-    /// A wrapper stream that allows peeking at the first byte without consuming it.
     pub struct PeekableStream<I> {
         #[pin]
         inner: I,
@@ -261,7 +234,6 @@ where
     ) -> Poll<io::Result<()>> {
         let this = self.project();
 
-        // If we have a peeked byte, return it first
         if let Some(byte) = this.peeked_byte.take() {
             buf.put_slice(&[byte]);
             return Poll::Ready(Ok(()));
@@ -292,18 +264,10 @@ where
     }
 }
 
-/// Layer that redirects HTTP requests to HTTPS, with exceptions for:
-/// - Requests from localhost (`127.0.0.1`, `::1`)
-/// - Requests to the /health or /see endpoints
-/// - When `allow_unencrypted` is true
-/// - When `protocol_header` indicates HTTPS from a proxy
 #[derive(Clone)]
 pub struct HttpsRedirectLayer {
-    /// The port to redirect to (usually the same port)
     pub port: u16,
-    /// Allow unencrypted HTTP connections from non-localhost addresses
     pub allow_unencrypted: bool,
-    /// Header to check for proxy client protocol (e.g., "X-Forwarded-Proto")
     pub protocol_header: Option<String>,
 }
 
@@ -320,7 +284,6 @@ impl<S> Layer<S> for HttpsRedirectLayer {
     }
 }
 
-/// Service that redirects HTTP to HTTPS with exceptions
 #[derive(Clone)]
 pub struct HttpsRedirectService<S> {
     inner: S,
@@ -349,7 +312,6 @@ where
         let protocol_header = self.protocol_header.clone();
 
         Box::pin(async move {
-            // Check if connection is HTTPS (via Protocol extension)
             let is_https = req
                 .extensions()
                 .get::<Protocol>()
@@ -359,20 +321,18 @@ where
                 return inner.call(req).await;
             }
 
-            // Allow HTTP if /health or /sse endpoints
             let path = req.uri().path();
+            // SSE stays reachable over HTTP for older desktop apps and Docker setups.
             if path.starts_with("/health") || path.starts_with("/sse") {
                 return inner.call(req).await;
             }
 
-            // Check if request is from localhost - allow HTTP
             if let Some(connect_info) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
                 if peer::is_loopback(connect_info.0.ip()) {
                     return inner.call(req).await;
                 }
             }
 
-            // Check if protocol header indicates HTTPS from a proxy
             if let Some(ref header_name) = protocol_header {
                 if let Some(proto) = req.headers().get(header_name) {
                     if proto
@@ -384,7 +344,6 @@ where
                 }
             }
 
-            // Allow unencrypted HTTP if configured
             if allow_unencrypted {
                 return inner.call(req).await;
             }
@@ -406,8 +365,8 @@ where
     }
 }
 
-/// The authority the client addressed: `Host`, else the URI's own authority, which is where
-/// HTTP/2 carries it. An unparseable or host-less value counts as absent.
+/// HTTP/2 carries the authority in the URI, not in `Host`. An unparseable or host-less value
+/// counts as absent.
 fn request_authority(req: &Request<Body>) -> Option<Authority> {
     let has_host = |authority: &Authority| authority.host().is_empty().not();
     req.headers()
@@ -418,8 +377,6 @@ fn request_authority(req: &Request<Body>) -> Option<Authority> {
         .or_else(|| req.uri().authority().filter(|a| has_host(a)).cloned())
 }
 
-/// The HTTPS URL that serves the same resource.
-///
 /// The host is taken from a parsed authority rather than split on `:`, because an IPv6
 /// literal such as `[::1]:11987` is itself full of colons. `Authority::host` keeps the
 /// brackets, which the URL needs.
@@ -449,8 +406,7 @@ mod tests {
         builder.body(Body::empty()).unwrap()
     }
 
-    /// Goal: IPv6 literals keep their brackets and lose only the port. Splitting on the first
-    /// `:` used to turn `[::1]:11987` into `[`.
+    /// Splitting on the first `:` turns `[::1]:11987` into `[`.
     #[test]
     fn redirect_keeps_ipv6_literal_hosts() {
         assert_eq!(
@@ -463,8 +419,6 @@ mod tests {
         );
     }
 
-    /// Goal: IPv4 and name hosts behave as before: the client's port is replaced by the
-    /// listener's, and the query survives.
     #[test]
     fn redirect_replaces_the_port_for_ipv4_and_names() {
         assert_eq!(
@@ -477,8 +431,6 @@ mod tests {
         );
     }
 
-    /// Goal: the default HTTPS port is left implicit, and a missing host falls back to
-    /// `localhost` rather than producing an empty authority.
     #[test]
     fn redirect_omits_443_and_defaults_the_host() {
         assert_eq!(
@@ -491,8 +443,6 @@ mod tests {
         );
     }
 
-    /// Goal: `Host` wins, the URI authority covers HTTP/2 (which sends no `Host`), and an
-    /// unparseable or empty value counts as absent.
     #[test]
     fn request_authority_prefers_host_then_uri() {
         let both = request(Some("[::1]:11987"), "http://other.lan/x");
@@ -514,7 +464,6 @@ mod tests {
         assert_eq!(request_authority(&neither), None);
     }
 
-    /// A redirect layer in front of a service that always answers 200.
     async fn redirect_status(peer: &str) -> StatusCode {
         let service = HttpsRedirectLayer {
             port: 11987,
@@ -533,8 +482,8 @@ mod tests {
             .status()
     }
 
-    /// Goal: a local IPv4 client seen through a dual-stack `::` listener keeps its plain HTTP
-    /// exemption. Its address arrives as `::ffff:127.0.0.1`, which `is_loopback` rejects.
+    /// A local IPv4 client seen through a dual-stack `::` listener arrives as
+    /// `::ffff:127.0.0.1`, which std's `is_loopback` rejects.
     #[tokio::test]
     async fn mapped_loopback_is_not_redirected() {
         assert_eq!(
@@ -545,7 +494,6 @@ mod tests {
         assert_eq!(redirect_status("[::1]:40000").await, StatusCode::OK);
     }
 
-    /// Goal: a remote plain HTTP client is still redirected, in either address form.
     #[tokio::test]
     async fn remote_plain_http_is_redirected() {
         assert_eq!(
@@ -560,16 +508,14 @@ mod tests {
 
     #[test]
     fn test_is_tls_handshake() {
-        // TLS ClientHello starts with 0x16
         assert!(is_tls_handshake(0x16));
 
-        // HTTP requests start with ASCII letters (GET, POST, etc.)
-        assert!(!is_tls_handshake(b'G')); // GET
-        assert!(!is_tls_handshake(b'P')); // POST, PUT, PATCH
-        assert!(!is_tls_handshake(b'H')); // HEAD
-        assert!(!is_tls_handshake(b'D')); // DELETE
-        assert!(!is_tls_handshake(b'O')); // OPTIONS
-        assert!(!is_tls_handshake(b'C')); // CONNECT
-        assert!(!is_tls_handshake(b'T')); // TRACE
+        assert!(!is_tls_handshake(b'G'));
+        assert!(!is_tls_handshake(b'P'));
+        assert!(!is_tls_handshake(b'H'));
+        assert!(!is_tls_handshake(b'D'));
+        assert!(!is_tls_handshake(b'O'));
+        assert!(!is_tls_handshake(b'C'));
+        assert!(!is_tls_handshake(b'T'));
     }
 }

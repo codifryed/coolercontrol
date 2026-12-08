@@ -3,10 +3,9 @@
 
 import type { Directive, DirectiveBinding } from 'vue'
 
-// App-wide v-tooltip directive (PrimeVue-compatible API subset: .top/.bottom/
-// .left/.right modifiers; value as string or { value, escape, disabled }).
-// One shared tooltip element; component re-renders only refresh its content
-// in place, so live-updating pages no longer close an open tooltip.
+// PrimeVue-compatible API subset: .top/.bottom/.left/.right modifiers; value as
+// string or { value, escape, disabled }. Re-renders refresh one shared tooltip
+// element in place, so live-updating pages do not close an open tooltip.
 
 type Position = 'top' | 'bottom' | 'left' | 'right'
 
@@ -179,7 +178,6 @@ export const tooltipDirective: Directive<
         const options = parseOptions(binding)
         host.$ccTooltip = options
         if (host !== currentHost) return
-        // Refresh an open tooltip in place instead of tearing it down.
         if (options.disabled || options.value === '') {
             hide(host)
             return

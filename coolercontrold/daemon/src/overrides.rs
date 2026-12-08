@@ -16,10 +16,10 @@
 //! startup and is folded into the label a repository detects. Baking an override in at detection
 //! time would leave a stale name behind when the user later clears it.
 //!
-//! Resolution needs the detected labels, which only exist once devices have been detected, so the
-//! device map is bound after the fact by [`OverridesController::set_device_context`]. Log lines
-//! resolve through the same chain as the DTO boundary, in the form `Resolved (raw)`, keeping the
-//! raw name a log line can be grepped by.
+//! Resolution needs the detected labels, which only exist once devices have been detected, so
+//! they are copied in after the fact by [`OverridesController::capture_detected_names`]. Log
+//! lines resolve through the same chain as the DTO boundary, in the form `Resolved (raw)`,
+//! keeping the raw name a log line can be grepped by.
 //!
 //! The overrides file is hand-editable; edits are read only at startup. Entries are pruned only on
 //! deliberate entity deletion, never on hardware absence.
@@ -57,25 +57,18 @@ const BANNER: &str = "\
 /// fewer channels, so this only caps accidental or abusive growth of the file.
 const MAX_CHANNEL_OVERRIDES_PER_DEVICE: usize = 512;
 
-/// Owns the overrides document and the lm-sensors layer below it, and resolves display names
-/// against both.
 pub struct OverridesController {
     path: PathBuf,
-    /// The layer under our own overrides. Read-only and fixed at startup.
     sensors_conf: Rc<SensorsConf>,
     document: RefCell<OverridesDocument>,
     /// Serializes read-modify-write cycles. Multiple actors write (settings
     /// renames, the custom sensor delete cascade) and a cycle spans await
     /// points, so unserialized writes could interleave and lose one.
     write_lock: tokio::sync::Mutex<()>,
-    /// Backs the config up before a write, when one is due. None in tests.
     backups: Option<Rc<AutoBackups>>,
-    /// The layers below lm-sensors, captured at startup. See [`Self::capture_detected_names`].
     detected: OnceCell<DetectedNames>,
 }
 
-/// The detected layers of the chain, copied once devices have been detected.
-///
 /// Values rather than a handle on the device map, because every layer below the user's
 /// overrides is fixed at detection: a device's name, the driver's channel labels, and the
 /// lm-sensors labels already folded into them. Copying buys two things a live handle cannot.
@@ -99,8 +92,6 @@ struct DetectedNames {
 }
 
 impl OverridesController {
-    /// Loads the overrides file from the standard config location, running
-    /// the one-time `config-ui.json` name migration when the file is absent.
     pub async fn init() -> Self {
         Self::init_with_migration(
             paths::overrides_file().to_path_buf(),
@@ -109,11 +100,9 @@ impl OverridesController {
         .await
     }
 
-    /// Runs the one-time migration gate, then loads: when the overrides file
-    /// is absent, user-defined names are imported from the UI settings blob
-    /// and written out, closing the gate for subsequent boots. Migration is
-    /// tolerant: any failure degrades to an empty store, never blocks
-    /// startup, and never overwrites an existing overrides file.
+    /// The overrides file's absence is the migration gate, and writing it closes the gate. Any
+    /// failure degrades to an empty store: it never blocks startup and never overwrites an
+    /// existing overrides file.
     pub async fn init_with_migration(path: PathBuf, ui_config_path: &Path) -> Self {
         if path.exists().not() {
             if let Some(document) = migrate_from_ui_settings(ui_config_path).await {
@@ -137,10 +126,9 @@ impl OverridesController {
         Self::init_from(path).await
     }
 
-    /// Loads the overrides file at `path`. An absent file is an empty store;
-    /// the file is only created on first write. A malformed file logs a
-    /// warning and resolves nothing, and writes then fail on the re-read so
-    /// a hand-edited file is never silently clobbered.
+    /// An absent file is an empty store, created only on first write. A malformed file resolves
+    /// nothing, and writes then fail on the re-read so a hand-edited file is never silently
+    /// clobbered.
     pub async fn init_from(path: PathBuf) -> Self {
         let document = match load(&path).await {
             Ok(document) => document,
@@ -165,23 +153,20 @@ impl OverridesController {
         }
     }
 
-    /// Attaches the lm-sensors layer. Separate from the constructors because those load the
-    /// overrides document, which has nothing to say about lm-sensors.
+    /// Separate from the constructors because those load the overrides document, which has
+    /// nothing to say about lm-sensors.
     #[must_use]
     pub fn with_sensors_conf(mut self, sensors_conf: Rc<SensorsConf>) -> Self {
         self.sensors_conf = sensors_conf;
         self
     }
 
-    /// Takes an automatic backup before a write, when one is due.
     #[must_use]
     pub fn with_backups(mut self, backups: Rc<AutoBackups>) -> Self {
         self.backups = Some(backups);
         self
     }
 
-    /// An empty store not backed by a file, for tests of components that
-    /// hold the controller but do not exercise name persistence.
     #[cfg(test)]
     pub fn empty() -> Self {
         Self {
@@ -194,14 +179,10 @@ impl OverridesController {
         }
     }
 
-    /// A copy of the raw, sparse overrides document.
     pub fn document(&self) -> OverridesDocument {
         self.document.borrow().clone()
     }
 
-    /// The label the user's lm-sensors configuration gives a channel, which is the layer directly
-    /// under our own overrides, paired with the file that set it so the choice can be reported.
-    ///
     /// Takes the chip rather than a device UID because lm-sensors names chips, not our devices.
     /// A device we could not identify a chip for has nothing to match against.
     pub fn sensors_conf_label_source(
@@ -212,8 +193,6 @@ impl OverridesController {
         self.sensors_conf.label_source(chip?, channel_name)
     }
 
-    /// The lm-sensors configuration file that hides a channel, if one does.
-    ///
     /// Hiding is not a name, but it comes from the same file and follows the same rule that our
     /// own settings win, so it is answered here too.
     pub fn sensors_conf_ignore_source(
@@ -224,7 +203,6 @@ impl OverridesController {
         self.sensors_conf.ignore_source(chip?, channel_name)
     }
 
-    /// The user-set device name override, if any.
     pub fn device_name_override(&self, device_uid: &DeviceUID) -> Option<DeviceName> {
         self.document
             .borrow()
@@ -233,7 +211,6 @@ impl OverridesController {
             .and_then(|device| device.name.clone())
     }
 
-    /// The user-set channel label override, if any.
     pub fn channel_label_override(
         &self,
         device_uid: &DeviceUID,
@@ -247,10 +224,9 @@ impl OverridesController {
             .and_then(|channel| channel.label.clone())
     }
 
-    /// Copies the detected layers in. They cannot be constructor arguments: the repositories
-    /// consume this controller to build the very labels being copied, so nothing has been
-    /// detected yet when it is built. Called once at startup, right after the device map is
-    /// created. Until then, and in tests, resolution simply skips the layers it cannot see.
+    /// The detected layers cannot be constructor arguments: the repositories consume this
+    /// controller to build the very labels being copied, so nothing has been detected yet when
+    /// it is built. Until then, and in tests, resolution skips the layers it cannot see.
     pub fn capture_detected_names(&self, all_devices: &AllDevices, config: &Config) {
         let mut detected = DetectedNames::default();
         // The config list first: it holds hardware that is no longer present, and the live
@@ -284,8 +260,6 @@ impl OverridesController {
         );
     }
 
-    /// The label the driver reports for a channel, layer 3. `None` when the device is unknown or
-    /// reports no label for it.
     fn detected_channel_label(&self, device_uid: &DeviceUID, channel_name: &str) -> Option<String> {
         self.detected
             .get()?
@@ -295,22 +269,17 @@ impl OverridesController {
             .cloned()
     }
 
-    /// The device's detected name, or the one the config list remembers for hardware that is no
-    /// longer present.
     fn detected_device_name(&self, device_uid: &DeviceUID) -> Option<DeviceName> {
         self.detected.get()?.devices.get(device_uid).cloned()
     }
 
-    /// The chain's answer for a device, or `None` when no layer names it: not overridden, not
-    /// detected, and absent from the config device list. Callers that must render something
-    /// either way want [`Self::log_device_name`] instead.
     pub fn known_device_name(&self, device_uid: &DeviceUID) -> Option<DeviceName> {
         self.device_name_override(device_uid)
             .or_else(|| self.detected_device_name(device_uid))
     }
 
-    /// The whole chain for a device, highest layer first. `detected` is the caller's own answer
-    /// for layer 3, which callers holding the device pass to save a map lookup.
+    /// `detected` is the caller's own answer for layer 3, which callers holding the device pass
+    /// to save a map lookup.
     fn chain_device_name(
         &self,
         device_uid: &DeviceUID,
@@ -323,8 +292,8 @@ impl OverridesController {
             .unwrap_or_else(|| raw_name.to_owned())
     }
 
-    /// The whole chain for a channel, highest layer first. The lm-sensors layer sits inside
-    /// `detected`: a repository folds it into the label it reports at detection time.
+    /// The lm-sensors layer sits inside `detected`: a repository folds it into the label it
+    /// reports at detection time.
     fn chain_channel_label(
         &self,
         device_uid: &DeviceUID,
@@ -337,7 +306,6 @@ impl OverridesController {
             .unwrap_or_else(|| channel_name.to_owned())
     }
 
-    /// Resolves a device display name. Layer order: override > detected > raw.
     pub fn resolve_device_name(
         &self,
         device_uid: &DeviceUID,
@@ -347,15 +315,13 @@ impl OverridesController {
         self.chain_device_name(device_uid, detected, raw_name)
     }
 
-    /// Device display name for text that reaches log lines: plain like
-    /// [`Self::resolve_device_name`], and sanitized.
+    /// Sanitized because it reaches log lines.
     pub fn resolve_device_label(&self, device_uid: &DeviceUID, raw_name: &str) -> String {
         let name = self.chain_device_name(device_uid, None, raw_name);
         sanitize_for_log(&name).into_owned()
     }
 
-    /// Channel display label: override > detected > raw. Plain, not the
-    /// `Resolved (raw)` log form, and sanitized because it reaches log lines.
+    /// Sanitized because it reaches log lines.
     pub fn resolve_channel_label(
         &self,
         device_uid: &DeviceUID,
@@ -366,9 +332,6 @@ impl OverridesController {
         sanitize_for_log(&label).into_owned()
     }
 
-    /// Display form of a device and channel pair for text shown to the user:
-    /// `Device | Channel`, plain like [`Self::resolve_channel_label`] and sanitized the same.
-    /// `raw_device_name` is the caller's own name for the device.
     pub fn resolve_device_channel(
         &self,
         device_uid: &DeviceUID,
@@ -383,8 +346,6 @@ impl OverridesController {
         )
     }
 
-    /// Log display form of a device name: `Resolved (raw)` when the chain answers something
-    /// other than the raw name, plain raw otherwise.
     pub fn log_device_name(&self, device_uid: &DeviceUID, raw_name: &str) -> String {
         format_log_name(
             Some(self.chain_device_name(device_uid, None, raw_name)),
@@ -392,9 +353,8 @@ impl OverridesController {
         )
     }
 
-    /// Log display form of a channel name: `Resolved (raw)` when the chain answers something
-    /// other than the raw channel key, plain raw otherwise. The raw key is kept so a log line
-    /// still names the channel the way the config files and sysfs do.
+    /// The raw key is kept so a log line still names the channel the way the config files and
+    /// sysfs do.
     pub fn log_channel_name(&self, device_uid: &DeviceUID, channel_name: &str) -> String {
         format_log_name(
             Some(self.chain_channel_label(device_uid, channel_name, None)),
@@ -402,8 +362,6 @@ impl OverridesController {
         )
     }
 
-    /// Log display form of a device and channel pair: `Device (raw) | Channel (raw)`. The one
-    /// call sites use when they hold nothing but the pair of identifiers.
     pub fn log_device_channel(&self, device_uid: &DeviceUID, channel_name: &str) -> String {
         let raw_device_name = self
             .detected_device_name(device_uid)
@@ -415,8 +373,6 @@ impl OverridesController {
         )
     }
 
-    /// Sets or removes (`None`) the device name override.
-    /// `device_name_hint` refreshes the hand-editor hint line.
     pub async fn set_device_name(
         &self,
         device_uid: &DeviceUID,
@@ -433,9 +389,6 @@ impl OverridesController {
         .await
     }
 
-    /// Sets or removes (`None`) the channel label override. The two hints
-    /// refresh the hand-editor hint fields; a `None` hint keeps whatever
-    /// hint is already stored.
     pub async fn set_channel_label(
         &self,
         device_uid: &DeviceUID,
@@ -477,9 +430,8 @@ impl OverridesController {
         .await
     }
 
-    /// Removes every override for `channel_name`. Cascade for deliberate
-    /// entity deletion: custom sensor IDs are recycled, so a new sensor
-    /// must not inherit a deleted sensor's overrides.
+    /// Custom sensor IDs are recycled, so a new sensor must not inherit a deleted sensor's
+    /// overrides.
     pub async fn remove_channel(
         &self,
         device_uid: &DeviceUID,
@@ -525,9 +477,8 @@ impl OverridesController {
         Ok(moved.get())
     }
 
-    /// Read-modify-write against the file on disk. Re-reading narrows the
-    /// window where a daemon write clobbers a concurrent hand-edit. An `apply`
-    /// that returns an error aborts before any write, leaving the file intact.
+    /// Re-reading the file narrows the window where a daemon write clobbers a concurrent
+    /// hand-edit.
     async fn read_modify_write<F>(&self, apply: F) -> Result<()>
     where
         F: FnOnce(&mut OverridesDocument) -> Result<()>,
@@ -587,7 +538,6 @@ async fn save(path: &Path, document: &OverridesDocument) -> Result<()> {
         .with_context(|| format!("Writing overrides file {}", path.display()))
 }
 
-/// Reads and parses the file on disk. An absent file is an empty document.
 async fn load(path: &Path) -> Result<OverridesDocument> {
     if path.exists().not() {
         return Ok(OverridesDocument::default());
@@ -600,7 +550,6 @@ async fn load(path: &Path) -> Result<OverridesDocument> {
     Ok(document)
 }
 
-/// Validates that `contents` parse as an overrides document.
 pub fn validate(contents: &str) -> Result<()> {
     toml_edit::de::from_str::<OverridesDocument>(contents)
         .with_context(|| "Parsing overrides configuration")
@@ -622,14 +571,11 @@ fn format_log_name(resolved_name: Option<String>, raw_name: &str) -> String {
 /// grep the config files with, without pasting a 64 character hash into a log line.
 const UNNAMED_DEVICE_UID_CHARS: usize = 12;
 
-/// Stands in for a device no layer can name: not detected, and absent from the config device
-/// list. Rare, and the full UID is not worth a log line when it happens.
 fn unnamed_device(device_uid: &DeviceUID) -> String {
     let short: String = device_uid.chars().take(UNNAMED_DEVICE_UID_CHARS).collect();
     format!("unknown device ({short})")
 }
 
-/// Drops injection-capable characters from a name destined for a log line.
 fn sanitize_for_log(name: &str) -> Cow<'_, str> {
     if name.chars().any(is_forbidden_name_char) {
         Cow::Owned(
@@ -643,7 +589,6 @@ fn sanitize_for_log(name: &str) -> Cow<'_, str> {
 }
 
 /// Trims a user-supplied name and validates it with the daemon's
-/// canonical name rules (non-empty, length cap, no control characters).
 fn validate_name(name: &str) -> Result<String> {
     let trimmed = name.trim();
     validate_name_string(trimmed)?;
@@ -652,10 +597,6 @@ fn validate_name(name: &str) -> Result<String> {
     Ok(trimmed.to_owned())
 }
 
-/// One-time import of user-defined names from the UI settings blob
-/// (`config-ui.json`). Returns `None` when there is nothing to import or
-/// the blob is unreadable; the caller then starts with an empty store and
-/// the gate (overrides file absence) stays open for the next boot.
 async fn migrate_from_ui_settings(ui_config_path: &Path) -> Option<OverridesDocument> {
     if ui_config_path.exists().not() {
         return None;
@@ -706,9 +647,7 @@ async fn migrate_from_ui_settings(ui_config_path: &Path) -> Option<OverridesDocu
     Some(document)
 }
 
-/// Prepares a migrated name: trims, drops empties, and rejects
-/// injection-capable characters (debug-escaped in the log). Unlike API
-/// intake there is no length cap: pre-existing user data is preserved.
+/// Unlike API intake there is no length cap: pre-existing user data is preserved.
 fn migrated_name(name: Option<&str>) -> Option<DeviceName> {
     let trimmed = name?.trim();
     if trimmed.is_empty() {
@@ -721,7 +660,6 @@ fn migrated_name(name: Option<&str>) -> Option<DeviceName> {
     Some(trimmed.to_owned())
 }
 
-/// Minimal tolerant mirror of the UI settings blob: only the name fields.
 /// The blob stores maps as parallel arrays (`devices[i]` pairs with
 /// `device_settings[i]`, `names[j]` with `sensor_and_channel_settings[j]`).
 #[derive(Deserialize)]
@@ -748,7 +686,6 @@ struct UiChannelSettingsMirror {
     user_name: Option<String>,
 }
 
-/// True when every entry carries user data (the `prune` postcondition).
 fn is_pruned(document: &OverridesDocument) -> bool {
     document
         .devices
@@ -756,7 +693,7 @@ fn is_pruned(document: &OverridesDocument) -> bool {
         .all(|device| device.name.is_some() || device.channels.is_empty().not())
 }
 
-/// Drops entries that no longer carry user data (a hint alone is not data).
+/// A hint alone is not user data.
 fn prune(document: &mut OverridesDocument) {
     for device in document.devices.values_mut() {
         device.channels.retain(|_, channel| channel.label.is_some());
@@ -766,7 +703,6 @@ fn prune(document: &mut OverridesDocument) {
         .retain(|_, device| device.name.is_some() || device.channels.is_empty().not());
 }
 
-/// Renders the document with the banner and inline channel tables.
 fn render(document: &OverridesDocument) -> Result<String> {
     let mut doc =
         toml_edit::ser::to_document(document).context("Serializing overrides document")?;
@@ -802,7 +738,6 @@ fn expand_layout(doc: &mut DocumentMut) {
     }
 }
 
-/// Converts an inline table item into a standard table with a header.
 fn expand_to_table(item: &mut Item) {
     if let Item::Value(Value::InlineTable(inline)) = item {
         let table = std::mem::take(inline).into_table();
@@ -826,8 +761,6 @@ mod tests {
 
     #[test]
     fn migrate_device_uid_moves_overrides_and_persists() {
-        // Goal: a drive's label overrides follow it onto the wwid-derived UID, and the
-        // move survives a fresh load, so the rename is on disk and not just in memory.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -860,8 +793,6 @@ mod tests {
 
     #[test]
     fn migrate_device_uid_does_not_clobber_existing_overrides() {
-        // Goal: negative space. Real overrides already stored under the new UID must win,
-        // since merging two entries would silently discard one of the user's names.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -892,8 +823,7 @@ mod tests {
 
     #[test]
     fn migrate_device_uid_is_a_noop_without_overrides() {
-        // Goal: the common case. Almost no device has overrides, so the migration must
-        // cost nothing and must not create the file (which would close the migration gate).
+        // Creating the file would close the config-ui.json migration gate.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -911,8 +841,7 @@ mod tests {
 
     #[test]
     fn absent_file_starts_empty_and_is_not_created() {
-        // Goal: an absent file yields an empty store and stays absent, so the
-        // config-ui.json migration gate (file absence) is not broken by init.
+        // File absence is the config-ui.json migration gate, so init must not create it.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -928,8 +857,6 @@ mod tests {
 
     #[test]
     fn set_device_name_round_trips_through_disk() {
-        // Goal: a set override resolves immediately and survives a fresh
-        // load from the same file (write path and read path agree).
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -955,8 +882,6 @@ mod tests {
 
     #[test]
     fn resolution_layers_apply_in_order() {
-        // Goal: verify the layer order override > detected > raw for the
-        // device resolver, including the negative space (no override).
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let uid = DEVICE_UID.to_string();
@@ -979,7 +904,6 @@ mod tests {
         });
     }
 
-    /// A one-device map plus the config device list, the two layers bound after detection.
     fn device_context(
         name: &str,
         channels: &[(&str, Option<&str>)],
@@ -1012,8 +936,6 @@ mod tests {
 
     #[test]
     fn channel_log_name_falls_back_to_the_driver_label() {
-        // Goal: a log line names a channel the driver labelled, without the user having to
-        // rename it first. The raw key is kept so the line still maps to sysfs.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let (uid, all_devices, config) =
@@ -1022,8 +944,6 @@ mod tests {
             controller.capture_detected_names(&all_devices, &config);
 
             assert_eq!(controller.log_channel_name(&uid, "fan1"), "CPU Fan (fan1)");
-            // Negative space: a channel the driver does not label stays the bare key rather
-            // than growing an empty parenthetical.
             assert_eq!(controller.log_channel_name(&uid, "fan2"), "fan2");
 
             controller
@@ -1039,8 +959,7 @@ mod tests {
 
     #[test]
     fn resolution_does_not_touch_a_borrowed_device() {
-        // Goal: names are copied at startup, not read live, so a log line emitted while a
-        // repository holds a device borrowed for a status update cannot panic the daemon.
+        // A log line emitted while a repository holds the device borrowed must not panic.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let (uid, all_devices, config) =
@@ -1060,8 +979,7 @@ mod tests {
 
     #[test]
     fn device_log_name_falls_back_to_the_persisted_list() {
-        // Goal: a calibration or setting outlives its hardware, so a device absent at boot is
-        // still named from the config device list, which is never pruned.
+        // A calibration or setting outlives its hardware, so an absent device must still be named.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let (uid, all_devices, config) = device_context("nct6798", &[("fan1", None)]);
@@ -1073,7 +991,6 @@ mod tests {
                 "nct6798 | fan1"
             );
 
-            // The same UID with the device gone: the persisted list still names it.
             let absent: AllDevices = Rc::new(HashMap::new());
             let absent_controller =
                 OverridesController::init_from(overrides_path(&tmp).with_extension("two")).await;
@@ -1087,8 +1004,6 @@ mod tests {
 
     #[test]
     fn device_channel_display_form_uses_the_users_names() {
-        // Goal: text shown to the user names a device and channel as the UI does, without
-        // the raw keys of the log form. Method: no override first, then one for each half.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let controller = OverridesController::init_from(overrides_path(&tmp)).await;
@@ -1116,8 +1031,6 @@ mod tests {
 
     #[test]
     fn device_log_name_marks_a_uid_no_layer_knows() {
-        // Goal: the one case nothing can name reads as an unknown device, and never pastes a
-        // 64 character hash into the log line.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let (_, all_devices, config) = device_context("nct6798", &[("fan1", None)]);
@@ -1139,8 +1052,6 @@ mod tests {
 
     #[test]
     fn resolution_without_a_device_context_uses_the_layers_it_has() {
-        // Goal: the detected layers are bound after detection, so every resolution before that
-        // point, and every test that never binds them, still answers from the layers it has.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let uid = DEVICE_UID.to_string();
@@ -1163,8 +1074,6 @@ mod tests {
 
     #[test]
     fn device_labels_resolve_override_then_raw_and_are_sanitized() {
-        // Goal: refusal text names a device as the user does and leaks no control
-        // characters. Method: a raw driver name carrying an escape, then an override.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let uid = DEVICE_UID.to_string();
@@ -1189,7 +1098,6 @@ mod tests {
 
     #[test]
     fn channel_labels_resolve_override_then_detected_then_raw() {
-        // Goal: alert text shows the app's label and leaks no control characters.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let uid = DEVICE_UID.to_string();
@@ -1223,9 +1131,6 @@ mod tests {
 
     #[test]
     fn log_names_show_override_with_raw_in_parens() {
-        // Goal: the single log helper renders `Override (raw)` when an
-        // override differs, and plain raw otherwise, for devices and
-        // channels alike.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let uid = DEVICE_UID.to_string();
@@ -1251,7 +1156,6 @@ mod tests {
                 "Front Intake (fan1)"
             );
 
-            // An override equal to the raw name renders plain, not doubled.
             controller
                 .set_channel_label(&uid, HINT, &"fan2".to_string(), None, Some("fan2"))
                 .await
@@ -1262,8 +1166,6 @@ mod tests {
 
     #[test]
     fn hint_is_stamped_but_never_resolves() {
-        // Goal: the device_name hint is written for hand-editors but is not
-        // a resolution layer; a file with only a hint resolves to fallbacks.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1277,11 +1179,8 @@ mod tests {
 
             let contents = std::fs::read_to_string(&path).unwrap();
             assert!(contents.contains(&format!("device_name = \"{HINT}\"")));
-            // No device name override was set, so the hint must not leak in.
             assert_eq!(controller.resolve_device_name(&uid, None, "raw"), "raw");
 
-            // The channel hint is stamped alongside the label when provided,
-            // and is not a resolution layer either.
             controller
                 .set_channel_label(
                     &uid,
@@ -1303,8 +1202,6 @@ mod tests {
 
     #[test]
     fn channels_render_as_inline_tables_with_banner() {
-        // Goal: the written file matches the settled schema, with the banner
-        // on top and one inline table per channel under [devices.*.channels].
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1330,8 +1227,6 @@ mod tests {
 
     #[test]
     fn validation_trims_and_rejects_bad_names() {
-        // Goal: whitespace is trimmed, and both empty and over-length names
-        // are rejected without touching the file.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1370,8 +1265,6 @@ mod tests {
 
     #[test]
     fn removing_last_override_prunes_the_device_entry() {
-        // Goal: setting None removes the override, and an entry left with
-        // only the hint is dropped from the file entirely.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1392,8 +1285,6 @@ mod tests {
 
     #[test]
     fn remove_channel_cascades_only_that_channel() {
-        // Goal: the deliberate-deletion cascade removes exactly the deleted
-        // channel's entry and leaves sibling overrides intact.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1425,8 +1316,6 @@ mod tests {
 
     #[test]
     fn writes_preserve_concurrent_hand_edits() {
-        // Goal: mutations read-modify-write against the disk file, so an
-        // entry hand-added after init survives a daemon write.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1449,8 +1338,6 @@ mod tests {
 
     #[test]
     fn malformed_file_is_ignored_and_never_clobbered() {
-        // Goal: a file with a TOML error degrades to an empty store at init,
-        // and writes fail on the re-read instead of overwriting the file.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1467,8 +1354,6 @@ mod tests {
         });
     }
 
-    /// A realistic config-ui.json excerpt: two devices (one is the custom
-    /// sensors device), parallel arrays, unrelated fields present.
     fn ui_settings_fixture() -> &'static str {
         r##"{
             "devices": ["uid-a", "uid-custom"],
@@ -1494,9 +1379,6 @@ mod tests {
 
     #[test]
     fn migration_imports_user_names_and_writes_the_file() {
-        // Goal: with no overrides file, userNames from config-ui.json are
-        // imported for devices, channels, and custom sensors, and the file
-        // is written so the gate closes for subsequent boots.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1537,8 +1419,6 @@ mod tests {
 
     #[test]
     fn migration_gate_respects_existing_overrides_file() {
-        // Goal: an existing overrides file, even an empty one, blocks the
-        // migration entirely; user data is never overwritten.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1554,8 +1434,6 @@ mod tests {
 
     #[test]
     fn migration_tolerates_garbage_and_absence() {
-        // Goal: an unparseable or absent blob degrades to an empty store
-        // and creates no file, leaving the gate open for the next boot.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1574,8 +1452,6 @@ mod tests {
 
     #[test]
     fn migration_without_user_names_creates_no_file() {
-        // Goal: a blob whose entries carry no userNames yields nothing; no
-        // file is written so a later rename still starts from a clean gate.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1593,8 +1469,6 @@ mod tests {
 
     #[test]
     fn migration_skips_unsafe_names_and_trims() {
-        // Goal: injection-capable names are dropped, whitespace is trimmed,
-        // and over-cap lengths are preserved (existing user data).
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1625,8 +1499,7 @@ mod tests {
 
     #[test]
     fn unknown_keys_are_tolerated_on_read() {
-        // Goal: forward compatibility; a file written by a newer daemon with
-        // extra fields (e.g. color) still loads and resolves labels.
+        // Forward compatibility: a file written by a newer daemon must still load.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1652,8 +1525,6 @@ mod tests {
 
     #[test]
     fn format_log_name_strips_control_characters() {
-        // Goal: hand-edited override names reach the log helper unvalidated,
-        // so the helper drops injection-capable characters (ESC here) itself.
         let tainted = "Pump\u{1b}[31m".to_string();
         let formatted = format_log_name(Some(tainted), "hwmon2");
         assert!(formatted.chars().any(is_forbidden_name_char).not());
@@ -1666,8 +1537,6 @@ mod tests {
 
     #[test]
     fn save_publishes_atomically_without_leaving_a_temp_file() {
-        // Goal: writes go through a temp file + rename, so a crash cannot
-        // leave a partial file and no temp sibling remains afterwards.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);
@@ -1692,9 +1561,6 @@ mod tests {
 
     #[test]
     fn channel_overrides_are_capped_per_device() {
-        // Goal: bound file growth. A device accepts up to the cap of distinct
-        // channel overrides; a further new channel is rejected, while updating
-        // an already-stored channel still succeeds.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let uid = DEVICE_UID.to_string();
@@ -1725,8 +1591,6 @@ mod tests {
 
     #[test]
     fn channel_label_rejects_forbidden_key() {
-        // Goal: the channel name becomes a TOML key with no liveness check, so
-        // an injection-capable key is rejected before anything is written.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let path = overrides_path(&tmp);

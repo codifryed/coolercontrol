@@ -9,17 +9,11 @@
 #include <QWebEngineUrlRequestInterceptor>
 
 /*
-  Confines the web engine to the configured daemon.
+  The daemon address is user-configurable, so a mistyped or malicious address would
+  otherwise be rendered like any web page: scripts, remote fonts, outbound requests and
+  all. The daemon's strict CSP does nothing for a host that is not the daemon.
 
-  This app embeds a browser, and its address is user-configurable, so a mistyped or
-  malicious address would otherwise be rendered like any web page: scripts, remote
-  fonts, outbound requests and all. The daemon serves a strict CSP, but that only
-  applies once you are actually talking to the daemon; it does nothing for a host that
-  is not one.
-
-  So requests are allowed only to the configured origin, plus the local schemes Qt and
-  the SPA legitimately need. External links are unaffected: they never reach here,
-  because newWindowRequested hands them to the system browser instead.
+  External links never reach here: newWindowRequested hands them to the system browser.
 */
 class OriginFilter final : public QWebEngineUrlRequestInterceptor {
  public:

@@ -24,15 +24,12 @@ export function newCustomSensorId(
     throw new Error('Could not generate a unique Custom Sensor ID')
 }
 
-// A temp or channel a sensor can read, as the source pickers show it.
 export interface AvailableSource {
     deviceUID: UID
-    // The internal temp or channel name.
     name: string
     frontendName: string
     lineColor: string
     weight: number
-    // The current value, formatted.
     value: string
 }
 
@@ -42,19 +39,16 @@ export interface AvailableSourceGroup {
     sources: Array<AvailableSource>
 }
 
-// The display names and colors of a device and its sensors.
 export interface SourceLabels {
     name: string
     sensorsAndChannels: Map<string, { name: string; color: string }>
 }
 
-// The sensor being edited, as far as the source rules need it.
 export interface EditedSensor {
     id: string
     parents: Array<string>
 }
 
-// Every temp or channel of `status` that reports `metric`, with its value as displayed.
 function metricEntries(metric: CustomSensorMetric, status: Status): Array<[string, string]> {
     if (metric === CustomSensorMetric.Temp) {
         return status.temps.map((temp) => [temp.name, temp.temp.toFixed(1)])
@@ -85,7 +79,6 @@ function channelValue(
     }
 }
 
-// The live value of `metric` among a temp or channel's current values, as displayed.
 export function liveValue(
     metric: CustomSensorMetric,
     values: ChannelValues | undefined,
@@ -106,10 +99,8 @@ export function liveValue(
     }
 }
 
-// What a sensor of `metric` can take as a source: every temp for a temperature sensor,
-// otherwise every channel reporting that metric. Other Custom Sensors qualify only when
-// they share the metric and the one-level hierarchy allows it: a sensor that is already a
-// child takes none, and neither itself nor a sensor with children can become its child.
+// Custom Sensors nest one level: a sensor that is already a child takes none, and neither
+// itself nor a sensor with children can become its child.
 export function availableSources(
     devices: Iterable<Device>,
     metric: CustomSensorMetric,
@@ -164,7 +155,7 @@ export const SCALE_MAGNITUDE_MAX = 1_000_000
 export const TIME_WINDOW_SECONDS_MIN = 1
 export const TIME_WINDOW_SECONDS_MAX = 300
 
-// The largest offset, in either direction, the daemon takes for a metric.
+// Mirrors the daemon's offset limit, in either direction.
 export function offsetLimit(metric: CustomSensorMetric): number {
     return metric === CustomSensorMetric.Temp ? TEMP_OFFSET_LIMIT : CHANNEL_OFFSET_LIMIT
 }
@@ -176,7 +167,6 @@ export function isUsableScale(scale: number | null | undefined): boolean {
     return magnitude >= SCALE_MAGNITUDE_MIN && magnitude <= SCALE_MAGNITUDE_MAX
 }
 
-// What the editor holds when Save is pressed.
 export interface EditorState {
     type: CustomSensorType
     metric: CustomSensorMetric
@@ -188,7 +178,7 @@ export interface EditorState {
     timeWindowSeconds: number | null | undefined
 }
 
-// Whether the daemon would take the sensor as entered, so Save can be offered.
+// Mirrors the daemon's validation, so Save is only offered for a sensor it would take.
 export function canSave(state: EditorState): boolean {
     switch (state.type) {
         case CustomSensorType.Mix:

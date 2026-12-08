@@ -24,7 +24,7 @@ import { useToast } from '@/shell/toast'
 import { useRouter } from 'vue-router'
 
 interface Props {
-    name: string // profileName
+    name: string
     type: ProfileType
     speedFixed?: number
     memberIds: Array<UID>
@@ -64,7 +64,7 @@ const removeLocallyCreatedFunction = (): void => {
         return
     }
     if (props.newFunction!.uid === '0') {
-        return // can't delete default
+        return
     }
     settingsStore.functions.splice(functionIndex, 1)
 }

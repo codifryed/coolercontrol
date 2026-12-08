@@ -2,9 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The catalogs are hand-authored, so the only thing keeping them honest is this
-// file. The settings check runs in both directions: a new row without an id, or
-// an id without a catalog entry, fails here rather than silently dropping out
-// of search months later.
+// file.
 
 import { describe, expect, it } from 'vitest'
 import en from '@/i18n/locales/en.ts'
@@ -20,8 +18,7 @@ const localeFiles = import.meta.glob('../../../i18n/locales/*.ts', { eager: true
 const LOCALE_COUNT = 12
 
 // Read as source rather than imported: the router module pulls in ShellLayout,
-// which touches window.matchMedia at module scope. The names are literals in
-// that file, so the source is as good a check and has no side effects.
+// which touches window.matchMedia at module scope.
 const routerSource = Object.values(
     import.meta.glob('../../../router/index.ts', {
         query: '?raw',
@@ -71,9 +68,8 @@ describe('settings catalog', () => {
         expect(missing).toEqual([])
     })
 
-    // Static ids are rows the palette can name. The Custom Theme card is indexed
-    // once as a page instead: its colour pickers sit behind a dynamic `:id`,
-    // and its theme code rows are listed in UNCATALOGUED_ROW_IDS.
+    // The Custom Theme card is indexed once as a page instead: its colour
+    // pickers sit behind a dynamic `:id`.
     it('has a catalog entry for every static row id', () => {
         const ids = [...appSettings.matchAll(/<UiSettingRow\b[^>]*?\sid="([^"]+)"/g)].map(
             (match) => match[1],

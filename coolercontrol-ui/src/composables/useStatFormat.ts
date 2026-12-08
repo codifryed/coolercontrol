@@ -16,19 +16,15 @@ import {
 
 export interface StatFormat {
     unitSuffix: (line: LineKey) => string
-    // A stat with its unit, or '-' when there is none.
     formatStat: (value: number | null | undefined, line: LineKey) => string
     formatJitter: (value: number | null | undefined, line: LineKey) => string
-    // What the window stats cover: the time range, or the visible span when zoomed.
     windowLabelOf: (payload: WindowStatsPayload | null, rangeMinutes: number) => string
 }
 
-// Stat text for the time chart's legend and stats panel, in the user's frequency precision.
 export function useStatFormat(): StatFormat {
     const settingsStore = useSettingsStore()
     const { t } = useI18n()
 
-    // An rpm line takes the unit its channel's label names.
     const unitSuffix = (line: LineKey): string =>
         line.dataType === DataType.RPM
             ? ` ${settingsStore.rpmUnit(line.deviceUID, line.channelName)}`

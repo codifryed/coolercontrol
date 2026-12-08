@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tokio backend for the runtime facade: a current-thread runtime with a `LocalSet`, so tasks stay
-//! on the main thread and need not be `Send`. See `super` for the facade contract.
-use std::future::{poll_fn, Future};
+//! A current-thread runtime with a `LocalSet`, so tasks stay on the main thread and need not be
+//! `Send`.
+use std::future::Future;
 use std::ops::Not;
-use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use log::info;
@@ -22,14 +21,10 @@ pub use tokio::time::{sleep, timeout};
 /// good, so the cap is what bounds a run of stalled one-shot reads, with room left for the rest.
 const BLOCKING_THREADS_MAX: usize = 256;
 
-/// How long an idle blocking thread lingers for the next job before it exits.
 const BLOCKING_THREAD_KEEP_ALIVE: Duration = Duration::from_secs(60);
 
-/// Initialize and run the main single-threaded runtime to completion.
 pub fn runtime<F: Future>(future: F) -> F::Output {
-    // Mask termination signals before the runtime and the tokio sidecar spawn any threads, so
-    // every thread, and every process spawned later, inherits the mask. `shutdown_signal` lifts it
-    // once its listeners exist. See `block_termination_signals`.
+    // Masked before the runtime and the sidecar spawn any threads. See `block_termination_signals`.
     block_termination_signals();
     // A failed build means the OS denied the epoll reactor at startup; the daemon cannot run
     // without it, so failing fast is correct.
@@ -60,8 +55,6 @@ pub fn log_ignored_driver_override() {
     }
 }
 
-/// Initialize and run a runtime for tests.
-///
 /// Each call builds its own runtime, so callers may run in parallel. `#[serial]` only excludes
 /// other `#[serial]` tests, never the rest of the suite, so it is not a licence to touch
 /// process-global state such as the environment or the current directory.
@@ -75,7 +68,6 @@ pub fn test_runtime<F: Future>(future: F) -> F::Output {
     output
 }
 
-/// Spawn a `!Send` future on the current-thread runtime, detached (fire-and-forget).
 pub fn spawn<F>(future: F)
 where
     F: Future + 'static,
@@ -84,9 +76,7 @@ where
     tokio::task::spawn_local(future);
 }
 
-/// Spawn a `!Send` future eagerly and return an awaitable handle. Test-only: tests need a task to
-/// run concurrently and then await its result. The handle maps the backend join error to
-/// `super::JoinError`; dropping it before awaiting detaches the task.
+/// Dropping the handle before awaiting detaches the task.
 #[cfg(test)]
 pub fn spawn_task<F>(future: F) -> SpawnTask<F::Output>
 where
@@ -95,7 +85,6 @@ where
     SpawnTask(tokio::task::spawn_local(future))
 }
 
-/// Awaitable handle returned by `spawn_task`. See `spawn_task`.
 #[cfg(test)]
 pub struct SpawnTask<T>(tokio::task::JoinHandle<T>);
 
@@ -113,11 +102,8 @@ impl<T> Future for SpawnTask<T> {
     }
 }
 
-/// Run a blocking closure on the runtime's blocking-thread pool and await its result.
-///
-/// The returned future is lazy: the closure is spawned when first polled. If the future is dropped
-/// (e.g. a `timeout` fires) the blocking thread runs to completion in the background (tokio does
-/// not cancel blocking tasks).
+/// If the future is dropped (e.g. a `timeout` fires) the blocking thread still runs to completion:
+/// tokio does not cancel blocking tasks.
 pub async fn spawn_blocking<F, T>(f: F) -> Result<T, super::JoinError>
 where
     F: FnOnce() -> T + Send + 'static,
@@ -128,12 +114,11 @@ where
         .map_err(|err| super::JoinError::new(err.to_string()))
 }
 
-/// Sleep until the given deadline. Takes a `std::time::Instant` so call sites stay runtime-neutral.
+/// Takes a `std::time::Instant` so call sites stay runtime-neutral.
 pub async fn sleep_until(deadline: Instant) {
     tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
 }
 
-/// An interval whose first tick completes at once and whose later ticks land on the start's phase.
 pub fn interval(period: Duration) -> Interval {
     assert!(period.is_zero().not());
     Interval {
@@ -143,9 +128,9 @@ pub fn interval(period: Duration) -> Interval {
     }
 }
 
-/// See `interval`. A tick called late waits for the next boundary, skipping the ones it missed.
-/// tokio's own interval would instead fire at once, off the phase, which moves every later
-/// main-loop tick that follows a long one.
+/// A tick called late waits for the next boundary, skipping the ones it missed. tokio's own
+/// interval would instead fire at once, off the phase, which moves every later main-loop tick that
+/// follows a long one.
 pub struct Interval {
     start: Instant,
     period: Duration,
@@ -174,8 +159,8 @@ impl Interval {
     }
 }
 
-/// The signals the daemon shuts down on. `SIGQUIT` is the one the REST `/shutdown` endpoint sends
-/// itself, so a restart from the UI rides on this set just as `systemctl stop` does.
+/// `SIGQUIT` is the one the REST `/shutdown` endpoint sends itself, so a restart from the UI rides
+/// on this set just as `systemctl stop` does.
 fn termination_signals() -> SigSet {
     let mut set = SigSet::empty();
     set.add(Signal::SIGINT);
@@ -184,8 +169,6 @@ fn termination_signals() -> SigSet {
     set
 }
 
-/// Block `SIGINT`, `SIGTERM`, and `SIGQUIT` on the current thread.
-///
 /// Called on the main thread before the runtime and the tokio sidecar spawn their threads, so
 /// every thread, and every process spawned later, inherits the mask. That buys two things:
 ///
@@ -209,9 +192,8 @@ fn block_termination_signals() {
     }
 }
 
-/// Unblock `SIGINT`, `SIGTERM`, and `SIGQUIT` on the current thread, so the handlers can actually
-/// receive them. Only the thread awaiting `shutdown_signal` calls this; every other thread, and
-/// every child process, keeps the startup mask `block_termination_signals` set.
+/// Only the thread awaiting `shutdown_signal` calls this; every other thread, and every child
+/// process, keeps the startup mask.
 fn unblock_termination_signals() {
     // `SIG_UNBLOCK` subtracts from the current mask, leaving unrelated masked signals alone. The
     // failure mode matches `block_termination_signals`: report and continue.
@@ -220,9 +202,6 @@ fn unblock_termination_signals() {
     }
 }
 
-/// Complete when any process-termination signal is received (`SIGINT`/Ctrl-C, `SIGTERM`,
-/// `SIGQUIT`). The caller decides what to do on completion (typically cancel the run token).
-///
 /// Lifts the startup mask from `block_termination_signals` once the listeners exist, and puts it
 /// back before returning.
 pub async fn shutdown_signal() {
@@ -236,18 +215,11 @@ pub async fn shutdown_signal() {
     // This is the only thread that ever unmasks, so a process-directed signal is steered to the
     // one thread waiting for it, and anything left pending from startup is delivered now.
     unblock_termination_signals();
-    // Raced by hand, like the select it replaces, so a ready listener returns before the others are
-    // polled again.
-    poll_fn(|cx| {
-        let sigint_state = sigint.poll_recv(cx);
-        let sigterm_state = sigterm.poll_recv(cx);
-        let sigquit_state = sigquit.poll_recv(cx);
-        if sigint_state.is_ready() || sigterm_state.is_ready() || sigquit_state.is_ready() {
-            return Poll::Ready(());
-        }
-        Poll::Pending
-    })
-    .await;
+    tokio::select! {
+        _ = sigint.recv() => {}
+        _ = sigterm.recv() => {}
+        _ = sigquit.recv() => {}
+    }
     // tokio's handlers stay installed, so a second Ctrl-C or a stray SIGTERM would be caught and
     // dropped. Re-masking keeps it pending through graceful shutdown instead.
     block_termination_signals();
@@ -256,16 +228,13 @@ pub async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nix::sys::signal::{pthread_sigmask, SigmaskHow};
+    use nix::sys::signal::{pthread_sigmask, raise, SigmaskHow};
+    use std::future::poll_fn;
     use std::ops::Not;
     use std::pin::pin;
+    use std::task::Poll;
 
-    /// Goal: `block_termination_signals` must leave SIGINT, SIGTERM, and SIGQUIT masked on the
-    /// calling thread. Every thread and every child process inherits that mask from startup, which
-    /// is what keeps a signal arriving before the listeners exist, or a cgroup-wide `SIGTERM` aimed
-    /// at liqctld, from taking the default action mid-shutdown. Method: snapshot the current mask,
-    /// apply the block, read the mask back and assert all three are members, then restore the
-    /// snapshot so the shared test-runner thread is left as found.
+    /// Restores the snapshot so the shared test-runner thread is left as found.
     #[test]
     fn block_termination_signals_masks_int_term_quit() {
         let mut original = SigSet::empty();
@@ -285,11 +254,9 @@ mod tests {
             .expect("restore original signal mask");
     }
 
-    /// Goal: `unblock_termination_signals` must clear exactly the three termination signals and
-    /// leave anything else the thread has masked alone, since it runs on a live runtime thread
-    /// whose mask is not ours alone to reset. Method: mask an unrelated signal alongside the three,
-    /// unblock, then read the mask back; restore before asserting so a failure cannot leave the
-    /// shared test-runner thread masked.
+    /// Only the three may be cleared: this runs on a live runtime thread whose mask is not ours
+    /// alone to reset. The mask is restored before asserting so a failure cannot leave the shared
+    /// test-runner thread masked.
     #[test]
     fn unblock_termination_signals_clears_only_the_termination_set() {
         let mut original = SigSet::empty();
@@ -314,14 +281,8 @@ mod tests {
         assert!(now_masked.contains(Signal::SIGUSR1));
     }
 
-    /// Goal: the daemon masks termination signals at startup, and tokio delivers them through a
-    /// process-wide `sigaction` handler that a blocked signal never reaches. So the thread awaiting
-    /// `shutdown_signal` must unmask as soon as its listeners exist, or the daemon is deaf to every
-    /// termination signal: `/shutdown` (which sends the process SIGQUIT) does nothing and
-    /// `systemctl stop` has to escalate to SIGKILL. Method: block the signals the way `runtime`
-    /// does, poll `shutdown_signal` exactly once, and read the thread's mask back. No signal is
-    /// ever raised, so the shared test process is untouched; the original mask is put back before
-    /// the assertions so a failure cannot strand the thread.
+    /// No signal is ever raised, so the shared test process is untouched; the original mask is put
+    /// back before the assertions so a failure cannot strand the thread.
     #[test]
     fn shutdown_signal_lifts_the_startup_mask_once_handlers_are_installed() {
         test_runtime(async {
@@ -352,10 +313,33 @@ mod tests {
         });
     }
 
-    /// Goal: a tick called late waits for the next boundary of the start's phase, as compio's
-    /// interval did, rather than firing at once off the phase or bursting the missed ticks. The
-    /// main loop's timing model depends on it. Method: take the first tick, stall three and a half
-    /// periods, then time the next tick: it must wait out the rest of the period it landed in.
+    /// `raise` targets this thread alone, and the first poll has installed tokio's handler, so the
+    /// signal is caught rather than ending the test process.
+    #[test]
+    fn shutdown_signal_returns_once_a_termination_signal_arrives() {
+        test_runtime(async {
+            let mut original = SigSet::empty();
+            pthread_sigmask(SigmaskHow::SIG_SETMASK, None, Some(&mut original))
+                .expect("read current signal mask");
+
+            block_termination_signals();
+            let (first, returned) = {
+                let mut waiting = pin!(shutdown_signal());
+                let first = poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx))).await;
+                raise(Signal::SIGTERM).expect("raise SIGTERM");
+                let returned = timeout(Duration::from_secs(5), waiting).await.is_ok();
+                (first, returned)
+            };
+            pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&original), None)
+                .expect("restore original signal mask");
+
+            assert!(first.is_pending());
+            assert!(returned, "SIGTERM must end the wait");
+        });
+    }
+
+    /// Stalled three and a half periods, the next tick must wait out the rest of the period it
+    /// landed in.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_late_tick_waits_for_the_next_boundary() {
@@ -372,9 +356,6 @@ mod tests {
         });
     }
 
-    /// Goal: the runtime must end even with a blocking job still parked, as a read that never
-    /// answers leaves one. Method: park a job on a channel nobody sends on, let the runtime
-    /// return, and confirm the call comes back.
     #[test]
     fn a_parked_blocking_job_does_not_hold_the_runtime() {
         let (_never, parked) = std::sync::mpsc::channel::<()>();

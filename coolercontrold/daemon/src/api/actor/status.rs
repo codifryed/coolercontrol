@@ -257,13 +257,10 @@ impl StatusHandle {
         &self.broadcaster
     }
 
-    /// Sends every device's most recent status to the SSE subscribers.
-    ///
-    /// For the main loop, once a tick, so the devices are read here. The actor is a task on
-    /// the same thread: asking it would cost the runtime two more turns a tick, one for the
-    /// request and one for the reply, each with an `epoll_wait` that finds nothing.
+    /// Reads the devices here rather than asking the actor. The actor is a task on the same
+    /// thread: asking it would cost the runtime two more turns a tick, one for the request
+    /// and one for the reply, each with an `epoll_wait` that finds nothing.
     pub fn broadcast_status(&self, all_devices: &AllDevices) {
-        // only collect statuses if we have listeners:
         if self.broadcaster.receiver_count() == 0 {
             return;
         }
@@ -361,8 +358,7 @@ mod tests {
     use std::collections::HashMap;
     use std::rc::Rc;
 
-    /// Goal: a tick's broadcast reaches a subscriber without a turn of the actor. Method:
-    /// broadcast before the scope has polled the actor once, and read the channel at once.
+    /// The broadcast is read before the scope has polled the actor once.
     #[test]
     fn a_broadcast_reaches_subscribers_without_the_actor() {
         let device = Device::new(
@@ -402,7 +398,6 @@ mod tests {
         });
     }
 
-    /// `count` devices, each with a history of one temp.
     #[cfg(feature = "gated-tests")]
     fn devices_with_history(count: u8) -> AllDevices {
         use crate::device::{Status, TempStatus};
@@ -431,7 +426,6 @@ mod tests {
         all_devices
     }
 
-    /// The allocations of one warm broadcast of `all_devices`, with or without a subscriber.
     #[cfg(feature = "gated-tests")]
     fn warm_broadcast_allocations(all_devices: &AllDevices, subscribed: bool) -> u64 {
         crate::rt::test_runtime(async {
@@ -455,9 +449,6 @@ mod tests {
         })
     }
 
-    /// Goal: a tick's broadcast allocates nothing while nobody listens, and with a subscriber
-    /// a fixed two times plus twice per device. Method: count a warm broadcast of one device
-    /// and of three, without and with a subscriber.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_broadcast_allocates_only_for_subscribers_and_per_device() {

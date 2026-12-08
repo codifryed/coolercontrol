@@ -29,6 +29,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+/// Enough recent logs while still easy to scroll in the UI.
 const LOG_BUFFER_LINE_SIZE: usize = 500;
 // Bounds for the UI-facing ring buffer; the journal/stderr sink always keeps full lines.
 // liqctld can relay huge single lines (Python tracebacks), so entries are truncated and the
@@ -164,8 +165,6 @@ fn env_log_level() -> Option<LevelFilter> {
     LevelFilter::from_str(&log_level).ok()
 }
 
-/// Logs the daemon/host banner (version, OS, board, BIOS, desktop) to the journal.
-///
 /// Read on the blocking pool: the desktop scan reads every process's environment, and each of
 /// those reads waits on that process's memory map lock, which a stuck process can hold.
 async fn log_system_info() {
@@ -175,7 +174,6 @@ async fn log_system_info() {
     }
 }
 
-/// What the startup banner shows, read in one go off the runtime thread.
 struct SystemBanner {
     name: String,
     os: String,
@@ -224,8 +222,6 @@ impl SystemBanner {
     }
 }
 
-/// One DMI identity attribute, trimmed, or empty when it does not read as text.
-///
 /// Blocking calls: callers run it on the blocking pool.
 pub fn read_dmi_system_info(name: &str) -> String {
     let path = PathBuf::from(format!("/sys/devices/virtual/dmi/id/{name}"));
@@ -236,8 +232,6 @@ pub fn read_dmi_system_info(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The desktops and session types named in any process's environment.
-///
 /// Blocking calls, for the blocking pool. An environment past `cc_fs::ATTRIBUTE_MAX_BYTES` is
 /// skipped, as is one that is not text.
 fn read_xdg_desktop_info() -> Result<(String, String)> {
@@ -284,7 +278,6 @@ fn read_xdg_desktop_info() -> Result<(String, String)> {
     }
 }
 
-/// This is our own Logger, which handles appropriate logging dependent on the environment.
 struct CCLogger {
     max_level: LevelFilter,
     log_filter: Logger,
@@ -293,7 +286,6 @@ struct CCLogger {
 }
 
 impl CCLogger {
-    /// Logs to `journal` when given, to stderr otherwise.
     fn new(
         level_info: LogLevelInfo,
         journal: Option<JournalLog>,
@@ -319,8 +311,6 @@ impl CCLogger {
             )
         };
         let log_buf_handle = LogBufHandle::new(run_token).with_level_info(level_info);
-        // We use a 2nd logger here for now. It's not super efficient, but in normal circumstances
-        // we rarely log anything anyway.
         let buf_logger = Box::new(
             env_logger::Builder::new()
                 .filter_level(max_level)
@@ -371,7 +361,7 @@ impl CCLogger {
             .filter_module("tracing", lib_disabled_level)
             .filter_module("aide", lib_disabled_level)
             .filter_module("tower_http", lib_disabled_level)
-            // hyper now uses tracing, but doesn't seem to log as other "tracing crates" do.
+            // No effect: hyper 1.x is built here without tracing or log.
             .filter_module("hyper", lib_log_level)
             .filter_module("h2", lib_disabled_level) // h2::codec writes every frame
             .filter_module("tower_sessions_core", lib_very_reduced_level)
@@ -389,12 +379,10 @@ impl CCLogger {
 }
 
 impl Log for CCLogger {
-    /// Whether this logger is enabled.
     fn enabled(&self, metadata: &Metadata) -> bool {
         self.log_filter.enabled(metadata)
     }
 
-    /// Logs the messages and filters them by matching against the `env_logger` filter
     fn log(&self, record: &Record) {
         if self.log_filter.matches(record) {
             self.sink.log(record);
@@ -444,7 +432,6 @@ fn panic_drain_timeout(current: ThreadId, main_thread: ThreadId) -> Duration {
     }
 }
 
-/// How a record reaches the `cc-log` thread, which owns the journal or stderr.
 enum SinkFeed {
     /// The journal takes records, and stamps each one as it arrives.
     Journal(LogWriter<QueuedRecord>),
@@ -545,7 +532,6 @@ fn report_formatter(
     }
 }
 
-/// A pipe target whose writes are taken back out with `take`.
 #[derive(Clone, Default)]
 struct LineBuf(Arc<Mutex<Vec<u8>>>);
 
@@ -626,9 +612,8 @@ impl LogBufferActor {
         &mut self.msg_receiver
     }
 
-    /// Handles one received message, then drains everything already queued so a burst of
-    /// lines broadcasts as ONE coalesced event instead of one event per line. Bounded by
-    /// the channel capacity so cancellation stays responsive under sustained spam.
+    /// Drains everything already queued so a burst of lines broadcasts as one coalesced event.
+    /// Bounded by the channel capacity so cancellation stays responsive under sustained spam.
     fn handle_burst(&mut self, first_msg: CCLogBufferMessage) {
         // broadcast::send takes ownership, so no buffer to reuse; String::new() defers allocation.
         let mut pending_broadcast = String::new();
@@ -691,8 +676,7 @@ impl LogBufferActor {
             timestamp: Local::now(),
             message,
         });
-        // Evict oldest entries until back under both bounds. Terminates: each iteration
-        // pops one entry, and an empty buffer is trivially under budget.
+        // Terminates: each iteration pops one entry, and an empty buffer is under budget.
         while self.buf.len() > LOG_BUFFER_LINE_SIZE || self.buf_bytes > LOG_BUFFER_MAX_BYTES {
             let Some(evicted) = self.buf.pop_front() else {
                 break;
@@ -705,7 +689,6 @@ impl LogBufferActor {
     }
 }
 
-/// Truncates one formatted log line to the entry cap on a char boundary, marking the cut.
 fn truncate_entry(mut log: String) -> String {
     if log.len() <= LOG_ENTRY_MAX_BYTES {
         return log;
@@ -789,7 +772,6 @@ impl LogBufHandle {
 async fn run_log_buf_actor(mut log_buf_actor: LogBufferActor, cancel_token: CancellationToken) {
     loop {
         tokio::select! {
-        // guarantees that this task is shut down.
         () = cancel_token.cancelled() => {
             log_buf_actor.buf.clear();
             log_buf_actor.buf_bytes = 0;
@@ -867,7 +849,6 @@ mod tests {
     use serial_test::serial;
     use std::io::Write;
 
-    // Goal: the guard restores the previous max level even when the test panics while it is held.
     #[test]
     #[serial]
     fn max_level_guard_restores_the_level_on_panic() {
@@ -888,9 +869,8 @@ mod tests {
         assert_eq!(log::max_level(), before);
     }
 
-    // Goal: the synchronous `Write` impl delivers a line to the buffer actor via `try_send` (no
-    // runtime handle), and `get_logs` returns it. The actor drains the bounded channel FIFO, so the
-    // logged line is processed before the later `GetLogs` request resolves.
+    // The actor drains the bounded channel FIFO, so the logged line is processed before the
+    // later `GetLogs` request resolves.
     #[test]
     fn write_delivers_line_to_buffer_actor() {
         crate::rt::test_runtime(async {
@@ -901,8 +881,6 @@ mod tests {
         });
     }
 
-    // Goal: writes past the channel capacity must not panic or block (they drop), since `write` is
-    // called synchronously from threads with no runtime. We never drain here, so the channel fills.
     #[test]
     fn write_does_not_block_or_panic_when_channel_full() {
         crate::rt::test_runtime(async {
@@ -913,9 +891,7 @@ mod tests {
         });
     }
 
-    // Goal: an oversized line is truncated on a char boundary to the entry cap with a marker,
-    // while short lines pass through untouched. A multi-byte char spanning the cut position
-    // must not split (String::truncate would panic).
+    // A multi-byte char spanning the cut position must not split: String::truncate would panic.
     #[test]
     fn oversized_entry_is_truncated_with_marker() {
         let short = truncate_entry("short line\n".to_owned());
@@ -933,9 +909,6 @@ mod tests {
         assert!(truncated.ends_with(LOG_TRUNCATION_MARKER));
     }
 
-    // Goal: the buffer evicts oldest entries once total bytes exceed the budget, so GET /logs
-    // can never return more than LOG_BUFFER_MAX_BYTES. Methodology: push ~7 KB entries until
-    // well past the budget, then verify total size and that only the oldest lines are gone.
     #[test]
     fn buffer_evicts_oldest_past_byte_budget() {
         crate::rt::test_runtime(async {
@@ -952,8 +925,6 @@ mod tests {
         });
     }
 
-    // Goal: the entry-count cap holds independently of bytes: pushing more than the cap
-    // drops the oldest lines and keeps exactly the newest LOG_BUFFER_LINE_SIZE.
     #[test]
     fn buffer_evicts_oldest_past_entry_cap() {
         crate::rt::test_runtime(async {
@@ -969,10 +940,8 @@ mod tests {
         });
     }
 
-    // Goal: a burst of writes queued before the actor runs must broadcast as ONE coalesced
-    // event containing every line, not one event per line. Methodology: on the single-threaded
-    // test runtime, synchronous try_send writes queue up while the actor task has not yet been
-    // polled; the first recv() then observes the actor's single drained broadcast.
+    // On the single-threaded test runtime, synchronous try_send writes queue up before the actor
+    // task is first polled, so the first recv() observes its single drained broadcast.
     #[test]
     fn burst_broadcasts_as_single_coalesced_event() {
         crate::rt::test_runtime(async {
@@ -994,9 +963,7 @@ mod tests {
         });
     }
 
-    // Goal: the most verbose request wins, the setting never lowers a level, and a tie
-    // reports the env var or flag. Methodology: table of every source combination that
-    // matters, including the packaged default of CC_LOG=INFO.
+    // Covers the packaged default of CC_LOG=INFO.
     #[test]
     fn resolve_log_level_most_verbose_wins() {
         use LevelFilter::{Debug, Error, Info, Off, Trace, Warn};
@@ -1026,7 +993,6 @@ mod tests {
         }
     }
 
-    // Goal: only ERROR, WARN and INFO reach the UI buffer; DEBUG and TRACE never do.
     #[test]
     fn ui_buffer_takes_info_and_above_only() {
         assert!(is_ui_buffered(Level::Error));
@@ -1036,10 +1002,6 @@ mod tests {
         assert!(is_ui_buffered(Level::Trace).not());
     }
 
-    // Goal: at DEBUG level, a debug record still skips the UI buffer while an info record
-    // lands in it, and the handle reports the level it was built with. Methodology: build
-    // the real logger, swap its journal/stderr sink for a no-op, log one of each, then read
-    // the buffer back.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn debug_records_skip_the_ui_buffer() {
@@ -1075,9 +1037,6 @@ mod tests {
         });
     }
 
-    // Goal: a stderr line carries the time it was logged, not the later time a stalled stderr
-    // took it. Method: wedge the sink on a first line, log a second at millisecond precision,
-    // hold the sink well past that, then read the second line's timestamp back.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn stderr_lines_keep_the_time_they_were_logged() {
@@ -1163,7 +1122,6 @@ mod tests {
         (SinkFeed::Journal(writer), messages, started, gate)
     }
 
-    /// Keeps the message of the record it is given.
     struct FirstMessage(Mutex<Option<String>>);
 
     impl Log for FirstMessage {
@@ -1188,9 +1146,6 @@ mod tests {
         );
     }
 
-    // Goal: a panic off the main thread waits for the lines queued before it, so they reach the
-    // sink ahead of the panic report. Method: queue a line to a slow sink, run the hook's drain
-    // as a thread other than the main one, and read the sink.
     #[test]
     fn a_panic_drains_queued_lines_first() {
         let (feed, messages, _started, _gate) =
@@ -1205,8 +1160,6 @@ mod tests {
         assert_eq!(*messages.lock().unwrap(), vec!["before the panic"]);
     }
 
-    // Goal: only the main thread gets the short panic drain bound; every other thread waits the
-    // full one. Method: ask for the bound as the main thread and as a spawned thread.
     #[test]
     fn only_the_main_thread_gets_the_short_panic_drain() {
         let main_thread = std::thread::current().id();
@@ -1224,9 +1177,6 @@ mod tests {
         );
     }
 
-    // Goal: a panic on the main runtime thread, which carries on afterwards, waits only briefly
-    // for a stalled sink. Method: wedge the sink, queue a line, run the hook's drain as the main
-    // thread, and time it.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_main_thread_panic_waits_briefly_for_a_stalled_sink() {
@@ -1245,8 +1195,6 @@ mod tests {
         drop(gate);
     }
 
-    // Goal: the stderr report comes out as one whole formatted line per call, nothing carried
-    // over. Method: format two records and compare each line's message and ending.
     #[test]
     fn the_stderr_report_is_one_formatted_line_per_call() {
         let mut report = report_formatter(TimestampPrecision::Seconds, WriteStyle::Never);
@@ -1268,8 +1216,6 @@ mod tests {
         assert!(second.contains("first").not(), "{second:?}");
     }
 
-    // Goal: a handle built without level info reports the INFO default, so tests and any
-    // caller that skips `with_level_info` never claim debug is on.
     #[test]
     fn handle_defaults_to_info_level() {
         crate::rt::test_runtime(async {

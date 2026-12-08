@@ -207,7 +207,6 @@ QString readAsJson() {
   if (const auto prefersDark = portalPrefersDark(); prefersDark.has_value()) {
     root.insert(QStringLiteral("variant"), *prefersDark ? "dark" : "light");
   } else if (tokens.has_value()) {
-    // No stated preference, so read it off the palette the desktop is drawing.
     const QColor page(tokens->value(QStringLiteral("bgOne")).toString());
     root.insert(QStringLiteral("variant"), page.lightnessF() < 0.5 ? "dark" : "light");
   }

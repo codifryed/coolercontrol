@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Plain-DOM loading overlay replacing the Element Plus loading service (it
-// was the last element-plus consumer). Framework-free so stores can use it.
+// Framework-free so stores can use it.
 
 import { svgLoader, svgLoaderViewBox } from '@/models/Loader.ts'
 
@@ -22,9 +21,8 @@ export function showLoadingOverlay(options: LoadingOverlayOptions = {}): Loading
     const fullscreen = host === document.body
 
     // Tailwind classes rather than inline styles so this stays in step with
-    // ConnectionLostOverlay.vue, which is the same screen in Vue form. Only the
-    // caller-supplied background stays inline. Above that overlay's z-[1500] on
-    // purpose: the Qt reconnect path stacks its "Restarting..." screen over it.
+    // ConnectionLostOverlay.vue, the same screen in Vue form. Above that overlay's
+    // z-[1500] on purpose: the Qt reconnect path stacks its "Restarting..." screen over it.
     const overlay = document.createElement('div')
     overlay.setAttribute(
         'class',

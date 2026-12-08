@@ -41,26 +41,18 @@ pub const GPU_POWER_NAME: &str = "GPU Power";
 pub const COMMAND_TIMEOUT_DEFAULT: Duration = Duration::from_millis(800);
 pub const COMMAND_TIMEOUT_FIRST_TRY: Duration = Duration::from_secs(5);
 
-/// Fraction of `poll_rate` a device preload is allowed before the
-/// slow-device arm fires. Mirrors the hwmon value so AMD GPUs
-/// (which use hwmon/sysfs under the hood) share the same budgeting.
-/// See `hwmon_repo::READ_PERMIT_RATIO` and the `main_loop` module
-/// doc for how this layer interacts with the snapshot timeout and
-/// the failsafe layer.
+/// Fraction of `poll_rate` a device preload is allowed before the slow-device arm fires. Mirrors
+/// `hwmon_repo::READ_PERMIT_RATIO`: AMD GPUs use hwmon/sysfs under the hood.
 const READ_PERMIT_RATIO: f64 = 0.7;
 
-/// Derives the read permit timeout from `poll_rate`. Pure helper so
-/// the ratio is testable without constructing a full `GpuRepo`.
 fn device_read_permit_timeout_for(poll_rate: f64) -> Duration {
     debug_assert!(poll_rate >= 0.5);
     debug_assert!(poll_rate <= 5.0);
     Duration::from_secs_f64(poll_rate * READ_PERMIT_RATIO)
 }
 
-/// Derives the write permit timeout from `poll_rate`. Pure helper so
-/// the formula is testable without constructing a full `GpuRepo`.
-/// `MISSING_STATUS_THRESHOLD` is a small `usize` (8) that fits within
-/// `u8::MAX`, so the cast to `f64` is lossless.
+/// Tracks the failsafe wall time, `MISSING_STATUS_THRESHOLD` ticks. That constant is a small
+/// `usize` (8), so the cast to `f64` is lossless.
 #[allow(clippy::cast_precision_loss)]
 fn device_write_permit_timeout_for(poll_rate: f64) -> Duration {
     debug_assert!(poll_rate >= 0.5);
@@ -68,21 +60,16 @@ fn device_write_permit_timeout_for(poll_rate: f64) -> Duration {
     Duration::from_secs_f64(poll_rate * MISSING_STATUS_THRESHOLD as f64)
 }
 
-/// The NVIDIA detection path, decided before anything is probed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NvidiaPath {
-    /// No NVIDIA GPU or driver.
     Skip,
     /// musl build: NVML is a glibc library and segfaults under musl. The CLI tools need glibc,
     /// and fan control through them also needs X.
     MuslUnsupported,
-    /// `nvidia-smi` only: forced, or NVML disabled.
     Cli,
-    /// NVML, with `nvidia-smi` as the fallback.
     Nvml,
 }
 
-/// Pure helper so the order of the checks is testable without constructing a full `GpuRepo`.
 fn nvidia_path(presence: NvidiaPresence, force_cli: bool, nvml_enabled: bool) -> NvidiaPath {
     if presence == NvidiaPresence::Absent {
         NvidiaPath::Skip
@@ -107,40 +94,30 @@ pub enum GpuType {
     AMD,
 }
 
-/// A Repository for GPU devices
 pub struct GpuRepo {
     config: Rc<Config>,
     devices: HashMap<UID, DeviceLock>,
-    /// Registry the channel verdicts are published to.
     hardware_support: Option<Rc<HardwareSupportController>>,
     gpu_type_count: HashMap<GpuType, u8>,
     gpus_nvidia: GpuNVidia,
     nvml_active: bool,
     gpus_amd: GpuAMD,
     force_nvidia_cli: bool,
-    /// Cached per-device command delay in milliseconds. Loaded at startup from config.
+    /// Milliseconds, loaded at startup from config.
     device_delays: HashMap<UID, u16>,
-    /// Permits for each AMD GPU device. AMD GPUs use hwmon/sysfs under the hood,
-    /// so they need the same serialization as hwmon devices to prevent concurrent
-    /// reads/writes to the same sysfs files.
+    /// AMD GPUs use hwmon/sysfs under the hood, so they need the same serialization as hwmon
+    /// devices to prevent concurrent reads/writes to the same sysfs files.
     device_permits: HashMap<UID, Semaphore>,
 
-    /// Snapshot of the read-permit timeout. `poll_rate` only changes on
-    /// daemon restart, so this value is constant for the repo's lifetime
-    /// and is computed once in `new` to avoid per-poll f64 math and a
-    /// `RefCell` borrow on the config hot path.
+    /// `poll_rate` only changes on daemon restart, so this is computed once in `new` to avoid
+    /// per-poll f64 math and a `RefCell` borrow on the config hot path.
     device_read_permit_timeout: Duration,
 
-    /// Snapshot of the write-permit timeout. Constant for the repo's
-    /// lifetime; see `device_read_permit_timeout`.
     device_write_permit_timeout: Duration,
 }
 
 impl GpuRepo {
     pub fn new(config: Rc<Config>, nvidia_cli: bool) -> Self {
-        // `poll_rate` is captured at daemon startup and cannot change
-        // without a restart, so the derived permit timeouts are frozen
-        // here for the repo's lifetime.
         let poll_rate = config.poll_rate_or_default();
         let device_read_permit_timeout = device_read_permit_timeout_for(poll_rate);
         let device_write_permit_timeout = device_write_permit_timeout_for(poll_rate);
@@ -160,8 +137,7 @@ impl GpuRepo {
         }
     }
 
-    /// Attaches the hardware-support registry. `None` in tests, which simply
-    /// skips publishing.
+    /// `None` in tests, which skips publishing.
     #[must_use]
     pub fn with_hardware_support(
         mut self,
@@ -171,8 +147,7 @@ impl GpuRepo {
         self
     }
 
-    /// Publishes whether each channel can be driven. This repository has no
-    /// sysfs-level evidence, so the verdict carries none: an unexplained
+    /// This repository has no sysfs-level evidence, so the verdict carries none: an unexplained
     /// "not controllable" is honest, invented measurements are not.
     fn publish_channel_drivability(&self) {
         let Some(hardware_support) = self.hardware_support.as_ref() else {
@@ -238,13 +213,12 @@ impl GpuRepo {
         }
     }
 
-    /// The type-index offset for NVIDIA GPUs: they are numbered after the AMD GPUs, so this
-    /// must only be read after the AMD count has been stored in `gpu_type_count`.
+    /// NVIDIA GPUs are numbered after the AMD GPUs, so this must only be read after the AMD count
+    /// has been stored in `gpu_type_count`.
     fn starting_nvidia_index(&self) -> u8 {
         self.gpu_type_count.get(&GpuType::AMD).unwrap_or(&0) + 1
     }
 
-    /// Returns the detected AMD GPUs, which initialization builds its devices from.
     #[allow(clippy::cast_possible_truncation)]
     async fn detect_gpu_types(&mut self) -> Vec<AMDDriverInfo> {
         // Count AMD GPUs first so the NVIDIA type-index offset is known: init_nvml_devices
@@ -304,8 +278,7 @@ impl GpuRepo {
         amd_drivers
     }
 
-    /// Counts the GPUs `nvidia-smi` reports. Only called once NVML is unavailable or disabled, so
-    /// zero means no NVIDIA path works.
+    /// Only called once NVML is unavailable or disabled, so zero means no NVIDIA path works.
     async fn nvidia_smi_gpu_count(&self) -> u8 {
         let gpu_count = self
             .gpus_nvidia
@@ -582,7 +555,7 @@ impl Repository for GpuRepo {
         result
     }
 
-    /// Applying manual control is handled internally for GPU devices.
+    /// Each GPU duty write takes manual control itself.
     async fn apply_setting_manual_control(
         &self,
         _device_uid: &UID,
@@ -712,8 +685,8 @@ impl Repository for GpuRepo {
         self.gpus_amd.pmfw_duty_floor(device_uid).unwrap_or(0)
     }
 
-    /// AMD only: its channels are hwmon files. NVIDIA thresholds live in NVML and are not
-    /// read yet, so NVIDIA devices report none.
+    /// AMD only: its channels are hwmon files. NVIDIA thresholds live in NVML, which this does
+    /// not read, so NVIDIA devices report none.
     async fn channel_attributes(
         &self,
         device_uid: &UID,
@@ -752,8 +725,6 @@ mod nvidia_path_tests {
         [NvidiaPresence::MaybePresent, NvidiaPresence::DriverLoaded];
     const FLAGS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
 
-    /// Goal: with no NVIDIA GPU or driver, nothing is probed, whatever the flags.
-    /// Method: every flag combination with `Absent`.
     #[test]
     fn absent_skips_every_probe() {
         for (force_cli, nvml_enabled) in FLAGS {
@@ -764,8 +735,6 @@ mod nvidia_path_tests {
         }
     }
 
-    /// Goal: a musl build never reaches NVML, which segfaults there, or the CLI tools. Method:
-    /// every present state and flag combination, including a forced CLI and NVML enabled.
     #[cfg(target_env = "musl")]
     #[test]
     fn musl_never_probes_nvidia() {
@@ -779,8 +748,6 @@ mod nvidia_path_tests {
         }
     }
 
-    /// Goal: a glibc build uses NVML unless the CLI is forced or NVML is disabled.
-    /// Method: every present state and flag combination.
     #[cfg(not(target_env = "musl"))]
     #[test]
     fn glibc_picks_nvml_unless_cli_forced_or_nvml_disabled() {
@@ -792,8 +759,6 @@ mod nvidia_path_tests {
         }
     }
 
-    /// Goal: an nvidia-smi GPU count past `u8::MAX` saturates instead of panicking or wrapping.
-    /// Method: convert counts at zero, the `u8` limit, and one past it.
     #[test]
     fn nvidia_smi_gpu_count_saturates() {
         assert_eq!(nvidia_smi_gpu_count_u8(0), 0);
@@ -808,8 +773,6 @@ mod permit_timeout_tests {
 
     #[test]
     fn read_permit_timeout_matches_legacy_at_min_poll_rate() {
-        // Regression: at poll_rate = 0.5 s the formula must reproduce
-        // the previous hard-coded 350 ms value.
         assert_eq!(
             device_read_permit_timeout_for(0.5),
             Duration::from_millis(350)
@@ -818,7 +781,6 @@ mod permit_timeout_tests {
 
     #[test]
     fn read_permit_timeout_scales_with_poll_rate() {
-        // The budget must widen proportionally for slower polls.
         assert_eq!(
             device_read_permit_timeout_for(1.0),
             Duration::from_millis(700)
@@ -831,15 +793,11 @@ mod permit_timeout_tests {
 
     #[test]
     fn write_permit_timeout_matches_legacy_at_default_poll_rate() {
-        // Regression: at the default poll_rate = 1.0 s the formula
-        // must reproduce the previous hard-coded 8 s value.
         assert_eq!(device_write_permit_timeout_for(1.0), Duration::from_secs(8));
     }
 
     #[test]
     fn write_permit_timeout_scales_with_poll_rate() {
-        // The write timeout must track the failsafe wall time
-        // exactly, i.e. MISSING_STATUS_THRESHOLD * poll_rate.
         assert_eq!(device_write_permit_timeout_for(0.5), Duration::from_secs(4));
         assert_eq!(
             device_write_permit_timeout_for(5.0),
@@ -857,11 +815,8 @@ mod verdict_publish_tests {
     use serial_test::serial;
     use std::cell::RefCell;
 
-    /// Goal: prove this repository's publish path reaches the registry the
-    /// health snapshot is served from. Its channels carry no sysfs evidence, so
-    /// `fixed_enabled` is the only fact behind the verdict and a broken hand-off
-    /// would silently show nothing rather than fail. Method: attach a
-    /// controller, publish one undrivable channel, read the partition back.
+    /// `fixed_enabled` is the only fact behind the verdict, so a broken hand-off would silently
+    /// show nothing rather than fail.
     #[test]
     #[serial]
     fn publishes_drivability_for_gpu_channels() {
@@ -917,9 +872,7 @@ mod nvml_status_tests {
     use serial_test::serial;
     use std::cell::RefCell;
 
-    /// Goal: a GPU whose NVML read gets no answer keeps reporting its last-known-good
-    /// values instead of an empty status. Method: no NVML worker serves the GPU, so its read
-    /// finds no one to answer, as with a wedged driver.
+    /// No NVML worker serves the GPU, so its read finds no one to answer, as with a wedged driver.
     #[test]
     #[serial]
     fn an_unanswered_nvml_read_keeps_the_last_values() {
@@ -963,9 +916,6 @@ mod nvml_status_tests {
         });
     }
 
-    /// Goal: a GPU whose NVML reads stay unanswered holds its last values only up to the
-    /// threshold, then reports its failsafe values and is listed as failsafing. Method: no
-    /// NVML worker serves the GPU; run threshold preloads, check the hold, then one more.
     #[test]
     #[serial]
     fn an_nvml_gpu_unanswered_past_the_threshold_fails_safe() {
@@ -1036,10 +986,7 @@ mod nvml_status_tests {
         });
     }
 
-    /// Goal: a GPU that stopped answering is charged every timeout it cost, and nothing for
-    /// the reads refused once it is out of rotation, or it would average down to a cheap
-    /// device. Method: a worker queue nobody drains; poll until the GPU is unreachable, then
-    /// once more.
+    /// Nobody drains the worker queue, so every read times out until the GPU is unreachable.
     #[test]
     #[serial]
     fn a_refused_nvml_read_adds_no_poll_time() {
@@ -1075,8 +1022,6 @@ mod nvml_status_tests {
         });
     }
 
-    /// Goal: a GPU whose worker thread is gone fails every read at once, and is charged
-    /// nothing for it. Method: drop the worker's end of the queue, then poll.
     #[test]
     #[serial]
     fn an_nvml_read_with_no_worker_adds_no_poll_time() {
@@ -1164,7 +1109,6 @@ mod amd_taken_channel_tests {
         value.trim().to_owned()
     }
 
-    /// A pre-RDNA3 card whose fan sits in `dir`, with an automatic startup default.
     async fn pre_rdna3_card(dir: &Path, pwm_enable: &[u8]) -> AMDDriverInfo {
         cc_fs::write(dir.join("pwm1_enable"), pwm_enable.to_vec())
             .await
@@ -1188,9 +1132,8 @@ mod amd_taken_channel_tests {
         })
     }
 
-    /// Goal: the issue's two cases on RDNA3/4. A restart and a saved Unmanaged setting must not
-    /// write to a fan the daemon never drove, since `r` wipes what another tool set. Method: a
-    /// recording device through a boot-time reset and a shutdown.
+    /// Issue 628: a restart and a saved Unmanaged setting must not write to a fan the daemon never
+    /// drove, since `r` wipes what another tool set.
     #[test]
     fn a_pmfw_fan_it_never_took_gets_no_writes() {
         cc_fs::test_runtime(async {
@@ -1206,9 +1149,6 @@ mod amd_taken_channel_tests {
         });
     }
 
-    /// Goal: a Mode moving a driven fan to Unmanaged hands it back once, and neither reapplying
-    /// Unmanaged nor shutdown writes again. Method: drive the fan on a recording device, reset
-    /// twice, shut down, and count the writes after the first reset.
     #[test]
     fn a_pmfw_fan_is_reset_once_and_then_left_alone() {
         cc_fs::test_runtime(async {
@@ -1239,7 +1179,6 @@ mod amd_taken_channel_tests {
         });
     }
 
-    /// Goal: shutdown hands back a fan still under control. Method: drive it, then shut down.
     #[test]
     fn shutdown_returns_a_pmfw_fan_under_control() {
         cc_fs::test_runtime(async {
@@ -1257,8 +1196,6 @@ mod amd_taken_channel_tests {
         });
     }
 
-    /// Goal: a firmware curve takes the fan like a duty does. Method: apply one to a recording
-    /// device, then reset it.
     #[test]
     fn a_pmfw_hardware_curve_takes_the_fan() {
         cc_fs::test_runtime(async {
@@ -1284,9 +1221,7 @@ mod amd_taken_channel_tests {
         });
     }
 
-    /// Goal: a write that fails part way still takes the fan, and a reset that fails leaves it
-    /// taken, so shutdown tries the hand-back again. Method: a fan curve path that is a
-    /// directory, which no write can land on, then a real file for shutdown.
+    /// The fan curve path is a directory at first, which no write can land on.
     #[test]
     #[serial]
     fn a_failed_pmfw_reset_is_retried_at_shutdown() {
@@ -1314,9 +1249,8 @@ mod amd_taken_channel_tests {
         });
     }
 
-    /// Goal: a Zero RPM restore that fails keeps the card taken even when the curve restore lands,
-    /// or firmware keeps the stop temperature the daemon set. Method: for each Zero RPM file, make
-    /// it a directory, which no write can land on, reset, then make it a real file for shutdown.
+    /// A card released here would keep the stop temperature the daemon set. Each failing Zero RPM
+    /// file is a directory at first, which no write can land on.
     #[test]
     #[serial]
     fn a_failed_zero_rpm_reset_is_retried_at_shutdown() {
@@ -1360,9 +1294,7 @@ mod amd_taken_channel_tests {
         });
     }
 
-    /// Goal: a saved Unmanaged setting on a card with its fan control off stops failing at boot,
-    /// where the error would clear the active Mode. Method: a card whose curve is not changeable,
-    /// with no write allowed to reach the device.
+    /// The error at boot would clear the active Mode.
     #[test]
     fn a_card_without_fan_control_resets_without_error() {
         cc_fs::test_runtime(async {
@@ -1380,8 +1312,6 @@ mod amd_taken_channel_tests {
         });
     }
 
-    /// Goal: the hwmon path on older cards leaves an untaken fan as another tool set it. Method:
-    /// a fan held in manual with an automatic startup default, through a reset and a shutdown.
     #[test]
     #[serial]
     fn a_pre_rdna3_fan_it_never_took_is_left_alone() {
@@ -1398,8 +1328,6 @@ mod amd_taken_channel_tests {
         });
     }
 
-    /// Goal: the hwmon path on older cards hands a driven fan back once. Method: drive it, reset
-    /// it, play another tool, then reset again and shut down.
     #[test]
     #[serial]
     fn a_pre_rdna3_fan_is_reset_once_and_then_left_alone() {
@@ -1411,6 +1339,7 @@ mod amd_taken_channel_tests {
 
             repo.apply_setting_reset(&uid, FAN).await.unwrap();
             let after_reset = pwm_enable_at(tmp.path()).await;
+            // Another tool takes the fan after the hand-back.
             cc_fs::write(tmp.path().join("pwm1_enable"), b"1".to_vec())
                 .await
                 .unwrap();
@@ -1474,8 +1403,7 @@ mod channel_attributes_tests {
         repo
     }
 
-    /// Goal: each AMD GPU status poll is timed. Method: poll a hand-registered card twice.
-    /// It has no channels, so nothing is read from the host.
+    /// The card has no channels, so nothing is read from the host.
     #[test]
     #[serial]
     fn an_amd_status_poll_is_timed() {
@@ -1510,9 +1438,6 @@ mod channel_attributes_tests {
     #[test]
     #[serial]
     fn amd_limits_are_read_and_nvidia_reports_none() {
-        // Goal: an AMD GPU temp reports its hwmon limits without the unset hysteresis, and a
-        // device that is not an AMD GPU (NVIDIA) reports none. Method: one AMD card registered
-        // by hand, then a query for an unregistered uid.
         cc_fs::test_runtime(async {
             let tmp = seeded_dir().await;
             let base = tmp.path().to_path_buf();
@@ -1535,8 +1460,7 @@ mod channel_attributes_tests {
     #[test]
     #[serial]
     fn held_amd_permit_times_out_with_an_error() {
-        // Goal: a busy AMD GPU fails the request after the permit timeout instead of blocking
-        // the API actor. Method: hold its permit with a shortened read permit timeout.
+        // A busy AMD GPU must not block the API actor.
         cc_fs::test_runtime(async {
             let tmp = seeded_dir().await;
             let base = tmp.path().to_path_buf();

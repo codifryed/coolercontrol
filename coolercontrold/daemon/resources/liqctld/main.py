@@ -67,9 +67,6 @@ _ORIGINAL_SEND_2023_FW2 = getattr(KrakenZ3, "_send_2023_data_fw2", None)
 # Which packing layouts the C path replaced, reported per device by the profile line.
 _LCD_PACKING_PATCHED: set = set()
 
-#####################################################################
-# Basic Setup
-#####################################################################
 
 SOCKET_ADDRESS: str = "/run/coolercontrold-liqctld.sock"
 DEVICE_TIMEOUT_SECS: float = 9.5
@@ -90,9 +87,6 @@ MAX_CONNECT_LIQUIDCTL_RETRIES: int = 5
 # TimeoutStopSec.
 SHUTDOWN_DEADLINE_SECS: float = 4.0
 
-#####################################################################
-# liquidctl patches
-#####################################################################
 
 # Probe used to validate a packing replacement against the original. Square, like every
 # LCD liquidctl supports, with all three channels distinct so a swapped channel or a
@@ -272,8 +266,7 @@ def _set_screen_with_drained_queue(self, channel, mode, value, **kwargs):
     nothing consumes them while a frame is prepared and uploaded, so the backlog accumulates
     across applies until that read starves.
 
-    The drain in `_send_frame_to_spare_bucket` runs after that read and cannot cover it. The
-    per-apply `initialize` drained here, which is why this appeared only once it was dropped.
+    The drain in `_send_frame_to_spare_bucket` runs after that read and cannot cover it.
     """
     self.device.clear_enqueued_reports()
     try:
@@ -296,8 +289,8 @@ def _log_lcd_size_fallback_once(self, bucket, capacity, slots_needed):
     The rotation reuses an allocation, so a frame larger than the one that made it has
     nowhere to go and takes liquidctl's own upload, re-initialize and all. Only variable
     content does this: a static image is a fixed size for a given screen, a gif is not, and
-    a 640x640 screen is where gifs get big enough to leave no room for a second bucket. At
-    debug this left an LCD that is slow for a knowable reason looking mysterious.
+    a 640x640 screen is where gifs get big enough to leave no room for a second bucket. Info
+    level: at debug an LCD that is slow for a knowable reason looks mysterious.
     """
     if getattr(self, "_cc_size_fallback_logged", False):
         return
@@ -531,7 +524,6 @@ def _exec_resyncing_reads(self, writebit, command, data=None):
 
 
 def patch_corsair_psu_report_drain() -> bool:
-    """Installs the resynchronizing read above. See `_exec_resyncing_reads`."""
     if _ORIGINAL_CORSAIR_PSU_EXEC is None:
         log.warning("liquidctl CorsairHidPsu is missing _exec; report resync unpatched")
         return False
@@ -578,7 +570,6 @@ def _connect_sizing_st_reports(self, **kwargs):
 
 
 def patch_commander_st_report_length() -> bool:
-    """Installs the connect wrapper above. See `_write_commander_st_report`."""
     if CommanderCore is None:
         return False
     CommanderCore.connect = _connect_sizing_st_reports
@@ -754,10 +745,6 @@ def patch_kraken_lcd_packing() -> bool:
     return installed == len(replacements)
 
 
-#####################################################################
-# Models
-#####################################################################
-
 Statuses = List[Tuple[str, str, str]]
 
 
@@ -788,7 +775,6 @@ class BaseModel:
         return self.__dict__
 
     def to_dict_no_none(self) -> Dict[str, Any]:
-        """Returns a dictionary without any None values"""
         return {k: v for k, v in self.to_dict().items() if v is not None}
 
     @classmethod
@@ -979,12 +965,8 @@ class SpeedProfileRequest(BaseModel):
                 profile=data.get("profile", []),
                 temperature_sensor=data.get("temperature_sensor", None),
             )
-            # Pydantic used to auto cast floats sent by the daemon to int.
-            # This is still wanted because several liquidctl drivers require int as temps.
-            # Also, the default liquidctl CLI operation uses int for temps,
-            #  so it is consistent with the daemon and the UI doesn't allow <1C intervals.
-            # If one wants more precise control, the user should use a Standard Function to avoid
-            # use of the in-built speed profiles.
+            # Temps are cast to int: several liquidctl drivers require it, and the UI does not allow
+            # sub-1C intervals.
             model.profile = [
                 (int(temp_duty[0]), temp_duty[1]) for temp_duty in list(model.profile)
             ]
@@ -1099,11 +1081,6 @@ class ScreenRequest(BaseModel):
             ) from None
 
 
-#####################################################################
-# Executor
-#####################################################################
-
-
 class _DeviceJob:
     def __init__(
         self,
@@ -1135,16 +1112,14 @@ class _DeviceJob:
 
 
 def _queue_worker(executor: "DeviceExecutor", device_id: int) -> None:
-    """Drain one device's queue. For markers carrying a `dedup_key`,
-    pop the *latest* job from `executor._pending_writes` and run that
-    instead of the marker itself; this is what makes a newer write
-    supersede an earlier waiting one.
+    """For markers carrying a `dedup_key`, pop the *latest* job from `executor._pending_writes` and
+    run that instead of the marker itself; this is what makes a newer write supersede an earlier
+    waiting one.
     """
     dev_queue = executor._device_queues[device_id]
     try:
         while True:
             marker: _DeviceJob = dev_queue.get()
-            # our logic for stoping the queue loop
             if marker is None:
                 return
             dedup_key = marker.dedup_key
@@ -1175,23 +1150,16 @@ def _queue_worker(executor: "DeviceExecutor", device_id: int) -> None:
 
 
 class DeviceExecutor:
-    """
-    Simultaneous communications per device result in mangled data,
-    so we keep each device to its own job queue.
-    We simultaneously use a Thread Pool to handle communication with separate devices.
-    This enables us to talk in parallel to multiple devices,
-    but keep communication for each device synchronous,
-    which results in a pretty big speedup for people who have multiple devices.
+    """Simultaneous communications per device result in mangled data, so each device has its own job
+    queue. A thread pool still talks to separate devices in parallel, which is a big speedup for
+    people with multiple devices.
 
-    Per-channel coalescing: control writes (set_fixed_speed,
-    set_speed_profile, set_color, set_screen) submit through
-    `submit_write(device_id, dedup_key, ...)`. At most one pending
-    write per `(device, dedup_key)` is queued; a newer submission
-    replaces the older one and resolves the older `Future` with
-    `None` (success) — the latest target is what the device will see,
-    so the older caller's intent has been honored. Non-coalescable
-    ops (connect, initialize, get_status, disconnect, etc.) keep
-    going through `submit` and run FIFO.
+    Per-channel coalescing: control writes (set_fixed_speed, set_speed_profile, set_color,
+    set_screen) submit through `submit_write(device_id, dedup_key, ...)`. At most one pending write
+    per `(device, dedup_key)` is queued; a newer submission replaces the older one and resolves the
+    older `Future` with `None` (success), since the latest target is what the device will see, so
+    the older caller's intent has been honored. Non-coalescable ops (connect, initialize,
+    get_status, disconnect, etc.) keep going through `submit` and run FIFO.
     """
 
     def __init__(self) -> None:
@@ -1213,7 +1181,7 @@ class DeviceExecutor:
 
     def set_number_of_devices(self, number_of_devices: int) -> None:
         if number_of_devices < 1:
-            return  # don't set any workers if there are no devices
+            return
         self._thread_pool = ThreadPoolExecutor(max_workers=number_of_devices)
         for dev_id in range(1, number_of_devices + 1):
             self._device_queues[dev_id] = queue.SimpleQueue()
@@ -1231,10 +1199,9 @@ class DeviceExecutor:
         return future
 
     def _reject_if_wedged(self, device_id: int, future: Future) -> bool:
-        """Fail ``future`` immediately (and return True) when device ``device_id``'s worker is still
-        stuck on a job past ``WEDGE_THRESHOLD_SECS``. A hung USB/HID call cannot be interrupted from
-        another thread, so rather than letting requests pile up behind it (and making each wait the
-        full timeout), we reject them fast until the worker recovers. Each wedge episode logs once.
+        """A hung USB/HID call cannot be interrupted from another thread, so rather than letting
+        requests pile up behind a worker stuck past ``WEDGE_THRESHOLD_SECS``, each waiting the
+        full timeout, they are rejected fast until it recovers.
         """
         since = self._job_running_since.get(device_id)
         if since is None:
@@ -1263,11 +1230,6 @@ class DeviceExecutor:
         fn: Callable,
         **kwargs,
     ) -> Future:
-        """Coalescable submission: a newer write for the same
-        `(device_id, dedup_key)` supersedes any earlier waiting one.
-        The superseded `Future` resolves with `None` (success) since
-        the latest target replaces it before any device I/O.
-        """
         future = Future()
         if self._reject_if_wedged(device_id, future):
             return future
@@ -1303,16 +1265,10 @@ class DeviceExecutor:
         for channel in self._device_queues.values():
             channel.put(None)  # our logic to end queue_worker loops
         if self._thread_pool is not None:
-            # blocks until all threads are no longer processing work
             self._thread_pool.shutdown()
         self._device_queues.clear()
         with self._lock:
             self._pending_writes.clear()
-
-
-#####################################################################
-# Service
-#####################################################################
 
 
 def get_liquidctl_version() -> str:
@@ -1345,17 +1301,8 @@ class _StatusCacheHealth:
 
 
 class DeviceService:
-    """
-    The Service which keeps track of devices and handles all communication
-    """
-
     def __init__(self) -> None:
-        """
-        To enable synchronous & parallel device communication, we use our own DeviceExecutor
-        """
         self.devices: Dict[int, BaseDriver] = {}
-        # this can be used to set specific flags like legacy/type/special
-        #  from settings in coolercontrold
         self.device_infos: Dict[int, Any] = {}
         self.device_executor: DeviceExecutor = DeviceExecutor()
         self.device_status_cache: Dict[int, Statuses] = {}
@@ -1368,12 +1315,8 @@ class DeviceService:
         self._shutdown_lock: threading.Lock = threading.Lock()
         self._shutdown_started: bool = False
 
-    ###########################################################################
-    # Device Startup
-
     def get_devices(self) -> List[Device]:
         log.debug("Getting device list")
-        # if we've already searched for devices, don't do so again, just retrieve device info
         if self.devices:
             devices = [
                 Device(
@@ -1395,16 +1338,14 @@ class DeviceService:
                 for index_id, lc_device in self.devices.items()
             ]
             return devices
-        try:  # otherwise find devices
+        try:
             log.info("Searching for liquidctl devices...")
             log.debug("liquidctl.find_liquidctl_devices()")
             devices: List[Device] = []
             found_devices = list(liquidctl.find_liquidctl_devices())
-            # sets the number of threads to be used per device:
             self.device_executor.set_number_of_devices(len(found_devices))
             for index, lc_device in enumerate(found_devices):
                 index_id = index + 1
-                # connect to the device before adding it to the list as "ready"
                 self._connect_device(index_id, lc_device)
                 self.devices[index_id] = lc_device
                 description: str = getattr(lc_device, "description", "")
@@ -1442,8 +1383,7 @@ class DeviceService:
             return []
         except BaseException as e:
             self.devices.clear()  # in case a single device has an issue and gets hung up
-            raise e
-        # all other exceptions are handled on startup with retry
+            raise e  # try_connect_to_liquidctl_devices retries on startup
 
     def scan_devices(self) -> List[Device]:
         """Perform a fresh device scan without modifying the cached device state.
@@ -1478,10 +1418,8 @@ class DeviceService:
                 f"{[d.description for d in devices]}"
             )
             return devices
-        # A scan that blows up is not an empty bus, and the caller cannot tell the two apart from
-        # an empty list. It used to get one, which made the daemon report every known device as
-        # removed and fire a desktop notification telling the user to restart, for hardware that
-        # never left. Raising lets the daemon skip the comparison instead.
+        # A failed scan is not an empty bus, and an empty list would make the daemon report every
+        # known device as removed. Raising lets it skip the comparison.
         except ValueError as ve:
             log.debug(f"ValueError when scanning for devices: {ve}")
             raise LiquidctlException(f"Device scan failed: {ve}") from ve
@@ -1491,9 +1429,6 @@ class DeviceService:
 
     @staticmethod
     def _get_device_properties(lc_device: BaseDriver) -> DeviceProperties:
-        """
-        Get device instance attributes to determine the specific configuration for a given device.
-        """
         speed_channels: List[str] = []
         color_channels: List[str] = []
         supports_cooling: Optional[bool] = None
@@ -1580,9 +1515,6 @@ class DeviceService:
                     "Unexpected Device Communication Error"
                 ) from err
 
-    ###########################################################################
-    # Device Management
-
     def set_device_as_legacy690(self, device_id: int) -> Device:
         """
         Modern and Legacy Asetek 690Lc devices have the same device ID.
@@ -1621,7 +1553,7 @@ class DeviceService:
             log.error("Could not find any Legacy690Lc devices. This shouldn't happen")
             raise LiquidctlException("Could not find any Legacy690Lc devices.")
         elif len(asetek690s) > 1:
-            # if there are multiple options, we need to find the correlating device
+            # Index matching holds because both finders walk the same USB enumeration.
             current_asetek690_ids = [
                 asetek690_id
                 for asetek690_id, device in self.devices.items()
@@ -1748,20 +1680,9 @@ class DeviceService:
             ) from err
 
     def force_direct_access(self, device_id: int) -> None:
-        """
-        Force a liquidctl device to use direct access mode.
-        This should be called before initializing the device.
+        """Bypasses kernel drivers where they interfere with liquidctl's communication.
 
-        This method forces the specified device to switch to direct access mode,
-        bypassing any kernel drivers. This is useful when CoolerControl's regular communication
-        and kernel drivers interfere with liquidctl's ability to communicate with the device.
-
-        Args:
-            device_id: The unique identifier of the device to force into direct access mode.
-
-        Raises:
-            LiqctldException: If the device with the specified ID is not found.
-            LiquidctlException: If there is an unexpected error during device communication.
+        Call before initializing the device.
         """
         if self.devices.get(device_id) is None:
             raise LiqctldException(
@@ -1830,14 +1751,12 @@ class DeviceService:
             )
             if self.device_executor.device_queue_empty(
                 device_id
-            ):  # if emtpy this was likely a device timeout with a single job
+            ):  # if empty this was likely a device timeout with a single job
                 log.debug("Running long-lasting async get_status() call")
                 async_status_job = self.device_executor.submit(
                     device_id, self._long_async_status_request, dev_id=device_id
                 )
                 if servable:
-                    # return the currently cached status immediately and
-                    #  let the async request above refresh the cache in the background
                     return cached_status
                 if cached_status is not None:
                     # The cache has gone stale on a device that is failing its refreshes. The
@@ -1881,10 +1800,7 @@ class DeviceService:
             status_job.cancel()
 
     def _long_async_status_request(self, dev_id: int) -> Statuses:
-        """
-        This function is used to get the status in a non-blocking way for devices
-        that have extreme latency.
-        """
+        """Background refresh for devices whose reads outlast the short status timeout."""
         lc_device = self.devices[dev_id]
         log.debug(f"LC #{dev_id} {lc_device.__class__.__name__}.get_status()")
         try:
@@ -1909,7 +1825,6 @@ class DeviceService:
         return serialized_status
 
     def _cache_status(self, device_id: int, serialized_status: Statuses) -> None:
-        """Records a fresh status, ending any stale-serving episode for this device."""
         previous = self.device_status_health.get(device_id)
         if previous is not None and previous.stale_logged:
             log.warning(f"Device LC #{device_id} is answering status requests again.")
@@ -1917,7 +1832,7 @@ class DeviceService:
         self.device_status_health[device_id] = _StatusCacheHealth(time.monotonic())
 
     def _cached_status_is_servable(self, device_id: int) -> bool:
-        """Whether the cache may still stand in for a fresh read. See `_StatusCacheHealth`."""
+        """See `_StatusCacheHealth` for why a failing refresh, not age alone, ends serving."""
         health = self.device_status_health.get(device_id)
         if health is None:
             return False
@@ -1926,7 +1841,6 @@ class DeviceService:
         return time.monotonic() - health.cached_at <= STALE_STATUS_BUDGET_SECS
 
     def _log_stale_status_once(self, device_id: int) -> None:
-        """One line per stale episode, not one per poll."""
         health = self.device_status_health.get(device_id)
         if health is None:
             return
@@ -1961,7 +1875,6 @@ class DeviceService:
             status_job = self.device_executor.submit_write(
                 device_id, dedup_key, lc_device.set_fixed_speed, **speed_kwargs
             )
-            # maximum timeout for setting data on the device:
             status_job.result(timeout=DEVICE_TIMEOUT_SECS)
         except BaseException as err:
             if log.getLogger().isEnabledFor(logging.DEBUG):
@@ -1986,8 +1899,6 @@ class DeviceService:
             log.debug(
                 f"LC #{device_id} {lc_device.__class__.__name__}.set_speed_profile({speed_kwargs}) "
             )
-            # Same dedup namespace as `set_fixed_speed` since both
-            # control the channel's speed and supersede each other.
             dedup_key = f"speed:{speed_kwargs['channel']}"
             status_job = self.device_executor.submit_write(
                 device_id, dedup_key, lc_device.set_speed_profile, **speed_kwargs
@@ -2026,7 +1937,6 @@ class DeviceService:
             status_job = self.device_executor.submit(
                 device_id, lc_device.set_fan_control_mode, **control_mode_kwargs
             )
-            # maximum timeout for setting data on the device:
             status_job.result(timeout=DEVICE_TIMEOUT_SECS)
         except LiqctldException as err:
             raise err
@@ -2108,9 +2018,6 @@ class DeviceService:
                 f"Unexpected Device communication error: {err}"
             ) from err
 
-    ###########################################################################
-    # Device Shutdown
-
     def disconnect_all(self) -> None:
         for device_id, lc_device in self.devices.items():
             self._disconnect_device(device_id, lc_device)
@@ -2122,12 +2029,7 @@ class DeviceService:
         disconnect_job.result(timeout=DEVICE_TIMEOUT_SECS)
 
     def shutdown(self) -> None:
-        """
-        Shutdown all devices and their workers.
-        This includes calling initialize() to attempt to reset devices to their default state,
-        then calling disconnect() to disconnect all devices.
-
-        Idempotent and thread-safe: the /quit handler and the signal handler may both call this,
+        """Idempotent and thread-safe: the /quit handler and the signal handler may both call this,
         but the device teardown runs at most once. The lock guards only the check-and-set so a
         second caller returns immediately instead of blocking behind the first caller's I/O.
         """
@@ -2146,11 +2048,6 @@ class DeviceService:
                 init_job.result(timeout=DEVICE_TIMEOUT_SECS)
         self.disconnect_all()
         self.device_executor.shutdown()
-
-
-#####################################################################
-# HTTP UDS Server
-#####################################################################
 
 
 class HTTPHandler(BaseHTTPRequestHandler):
@@ -2260,16 +2157,12 @@ class HTTPHandler(BaseHTTPRequestHandler):
         if not path:
             raise LiqctldException(HTTPStatus.BAD_REQUEST, "Invalid path")
         elif len(path) == 1 and path[0] == "handshake":
-            # get("/handshake")
             self.handshake()
         elif len(path) == 2 and path[0] == "devices" and path[1] == "scan":
-            # get("/devices/scan")
             self.scan_devices()
         elif len(path) == 1 and path[0] == "devices":
-            # get("/devices")
             self.get_devices()
         elif len(path) == 3 and path[0] == "devices" and path[2] == "status":
-            # get("/devices/{device_id}/status")
             device_id = self._try_cast_int(path[1])
             self.get_status(device_id)
         else:
@@ -2279,10 +2172,8 @@ class HTTPHandler(BaseHTTPRequestHandler):
         if not path:
             raise LiqctldException(HTTPStatus.BAD_REQUEST, "Invalid path")
         elif len(path) == 1 and path[0] == "quit":
-            # post("/quit")
             self.quit_server()
         elif len(path) == 3 and path[0] == "devices" and path[2] == "initialize":
-            # post("/devices/{device_id}/initialize")
             device_id = self._try_cast_int(path[1])
             self.init_device(device_id, request_body)
         else:
@@ -2297,7 +2188,6 @@ class HTTPHandler(BaseHTTPRequestHandler):
             and path[2] == "speed"
             and path[3] == "fixed"
         ):
-            # put("/devices/{device_id}/speed/fixed")
             device_id = self._try_cast_int(path[1])
             self.set_fixed_speed(device_id, request_body)
         elif (
@@ -2306,31 +2196,24 @@ class HTTPHandler(BaseHTTPRequestHandler):
             and path[2] == "speed"
             and path[3] == "profile"
         ):
-            # put("/devices/{device_id}/speed/profile")
             device_id = self._try_cast_int(path[1])
             self.set_speed_profile(device_id, request_body)
         elif len(path) == 3 and path[0] == "devices" and path[2] == "color":
-            # put("/devices/{device_id}/color")
             device_id = self._try_cast_int(path[1])
             self.set_color(device_id, request_body)
         elif len(path) == 3 and path[0] == "devices" and path[2] == "screen":
-            # put("/devices/{device_id}/screen")
             device_id = self._try_cast_int(path[1])
             self.set_screen(device_id, request_body)
         elif len(path) == 3 and path[0] == "devices" and path[2] == "legacy690":
-            # put("/devices/{device_id}/legacy690")
             device_id = self._try_cast_int(path[1])
             self.set_device_as_legacy690(device_id)
         elif len(path) == 3 and path[0] == "devices" and path[2] == "reconnect":
-            # put("/devices/{device_id}/reconnect")
             device_id = self._try_cast_int(path[1])
             self.reconnect_device(device_id)
         elif len(path) == 3 and path[0] == "devices" and path[2] == "direct-access":
-            # put("/devices/{device_id}/direct-access")
             device_id = self._try_cast_int(path[1])
             self.force_direct_access(device_id)
         elif len(path) == 3 and path[0] == "devices" and path[2] == "control-mode":
-            # put("/devices/{device_id}/control-mode")
             device_id = self._try_cast_int(path[1])
             self.set_control_mode(device_id, request_body)
         else:
@@ -2363,7 +2246,6 @@ class HTTPHandler(BaseHTTPRequestHandler):
         # server request logs are disabled by default and will use our logger
         if self.server.log_level > logging.DEBUG:
             return
-        # super().log_message(format, *args)
         message = format % args
         log.debug(
             "%s - - [%s] %s\n"
@@ -2422,9 +2304,8 @@ def server_run(device_service: DeviceService) -> None:
     server.shutting_down = False
     server.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.socket.bind(SOCKET_ADDRESS)
-    # restrict access to the socket
     os.chmod(SOCKET_ADDRESS, 0o600)
-    # creates a listener thread for each connection:
+    # The daemon opens one connection per device, each from its own worker thread.
     queue_size = max(1, len(device_service.devices))
     log.info("liqctld initialized and listening for connections")
     server.socket.listen(queue_size)
@@ -2463,15 +2344,9 @@ def server_run(device_service: DeviceService) -> None:
     server.serve_forever()
 
 
-#####################################################################
-# Main
-#####################################################################
-
-
 def setup_logging() -> None:
     env_log_level: Optional[str] = os.getenv("CC_LOG")
     env_liquidctl_log_level: Optional[str] = os.getenv("LIQUIDCTL_LOG")
-    # default & "INFO" levels:
     log_level = logging.INFO
     liquidctl_level = logging.WARNING
     if env_log_level:
@@ -2488,7 +2363,6 @@ def setup_logging() -> None:
         elif env_log_level.lower() == "error":
             log_level = logging.ERROR
             liquidctl_level = logging.ERROR
-    # override liquidctl log level if set
     if env_liquidctl_log_level:
         if (
             env_liquidctl_log_level.lower() == "debug"
@@ -2535,7 +2409,6 @@ def try_connect_to_liquidctl_devices(device_service: DeviceService) -> None:
 
 def main() -> None:
     setup_logging()
-    # set the process name
     with open("/proc/self/comm", "w") as f:
         f.write("coolercontrol-liqctld")
     log.info("liqctld service starting...")

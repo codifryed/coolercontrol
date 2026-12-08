@@ -8,12 +8,8 @@ import { useI18n } from 'vue-i18n'
 import { useConfirm } from '@/shell/confirm'
 
 /**
- * Asks before leaving a channel page whose changes were never applied.
- *
- * A control mode, a duty and a curve are all chosen on the page and only reach
- * the daemon on apply, and nothing on the page says so: the fan carries on
- * doing what it did before while the page reads as though it does not. Leaving
- * would discard that silently.
+ * Choices only reach the daemon on apply while the fan carries on as before, so
+ * leaving would discard them silently.
  *
  * The embedded profile editor leaves its own prompt to this one (see the
  * editor's `hideSave`), so a curve edit and a control mode change are asked

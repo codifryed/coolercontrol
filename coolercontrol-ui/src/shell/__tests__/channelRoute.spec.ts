@@ -8,7 +8,6 @@ import { type Device, DeviceType } from '@/models/Device.ts'
 import { channelRoute, controlChannelRoute, monitoringChannelRoute } from '../channelRoute.ts'
 
 const noUnit = (): undefined => undefined
-// The label of d1's fan1 names a unit other than rpm.
 const flowUnit = (deviceUID: string, channelName: string): string | undefined =>
     deviceUID === 'd1' && channelName === 'fan1' ? 'dL/h' : undefined
 

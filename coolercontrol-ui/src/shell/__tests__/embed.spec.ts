@@ -21,7 +21,6 @@ const PALETTE = {
     },
 }
 
-/** A window other than this one, as a stand-in for a page or a frame. */
 const otherWindow = () => ({ postMessage: vi.fn() }) as unknown as Window
 
 describe('embedding page messages', () => {
@@ -30,7 +29,6 @@ describe('embedding page messages', () => {
     let errors: Array<unknown>
     const cleanups: Array<() => void> = []
 
-    /** Delivers a message the way the browser does. The embedding page sends unless told otherwise. */
     const receive = (data: unknown, from: { source?: Window; origin?: string } = {}): void => {
         window.dispatchEvent(
             new MessageEvent('message', {
@@ -68,7 +66,6 @@ describe('embedding page messages', () => {
         vi.restoreAllMocks()
     })
 
-    /// Goal: the notices an integration listens for keep their names and shape.
     it.each([
         ['load-start', 'coolercontrol:load-start'],
         ['palette-request', 'coolercontrol:palette-request'],
@@ -81,7 +78,6 @@ describe('embedding page messages', () => {
         expect(embedder.postMessage).toHaveBeenCalledWith({ type }, '*')
     })
 
-    /// Goal: a browser tab and the Qt app are not embedded, and stay silent.
     it('does nothing outside a frame', () => {
         const post = vi.spyOn(window, 'postMessage')
         notifyEmbedder('load-start')
@@ -92,7 +88,6 @@ describe('embedding page messages', () => {
         expect(apply).not.toHaveBeenCalled()
     })
 
-    /// Goal: the request an integration answers keeps its name and shape.
     it('asks the embedding page for its palette', () => {
         embed()
         requestEmbedderPalette(apply)
@@ -104,7 +99,6 @@ describe('embedding page messages', () => {
         )
     })
 
-    /// Goal: the palette message an integration sends keeps working as documented.
     it('hands over the palette the embedding page sends', () => {
         embed()
         requestEmbedderPalette(apply)
@@ -114,7 +108,7 @@ describe('embedding page messages', () => {
         expect(apply).toHaveBeenCalledWith(PALETTE)
     })
 
-    /// Goal: the embedding page can follow its own theme by sending again.
+    // The embedding page follows its own theme by sending again.
     it('hands over every palette it is sent', () => {
         embed()
         requestEmbedderPalette(apply)
@@ -125,7 +119,7 @@ describe('embedding page messages', () => {
         expect(apply).toHaveBeenLastCalledWith({ variant: 'light' })
     })
 
-    /// Goal: the embedding page is served on its own port, such as a dashboard's.
+    // An embedding dashboard is served on its own port.
     it('hears the embedding page on another port', () => {
         embed()
         requestEmbedderPalette(apply)
@@ -138,8 +132,6 @@ describe('embedding page messages', () => {
         expect(apply).toHaveBeenCalledTimes(1)
     })
 
-    /// Goal: only the page directly above restyles the UI, not a sibling frame
-    /// or a plugin frame of the UI's own, whatever origin it has.
     it('ignores a palette from any other window', () => {
         embed()
         requestEmbedderPalette(apply)
@@ -149,8 +141,8 @@ describe('embedding page messages', () => {
         expect(apply).not.toHaveBeenCalled()
     })
 
-    /// Goal: a sandboxed sender, whose origin is the string "null", is turned
-    /// away quietly. Plugin frames are sandboxed and post to this window often.
+    // A sandboxed sender's origin is the string "null". Plugin frames are
+    // sandboxed and post to this window often, so they are turned away quietly.
     it.each([
         ['a plugin frame', () => otherWindow()],
         ['the embedding page', () => embedder],
@@ -170,7 +162,6 @@ describe('embedding page messages', () => {
         expect(errors).toEqual([])
     })
 
-    /// Goal: an embedding page on another host or scheme does not restyle the UI.
     it.each([
         ['hostname', () => `${window.location.protocol}//example.com:${window.location.port}`],
         ['scheme', () => `ftp://${window.location.host}`],
@@ -183,7 +174,6 @@ describe('embedding page messages', () => {
         expect(errors).toEqual([])
     })
 
-    /// Goal: whatever else the embedding page posts is left alone, without an error.
     it.each([
         ['nothing', null],
         ['nothing defined', undefined],
@@ -200,7 +190,6 @@ describe('embedding page messages', () => {
         expect(errors).toEqual([])
     })
 
-    /// Goal: a palette with nothing usable in it never replaces the one in use.
     it.each([
         ['missing', undefined],
         ['a string', JSON.stringify(PALETTE)],

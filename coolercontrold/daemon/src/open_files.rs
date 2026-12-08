@@ -19,9 +19,7 @@ const ASSUMED_OPEN_FILES: u64 = 1024;
 const _: () = assert!(ASSUMED_OPEN_FILES < COMFORTABLE_OPEN_FILES);
 const _: () = assert!(COMFORTABLE_OPEN_FILES < SUFFICIENT_OPEN_FILES);
 
-/// Raises a low soft limit as far as the hard limit and `SUFFICIENT_OPEN_FILES` allow, and
-/// warns if what remains is low.
-/// Children inherit it, which only matters to one using `select()` past 1024 files.
+/// Children inherit the limit, which only matters to one using `select()` past 1024 files.
 pub fn raise_limit() {
     let Ok((soft, hard)) = getrlimit(Resource::RLIMIT_NOFILE) else {
         debug!("Could not read the open file limit; leaving it unchanged.");
@@ -36,7 +34,6 @@ pub fn raise_limit() {
     }
 }
 
-/// Raises `soft` toward `hard` through `apply`, and returns the soft limit left in force.
 /// Both outcomes log at DEBUG: when what remains is low, the caller WARNs with the remedy.
 fn raise_soft_limit(soft: u64, hard: u64, apply: impl FnOnce(u64, u64) -> nix::Result<()>) -> u64 {
     let target = target_soft_limit(soft, hard);
@@ -56,14 +53,12 @@ fn raise_soft_limit(soft: u64, hard: u64, apply: impl FnOnce(u64, u64) -> nix::R
     }
 }
 
-/// The soft limit in force now.
 pub fn limit() -> u64 {
     getrlimit(Resource::RLIMIT_NOFILE).map_or(ASSUMED_OPEN_FILES, |(soft, _)| widen(soft))
 }
 
-/// The soft limit to ask for: `SUFFICIENT_OPEN_FILES`, or the hard limit if that is lower.
-/// Never lower than the current soft limit. An unlimited hard limit is `u64::MAX` here, so it
-/// needs no special case, and the target stays far below the kernel's `fs.nr_open`.
+/// An unlimited hard limit is `u64::MAX` here, so it needs no special case, and the target stays
+/// far below the kernel's `fs.nr_open`.
 fn target_soft_limit(soft: u64, hard: u64) -> u64 {
     soft.max(hard.min(SUFFICIENT_OPEN_FILES))
 }
@@ -86,8 +81,6 @@ mod tests {
     use super::*;
     use nix::sys::resource::RLIM_INFINITY;
 
-    /// Goal: systemd's 1024 soft limit is raised to the sufficient level, not all the way to a
-    /// large hard limit, and to the hard limit when that is lower.
     #[test]
     fn low_limit_is_raised_to_sufficient() {
         assert_eq!(target_soft_limit(1024, 524_288), SUFFICIENT_OPEN_FILES);
@@ -95,7 +88,6 @@ mod tests {
         assert_eq!(target_soft_limit(4096, 4096), 4096);
     }
 
-    /// Goal: an unlimited hard limit needs no special case; the target is still sufficient.
     #[test]
     fn unlimited_hard_limit_targets_sufficient() {
         assert_eq!(
@@ -104,8 +96,6 @@ mod tests {
         );
     }
 
-    /// Goal: a soft limit already at or above sufficient is left alone, so 65536 is not pushed
-    /// on to 524288, and the target never lowers a limit.
     #[test]
     fn sufficient_limit_is_left_alone() {
         assert_eq!(target_soft_limit(65_536, 524_288), 65_536);
@@ -115,8 +105,6 @@ mod tests {
         assert_eq!(unchanged, 65_536);
     }
 
-    /// Goal: a successful raise reports the target as the limit in force. Method: a stub
-    /// apply records what it was asked to set.
     #[test]
     fn raise_reports_the_applied_target() {
         let mut applied = None;
@@ -128,8 +116,6 @@ mod tests {
         assert_eq!(applied, Some((SUFFICIENT_OPEN_FILES, 524_288)));
     }
 
-    /// Goal: a refused raise keeps the soft limit, and a limit already at its target is
-    /// never re-applied. Method: stubs that fail, or panic if called.
     #[test]
     fn raise_failure_keeps_the_soft_limit() {
         let effective = raise_soft_limit(1024, 524_288, |_, _| Err(nix::Error::EPERM));
@@ -138,8 +124,6 @@ mod tests {
         assert_eq!(unchanged, 4096);
     }
 
-    /// Goal: raising runs for real in this process and never lowers the limit. Method: read
-    /// the limit around the call; whatever the environment allows, it must not go down.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn raise_never_lowers_the_process_limit() {

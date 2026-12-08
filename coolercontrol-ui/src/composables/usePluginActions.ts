@@ -1,9 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Plugin lifecycle actions with toasts, shared by the plugin page and the
-// plugins panel (PrimeVue toast service stays out of the shell).
-
 import { ref } from 'vue'
 import { useToast } from '@/shell/toast'
 import { useI18n } from 'vue-i18n'

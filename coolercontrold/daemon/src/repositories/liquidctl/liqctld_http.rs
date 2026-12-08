@@ -41,8 +41,7 @@ const _: () = assert!(LIQCTLD_CONNECTION_TRIES > 0);
 const _: () = assert!(LIQCTLD_EXPIRED_CONNECTION_RETRIES > 0);
 const _: () = assert!(RESPONSE_HEAD_BYTES_MAX < RESPONSE_BODY_BYTES_MAX);
 
-/// Where and how patiently to connect. Injectable so tests can use a temporary socket and short
-/// timeouts.
+/// Injectable so tests can use a temporary socket and short timeouts.
 #[derive(Clone, Debug)]
 pub struct Endpoint {
     pub socket_path: PathBuf,
@@ -52,7 +51,6 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// The liqctld socket, with the daemon's standard timeouts.
     #[must_use]
     pub fn liqctld(connect_tries: usize) -> Self {
         assert!(connect_tries > 0);
@@ -145,8 +143,6 @@ impl LiqctldHttp {
         }
     }
 
-    /// Sends one request and returns the body of its 2xx reply.
-    ///
     /// `abandoned` is asked before every connect and send. A request whose caller has gone must
     /// not reach a service that was restarted meanwhile: a late `/quit` would stop the new one.
     pub fn exchange<B: Serialize>(
@@ -195,7 +191,6 @@ impl LiqctldHttp {
         successful_body(&head, &self.response)
     }
 
-    /// Closes the connection. The next exchange opens a new one.
     pub fn disconnect(&mut self) {
         if self.stream.take().is_some() {
             trace!("Closed the liqctld connection.");
@@ -203,8 +198,6 @@ impl LiqctldHttp {
     }
 }
 
-/// Connects within the endpoint's tries, pausing between them.
-///
 /// liqctld's startup device scan can keep it from listening for a while, which is what the
 /// retries are for.
 fn connect(endpoint: &Endpoint, abandoned: &dyn Fn() -> bool) -> Result<UnixStream, HttpError> {
@@ -242,7 +235,6 @@ fn connect(endpoint: &Endpoint, abandoned: &dyn Fn() -> bool) -> Result<UnixStre
     Err(HttpError::Connect { tries, source })
 }
 
-/// Writes the request line and headers, then the body if there is one.
 fn render_request(
     out: &mut Vec<u8>,
     method: Method,
@@ -302,8 +294,6 @@ struct ResponseHead {
     body: Range<usize>,
 }
 
-/// Reads one reply: its head, then a body of exactly `Content-Length` bytes.
-///
 /// `buf` is reused across replies and only ever grows to the largest one seen.
 fn read_response(stream: &mut impl Read, buf: &mut Vec<u8>) -> Result<ResponseHead, HttpError> {
     let mut filled = 0;
@@ -341,7 +331,6 @@ fn read_response(stream: &mut impl Read, buf: &mut Vec<u8>) -> Result<ResponseHe
     })
 }
 
-/// One read into `buf[filled..until]`, growing `buf` to fit. Returns the bytes read.
 fn read_into(
     stream: &mut impl Read,
     buf: &mut Vec<u8>,
@@ -409,7 +398,6 @@ fn content_length(headers: &[httparse::Header<'_>]) -> Result<usize, HttpError> 
     Ok(length)
 }
 
-/// The body of a 2xx reply, or the status and body as an error.
 fn successful_body<'a>(head: &ResponseHead, buf: &'a [u8]) -> Result<&'a [u8], HttpError> {
     let body = &buf[head.body.clone()];
     if (200..300).contains(&head.status) {
@@ -472,9 +460,6 @@ mod tests {
         }
     }
 
-    /// Goal: a read interrupted by a signal is retried, but not forever. Method: one reader
-    /// interrupted just under the limit, which must reach its EOF, and one interrupted every
-    /// time, which must fail after exactly the limit.
     #[test]
     fn interrupted_reads_are_retried_up_to_the_limit() {
         let mut buf = Vec::new();
@@ -514,9 +499,6 @@ mod tests {
         String::from_utf8(buf[head.body.clone()].to_vec()).unwrap()
     }
 
-    /// Goal: a socket hands a reply over in whatever pieces it likes, so a head cut mid-line and
-    /// a body cut in two must reassemble to the same reply. Method: feed one liqctld reply in
-    /// pieces split inside the head and inside the body.
     #[test]
     fn a_reply_split_across_reads_is_reassembled() {
         let bytes = reply(
@@ -541,8 +523,6 @@ mod tests {
         );
     }
 
-    /// Goal: the buffer is reused, so a short reply after a long one must not carry the long
-    /// one's tail. Method: read a long reply, then a short one, into the same buffer.
     #[test]
     fn a_reused_buffer_holds_only_the_latest_reply() {
         let mut buf = Vec::new();
@@ -555,8 +535,8 @@ mod tests {
         assert_eq!(body_of(&head, &buf), "{}");
     }
 
-    /// Goal: without `Content-Length` the end of a keep-alive reply cannot be found, so such a
-    /// reply is a protocol error, never a read until EOF. Method: a reply with no length header.
+    /// Without `Content-Length` the end of a keep-alive reply cannot be found, so such a reply is a
+    /// protocol error, never a read until EOF.
     #[test]
     fn a_reply_without_content_length_is_rejected() {
         let bytes = b"HTTP/1.1 200 OK\r\nConnection: keep-alive\r\n\r\n{}";
@@ -568,8 +548,7 @@ mod tests {
         );
     }
 
-    /// Goal: a length past the bound must be refused before anything is allocated for it.
-    /// Method: a head claiming a body one byte over the bound, and no body.
+    /// A length past the bound must be refused before anything is allocated for it.
     #[test]
     fn an_oversize_content_length_is_rejected() {
         let bytes = format!(
@@ -589,8 +568,8 @@ mod tests {
         );
     }
 
-    /// Goal: liqctld reports device errors as non-2xx replies with the reason in the body, and
-    /// the caller's log needs both. Method: a 502 reply, through the status check.
+    /// liqctld reports device errors as non-2xx replies with the reason in the body, and the
+    /// caller's log needs both.
     #[test]
     fn a_non_success_status_errors_with_its_body() {
         let bytes = reply("HTTP/1.1 502 Bad Gateway", "Device communication error");
@@ -608,9 +587,8 @@ mod tests {
         }
     }
 
-    /// Goal: only a connection closed before any byte may be resent, since only then did the
-    /// server certainly not act on it. A close inside a reply must not be. Method: EOF at once,
-    /// then EOF inside the head and inside the body.
+    /// Only a connection closed before any byte may be resent, since only then did the server
+    /// certainly not act on it.
     #[test]
     fn only_a_close_before_any_byte_counts_as_closed() {
         let bytes = reply("HTTP/1.1 200 OK", r#"{"shake": true}"#);
@@ -633,9 +611,8 @@ mod tests {
         );
     }
 
-    /// Goal: requests are never pipelined, so bytes past the body can only be a broken reply,
-    /// and reading them as the next one would hand one device's status to the next call.
-    /// Method: a reply followed by stray bytes in the same read.
+    /// Requests are never pipelined, so bytes past the body can only be a broken reply, and reading
+    /// them as the next one would hand one device's status to the next call.
     #[test]
     fn bytes_after_the_body_are_rejected() {
         let mut bytes = reply("HTTP/1.1 200 OK", "{}");
@@ -649,9 +626,8 @@ mod tests {
         );
     }
 
-    /// Goal: liqctld routes by path, keeps the connection by header and reads a body by
-    /// `Content-Length`, so all three must be exact. Method: render a GET and a PUT and compare
-    /// the bytes.
+    /// liqctld routes by path, keeps the connection by header and reads a body by `Content-Length`,
+    /// so all three must be exact.
     #[test]
     fn a_request_names_its_path_host_and_body_length() {
         let mut out = Vec::new();
@@ -682,9 +658,8 @@ mod tests {
         );
     }
 
-    /// Goal: the control budget must cover every connect try plus one full exchange, or a call
-    /// made while liqctld starts gives up before its last try. Method: compute it for the
-    /// standard endpoint.
+    /// The budget must cover every connect try plus one full exchange, or a call made while liqctld
+    /// starts gives up before its last try.
     #[test]
     fn the_exchange_budget_covers_every_connect_try() {
         let endpoint = Endpoint::liqctld(LIQCTLD_CONNECTION_TRIES);
@@ -692,9 +667,8 @@ mod tests {
         assert_eq!(endpoint.exchange_budget(), Duration::from_secs(25));
     }
 
-    /// Goal: a caller that leaves while liqctld is not listening must not reach it once it is,
-    /// or a late `/quit` stops a freshly restarted liqctld. Method: the check before the second
-    /// connect try passes, then abandons the caller and binds the socket, so that try connects.
+    /// A caller that leaves while liqctld is not listening must not reach it once it is, or a late
+    /// `/quit` stops a freshly restarted liqctld.
     #[test]
     fn a_call_abandoned_before_liqctld_listens_is_not_sent() {
         let dir = tempfile::tempdir().unwrap();

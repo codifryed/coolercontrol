@@ -84,7 +84,6 @@ def icons(k):
     """Every icon's shapes at scale factor k. Positions are unscaled here; the
     wrapping group applies k, and the width-like values above cancel it."""
     return {
-        # Power symbol: a ring with the stem crossing its top.
         "shutdown": [
             f'    <circle cx="128" cy="144" r="80" {stroked(k)} />',
             bar(k, 128, 32, 80),

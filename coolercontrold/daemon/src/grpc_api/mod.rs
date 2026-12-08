@@ -25,8 +25,6 @@ pub mod device_service {
     }
 }
 
-/// Route pattern for a generated gRPC service: its fully qualified name, then any method.
-///
 /// gRPC method paths are absolute and fully qualified (`/<package>.<Service>/<Method>`),
 /// so this cannot collide with a REST route or a served asset. Axum matches explicit
 /// routes before the static-asset fallback, so nothing else can shadow it either.
@@ -42,20 +40,16 @@ fn service_route<S: NamedService>() -> String {
     format!("/{}/{{*method}}", S::NAME)
 }
 
-/// Route pattern for the device service.
 pub fn device_service_route() -> String {
     service_route::<DeviceServiceServer<CCDeviceService>>()
 }
 
-/// Route pattern for the standard gRPC health service. `NAME` does not depend on the
-/// implementation, so naming tonic's own `HealthService` gives the right route for the
-/// opaque type `health_service` returns.
+/// `NAME` does not depend on the implementation, so naming tonic's own `HealthService`
+/// gives the right route for the opaque type `health_service` returns.
 pub fn health_service_route() -> String {
     service_route::<HealthServer<HealthService>>()
 }
 
-/// The device service, ready to mount into the REST router.
-///
 /// It is served from the same listener and behind the same authentication as the REST
 /// API rather than from a second `tonic::transport::Server`. That listener already
 /// speaks HTTP/2 (hyper's auto builder handles h2c prior-knowledge, and the rustls
@@ -74,7 +68,6 @@ pub fn device_service(
     DeviceServiceServer::new(service)
 }
 
-/// The standard gRPC health service, reporting the device service as serving.
 pub async fn health_service() -> HealthServer<impl Health> {
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
     health_reporter
@@ -92,7 +85,7 @@ mod tests {
     use tokio::net::TcpListener;
     use tonic::{Code, Status};
 
-    /// Goal: the generated client's paths land on the route the device service is mounted
+    /// The generated client's paths land on the route the device service is mounted
     /// at. The client takes its paths from the proto through codegen, and the route takes
     /// its name from `NamedService`, so this is what notices the two parting ways. It is
     /// also the only test that mounts the device-service route: the real service needs

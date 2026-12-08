@@ -16,7 +16,6 @@ use std::fmt;
 use std::ops::Not;
 use std::path::{Path, PathBuf};
 
-/// The real sysfs mount. Only the i2c adapter lookup needs it; tests pass a fixture root.
 const SYSFS_ROOT: &str = "/sys";
 
 /// libsensors' marker for an ISA adapter that the kernel exposes as an i2c bus.
@@ -29,7 +28,6 @@ const I2C_ISA_ADAPTER_PREFIX: &str = "ISA ";
 /// three links, so this only exists to keep a pathological tree from spinning.
 const MAX_PARENT_WALK: usize = 16;
 
-/// A chip identity as libsensors builds it. `Display` renders the `sensors` form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChipName {
     /// The `name` attribute of the hwmon directory, e.g. `nct6687`.
@@ -37,7 +35,6 @@ pub struct ChipName {
     pub bus: Bus,
 }
 
-/// The bus types libsensors knows, as named in a `chip` statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusType {
     Isa,
@@ -70,7 +67,8 @@ impl BusType {
         }
     }
 
-    /// Whether this bus type carries a bus number element in a chip pattern.
+    /// Whether this bus type carries a bus number element in a chip pattern. SDIO prints one but
+    /// its pattern takes none, as in libsensors `sensors_parse_chip_name`.
     pub fn has_bus_nr(self) -> bool {
         matches!(self, Self::I2c | Self::Spi | Self::Hid | Self::Scsi)
     }
@@ -143,7 +141,6 @@ impl fmt::Display for ChipName {
             Bus::Pci { addr } => write!(f, "{prefix}-pci-{addr:04x}"),
             Bus::I2c { nr, addr } => write!(f, "{prefix}-i2c-{nr}-{addr:02x}"),
             Bus::Spi { nr, addr } => write!(f, "{prefix}-spi-{nr}-{addr:x}"),
-            // libsensors assumes virtual and acpi devices are unique, so the address is always 0.
             Bus::Virtual => write!(f, "{prefix}-virtual-0"),
             Bus::Acpi => write!(f, "{prefix}-acpi-0"),
             Bus::Hid { nr, addr } => write!(f, "{prefix}-hid-{nr}-{addr:x}"),
@@ -194,8 +191,6 @@ async fn derive_in(
     Ok(Some(ChipName { prefix, bus }))
 }
 
-/// The device directory the hwmon directory belongs to.
-///
 /// `CentOS` style paths already end in `device`, in which case they are that directory. Otherwise
 /// the `device` entry must be a symlink, matching libsensors' `realpath_no_symlink`.
 fn device_dir(hwmon_path: &Path) -> Option<PathBuf> {
@@ -231,7 +226,6 @@ async fn find_bus(
     Ok(None)
 }
 
-/// The subsystem a device belongs to, from the last element of the `subsystem` link target.
 fn read_subsystem(device_dir: &Path) -> Option<String> {
     // `bus` is the pre-2.6.18 spelling of the same link.
     let target = cc_fs::read_link(device_dir.join("subsystem"))
@@ -442,8 +436,6 @@ fn is_device_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '-'
 }
 
-/// Splits off a leading run of digits in `radix`, returning it and the remainder.
-///
 /// Stands in for the scanf conversions above: like scanf it ignores what follows, unlike scanf it
 /// rejects rather than wraps on overflow, and it does not accept a sign. Neither appears in a
 /// sysfs device name.
@@ -467,9 +459,7 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    /// Builds a throwaway sysfs tree. Devices live under `devices/`, hwmon directories under
-    /// `class/hwmon/`, and the links between them are real symlinks so that the symlink-only
-    /// resolution rules are actually exercised.
+    /// The links are real symlinks, so that the symlink-only resolution rules are exercised.
     struct SysfsFixture {
         root: TempDir,
     }
@@ -485,7 +475,6 @@ mod tests {
             self.root.path()
         }
 
-        /// Creates a device directory with an optional subsystem link, returning its path.
         fn device(&self, relative_path: &str, subsystem: Option<&str>) -> PathBuf {
             let device_path = self.root.path().join("devices").join(relative_path);
             fs::create_dir_all(&device_path).unwrap();
@@ -497,7 +486,6 @@ mod tests {
             device_path
         }
 
-        /// Creates an hwmon directory with a `name` attribute, linked to `device_path`.
         fn hwmon(&self, number: u32, name: &str, device_path: Option<&Path>) -> PathBuf {
             let hwmon_path = self
                 .root
@@ -512,12 +500,10 @@ mod tests {
             hwmon_path
         }
 
-        /// Links `child` up to `parent` the way sysfs does for a nested device.
         fn set_parent(child: &Path, parent: &Path) {
             std::os::unix::fs::symlink(parent, child.join("device")).unwrap();
         }
 
-        /// Creates the i2c adapter whose `name` decides whether a bus is really ISA.
         fn i2c_adapter(&self, nr: i16, name: &str) {
             let adapter_path = self
                 .root
@@ -535,16 +521,13 @@ mod tests {
         }
     }
 
-    /// Goal: the bus types we can hit in the field must produce byte-identical names to
-    /// `sensors`. Method: build one fixture tree per bus type, each named after a device that
-    /// really exists, and assert the rendered name. The expected values come from the
+    /// Each tree is named after a device that really exists. The expected values come from the
     /// verification run against the real machine.
     #[test]
     fn derives_names_for_every_bus_type() {
         crate::rt::test_runtime(async {
             let fixture = SysfsFixture::new();
             let cases: Vec<(u32, &str, &str, Option<&str>, &str)> = vec![
-                // (hwmon number, chip name, device dir, subsystem, expected)
                 (
                     0,
                     "k10temp",
@@ -625,9 +608,7 @@ mod tests {
         });
     }
 
-    /// Goal: a device whose own subsystem means nothing to us must still be named after the bus
-    /// it hangs off, which is how `nvme` chips get a PCI name. Method: an `nvme` device with an
-    /// unrecognized subsystem whose parent is a PCI device.
+    /// This is how `nvme` chips get a PCI name.
     #[test]
     fn walks_up_to_the_first_recognized_parent() {
         crate::rt::test_runtime(async {
@@ -644,8 +625,6 @@ mod tests {
         });
     }
 
-    /// Goal: the walk must terminate on a tree that never classifies, rather than spin. Method: a
-    /// chain of unrecognized devices longer than the walk limit. Failure mode is a hung test.
     #[test]
     fn bounds_the_parent_walk() {
         crate::rt::test_runtime(async {
@@ -660,7 +639,6 @@ mod tests {
             let first = fixture.path().join("devices/chain/link0");
             let hwmon_path = fixture.hwmon(0, "deep", Some(&first));
 
-            // Unclassifiable, so it falls back to virtual.
             assert_eq!(
                 fixture.derive(&hwmon_path).await.as_deref(),
                 Some("deep-virtual-0")
@@ -668,9 +646,6 @@ mod tests {
         });
     }
 
-    /// Goal: the three ways a device ends up virtual must all render as `-virtual-0`. Method: no
-    /// device link at all, a device link that is a plain directory rather than a symlink, and a
-    /// chain whose top has no parent left to walk to.
     #[test]
     fn treats_unresolvable_devices_as_virtual() {
         crate::rt::test_runtime(async {
@@ -697,9 +672,6 @@ mod tests {
         });
     }
 
-    /// Goal: a device with no subsystem link must be classified as ISA, not walked up, because
-    /// libsensors' platform branch accepts a missing subsystem. Method: a device directory with
-    /// no `subsystem` link and a platform style name.
     #[test]
     fn classifies_a_missing_subsystem_as_isa() {
         crate::rt::test_runtime(async {
@@ -714,9 +686,6 @@ mod tests {
         });
     }
 
-    /// Goal: an i2c bus that is really an ISA adapter must be named ISA, which is how some
-    /// Super-I/O chips appear. Method: two identical i2c devices, one whose adapter names itself
-    /// an ISA adapter and one whose adapter does not.
     #[test]
     fn detects_an_isa_adapter_behind_an_i2c_bus() {
         crate::rt::test_runtime(async {
@@ -740,9 +709,6 @@ mod tests {
         });
     }
 
-    /// Goal: `CentOS` style paths, which end in `device` and are the device directory themselves,
-    /// must classify off that directory rather than looking for a `device` link inside it.
-    /// Method: an hwmon path pointing straight at a PCI device directory.
     #[test]
     fn derives_from_a_centos_style_path() {
         crate::rt::test_runtime(async {
@@ -761,8 +727,7 @@ mod tests {
         });
     }
 
-    /// Goal: a directory that is not a chip must not produce a name, since libsensors ignores any
-    /// device without a `name` attribute. Method: a missing `name` file and an empty one.
+    /// libsensors ignores any device without a `name` attribute.
     #[test]
     fn rejects_a_directory_without_a_name() {
         crate::rt::test_runtime(async {
@@ -776,20 +741,14 @@ mod tests {
         });
     }
 
-    /// Goal: the address parsers must follow scanf's rules, including the ones that surprise.
-    /// Method: exercise each parser directly on the forms that decide a name, positive and
-    /// negative.
     #[test]
     fn parses_addresses_the_way_scanf_does() {
         // A platform address is decimal, so the printed hex differs from the digits.
         assert_eq!(parse_isa_addr("nct6687.2592"), 0x0a20);
         assert_eq!(parse_isa_addr("it8686.2624"), 0x0a40);
         assert_eq!(parse_isa_addr("nct6775.656"), 0x0290);
-        // A colon separates just as well as a dot.
         assert_eq!(parse_isa_addr("PNP0C14:02"), 2);
-        // Device tree names fall through to the hex form.
         assert_eq!(parse_isa_addr("1c500000.i2c"), 0x1c50_0000);
-        // Nothing address-like at all defaults to zero rather than failing.
         assert_eq!(parse_isa_addr("thinkpad_hwmon"), 0);
 
         assert_eq!(parse_i2c("12-004b"), Some((12, 0x4b)));
@@ -819,8 +778,7 @@ mod tests {
         assert_eq!(parse_mdio_addr(":04"), 0);
     }
 
-    /// Goal: the packers must reject values that would silently corrupt a neighbouring field,
-    /// since a wrong address is worse than no name. Method: each field at its limit and one past.
+    /// A wrong address is worse than no name.
     #[test]
     fn rejects_addresses_that_overflow_their_field() {
         assert_eq!(pack_pci_addr((0, 0, 0x18, 3)), Some(0x00c3));
@@ -839,9 +797,7 @@ mod tests {
         assert_eq!(pack_sdio_addr(0, 0x8), None);
     }
 
-    /// Goal: every bus type must render exactly as `sensors_snprintf_chip_name` does, including
-    /// the zero padding, which the fixture tests only cover for the types they reach. Method:
-    /// render one of each directly.
+    /// The fixture tests cover the zero padding only for the bus types they reach.
     #[test]
     fn renders_every_bus_type() {
         let render = |bus| {

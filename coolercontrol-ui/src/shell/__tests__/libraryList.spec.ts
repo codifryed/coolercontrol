@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Rendering only. jsdom has no layout, so sortable never moves anything and a
-// faked move would assert the fake.
+// jsdom has no layout, so sortable never moves anything and a faked move would
+// assert the fake.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
@@ -160,8 +160,6 @@ describe('LibraryList', () => {
         expect(folderRow(wrapper).text()).toContain('Quiet')
     })
 
-    // Deleting the folder must not delete what was in it: the items come back
-    // to the root list, in the folder's slot.
     it('returns a deleted folder items to the root list', async () => {
         const wrapper = await mountList()
         const buttons = wrapper.findAll('button')
@@ -183,10 +181,8 @@ describe('LibraryList', () => {
     })
 })
 
-// The drag cannot be performed in jsdom, but the handlers sortable would call
-// are ordinary functions, so they are called here with the events sortable
-// passes, against the real rendered elements. That tests the logic without
-// pretending an item moved.
+// The handlers sortable would call are ordinary functions, so they are called
+// here with the events sortable passes, against the real rendered elements.
 describe('LibraryList drag handlers', () => {
     const mountWithFolders = async () => {
         menuOrder.value = [
@@ -276,8 +272,6 @@ describe('LibraryList drag handlers', () => {
         expect(wrapper.text()).toContain('Loud')
     })
 
-    // A folder the user opened themselves is not the drag's to close: only
-    // what the drag itself opened is taken back.
     it('leaves a folder the user opened alone', async () => {
         expandedMenuIds.value = ['pf:1']
         const { wrapper, root } = await mountWithFolders()

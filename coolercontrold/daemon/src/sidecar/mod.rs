@@ -6,7 +6,8 @@
 //! A single long-lived OS thread running a current-thread Tokio runtime. It hosts the daemon's
 //! network and D-Bus transports (the REST/gRPC servers, the dbus sleep listener, and the
 //! service-plugin tonic transport) and its child processes, off the main thread that runs the
-//! engine. It first existed so the main thread could run compio; liqctld has workers of its own.
+//! engine. It stays a thread of its own so a flood of API requests saturates only the sidecar and
+//! its bounded channels, and the fan control loop keeps ticking.
 //!
 //! The hosted actors are `!Send` (they hold `Rc`/`RefCell` state), and a `!Send` future cannot be
 //! moved across threads. So the main thread does not send a future: it sends a `Send` *builder*
@@ -30,20 +31,17 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::LocalSet;
 use tokio_util::sync::CancellationToken;
 
-/// Process-wide handle to the single sidecar, installed once at startup. The sidecar is a process
-/// singleton (one Tokio reactor thread), so a global accessor avoids threading a `SidecarHandle`
-/// through the many scattered places that must run reactor-bound work there (process spawning, the
-/// auth/token/liqctld/service-plugin transports). `main` still owns the `Sidecar` for lifecycle.
+/// A global, since the sidecar is a process singleton: it avoids threading a `SidecarHandle`
+/// through the many scattered callers. `main` still owns the `Sidecar` for lifecycle.
 static GLOBAL_HANDLE: OnceLock<SidecarHandle> = OnceLock::new();
 
-/// Install the process-wide sidecar handle. Call once, right after `Sidecar::start`, before any code
-/// that calls `handle()`. Idempotent calls after the first are ignored.
+/// Call right after `Sidecar::start`, before anything calls `handle()`. Later calls are ignored.
 pub fn install_global(handle: SidecarHandle) {
     let _ = GLOBAL_HANDLE.set(handle);
 }
 
-/// The process-wide sidecar handle. Panics if called before `install_global` (a startup-ordering
-/// bug): the sidecar is started before device-repo init, so every legitimate caller runs after it.
+/// Panics if called before `install_global`. The sidecar starts before device-repo init, so every
+/// legitimate caller runs after it.
 pub fn handle() -> SidecarHandle {
     GLOBAL_HANDLE
         .get()
@@ -53,38 +51,28 @@ pub fn handle() -> SidecarHandle {
         .clone()
 }
 
-/// Ensure a process-wide sidecar exists for tests that exercise sidecar-dispatched code (e.g.
-/// process spawning). Starts one leaked sidecar shared by all tests, so parallel tests do not race
-/// to set the `OnceLock` or dispatch onto a sidecar that another test has dropped.
+/// One leaked sidecar shared by all tests, so parallel tests neither race to set the `OnceLock`
+/// nor dispatch onto a sidecar another test has dropped.
 #[cfg(test)]
 pub fn ensure_test_handle() {
     GLOBAL_HANDLE.get_or_init(|| {
         let sidecar = Sidecar::start(CancellationToken::new());
         let handle = sidecar.handle();
-        // Leak it: the test sidecar must outlive every test in the process.
         std::mem::forget(sidecar);
         handle
     });
 }
 
-/// Builds a hosted actor's `!Send` future on the sidecar thread. The closure is `Send` so it can
-/// cross the thread boundary; the future it returns does not need to be.
 type TaskBuilder = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()>>> + Send + 'static>;
 
-/// Grace period for the sidecar's blocking pool on shutdown. The bounded thread-join that guards
-/// against a wedged hosted task is added with the shutdown sub-deliverable.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
-/// A cheap, cloneable handle for submitting work to the sidecar. Held by anything that needs to run
-/// reactor-bound work there (e.g. the service-plugin transport).
 #[derive(Clone)]
 pub struct SidecarHandle {
     task_tx: mpsc::UnboundedSender<TaskBuilder>,
 }
 
 impl SidecarHandle {
-    /// Submit a `!Send` actor to run on the sidecar. `make_actor` must capture only `Send` data; it
-    /// is invoked on the sidecar thread to construct the actor's future.
     pub fn spawn<F, Fut>(&self, make_actor: F)
     where
         F: FnOnce() -> Fut + Send + 'static,
@@ -96,9 +84,7 @@ impl SidecarHandle {
         let _ = self.task_tx.send(builder);
     }
 
-    /// Run a one-shot task on the sidecar and await its result. `make_fut` is `Send` (captures only
-    /// `Send` data) and builds the future on the sidecar; `T` is `Send` so it returns over the
-    /// channel. Errors only if the sidecar thread has already exited.
+    /// Errors only if the sidecar thread has already exited.
     pub async fn run<F, Fut, T>(&self, make_fut: F) -> Result<T>
     where
         F: FnOnce() -> Fut + Send + 'static,
@@ -120,8 +106,8 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-    /// Start the sidecar thread. It accepts hosted actors until `cancel_token` fires (then drains
-    /// them) or until the `Sidecar` is dropped and all hosted actors complete.
+    /// Accepts hosted actors until `cancel_token` fires (then drains them) or until the `Sidecar`
+    /// is dropped and all hosted actors complete.
     pub fn start(cancel_token: CancellationToken) -> Self {
         let (task_tx, task_rx) = mpsc::unbounded_channel();
         let thread = std::thread::Builder::new()
@@ -136,16 +122,13 @@ impl Sidecar {
         }
     }
 
-    /// A cloneable handle for submitting work to the sidecar from elsewhere. Used to seed the
-    /// process-wide handle via `install_global`; everything else reaches the sidecar through
-    /// `crate::sidecar::handle()`.
+    /// Only seeds `install_global`; everything else uses `crate::sidecar::handle()`.
     pub fn handle(&self) -> SidecarHandle {
         self.handle.clone()
     }
 
-    /// Join the sidecar thread after its lifecycle token has been cancelled. If the sidecar does
-    /// not finish in time (a wedged hosted task), force the process down so a hung shutdown never
-    /// blocks past systemd's `TimeoutStopSec`.
+    /// Forces the process down if a wedged hosted task keeps the sidecar from finishing, so a hung
+    /// shutdown never blocks past systemd's `TimeoutStopSec`.
     pub fn join(self) {
         if self.join_within(SHUTDOWN_GRACE).not() {
             warn!("Sidecar did not shut down within {SHUTDOWN_GRACE:?}; forcing process exit");
@@ -159,8 +142,7 @@ impl Sidecar {
         }
     }
 
-    /// Joins the sidecar thread, waiting at most `grace`, and returns whether it finished. `std`
-    /// has no join-with-timeout, so the join runs on a helper thread that is left behind on a
+    /// `std` has no join-with-timeout, so the join runs on a helper thread that is left behind on a
     /// timeout. Kept apart from `join` so tests see a timeout instead of the process exiting.
     fn join_within(self, grace: Duration) -> bool {
         assert!(grace.is_zero().not());
@@ -215,22 +197,17 @@ mod tests {
     use std::rc::Rc;
     use tokio::sync::oneshot;
 
-    // Goal: a `!Send` actor (holding Rc/RefCell) submitted from this thread is built and driven on
-    // the sidecar thread, and bridges its result back over a Send channel. Proves the
-    // Send-closure-builds-a-!Send-future mechanism and the cross-thread channel bridge.
     #[test]
     fn runs_non_send_actor_and_bridges_over_channel() {
         let cancel = CancellationToken::new();
         let sidecar = Sidecar::start(cancel.clone());
         let (tx, rx) = oneshot::channel::<u32>();
         sidecar.handle().spawn(move || async move {
-            // `!Send` state lives entirely on the sidecar thread.
             let counter = Rc::new(RefCell::new(0u32));
             *counter.borrow_mut() += 42;
             let value = *counter.borrow();
             let _ = tx.send(value);
         });
-        // Block this thread (no runtime here) until the sidecar actor reports back.
         let value = rx.blocking_recv().expect("actor sends a value");
         assert_eq!(value, 42);
         cancel.cancel();
@@ -240,8 +217,6 @@ mod tests {
         );
     }
 
-    // Goal: `run` dispatches a one-shot task to the sidecar and returns its result back to the
-    // caller's runtime. The closure runs on the sidecar thread; the `u32` returns over the channel.
     #[test]
     fn run_dispatches_task_and_returns_result() {
         let cancel = CancellationToken::new();
@@ -261,8 +236,6 @@ mod tests {
         );
     }
 
-    // Goal: dropping the `Sidecar` (no cancel) still lets a submitted actor finish, then the thread
-    // ends because the task channel closes. Negative-space check on the shutdown-via-drop path.
     #[test]
     fn drains_actor_then_exits_when_dropped_without_cancel() {
         let cancel = CancellationToken::new();
@@ -272,16 +245,12 @@ mod tests {
             let _ = tx.send(());
         });
         rx.blocking_recv().expect("actor ran");
-        // No cancel: join drops the task sender, the recv loop ends, and the thread joins.
         assert!(
             sidecar.join_within(SHUTDOWN_GRACE),
             "the sidecar did not finish"
         );
     }
 
-    // Goal: a sidecar wedged on a hosted task is reported as not finished, and the caller keeps
-    // running, so a slow test fails instead of exiting the test process with success. Method:
-    // host a task that never completes, then join with a short grace.
     #[test]
     fn a_wedged_sidecar_is_reported_without_exiting() {
         let sidecar = Sidecar::start(CancellationToken::new());

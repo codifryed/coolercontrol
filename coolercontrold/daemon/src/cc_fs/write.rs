@@ -11,7 +11,6 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The mode of a file only the daemon may read.
 pub const PRIVATE_MODE: u32 = 0o600;
 
 /// Numbers the tmp files of this process, so overlapping saves of one file never share a tmp.
@@ -23,18 +22,10 @@ const TMP_CREATE_ATTEMPTS_MAX: u32 = 4;
 /// Directory entries one startup sweep looks at. The config and data dirs hold a handful of files.
 const TMP_SWEEP_ENTRIES_MAX: usize = 1024;
 
-/// Writes the given string `txt` to a file at the given `path`.
-///
-/// This function writes the bytes of `txt` to the file at `path`. If any of
-/// the operations fail, the function will return an error.
 pub async fn write_string(path: impl AsRef<Path>, txt: String) -> Result<()> {
     write(path, txt.into_bytes()).await
 }
 
-/// Writes the given `data` to a file at the given `path`.
-///
-/// Opens (or creates/truncates) the file at `path` and writes all of `data` to it. Returns an error
-/// if any of the operations fail.
 pub async fn write(path: impl AsRef<Path>, data: Vec<u8>) -> Result<()> {
     Ok(tokio::fs::write(path, data).await?)
 }
@@ -44,7 +35,6 @@ pub fn write_blocking(path: &Path, data: &[u8]) -> Result<()> {
     Ok(std::fs::write(path, data)?)
 }
 
-/// `write_atomic` for text.
 pub async fn write_string_atomic(path: impl AsRef<Path>, txt: String) -> Result<()> {
     write_atomic(path, txt.into_bytes()).await
 }
@@ -59,7 +49,6 @@ pub async fn write_atomic(path: impl AsRef<Path>, data: Vec<u8>) -> Result<()> {
     crate::rt::spawn_blocking(move || write_atomic_blocking(&path, &data)).await?
 }
 
-/// Writes a tmp sibling, syncs it, and renames it over the target.
 fn write_atomic_blocking(path: &Path, data: &[u8]) -> Result<()> {
     // Written through a symlink, so the link survives. A target that does not exist yet has
     // nothing to resolve.
@@ -143,8 +132,7 @@ pub fn write_private_atomic_blocking(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Creates a tmp that no other writer has. `create_new` neither truncates another writer's tmp
-/// nor follows a planted symlink.
+/// `create_new` neither truncates another writer's tmp nor follows a planted symlink.
 fn create_tmp(
     target: &Path,
     file_name: &OsStr,
@@ -194,8 +182,7 @@ pub fn tmp_sibling(target: &Path, file_name: &OsStr, sequence: u64) -> PathBuf {
     target.with_file_name(tmp_name)
 }
 
-/// Writes `data` to the tmp and syncs it to disk. A rename gives the target a new inode, so the
-/// mode of an existing target is carried over.
+/// A rename gives the target a new inode, so the mode of an existing target is carried over.
 fn write_tmp(
     mut file: File,
     target_metadata: Option<&Metadata>,
@@ -240,8 +227,6 @@ pub fn sync_parent_dir(target: &Path) {
     }
 }
 
-/// Removes the tmp files a stopped daemon left in `dir`, and returns how many it removed.
-///
 /// For startup only, before the first save: the tmp file of a running save has the same name
 /// shape. Best effort: a directory that cannot be read, or a file that cannot be removed, is left.
 pub async fn remove_stale_tmp_files(dir: impl AsRef<Path>) -> usize {
@@ -281,7 +266,7 @@ fn remove_stale_tmp_files_blocking(dir: &Path) -> usize {
     removed_count
 }
 
-/// Whether `file_name` has the shape `tmp_sibling` gives: `.{name}.{pid}.{sequence}.tmp`.
+/// Must match the shape `tmp_sibling` gives: `.{name}.{pid}.{sequence}.tmp`.
 fn is_tmp_file_name(file_name: &OsStr) -> bool {
     let Some(file_name) = file_name.to_str() else {
         return false;
@@ -315,7 +300,6 @@ impl CreateWatch {
         Self(inotify)
     }
 
-    /// The names created since `new`.
     pub fn created_names(&self) -> Vec<OsString> {
         const EVENT_READS_MAX: usize = 64;
         let mut names = Vec::new();
@@ -330,67 +314,18 @@ impl CreateWatch {
     }
 }
 
-/// Atomically renames `from` to `to` on the same filesystem (a metadata-only
-/// operation). Used to publish a fully written tmp file over its target so a
-/// crash mid-write cannot leave a partial file at `to`.
 pub async fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<()> {
     Ok(tokio::fs::rename(from, to).await?)
 }
 
-/// Recursively creates a directory and all of its parent components if they
-/// are missing.
-///
-/// This function creates all directories in the specified path that do not
-/// already exist. If the directory already exists, this function does nothing.
-///
-/// # Returns
-///
-/// Returns a `Result` indicating success or failure. If the directory creation
-/// fails, an error is returned.
-///
-/// # Errors
-///
-/// This function will return an error if the directory or any parent component
-/// cannot be created. Possible reasons include lack of permissions, or if a
-/// non-directory file exists at one of the parent component paths.
 pub async fn create_dir_all(path: impl AsRef<Path>) -> Result<()> {
     Ok(tokio::fs::create_dir_all(path).await?)
 }
 
-/// Removes a file from the filesystem.
-///
-/// This function removes the specified file from the filesystem. If the
-/// file does not exist, this function does nothing.
-///
-/// # Returns
-///
-/// Returns a `Result` indicating success or failure. If the removal fails, an
-/// error is returned.
-///
-/// # Errors
-///
-/// This function will return an error if the file cannot be removed. Possible
-/// reasons include lack of permissions, or if the file is a directory.
 pub async fn remove_file(path: impl AsRef<Path>) -> Result<()> {
     Ok(tokio::fs::remove_file(path).await?)
 }
 
-/// Recursively removes a directory and all of its contents.
-///
-/// This function removes the specified directory and all of its contents from
-/// the filesystem. If the directory does not exist, this function does nothing.
-///
-/// # Returns
-///
-/// Returns a `Result` indicating success or failure. If the removal fails, an
-/// error is returned.
-///
-/// # Errors
-///
-/// This function will return an error if the directory cannot be removed.
-/// Possible reasons include lack of permissions, or if a non-directory file
-/// exists at the specified path.
-///
 pub async fn remove_dir_all(path: impl AsRef<Path>) -> Result<()> {
     Ok(tokio::fs::remove_dir_all(path).await?)
 }
@@ -401,8 +336,6 @@ mod tests {
     use crate::cc_fs::test_runtime;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    /// Goal: a store that does not exist yet is created with the given contents. Method: write to
-    /// a fresh path in a tempdir and read it back.
     #[test]
     fn write_atomic_creates_a_new_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -413,9 +346,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
     }
 
-    /// Goal: an existing file is replaced, not truncated in place, and no tmp file is left.
-    /// Method: overwrite a file and check its contents, that its inode changed, and that the
-    /// directory holds only the target.
     #[test]
     fn write_atomic_replaces_an_existing_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -430,8 +360,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
-    /// Goal: the replacement keeps the mode the file had, since a rename brings a new inode.
-    /// Method: restrict a file to its owner, overwrite it, and read the mode back.
     #[test]
     fn write_atomic_keeps_the_existing_mode() {
         let dir = tempfile::tempdir().unwrap();
@@ -445,8 +373,7 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
     }
 
-    /// Goal: a write that fails leaves what was there and no tmp file. Method: make the target
-    /// a directory that is not empty, which refuses the rename, and check both.
+    /// A target that is a non-empty directory refuses the rename.
     #[test]
     fn write_atomic_failure_leaves_the_target_untouched() {
         let dir = tempfile::tempdir().unwrap();
@@ -459,8 +386,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
-    /// Goal: a new file gets the mode a plain create gives, not the private tmp mode.
-    /// Method: create one file with each kind of write and compare their modes.
     #[test]
     fn write_atomic_creates_a_new_file_with_the_default_mode() {
         let dir = tempfile::tempdir().unwrap();
@@ -475,9 +400,6 @@ mod tests {
         assert_eq!(mode, mode_plain);
     }
 
-    /// Goal: the tmp of an existing target is private while it is filled, sits beside the
-    /// target, and shares its name with no other tmp. Method: create two tmp files for one
-    /// existing target and compare their modes, directories and names.
     #[test]
     fn tmp_of_an_existing_target_is_private_and_unique() {
         let dir = tempfile::tempdir().unwrap();
@@ -492,9 +414,6 @@ mod tests {
         assert_ne!(tmp, tmp_other);
     }
 
-    /// Goal: a stale tmp that holds the next name is removed and the create moves on to the
-    /// name after it. Method: plant a file at the first sequence an injected counter gives, then
-    /// check which name the tmp got and that the planted file is gone.
     #[test]
     fn create_tmp_skips_and_removes_a_stale_tmp() {
         let dir = tempfile::tempdir().unwrap();
@@ -514,9 +433,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
-    /// Goal: the create gives up with `AlreadyExists` once every attempt met a taken name, and
-    /// tries no further name. Method: plant a file at each sequence the attempts reach and at
-    /// the one after, then check the error, the count of names tried, and which files remain.
+    /// A file is also planted one past the last attempt, to show no further name is tried.
     #[test]
     fn create_tmp_gives_up_after_the_attempts_are_used() {
         let dir = tempfile::tempdir().unwrap();
@@ -540,9 +457,6 @@ mod tests {
         assert!(tmp_sibling(&path, file_name, attempts_max).exists());
     }
 
-    /// Goal: the startup sweep removes the tmp files of earlier processes and nothing else.
-    /// Method: fill a dir with two leftovers, a store, look-alike names, and a directory named
-    /// like a tmp file, sweep it, and check what is left.
     #[test]
     fn remove_stale_tmp_files_removes_only_tmp_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -573,8 +487,6 @@ mod tests {
         );
     }
 
-    /// Goal: a directory that does not exist is not an error for the sweep. Method: sweep a
-    /// path that was never created.
     #[test]
     fn remove_stale_tmp_files_ignores_a_missing_dir() {
         let dir = tempfile::tempdir().unwrap();
@@ -582,8 +494,6 @@ mod tests {
         assert_eq!(removed_count, 0);
     }
 
-    /// Goal: a symlinked config file stays a symlink and its real file gets the contents.
-    /// Method: write through a link into another directory and inspect both ends.
     #[test]
     fn write_atomic_writes_through_a_symlink() {
         let dir = tempfile::tempdir().unwrap();
@@ -601,9 +511,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(&real_dir).unwrap().count(), 1);
     }
 
-    /// Goal: overlapping saves of one file each publish a whole copy, and none fails.
-    /// Method: threads write payloads of different sizes to one path in rounds. The file must
-    /// then equal one payload and be alone in its directory.
     #[test]
     fn write_atomic_concurrent_writers_do_not_clobber_each_other() {
         const WRITER_COUNT: usize = 8;
@@ -629,8 +536,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
-    /// Goal: a tmp that cannot be created falls back to writing in place only when the directory
-    /// refuses new files and there is a target to write. Method: exercise the policy directly.
     #[test]
     fn only_a_refused_create_of_an_existing_target_falls_back_to_in_place() {
         let read_only = std::io::Error::from(ErrorKind::ReadOnlyFilesystem);
@@ -643,8 +548,6 @@ mod tests {
         assert!(create_needs_in_place_write(&denied, false).not());
     }
 
-    /// Goal: a writable file in a directory that takes no new files is still saved.
-    /// Method: drop the write bit of a tempdir that holds a writable file and write the file.
     /// Gated: root ignores the directory mode, so there the write takes the rename path.
     #[cfg(feature = "gated-tests")]
     #[test]
@@ -661,8 +564,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
-    /// Goal: only a refused rename falls back to writing in place; other failures surface.
-    /// Method: exercise the policy directly, since a mount point cannot be made in a test.
+    /// The policy is exercised directly, since a mount point cannot be made in a test.
     #[test]
     fn only_a_refused_rename_falls_back_to_in_place() {
         let busy = std::io::Error::from(ErrorKind::ResourceBusy);

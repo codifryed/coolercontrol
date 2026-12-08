@@ -62,8 +62,7 @@ describe('buildIndex', () => {
         })
     })
 
-    // A fan is listed once, under Cooling. Repeating it under Sensors would put
-    // the same destination in two groups of the same result list.
+    // Repeating it under Sensors would put the same destination in two groups.
     it('does not repeat a fan as a sensor', () => {
         const ids = buildIndex(deps()).map((entry) => entry.id)
         expect(ids).toContain('fan-uid-1-fan1')

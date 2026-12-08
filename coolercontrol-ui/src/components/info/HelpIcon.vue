@@ -4,9 +4,8 @@
 -->
 
 <script setup lang="ts">
-// The single help affordance for the app. Hovering previews the text, clicking
-// pins it open so a multi-line list can actually be read. Every site routes
-// through here so the colour and behaviour have one home.
+// Clicking pins the text open so a multi-line list can be read. Every help site
+// routes through here so the colour and behaviour have one home.
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import { mdiHelpCircleOutline, mdiInformationSlabCircleOutline } from '@mdi/js'

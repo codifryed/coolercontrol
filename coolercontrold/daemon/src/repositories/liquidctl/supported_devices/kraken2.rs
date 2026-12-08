@@ -13,7 +13,6 @@ use crate::repositories::liquidctl::supported_devices::device_support::{ColorMod
 
 #[derive(Debug)]
 pub struct Kraken2Support;
-// kraken2.py
 
 impl Kraken2Support {
     pub fn new() -> Self {
@@ -66,7 +65,6 @@ impl DeviceSupport for Kraken2Support {
                     },
                 );
             }
-            //
         }
         let lighting_speeds = vec![
             "slowest".to_string(),

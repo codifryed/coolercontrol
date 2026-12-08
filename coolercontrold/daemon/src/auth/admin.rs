@@ -43,7 +43,6 @@ async fn match_passwd_at(passwd_path: &Path, passwd: &str) -> Result<bool> {
     Ok(is_match)
 }
 
-/// Whether `passwd` matches `stored_hash`, a legacy SHA-512 hash or an argon2 one.
 async fn verify_stored_hash(passwd: &str, stored_hash: String) -> bool {
     if is_legacy_hash(&stored_hash) {
         let legacy_hash = hash_passwd_sha512(passwd.as_bytes());
@@ -161,8 +160,7 @@ async fn write_passwd(passwd_path: &Path, password: &str) -> Result<()> {
     sidecar_fs::write_private_atomic(passwd_path, passwd.into_bytes()).await
 }
 
-/// Clears all persisted session files so that old sessions authenticated with
-/// the previous password are invalidated.
+/// Sessions authenticated with the previous password must not survive a reset.
 async fn clear_sessions() {
     clear_session_files(paths::sessions_dir()).await;
 }
@@ -176,12 +174,7 @@ pub async fn clear_session_files(sessions_dir: &Path) {
     debug!("Cleared all persisted sessions");
 }
 
-/// Loads or generates a persistent session encryption key.
-///
-/// The key is stored at `/etc/coolercontrol/.session_key` as base64-encoded
-/// 64 bytes. On first run, a new key is generated and saved. On subsequent
-/// runs, the existing key is loaded. This ensures session cookies survive
-/// daemon restarts.
+/// The key is persisted so session cookies survive daemon restarts.
 ///
 /// A key file that cannot be used is replaced, since it holds nothing a user could repair
 /// and the API cannot start without a key. Every session then has to log in again.
@@ -211,17 +204,15 @@ async fn load_or_generate_session_key_at(key_path: &Path) -> Result<Key> {
     Ok(key)
 }
 
-/// Fails on an unreadable file, on text that is not base64, and on a key that is too
-/// short, which `Key::from` would panic on.
+/// `Key::try_from`, because `Key::from` panics on a key that is too short.
 async fn read_session_key(key_path: &Path) -> Result<Key> {
     let encoded = sidecar_fs::read_txt(key_path).await?;
     let bytes = BASE64.decode(encoded.trim())?;
     Ok(Key::try_from(bytes.as_slice())?)
 }
 
-/// Hashes `passwd` with Argon2id off the async reactor, on the sidecar's blocking pool. Argon2 is
-/// intentionally CPU-bound (~8 ms) and the sidecar runs a single async thread, so hashing inline
-/// would stall the REST API/SSE. Must be awaited on the sidecar Tokio runtime (every caller is).
+/// Argon2 is CPU-bound (~8 ms) and the sidecar runs a single async thread, so hashing inline
+/// would stall the REST API/SSE. Must be awaited on the sidecar Tokio runtime.
 async fn hash_password(passwd: &str) -> Result<String> {
     let passwd = passwd.to_owned();
     tokio::task::spawn_blocking(move || hash_password_argon2(&passwd))
@@ -229,7 +220,6 @@ async fn hash_password(passwd: &str) -> Result<String> {
         .map_err(|err| anyhow!("Argon2 hash task failed to join: {err}"))?
 }
 
-/// Sync Argon2id hash. CPU-bound; prefer `hash_password` in async contexts. Used directly by tests.
 fn hash_password_argon2(passwd: &str) -> Result<String> {
     let hash = Argon2::default()
         .hash_password(passwd.as_bytes())
@@ -237,8 +227,6 @@ fn hash_password_argon2(passwd: &str) -> Result<String> {
     Ok(hash.to_string())
 }
 
-/// Sync Argon2id verify; a malformed stored hash is logged and treated as a non-match. CPU-bound,
-/// so `match_passwd` runs it via `spawn_blocking`.
 fn verify_password_argon2(passwd: &str, stored_hash: &str) -> bool {
     match PasswordHash::new(stored_hash) {
         Ok(parsed) => Argon2::default()
@@ -277,8 +265,8 @@ mod tests {
         assert!(result.starts_with("$argon2id$"));
     }
 
-    /// Goal: hashes stored by older daemons still verify after an argon2 upgrade.
-    /// Method: a fixed hash of "password" written by argon2 0.5.3.
+    /// A fixed hash of "password" written by argon2 0.5.3: hashes stored by older daemons must
+    /// still verify after an argon2 upgrade.
     #[test]
     fn verify_password_argon2_accepts_argon2_0_5_hash() {
         let stored = "$argon2id$v=19$m=19456,t=2,p=1$/welf19R5nQytNbtza9q0A\
@@ -298,9 +286,8 @@ mod tests {
 
     #[test]
     fn verify_password_argon2_matches_rejects_and_survives_garbage() {
-        // Goal: the extracted sync verify accepts the right password, rejects a wrong one, and
-        // treats a malformed stored hash as a non-match (not a panic), since `match_passwd` feeds it
-        // whatever is on disk.
+        // `match_passwd` feeds it whatever is on disk, so a malformed stored hash must be a
+        // non-match, not a panic.
         let hash = hash_password_argon2("password").unwrap();
         assert!(verify_password_argon2("password", &hash));
         assert!(!verify_password_argon2("wrong", &hash));
@@ -323,7 +310,6 @@ mod tests {
     fn test_argon2_different_hashes() {
         let hash1 = hash_password_argon2("password").unwrap();
         let hash2 = hash_password_argon2("password").unwrap();
-        // Same password produces different hashes (different salts)
         assert_ne!(hash1, hash2);
     }
 
@@ -369,18 +355,15 @@ mod tests {
         let original_hash = hash_password_argon2(original).unwrap();
         let new_hash = hash_password_argon2(new_pass).unwrap();
 
-        // Original password should not match new hash
         let parsed_new = PasswordHash::new(&new_hash).unwrap();
         assert!(Argon2::default()
             .verify_password(original.as_bytes(), &parsed_new)
             .is_err());
 
-        // New password should match new hash
         assert!(Argon2::default()
             .verify_password(new_pass.as_bytes(), &parsed_new)
             .is_ok());
 
-        // New password should not match original hash
         let parsed_original = PasswordHash::new(&original_hash).unwrap();
         assert!(Argon2::default()
             .verify_password(new_pass.as_bytes(), &parsed_original)
@@ -390,8 +373,6 @@ mod tests {
     #[test]
     #[serial]
     fn default_check_without_a_file_is_default() {
-        // Goal: with no password file the default applies, with nothing hashed or remembered.
-        // Method: point the check at a path that does not exist.
         sidecar_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let mut check = DefaultPasswdCheck::default();
@@ -403,9 +384,7 @@ mod tests {
     #[test]
     #[serial]
     fn read_stored_hash_fails_closed_on_unreadable_file() {
-        // Goal: only an absent file means the default password; a file that cannot be read
-        // is an error, so login and the default check fail closed. Method: read an absent
-        // path, then a file of invalid UTF-8, which every user, root included, fails to read.
+        // Invalid UTF-8 fails every reader, root included, where a mode change would not.
         sidecar_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let passwd_path = dir.path().join(".passwd");
@@ -419,9 +398,6 @@ mod tests {
         });
     }
 
-    /// Goal: an unreadable file refuses logins with an error naming the file and the reset,
-    /// and only a reset replaces it. Method: plant invalid UTF-8, try a login and a save,
-    /// then write the default as a reset does and log in with it.
     #[test]
     fn unreadable_file_refuses_logins_and_is_kept_until_reset() {
         sidecar_fs::test_runtime(async {
@@ -453,8 +429,6 @@ mod tests {
         });
     }
 
-    /// Goal: an unreadable file does not stop startup and is kept for a reset.
-    /// Method: plant invalid UTF-8 and run the startup check.
     #[test]
     fn startup_check_survives_an_unreadable_file() {
         sidecar_fs::test_runtime(async {
@@ -469,9 +443,7 @@ mod tests {
         });
     }
 
-    /// Goal: a hash never sits in a file created in place, which is readable at the umask
-    /// mode until its chmod. Method: watch the directory while a hash replaces a readable
-    /// file; the file must only be renamed in, private, with the new hash.
+    /// A file created in place is readable at the umask mode until its chmod.
     #[cfg(feature = "gated-tests")]
     #[test]
     fn write_passwd_renames_a_private_file_into_place() {
@@ -499,9 +471,7 @@ mod tests {
     #[test]
     #[serial]
     fn default_check_verifies_each_stored_hash_once() {
-        // Goal: a remembered verdict answers for the same stored hash, and a changed file is
-        // verified again. Method: plant a wrong verdict for the stored hash; getting it back
-        // shows the call skipped argon2. Then rewrite the file as a save or reset would.
+        // A planted wrong verdict coming back shows the call skipped argon2.
         sidecar_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let passwd_path = dir.path().join(".passwd");
@@ -526,8 +496,7 @@ mod tests {
     #[test]
     #[serial]
     fn default_check_matches_a_legacy_hash_without_migrating() {
-        // Goal: a legacy SHA-512 hash of the default is recognized and left as stored, since
-        // the next login with the default migrates it. Method: check it, then compare the file.
+        // Left as stored: the next login with the default migrates it.
         sidecar_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let passwd_path = dir.path().join(".passwd");
@@ -567,7 +536,6 @@ mod tests {
             let sessions_dir = dir.path().join("sessions");
             std::fs::create_dir_all(&sessions_dir).unwrap();
 
-            // Create some fake session files
             std::fs::write(sessions_dir.join("session1"), "data1").unwrap();
             std::fs::write(sessions_dir.join("session2"), "data2").unwrap();
             assert_eq!(std::fs::read_dir(&sessions_dir).unwrap().count(), 2);
@@ -584,15 +552,10 @@ mod tests {
         sidecar_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let sessions_dir = dir.path().join("nonexistent");
-            // Should not panic when directory doesn't exist
             clear_session_files(&sessions_dir).await;
         });
     }
 
-    /// Goal: a session key file that cannot be used never stops the API: it is replaced by
-    /// a fresh key that then loads again. Method: load junk text, a key that is too short,
-    /// and invalid UTF-8, each in a readable file, and check each call returns a key the
-    /// next call reads back, in a private file.
     #[test]
     fn unusable_session_key_is_replaced() {
         sidecar_fs::test_runtime(async {
@@ -616,8 +579,6 @@ mod tests {
         });
     }
 
-    /// Goal: a usable key is loaded as it is and the file is left alone. Method: write a
-    /// generated key, load it, and compare the key and the file.
     #[test]
     fn usable_session_key_is_kept() {
         sidecar_fs::test_runtime(async {
@@ -641,7 +602,6 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let key_path = dir.path().join(".session_key");
 
-            // Simulate by writing a key manually, then reading
             let key = Key::generate();
             let encoded = BASE64.encode(key.master());
             sidecar_fs::write_string(&key_path, encoded).await.unwrap();

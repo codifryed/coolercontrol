@@ -96,16 +96,14 @@ impl SettingActor {
         }
     }
 
-    /// The live detected device name, when the device is registered.
     fn live_device_name(&self, device_uid: &DeviceUID) -> Option<DeviceName> {
         let device_lock = self.all_devices.get(device_uid)?;
         let lock = device_lock.borrow();
         Some(lock.info.model.clone().unwrap_or_else(|| lock.name.clone()))
     }
 
-    /// The device must be known live, via saved settings, or via the config
-    /// devices list (which retains devices no longer detected); the returned
-    /// detected name refreshes the hand-editor hint in `overrides.toml`.
+    /// The config devices list retains devices no longer detected. The returned detected
+    /// name refreshes the hand-editor hint in `overrides.toml`.
     fn device_name_hint(&self, device_uid: &DeviceUID) -> Result<DeviceName> {
         if let Some(name) = self.live_device_name(device_uid) {
             return Ok(name);
@@ -122,7 +120,6 @@ impl SettingActor {
         .into())
     }
 
-    /// Sets or removes the user-defined device name override.
     async fn set_device_name_override(
         &self,
         device_uid: DeviceUID,
@@ -134,7 +131,6 @@ impl SettingActor {
             .await
     }
 
-    /// Sets or removes the user-defined channel label override.
     async fn set_channel_label_override(
         &self,
         device_uid: DeviceUID,
@@ -154,9 +150,8 @@ impl SettingActor {
             .await
     }
 
-    /// The detected channel label for the hand-editor hint: live device
-    /// info first (domain labels are never override-mutated), then the
-    /// saved detection memo.
+    /// Live device info first (domain labels are never override-mutated), then the saved
+    /// detection memo.
     fn detected_channel_label_hint(
         &self,
         device_uid: &DeviceUID,
@@ -180,8 +175,6 @@ impl SettingActor {
             })
     }
 
-    /// Applies boundary resolution to a CC device settings DTO: the name and
-    /// channel labels carry resolver output instead of raw config snapshots.
     fn resolve_cc_device_dto(&self, dto: &mut CoolerControlDeviceSettingsDto) {
         let live_name = self.live_device_name(&dto.uid);
         dto.name = resolve_cc_device_name(&self.overrides, &dto.uid, &dto.name, live_name);
@@ -243,7 +236,6 @@ impl ApiActor<SettingMessage> for SettingActor {
                     let mut devices_settings = HashMap::new();
                     let mut saved_settings_map = self.config.get_all_cc_devices_settings()?;
                     for (device_uid, device_lock) in self.all_devices.iter() {
-                        // use saved settings if present, otherwise use default
                         if let Some(settings) = saved_settings_map.remove(device_uid) {
                             devices_settings.insert(
                                 device_uid.clone(),
@@ -258,8 +250,8 @@ impl ApiActor<SettingMessage> for SettingActor {
                         } else {
                             let device_name = {
                                 let lock = device_lock.borrow();
+                                // Not hardware: the device disable list never offers it.
                                 if lock.d_type == DeviceType::CustomSensors {
-                                    // custom sensors is handled differently than hardware devices
                                     continue;
                                 }
                                 lock.info.model.clone().unwrap_or_else(|| lock.name.clone())
@@ -276,7 +268,7 @@ impl ApiActor<SettingMessage> for SettingActor {
                             );
                         }
                     }
-                    // This adds the remaining devices which are currently not present, (i.e. blacklisted devices)
+                    // Saved devices that are not currently present, e.g. blacklisted ones.
                     for (device_uid, settings) in saved_settings_map {
                         devices_settings.insert(
                             device_uid.clone(),
@@ -315,7 +307,6 @@ impl ApiActor<SettingMessage> for SettingActor {
                             channel_settings: settings.channel_settings,
                         }
                     } else {
-                        // Default settings
                         let current_device_name = {
                             if let Some(device_lock) = self.all_devices.get(&device_uid) {
                                 let lock = device_lock.borrow();
@@ -390,7 +381,6 @@ impl ApiActor<SettingMessage> for SettingActor {
                         &sensor_labels,
                     )?;
                     self.config.set_cc_settings_for_device(&device_uid, &update);
-                    // check for disabled devices and channels and remove their settings:
                     if update.channel_settings.is_empty().not() {
                         for setting in self.config.get_device_settings(&device_uid)? {
                             if update
@@ -505,8 +495,8 @@ impl SettingHandle {
         rx.await?
     }
 
-    /// Persists the power profile to Mode mapping. Goes through the actor so the config write is
-    /// serialized with every other settings write.
+    /// Goes through the actor so the config write is serialized with every other settings
+    /// write.
     pub async fn set_power_profile_modes(&self, modes: HashMap<String, UID>) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         let msg = SettingMessage::SetPowerProfileModes {
@@ -641,7 +631,6 @@ fn refresh_channel_label_hints(document: &mut OverridesDocument, all_devices: &A
     }
 }
 
-/// Resolves a CC device settings name: override > saved memo > live detected.
 fn resolve_cc_device_name(
     overrides: &OverridesController,
     device_uid: &DeviceUID,
@@ -651,13 +640,13 @@ fn resolve_cc_device_name(
     if let Some(name) = overrides.device_name_override(device_uid) {
         return name;
     }
+    // The memo outranks the live name so the shown name stays stable until the next save.
     if memo_name.is_empty().not() {
         return memo_name.to_string();
     }
     live_name.unwrap_or_else(|| memo_name.to_string())
 }
 
-/// Resolves each channel setting's label: override > saved memo > live detected.
 fn resolve_channel_setting_labels(
     overrides: &OverridesController,
     device_uid: &DeviceUID,
@@ -680,10 +669,9 @@ fn resolve_channel_setting_labels(
             .is_none_or(|over| settings.label.as_deref() == Some(over.as_str()))));
 }
 
-/// Stamps `CCDeviceSettings.name` and channel labels as last-detected-name
-/// memos. Client-supplied values are ignored (write-deprecated): live info
-/// wins, then the currently saved memo. The client value survives only for
-/// devices with no live record and no saved memo (nothing better exists).
+/// Client-supplied names and labels are ignored (write-deprecated): live info wins, then
+/// the saved memo. The client value survives only for devices with no live record and no
+/// saved memo (nothing better exists).
 fn stamp_detection_memos(
     update: &mut CCDeviceSettings,
     current: &CCDeviceSettings,
@@ -710,11 +698,8 @@ fn stamp_detection_memos(
     debug_assert!(update.name.is_empty().not() || current.name.is_empty());
 }
 
-/// Build a `temp_name` -> human label map for the device being acted upon.
-/// The user's own label wins. Below it come the label on the incoming update and
-/// the live device's `TempInfo` / `ChannelInfo`. A name nothing labels maps to itself.
-/// Falls back to the update's channels alone when the device is not registered
-/// (blacklisted devices may still own settings without a live record).
+/// Falls back to the update's channels alone when the device is not registered:
+/// blacklisted devices may still own settings without a live record.
 fn build_temp_channel_labels(
     all_devices: &AllDevices,
     overrides: &OverridesController,
@@ -749,8 +734,6 @@ fn build_temp_channel_labels(
         .collect()
 }
 
-/// Each Custom Sensor's label by its id, for a refusal that names sensors. A sensor the
-/// user has not named keeps its id.
 fn custom_sensor_labels(
     all_devices: &AllDevices,
     overrides: &OverridesController,
@@ -771,16 +754,9 @@ fn custom_sensor_labels(
         .collect()
 }
 
-/// Reject a `CCDeviceSettings` update if applying it would orphan any saved
-/// Graph Profile `temp_source` or Custom Sensor source.
-///
 /// Delta semantics: only references made *newly* broken by this update are
 /// reported. References already pointing at a previously-disabled channel are
 /// the user's existing problem and do not block unrelated edits.
-///
-/// `channel_labels` maps each `temp_name` on the device being disabled to its
-/// human label, `sensor_labels` each Custom Sensor id to the sensor's. The error
-/// message uses the label when present and falls back to the raw name otherwise.
 fn verify_disable_does_not_orphan_temp_sources(
     device_uid: &DeviceUID,
     update: &CCDeviceSettings,
@@ -973,8 +949,6 @@ mod tests {
 
     #[test]
     fn disable_channel_referenced_by_graph_profile_returns_err() {
-        // A Graph Profile points to (DEVICE_A, "Tctl"). Disabling "Tctl" must reject
-        // the update so the user can rewire the Profile first.
         let current = settings(&[("Tctl", false)], false);
         let update = settings(&[("Tctl", true)], false);
         let profiles = vec![graph_profile("CPU Curve", DEVICE_A, "Tctl")];
@@ -993,8 +967,7 @@ mod tests {
 
     #[test]
     fn disable_channel_read_by_channel_custom_sensor_returns_err() {
-        // A non-temperature Custom Sensor reads the rpm of (DEVICE_A, "fan1"). Disabling
-        // "fan1" must reject the update, as it does for a temperature source.
+        // A non-temperature source is guarded like a temperature one.
         let current = settings(&[("fan1", false)], false);
         let update = settings(&[("fan1", true)], false);
         let mut sensor = mix_sensor("Pressure", DEVICE_A, "fan1");
@@ -1014,8 +987,7 @@ mod tests {
 
     #[test]
     fn disable_device_referenced_by_graph_profile_returns_err() {
-        // A device-level disable nukes every channel; any Graph Profile pointing at
-        // this device's UID is orphaned regardless of which temp it referenced.
+        // A device disable orphans every reference to it, whichever temp the reference names.
         let current = settings(&[], false);
         let update = settings(&[], true);
         let profiles = vec![graph_profile("GPU Aggressive", DEVICE_A, "edge")];
@@ -1033,8 +1005,6 @@ mod tests {
 
     #[test]
     fn disable_channel_referenced_by_custom_sensor_returns_err() {
-        // A Mix Custom Sensor sources from (DEVICE_A, "Tctl"). Disabling "Tctl"
-        // would break the sensor's mix calculation; reject and name the sensor.
         let current = settings(&[("Tctl", false)], false);
         let update = settings(&[("Tctl", true)], false);
         let sensors = vec![mix_sensor("MyMix", DEVICE_A, "Tctl")];
@@ -1052,7 +1022,6 @@ mod tests {
 
     #[test]
     fn disable_device_referenced_by_custom_sensor_returns_err() {
-        // Device-wide disable also breaks any Custom Sensor sourcing from this device.
         let current = settings(&[], false);
         let update = settings(&[], true);
         let sensors = vec![mix_sensor("MyMix", DEVICE_A, "edge")];
@@ -1070,7 +1039,6 @@ mod tests {
 
     #[test]
     fn error_message_lists_both_profiles_and_custom_sensors() {
-        // Combined breakage produces a single message with both sections present.
         let current = settings(&[("Tctl", false)], false);
         let update = settings(&[("Tctl", true)], false);
         let profiles = vec![graph_profile("CPU Curve", DEVICE_A, "Tctl")];
@@ -1098,8 +1066,6 @@ mod tests {
 
     #[test]
     fn disable_unrelated_channel_succeeds() {
-        // The Profile and Custom Sensor reference "Tctl"; the update disables a
-        // different channel ("fan2"). Nothing breaks, validation must pass.
         let current = settings(&[("fan2", false)], false);
         let update = settings(&[("fan2", true)], false);
         let profiles = vec![graph_profile("CPU Curve", DEVICE_A, "Tctl")];
@@ -1118,8 +1084,6 @@ mod tests {
 
     #[test]
     fn unrelated_device_uid_is_ignored() {
-        // We're disabling channels on DEVICE_A; Profile points at DEVICE_B.
-        // Different device, different problem, must pass.
         let current = settings(&[("Tctl", false)], false);
         let update = settings(&[("Tctl", true)], false);
         let profiles = vec![graph_profile("Other", DEVICE_B, "Tctl")];
@@ -1137,9 +1101,7 @@ mod tests {
 
     #[test]
     fn disable_already_disabled_channel_is_noop() {
-        // The channel was already disabled in current state. A Profile already
-        // referenced it (existing broken state). Resubmitting the same disable
-        // introduces no NEW breakage, so delta semantics return Ok.
+        // Resubmitting an existing disable breaks nothing new, so delta semantics return Ok.
         let current = settings(&[("Tctl", true)], false);
         let update = settings(&[("Tctl", true)], false);
         let profiles = vec![graph_profile("CPU Curve", DEVICE_A, "Tctl")];
@@ -1157,8 +1119,8 @@ mod tests {
 
     #[test]
     fn non_graph_profile_with_no_temp_source_is_ignored() {
-        // Mix/Overlay/Fixed/Default Profiles either lack temp_source or don't
-        // resolve it directly. They must never block a disable.
+        // Mix, Overlay, Fixed and Default Profiles either lack temp_source or do not
+        // resolve it directly.
         let current = settings(&[("Tctl", false)], false);
         let update = settings(&[("Tctl", true)], false);
         let mut fixed_profile = graph_profile("Fixed", DEVICE_A, "Tctl");
@@ -1183,8 +1145,7 @@ mod tests {
 
     #[test]
     fn file_type_custom_sensor_is_ignored() {
-        // File-type Custom Sensors always have empty `sources`. They cannot
-        // reference any hardware temp, so a disable must not block on them.
+        // File-type Custom Sensors always have empty `sources`.
         let current = settings(&[("Tctl", false)], false);
         let update = settings(&[("Tctl", true)], false);
         let file_sensor = CustomSensor {
@@ -1210,8 +1171,6 @@ mod tests {
 
     #[test]
     fn multiple_broken_profiles_listed_in_message() {
-        // Two Graph Profiles share the same temp source. The error message must
-        // list both so the user can fix them in one pass.
         let current = settings(&[("Tctl", false)], false);
         let update = settings(&[("Tctl", true)], false);
         let profiles = vec![
@@ -1236,10 +1195,7 @@ mod tests {
 
     #[test]
     fn error_message_substitutes_human_label_for_raw_temp_name() {
-        // When channel_labels has an entry for the broken temp_name, the error
-        // message must show the label (e.g. "CPU Tctl Temperature") instead of
-        // the raw kernel name ("Tctl") that most users do not recognize. The
-        // raw name should NOT appear in the message when a label is available.
+        // Most users do not recognize the raw kernel name.
         let current = settings(&[("Tctl", false)], false);
         let update = settings(&[("Tctl", true)], false);
         let profiles = vec![graph_profile("CPU Curve", DEVICE_A, "Tctl")];
@@ -1270,9 +1226,8 @@ mod tests {
 
     #[test]
     fn error_message_falls_back_to_raw_name_when_label_missing() {
-        // No labels supplied: the error message uses the raw temp_name.
-        // This is the path hit when the device is blacklisted / not registered
-        // and the actor cannot resolve labels from `info.temps`.
+        // The path hit when the device is blacklisted or not registered, so the actor
+        // cannot resolve labels from `info.temps`.
         let current = settings(&[("Tctl", false)], false);
         let update = settings(&[("Tctl", true)], false);
         let profiles = vec![graph_profile("CPU Curve", DEVICE_A, "Tctl")];
@@ -1293,8 +1248,6 @@ mod tests {
 
     #[test]
     fn error_message_names_a_custom_sensor_by_its_label() {
-        // Goal: the refusal names a Custom Sensor as the user named it, as its id means
-        // nothing to them. Method: one sensor with a label, one without, read the message.
         let current = settings(&[("Tctl", false)], false);
         let update = settings(&[("Tctl", true)], false);
         let sensors = vec![
@@ -1323,7 +1276,6 @@ mod tests {
         assert!(msg.contains("- \"sensor_5e6f7a8b\" -> channel"), "{msg}");
     }
 
-    /// A one-device map holding `info`, with the device's uid.
     fn one_device(d_type: DeviceType, info: DeviceInfo) -> (String, AllDevices) {
         let device = Device::new("device".to_string(), d_type, 1, None, info, None, 1.0);
         let uid = device.uid.clone();
@@ -1336,10 +1288,6 @@ mod tests {
 
     #[test]
     fn channel_labels_prefer_the_users_own() {
-        // Goal: the refusal names a channel as the user renamed it, then as the driver
-        // labels it, and a channel the driver does not label can still carry the user's
-        // name. Method: a device with a labelled temp and fan and an unlabelled fan, the
-        // temp and the unlabelled fan renamed, read the map.
         crate::rt::test_runtime(async {
             let (_tmp, overrides) = empty_overrides().await;
             let mut info = live_info();
@@ -1372,8 +1320,6 @@ mod tests {
 
     #[test]
     fn custom_sensor_labels_fall_back_to_the_id() {
-        // Goal: a sensor the user named is known by that name, one they did not by its
-        // id. Method: two sensors, one named, read the map.
         crate::rt::test_runtime(async {
             let (_tmp, overrides) = empty_overrides().await;
             let (cs_uid, all_devices) =
@@ -1402,15 +1348,12 @@ mod tests {
 
     #[test]
     fn empty_inputs_produce_empty_only_header() {
-        // Sanity-check the message builder directly: with no broken references,
-        // only the header is emitted and no section markers appear.
         let msg = build_orphan_error_message(&[], &[]);
         assert!(msg.starts_with("Cannot disable:"));
         assert!(msg.contains("Profiles:").not());
         assert!(msg.contains("Custom Sensors:").not());
     }
 
-    /// Live device info with one temp and one fan channel, both labeled.
     fn live_info() -> DeviceInfo {
         let mut info = DeviceInfo::default();
         info.temps.insert(
@@ -1438,8 +1381,6 @@ mod tests {
 
     #[test]
     fn stamp_ignores_client_values_when_device_is_live() {
-        // Write deprecation: the client sends its own name and label, but the
-        // daemon stamps the live detected values over both.
         let current = settings(&[], false);
         let mut update = settings(&[("temp1", false), ("fan1", false)], false);
         update.name = "Client Name".to_string();
@@ -1461,8 +1402,8 @@ mod tests {
 
     #[test]
     fn stamp_falls_back_to_saved_memo_when_not_live() {
-        // A blacklisted device has no live record: the saved memos win over
-        // whatever the client sends, so names survive daemon restarts.
+        // A blacklisted device has no live record: the saved memos keep its names across
+        // daemon restarts.
         let mut current = settings(&[("temp1", false)], false);
         current.name = "Saved Memo Name".to_string();
         current.channel_settings.get_mut("temp1").unwrap().label =
@@ -1482,8 +1423,6 @@ mod tests {
 
     #[test]
     fn stamp_keeps_client_value_only_as_last_resort() {
-        // No live record and no saved memo: nothing better exists, so the
-        // client-supplied values are kept rather than blanked.
         let mut current = settings(&[], false);
         current.name = String::new();
         let mut update = settings(&[("temp1", false)], false);
@@ -1501,8 +1440,6 @@ mod tests {
 
     #[test]
     fn cc_dto_name_resolves_override_then_memo_then_live() {
-        // Boundary resolution for the settings DTO name walks the layers:
-        // override > saved memo > live detected name.
         crate::rt::test_runtime(async {
             let (_tmp, overrides) = empty_overrides().await;
             let uid = "uid_a".to_string();
@@ -1525,8 +1462,6 @@ mod tests {
 
     #[test]
     fn cc_dto_channel_labels_resolve_override_then_memo_then_live() {
-        // Channel labels in the settings DTO walk the same layers; a channel
-        // with no override and no memo shows the live detected label.
         crate::rt::test_runtime(async {
             let (_tmp, overrides) = empty_overrides().await;
             let uid = "uid_a".to_string();
@@ -1556,7 +1491,6 @@ mod tests {
                 Some("Memo Label".to_string())
             );
 
-            // Negative space: without override or memo, the live label lands.
             let mut plain = settings(&[("temp1", false)], false).channel_settings;
             resolve_channel_setting_labels(
                 &overrides,
@@ -1573,11 +1507,8 @@ mod tests {
 
     #[test]
     fn served_overrides_carry_the_live_detected_label_as_hint() {
-        // Goal: a client reads the detected label of an overridden channel from its hint, so
-        // the served document must carry the live label even when the stored hint is missing
-        // (a migrated override) or stale. Renames two channels of a live device with no hint
-        // and with an outdated one, then refreshes a copy of the document. A live channel
-        // that lost its detected label must serve no hint, unlike an absent channel.
+        // fan1 has no stored hint (a migrated override), temp1 a stale one, fan3 is live
+        // without a detected label, fan9 and `absent_uid` are not live.
         crate::rt::test_runtime(async {
             let (_tmp, overrides) = empty_overrides().await;
             let mut info = live_info();
@@ -1643,8 +1574,6 @@ mod tests {
                 served.devices[&uid].channels["fan3"].label,
                 Some("Renamed".to_string())
             );
-            // Negative space: an absent channel or device keeps its stored hint, the override
-            // itself is never touched, and the stored document is left as it was.
             assert_eq!(
                 hint(&served, &uid, "fan9"),
                 Some("Gone Fan Label".to_string())

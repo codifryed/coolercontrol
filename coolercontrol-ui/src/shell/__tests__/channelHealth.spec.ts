@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// A channel is shown in several places, each with its own row template. Every
-// one of them has to mark an unhealthy channel and say which condition it is:
-// failsafe values in use, or a device that stopped responding.
+// Each place a channel is shown has its own row template, so each one must
+// mark an unhealthy channel itself.
 
 import 'reflect-metadata'
 import { beforeEach, describe, expect, it, vi } from 'vitest'

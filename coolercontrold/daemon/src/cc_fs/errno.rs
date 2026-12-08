@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2024 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Errno classification shared by the sysfs read paths.
 use nix::libc;
 
 /// Errnos that mean the read did not happen and another try may succeed, never that the attribute
@@ -30,9 +29,6 @@ mod tests {
     use super::*;
     use std::ops::Not;
 
-    /// Goal: pin the positive space. Every errno that means "the read did not happen" must be
-    /// retryable, or a transient blip costs a channel for the session. Method: classify one error
-    /// per errno.
     #[test]
     fn retryable_errnos_are_transient() {
         for errno in [libc::EINTR, libc::ETIMEDOUT, libc::EAGAIN, libc::EBUSY] {
@@ -41,10 +37,9 @@ mod tests {
         }
     }
 
-    /// Goal: pin the negative space, which is what bounds startup. Detection re-probes with a
-    /// delay, so the ordinary "this attribute is not readable" errnos must cost nothing, and
-    /// `get_pwm_duty` must keep treating them as a driver refusal. Method: classify one error per
-    /// errno, plus a non-io error to cover the parse failures that share this path.
+    /// The negative space bounds startup: detection re-probes with a delay, so the ordinary
+    /// unreadable errnos must cost nothing, and `get_pwm_duty` must keep treating them as a driver
+    /// refusal. The non-io error covers the parse failures that share this path.
     #[test]
     fn unreadable_and_ambiguous_errnos_are_not_transient() {
         for errno in [

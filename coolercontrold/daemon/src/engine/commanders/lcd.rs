@@ -33,7 +33,6 @@ fn single_temp_image_filename(device_uid: &UID, channel_name: &str) -> String {
 /// First deref parses the embedded fonts, on a blocking thread.
 static IMAGE_GENERATOR: LazyLock<LcdImageGenerator> = LazyLock::new(LcdImageGenerator::new);
 
-/// This enables regularly updated LCD screen changes
 pub struct LcdCommander {
     all_devices: AllDevices,
     repos: ReposByType,
@@ -169,7 +168,6 @@ impl LcdCommander {
         .await;
     }
 
-    /// Applies all Single-Temp scheduled settings
     fn set_single_temp_image<'s>(self: &Rc<Self>, scope: &'s Scope<'s, 's, ()>) {
         for (device_uid, channel_name, lcd_settings, current_source_temp_data) in
             self.determine_single_temps_to_display()
@@ -254,9 +252,9 @@ impl LcdCommander {
         }
     }
 
-    /// Generates and applies the single-temp image for one channel. The CPU-bound image
-    /// generation and the file write run on the blocking pool via `rt::spawn_blocking`,
-    /// keeping the single-threaded runtime free during the multi-millisecond render.
+    /// The CPU-bound image generation and the file write run on the blocking pool via
+    /// `rt::spawn_blocking`, keeping the single-threaded runtime free during the
+    /// multi-millisecond render.
     async fn set_single_temp_lcd_image(
         self: Rc<Self>,
         device_uid: UID,
@@ -331,13 +329,11 @@ impl LcdCommander {
         );
     }
 
-    /// Generates the single-temp PNG and writes it to `image_path`, both on the blocking
-    /// pool so the single-threaded runtime is not stalled. Returns the reusable template.
     /// Takes the path as a parameter so tests can target a temp directory (the production
     /// path derives from the config dir, whose base is frozen process-wide on first use).
     ///
     /// If the LCD update timeout drops this future, the blocking task still runs to
-    /// completion detached (neither backend cancels blocking tasks). Metadata is then not
+    /// completion detached (blocking tasks are not cancelled). Metadata is then not
     /// updated and the next trigger regenerates: wasted work only, no bad state.
     async fn generate_single_temp_image_file(
         temp: Temp,
@@ -359,11 +355,9 @@ impl LcdCommander {
         }
     }
 
-    /// Records the generated image in the channel metadata and builds the Image-mode
-    /// settings to apply. Brightness and orientation are only sent on the first
-    /// application; afterwards the device already has them. Returns `None` when the
-    /// channel was unscheduled while the image rendered on the blocking pool; the
-    /// caller drops the result.
+    /// Brightness and orientation are only sent on the first application; afterwards the
+    /// device already has them. Returns `None` when the channel was unscheduled while the
+    /// image rendered on the blocking pool; the caller drops the result.
     fn build_image_settings_and_update_metadata(
         &self,
         device_uid: &UID,
@@ -400,7 +394,6 @@ impl LcdCommander {
         })
     }
 
-    /// Applies all Carousel scheduled settings
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
     fn set_carousel_lcd_image<'s>(&'s self, scope: &'s Scope<'s, 's, ()>) {
         for (device_uid, channel_settings) in self.scheduled_settings.borrow().iter() {
@@ -440,7 +433,6 @@ impl LcdCommander {
                         .get(metadata.image_index)
                         .unwrap()
                         .to_owned();
-                    // circular indexing:
                     metadata.image_index =
                         (metadata.image_index + 1) % metadata.processed_images.len();
                     metadata.interval_instant = Instant::now();
@@ -494,16 +486,13 @@ struct TempData {
 
 #[derive(Clone)]
 pub struct SettingMetadata {
-    /// single-temp metadata
     pub last_temp_set: f64,
     pub image_template: Option<ImageTemplate>,
 
-    /// carousel metadata
     pub interval_instant: Instant,
     pub processed_images: Vec<String>,
     pub image_index: usize,
 
-    /// All
     pub is_first_application: bool,
 }
 
@@ -586,9 +575,6 @@ mod tests {
         }
     }
 
-    /// Goal: distinct channels must never share an image file; sharing one path lets
-    /// concurrent blocking-pool renders tear each other's writes. Method: assert the
-    /// filename differs across devices and channels.
     #[test]
     fn single_temp_image_filenames_are_per_channel() {
         let uid_a = "a".repeat(64);
@@ -603,10 +589,8 @@ mod tests {
         );
     }
 
-    /// Goal: an unchanged rounded temp must be filtered out before any task or blocking
-    /// spawn is paid; the early-out lives upstream of the thread hop. Method: schedule a
-    /// Temp setting, assert one display entry, then mark the current rounded temp as
-    /// already set and assert the display list is empty. Pure sync test, no runtime.
+    /// An unchanged rounded temp must be filtered out before any task or blocking spawn is
+    /// paid: the early-out lives upstream of the thread hop.
     #[test]
     fn skip_unchanged_temp_before_any_spawn() {
         let (uid, all_devices) = make_lcd_device(45.64);
@@ -627,10 +611,6 @@ mod tests {
         assert!(commander.determine_single_temps_to_display().is_empty());
     }
 
-    /// Goal: the blocking-pool path must produce a valid PNG on disk and hand back the
-    /// reusable template, on either runtime backend. Method: run the generation helper
-    /// against a tempdir path, without and then with the returned template, asserting the
-    /// PNG magic bytes both times.
     #[test]
     #[serial]
     fn single_temp_image_generated_on_blocking_pool() {
@@ -662,10 +642,6 @@ mod tests {
         });
     }
 
-    /// Goal: recording a generated image must update the channel metadata exactly as the
-    /// old inline block did: temp recorded, template stored, and brightness/orientation
-    /// sent only on the first application. Method: schedule a Temp setting carrying both,
-    /// record twice, and compare the built settings and metadata after each pass.
     #[test]
     fn image_metadata_updated_and_first_application_flips() {
         let (uid, all_devices) = make_lcd_device(45.6);
@@ -716,9 +692,6 @@ mod tests {
         assert_eq!(second.orientation, None);
     }
 
-    /// Goal: a channel unscheduled while its image rendered must be dropped, not panic
-    /// the daemon: the metadata entry is gone when the blocking task returns. Method:
-    /// schedule, clear the channel, then record; expect None and no metadata entry.
     #[test]
     fn cleared_channel_mid_render_drops_result_without_panic() {
         let (uid, all_devices) = make_lcd_device(45.6);

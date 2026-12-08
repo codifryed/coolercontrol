@@ -99,7 +99,7 @@ const _: () = assert!(TIMEOUTS.first_bytes_timeout.as_secs() <= TIMEOUTS.header_
 /// Pending connections the kernel queues per listener. The value std and tokio use.
 const LISTEN_BACKLOG: i32 = 128;
 
-/// A non-blocking listener on `address`, ready for `server`. Needs no reactor.
+/// Needs no reactor.
 ///
 /// An IPv6 listener takes IPv6 traffic only. Linux otherwise makes `::` dual-stack, which
 /// claims the port for IPv4 too, so it and a `0.0.0.0` listener cannot share a port:
@@ -130,8 +130,7 @@ pub fn listener(address: SocketAddr) -> io::Result<std::net::TcpListener> {
     Ok(std::net::TcpListener::from(socket_fd))
 }
 
-/// What `IPV6_V6ONLY` must be set to on the socket for `address`. `None` for IPv4, which
-/// has no such option.
+/// `None` for IPv4, which has no such option.
 fn ipv6_only_option(address: SocketAddr) -> Option<bool> {
     match address {
         SocketAddr::V4(_) => None,
@@ -139,9 +138,7 @@ fn ipv6_only_option(address: SocketAddr) -> Option<bool> {
     }
 }
 
-/// The API server for `listener`, with every connection admitted by `limiter`, accepted
-/// through `acceptor`, then bounded by the guard. Taking both here keeps the guard on every
-/// listener.
+/// Takes the limiter and the acceptor together to keep the guard on every listener.
 pub fn server<A>(
     listener: std::net::TcpListener,
     acceptor: A,
@@ -174,7 +171,6 @@ fn tcp_peer_ip(address: SocketAddr) -> IpAddr {
     address.ip()
 }
 
-/// The limiter every listener shares, sized to this process's open file limit.
 pub fn process_limiter(trusted_proxies: Arc<TrustedProxies>) -> Arc<ConnectionLimiter> {
     let limits = ConnectionLimits::for_open_file_limit(crate::open_files::limit());
     if limits != ConnectionLimits::FULL {
@@ -204,8 +200,6 @@ impl ConnectionLimits {
         loopback: LOOPBACK_CONNECTIONS,
     };
 
-    /// The full limits, scaled down in proportion when they would hold more than their
-    /// share of `open_files`. Each pool keeps at least one connection.
     fn for_open_file_limit(open_files: u64) -> Self {
         let budget = usize::try_from(open_files / OPEN_FILES_SHARE).unwrap_or(usize::MAX);
         let full_total = Self::FULL.total();
@@ -235,7 +229,6 @@ impl ConnectionLimits {
     }
 }
 
-/// One remote peer's connections, by pool.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct PeerConnections {
     pre_auth: usize,
@@ -258,7 +251,7 @@ struct ConnectionCounts {
 }
 
 impl ConnectionCounts {
-    /// Asserts the `ConnectionLimiter` invariant. Walks the map, so debug builds only.
+    /// Walks the map, so debug builds only.
     fn assert_consistent(&self) {
         if cfg!(debug_assertions).not() {
             return;
@@ -272,8 +265,6 @@ impl ConnectionCounts {
     }
 }
 
-/// Counts open connections against `ConnectionLimits`, shared by every listener.
-///
 /// Invariants: each count stays within its limit; `remote` and `remote_pre_auth` are the
 /// sums of `remote_by_peer`, which holds no empty entries, so it never has more keys than
 /// the two remote pools hold connections.
@@ -300,8 +291,6 @@ impl ConnectionLimiter {
         })
     }
 
-    /// A permit for one more connection from `peer`, or `None` when a limit is reached. A
-    /// remote connection is admitted into the pre-auth pool, and `promote` moves it on.
     pub fn try_acquire(self: &Arc<Self>, peer: IpAddr) -> Option<ConnectionPermit> {
         let key = PeerKey::from_ip(peer);
         let mut counts = self.lock();
@@ -341,9 +330,8 @@ impl ConnectionLimiter {
         }
     }
 
-    /// Moves `permit`'s connection from the pre-auth pool to the remote pool. A full remote
-    /// pool leaves it where it is: its request already authenticated, so refusing it
-    /// would only punish a client that did everything right.
+    /// A full remote pool leaves the connection in the pre-auth pool: its request already
+    /// authenticated, so refusing it would only punish a client that did everything right.
     fn promote(&self, permit: &ConnectionPermit) {
         debug_assert_ne!(permit.key, PeerKey::Loopback);
         let mut counts = self.lock();
@@ -403,8 +391,6 @@ impl ConnectionLimiter {
     }
 }
 
-/// One admitted connection. Dropping it, when the connection ends, frees its slot in
-/// whichever pool it is in.
 #[derive(Debug)]
 pub struct ConnectionPermit {
     limiter: Arc<ConnectionLimiter>,
@@ -414,8 +400,7 @@ pub struct ConnectionPermit {
 }
 
 impl ConnectionPermit {
-    /// Counts this connection as authenticated from now on. Idempotent, and free once done,
-    /// since every authenticated request calls it.
+    /// Idempotent, and free once done, since every authenticated request calls it.
     fn promote(&self) {
         if self.key == PeerKey::Loopback {
             return;
@@ -434,13 +419,11 @@ impl Drop for ConnectionPermit {
     }
 }
 
-/// The permit of the connection a request arrived on, shared by every request on it.
 #[derive(Debug, Clone)]
 pub struct AdmittedConnection(Arc<ConnectionPermit>);
 
 #[cfg(test)]
 impl AdmittedConnection {
-    /// A remote connection with a limiter of its own, for tests of the layers that promote.
     pub fn remote_for_test() -> Self {
         let limiter = ConnectionLimiter::new(ConnectionLimits::FULL, Arc::default());
         let permit = limiter.try_acquire(IpAddr::from([192, 0, 2, 60]));
@@ -452,9 +435,8 @@ impl AdmittedConnection {
     }
 }
 
-/// Records that a request on this connection authenticated, moving the connection out of
-/// the pre-auth pool. A request that came through no guard, as in tests, carries no
-/// connection, and nothing happens.
+/// A request that came through no guard, as in tests, carries no connection, and nothing
+/// happens.
 pub fn promote_connection(extensions: &Extensions) {
     if let Some(AdmittedConnection(permit)) = extensions.get::<AdmittedConnection>() {
         permit.promote();
@@ -493,8 +475,6 @@ fn configure_http(builder: &mut Builder<TokioExecutor>, timeouts: ConnectionTime
         .keep_alive_interval(timeouts.h2_keep_alive_interval);
 }
 
-/// Wraps the protocol acceptor with the connection limits and a deadline for the
-/// connection's first bytes.
 #[derive(Debug, Clone)]
 pub struct ConnectionGuardAcceptor<A> {
     inner: A,
@@ -550,12 +530,9 @@ fn first_bytes_timeout() -> io::Error {
 }
 
 pin_project! {
-    /// A connection stream that fails its reads once the first-bytes deadline passes
-    /// without `FIRST_BYTES_COUNT` plaintext bytes having arrived.
-    ///
-    /// Every real HTTP/1.1 request head is longer than that, since it must carry a `Host`,
-    /// and so is the HTTP/2 preface. A bare HTTP/1.0 request can be shorter, and then the
-    /// deadline closes its connection, which such a client survives by reconnecting.
+    /// Every real HTTP/1.1 request head is longer than `FIRST_BYTES_COUNT` bytes, since it must
+    /// carry a `Host`, and so is the HTTP/2 preface. A bare HTTP/1.0 request can be shorter, and
+    /// then the deadline closes its connection, which such a client survives by reconnecting.
     #[derive(Debug)]
     pub struct GuardedStream<S> {
         #[pin]
@@ -699,11 +676,8 @@ mod tests {
         error.raw_os_error() == Some(Errno::EAFNOSUPPORT as i32)
     }
 
-    /// Goal: `0.0.0.0` and `::` listen on one port together, as a config that sets both
-    /// expects. A dual-stack `::` claims the IPv4 port as well and fails with `EADDRINUSE`.
-    /// Method: bind `0.0.0.0` on a kernel-chosen port, then `::` on the same port, and read
-    /// `IPV6_V6ONLY` back as set. Retries while another process holds the port for IPv6, and
-    /// skips on a kernel without IPv6.
+    /// A dual-stack `::` claims the IPv4 port as well and fails with `EADDRINUSE`. Retries while
+    /// another process holds the port for IPv6.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn ipv4_and_ipv6_wildcards_share_a_port() {
@@ -724,11 +698,8 @@ mod tests {
         panic!("`::` never shared a port with `0.0.0.0`");
     }
 
-    /// Goal: an IPv4-mapped `ipv6_address` still binds, as it did before IPv6 listeners
-    /// became IPv6-only. The kernel rejects it on an IPv6-only socket with `EINVAL`, so the
+    /// The kernel rejects an IPv4-mapped address on an IPv6-only socket with `EINVAL`, so the
     /// socket must be dual-stack even where `net.ipv6.bindv6only` defaults it to IPv6-only.
-    /// Method: bind `::ffff:127.0.0.1` on a kernel-chosen port, then check the bound address
-    /// and read `IPV6_V6ONLY` back as cleared. Skips on a kernel without IPv6.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn ipv4_mapped_ipv6_address_binds() {
@@ -744,9 +715,8 @@ mod tests {
         assert!(getsockopt(&mapped, sockopt::Ipv6V6Only).unwrap().not());
     }
 
-    /// Goal: `IPV6_V6ONLY` is set explicitly for every IPv6 address, false included, and
-    /// never for IPv4. Checks the decision alone, since a host whose `net.ipv6.bindv6only`
-    /// is 0 hides a dual-stack socket that was left on the default.
+    /// Checks the decision alone, since a host whose `net.ipv6.bindv6only` is 0 hides a
+    /// dual-stack socket that was left on the default.
     #[test]
     fn ipv6_only_option_is_explicit_for_every_ipv6_address() {
         assert_eq!(ipv6_only_option(socket_address("0.0.0.0:80")), None);
@@ -763,9 +733,6 @@ mod tests {
         );
     }
 
-    /// Goal: only a kernel without IPv6 skips the IPv6 tests. The errors a broken
-    /// `listener` returns must still fail them. Method: `kernel_lacks_ipv6` is given
-    /// `EAFNOSUPPORT`, then three errnos a failed bind can return.
     #[test]
     fn only_missing_ipv6_support_skips_ipv6_tests() {
         assert!(kernel_lacks_ipv6(&io::Error::from(Errno::EAFNOSUPPORT)));
@@ -774,9 +741,7 @@ mod tests {
         assert!(kernel_lacks_ipv6(&io::Error::from(Errno::EADDRNOTAVAIL)).not());
     }
 
-    /// Goal: the port still belongs to one listener per family. `SO_REUSEADDR` must not let
-    /// a second daemon listen on an address the first already serves. Method: bind loopback
-    /// on a kernel-chosen port, then bind the address it got again and expect `EADDRINUSE`.
+    /// `SO_REUSEADDR` must not let a second daemon listen on an address the first already serves.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn listening_address_cannot_be_bound_twice() {
@@ -786,7 +751,6 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::AddrInUse);
     }
 
-    /// Serves `router` through the production server, the way `create_api_server` does.
     #[cfg(feature = "gated-tests")]
     async fn serve(router: Router) -> SocketAddr {
         let limiter = ConnectionLimiter::new(ConnectionLimits::FULL, Arc::default());
@@ -798,7 +762,6 @@ mod tests {
         serve_as(router, limiter, TEST_TIMEOUTS, tcp_peer_ip).await
     }
 
-    /// Serves `router` with every connection charged to the address `peer_ip` picks.
     #[cfg(feature = "gated-tests")]
     async fn serve_as(
         router: Router,
@@ -819,8 +782,6 @@ mod tests {
         address
     }
 
-    /// Serves `router` behind TLS, the way `create_api_server` does when TLS is enabled.
-    /// Returns the address and the self-signed certificate, for a client to trust.
     #[cfg(feature = "gated-tests")]
     async fn serve_tls(router: Router) -> (SocketAddr, CertificateDer<'static>) {
         let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
@@ -846,7 +807,6 @@ mod tests {
         (address, certificate)
     }
 
-    /// Writes `bytes`, then waits for the server to close the connection.
     #[cfg(feature = "gated-tests")]
     async fn closed_after(address: SocketAddr, bytes: &[u8]) {
         let mut stream = TcpStream::connect(address).await.unwrap();
@@ -873,7 +833,6 @@ mod tests {
         )
     }
 
-    /// A response that keeps streaming well past the header timeout.
     #[cfg(feature = "gated-tests")]
     fn slow_chunks() -> impl futures_util::Stream<Item = Result<String, io::Error>> {
         futures_util::stream::unfold(0, |sent| async move {
@@ -893,9 +852,7 @@ mod tests {
         stream
     }
 
-    /// Goal: a keep-alive connection left idle after its response is closed by the header
-    /// timeout. Without a timer on the builder it would stay open forever. Method: read to
-    /// EOF; the close must come, and not before the timeout.
+    /// Without a timer on the builder the idle connection would stay open forever.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn idle_keep_alive_connection_is_closed() {
@@ -912,8 +869,7 @@ mod tests {
         assert!(started.elapsed() >= TEST_TIMEOUTS.header_read);
     }
 
-    /// Goal: a connection that never finishes its request head is closed too, which is the
-    /// slowloris shape. Method: half a request line, then silence.
+    /// The slowloris shape.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn partial_request_head_is_closed() {
@@ -927,34 +883,30 @@ mod tests {
             .unwrap();
     }
 
-    /// Goal: a peer that connects and says nothing is closed. Hyper's header timeout never
-    /// starts, because hyper-util is still waiting to learn the HTTP version.
+    /// Hyper's header timeout never starts here, because hyper-util is still waiting to learn the
+    /// HTTP version.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn silent_plain_connection_is_closed() {
         closed_after(serve(app()).await, b"").await;
     }
 
-    /// Goal: a peer that sends part of the HTTP/2 preface and stops is closed, since that
-    /// also stalls the version sniff before hyper takes over.
+    /// A partial preface also stalls the version sniff before hyper takes over.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn partial_h2_preface_is_closed() {
         closed_after(serve(app()).await, b"PRI * HTTP/2.0\r\n").await;
     }
 
-    /// Goal: a silent peer on the TLS listener is closed too. There the TLS first-byte peek
-    /// waits before any handshake timeout applies.
+    /// The TLS first-byte peek waits before any handshake timeout applies.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn silent_tls_connection_is_closed() {
         closed_after(serve_tls(app()).await.0, b"").await;
     }
 
-    /// Goal: the dual-protocol port serves both TLS and plain HTTP, tagging each request
-    /// with its protocol. The TLS acceptor wraps the service it is given, so the two take
-    /// different service types. Method: one HTTPS and one loopback HTTP request to a route
-    /// that echoes the tag.
+    /// The TLS acceptor wraps the service it is given, so the two protocols take different
+    /// service types.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn dual_protocol_port_tags_tls_and_plain_requests() {
@@ -989,8 +941,7 @@ mod tests {
         assert!(plain_response.ends_with("Http"));
     }
 
-    /// Reads a `Connection: close` response to its end. A missing TLS close_notify is not an
-    /// error here: the server has already sent everything.
+    /// A missing TLS close_notify is not an error here: the server has already sent everything.
     #[cfg(feature = "gated-tests")]
     async fn read_response(stream: &mut (impl AsyncRead + Unpin)) -> String {
         let mut received = Vec::new();
@@ -1000,9 +951,8 @@ mod tests {
         String::from_utf8(received).unwrap()
     }
 
-    /// Goal: the guard lets a real HTTP/2 client through: gRPC over h2c prior knowledge, whose
-    /// preface is exactly the byte count that disarms the deadline. Method: the health service
-    /// through the guarded server, called well after the first-bytes deadline would have fired.
+    /// The h2c prior-knowledge preface is exactly the byte count that disarms the deadline. The
+    /// second call comes well after the first-bytes deadline would have fired.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn h2c_grpc_is_served_through_the_guard() {
@@ -1043,7 +993,6 @@ mod tests {
         limiter(ConnectionLimits { loopback, ..SMALL })
     }
 
-    /// Limits small enough to reach in a test.
     const SMALL: ConnectionLimits = ConnectionLimits {
         per_peer: 3,
         per_peer_pre_auth: 2,
@@ -1062,9 +1011,6 @@ mod tests {
         (counts.remote_pre_auth, counts.remote, counts.loopback)
     }
 
-    /// Goal: at a normal open file limit the full limits apply, and at a low one every pool,
-    /// the pre-auth one included, shrinks in proportion to stay within its share, never
-    /// below one each. Method: limits just under what the full pools need must scale.
     #[test]
     fn limits_scale_with_the_open_file_limit() {
         assert_eq!(
@@ -1092,9 +1038,7 @@ mod tests {
         assert_eq!((starved.per_peer, starved.per_peer_pre_auth), (1, 1));
     }
 
-    /// Goal: one peer is held to its own pre-auth limit, and an IPv6 /64 counts as one peer.
-    /// Method: two addresses in one /64 reach a limit of two; a third is refused, while
-    /// another peer is admitted.
+    /// Two addresses in one IPv6 /64 count as one peer.
     #[test]
     fn per_peer_pre_auth_limit_holds() {
         let limiter = limiter(SMALL);
@@ -1107,9 +1051,6 @@ mod tests {
         drop(held);
     }
 
-    /// Goal: the per-peer limit counts a peer's connections in both pools, so promoting
-    /// connections never lets one peer exceed it. Method: two promoted and one pre-auth
-    /// connection reach a limit of three while the pre-auth limit still has room.
     #[test]
     fn per_peer_limit_spans_both_pools() {
         let limiter = limiter(SMALL);
@@ -1123,9 +1064,6 @@ mod tests {
         drop([first, second, third]);
     }
 
-    /// Goal: new remote connections are admitted against the pre-auth pool alone, which
-    /// caps all remote peers together, while loopback keeps its own pool. Method: two peers
-    /// fill a pre-auth pool of two; promoting one connection lets a third peer in.
     #[test]
     fn pre_auth_pool_caps_all_remote_peers() {
         let limiter = limiter(ConnectionLimits {
@@ -1147,9 +1085,6 @@ mod tests {
         drop(remote);
     }
 
-    /// Goal: promotion moves a connection from the pre-auth pool to the remote pool once,
-    /// freeing its pre-auth slot, and a second promotion changes nothing. Method: a pre-auth
-    /// pool of one refuses a second peer until the first is promoted, then again.
     #[test]
     fn promotion_moves_a_connection_once() {
         let limiter = limiter(ConnectionLimits {
@@ -1166,9 +1101,6 @@ mod tests {
         drop([first, second]);
     }
 
-    /// Goal: promotion into a full remote pool leaves the connection pre-auth rather than
-    /// failing it, and a later promotion succeeds once the pool has room. Method: a remote
-    /// pool of one, filled by the first of two promotions, then freed by a drop.
     #[test]
     fn promotion_into_a_full_pool_stays_pre_auth() {
         let limiter = limiter(ConnectionLimits { remote: 1, ..SMALL });
@@ -1185,9 +1117,6 @@ mod tests {
         drop(second);
     }
 
-    /// Goal: loopback has no pre-auth distinction: promoting a local connection is a no-op,
-    /// and a full pre-auth pool never refuses one. Method: a remote peer fills a pre-auth
-    /// pool of one, then a local connection is admitted and promoted.
     #[test]
     fn loopback_is_never_pre_auth() {
         let limiter = limiter(ConnectionLimits {
@@ -1202,9 +1131,6 @@ mod tests {
         drop([remote, local]);
     }
 
-    /// Goal: a trusted proxy carries many clients on one address, so neither per-peer limit
-    /// applies to it, in either pool, while both pools still do. Method: per-peer limits of
-    /// one; the proxy fills both pools alone, while an untrusted peer stops at one.
     #[test]
     fn trusted_proxy_is_exempt_from_the_per_peer_limits() {
         let limits = ConnectionLimits {
@@ -1233,9 +1159,6 @@ mod tests {
         drop(proxied);
     }
 
-    /// Goal: a slot frees from whichever pool its connection is in when it ends, and
-    /// nothing is left behind once every connection has ended. Method: one connection per
-    /// pool, dropped in turn, with the pools checked after each.
     #[test]
     fn permits_release_on_drop() {
         let limiter = limiter(SMALL);
@@ -1253,9 +1176,6 @@ mod tests {
         assert!(limiter.lock().remote_by_peer.is_empty());
     }
 
-    /// Goal: `promote_connection` promotes the connection a request carries, and is a no-op
-    /// for a request that came through no guard. Method: empty extensions, then extensions
-    /// holding a pre-auth permit.
     #[test]
     fn promote_connection_reads_the_request_extension() {
         let limiter = limiter(SMALL);
@@ -1271,8 +1191,6 @@ mod tests {
         assert_eq!(pools(&limiter), (0, 0, 0));
     }
 
-    /// Goal: a route that authenticates in its handler promotes its connection only on
-    /// success. Method: `/login` stand-ins answering 401 then 200 on one connection.
     #[tokio::test]
     async fn only_a_successful_login_promotes() {
         use axum::http::StatusCode;
@@ -1293,8 +1211,7 @@ mod tests {
         }
     }
 
-    /// Sends a request and returns whatever arrives before the server closes. A refused
-    /// connection may also be reset, which reads as nothing received.
+    /// A refused connection may also be reset, which reads as nothing received.
     #[cfg(feature = "gated-tests")]
     async fn exchange(stream: &mut TcpStream) -> Vec<u8> {
         let _ = stream
@@ -1307,9 +1224,7 @@ mod tests {
         received
     }
 
-    /// Goal: through the real server, a connection over the limit is closed without being
-    /// served, and the slot is reusable once the holder disconnects. Method: a loopback pool
-    /// of one; the held connection sends nothing until the second has been refused.
+    /// The held connection sends nothing until the second has been refused.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn over_limit_connection_is_refused_until_a_slot_frees() {
@@ -1331,9 +1246,7 @@ mod tests {
         }
     }
 
-    /// Goal: the header timeout never cuts a response that is still streaming, which is what
-    /// SSE and slow LCD work look like on the wire. Method: a body that trickles out for over
-    /// twice the timeout arrives whole.
+    /// A response that is still streaming is what SSE and slow LCD work look like on the wire.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn streaming_response_outlives_the_header_timeout() {
@@ -1366,15 +1279,11 @@ mod tests {
 
     const _: () = assert!(HOLDING_TIMEOUTS.header_read.as_secs() < NEVER.as_secs());
 
-    /// Every connection in the remote tests comes from this one TEST-NET peer.
     #[cfg(feature = "gated-tests")]
     fn remote_peer(_: SocketAddr) -> IpAddr {
         IpAddr::from([192, 0, 2, 50])
     }
 
-    /// Serves `app()` through the production server with each connection charged to
-    /// `remote_peer`, plus `/auth`, which authenticates every request the way the auth
-    /// layers do.
     #[cfg(feature = "gated-tests")]
     async fn serve_remote(limiter: Arc<ConnectionLimiter>) -> SocketAddr {
         let router = app().route(
@@ -1387,7 +1296,6 @@ mod tests {
         serve_as(router, limiter, HOLDING_TIMEOUTS, remote_peer).await
     }
 
-    /// Sends an authenticated request on a kept-alive connection and returns its response.
     #[cfg(feature = "gated-tests")]
     async fn authenticate(stream: &mut TcpStream) -> String {
         stream
@@ -1424,10 +1332,6 @@ mod tests {
         }
     }
 
-    /// Goal: through the real server, idle peers that never authenticate fill only the
-    /// pre-auth pool, while a connection that authenticated keeps being served. Method:
-    /// one connection authenticates, two idle ones fill a pre-auth pool of two, a third is
-    /// refused, then the first is served again.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn authenticated_connection_outlives_a_full_pre_auth_pool() {
@@ -1459,10 +1363,6 @@ mod tests {
         drop(idle);
     }
 
-    /// Goal: through the real server, a connection that authenticates while the remote pool
-    /// is full keeps being served from the pre-auth pool, and is promoted once a slot frees.
-    /// Slots free from either pool when their connections close. Method: two connections
-    /// authenticate into a remote pool of one; the first closes and the second tries again.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn promotion_waits_for_room_in_the_remote_pool() {

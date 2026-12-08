@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Hardware support diagnostics.
-//!
 //! The daemon asserts observations, the docs assert remedies. Nothing in this
 //! module names a kernel module, a module parameter, or a fix, so the guidance
 //! can never go stale against the docs site.
@@ -27,8 +25,7 @@ use crate::repositories::hwmon::hwmon_repo::HwmonDriverInfo;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Where bound drivers are resolved from. Every hwmon device appears here as a
-/// symlink regardless of which bus it lives on.
+/// Every hwmon device appears here as a symlink regardless of which bus it lives on.
 const HWMON_CLASS_PATH: &str = "/sys/class/hwmon";
 
 /// Super-I/O families whose in-tree driver frequently lacks fan control that
@@ -41,10 +38,9 @@ const OUT_OF_TREE_CANDIDATE_PREFIXES: [&str; 2] = ["nct6", "it8"];
 
 /// Why a fan channel can or cannot be driven, from local evidence only.
 ///
-/// `FirmwareOverride`, `IgnoresDuty` and `Unverifiable` can only come from a
-/// duty-response probe, which is not part of this work. They stay in the
-/// taxonomy and in the wire shape so the probe can land later without moving
-/// the API; until then nothing produces them, which is the honest answer.
+/// `IgnoresDuty` and `Unverifiable` need a duty-response probe, which the
+/// daemon does not run, so nothing reports them. They are reserved in the wire
+/// shape so a probe can add them without changing the API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelVerdict {
@@ -70,7 +66,6 @@ pub enum ChannelVerdict {
 }
 
 impl ChannelVerdict {
-    /// Whether this verdict means `CoolerControl` can currently drive the fan.
     pub fn is_controllable(self) -> bool {
         matches!(self, Self::Controllable)
     }
@@ -145,8 +140,6 @@ fn sort_key(reference: &ChannelVerdictRef) -> (&str, &str) {
     (&reference.device_uid, &reference.channel_name)
 }
 
-/// Computes the passive verdict for one fan channel.
-///
 /// `firmware_override_observed` comes from the `pwm_enable` read-back and is
 /// ignored unless the channel actually has a `pwm_enable` file.
 pub fn diagnose_channel(
@@ -175,10 +168,7 @@ pub fn diagnose_channel(
     }
 }
 
-/// The diagnosis a repository can make when all it knows is whether the
-/// channel is drivable.
-///
-/// Deliberately carries no evidence: liquidctl, GPU and plugin repositories
+/// Carries no evidence: liquidctl, GPU and plugin repositories
 /// have no pwm file to inspect, and reporting hwmon's fields as false would
 /// assert measurements nobody took.
 pub fn diagnose_driver_channel(controllable: bool) -> ChannelDiagnosis {
@@ -219,7 +209,6 @@ fn family_fallback(hwmon_name: &str, otherwise: ChannelVerdict) -> ChannelVerdic
     }
 }
 
-/// Whether an hwmon `name` belongs to a family with a known out-of-tree driver.
 pub fn is_out_of_tree_candidate_family(hwmon_name: &str) -> bool {
     let name_lower = hwmon_name.to_ascii_lowercase();
     OUT_OF_TREE_CANDIDATE_PREFIXES
@@ -227,8 +216,6 @@ pub fn is_out_of_tree_candidate_family(hwmon_name: &str) -> bool {
         .any(|prefix| name_lower.starts_with(prefix))
 }
 
-/// Why the hwmon repository left a device out.
-///
 /// The report enumerates hwmon itself, so it sees devices the repository
 /// dropped. Without this, a device deliberately left out and one that failed to
 /// come up look identical in a pasted report.
@@ -281,16 +268,12 @@ impl HwmonExclusion {
     }
 }
 
-/// Why one channel is absent from the app while sysfs still exposes it.
-///
 /// Separate from `HwmonExclusion` because the device is present either way:
 /// the user sees most of a chip and wonders where the rest of it went, which
 /// reads as a detection failure rather than as their own configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChannelExclusion {
-    /// The user disabled this channel in settings.
     UserDisabled,
-    /// The lm-sensors configuration ignores it.
     IgnoredBySensorsConf,
 }
 
@@ -303,8 +286,6 @@ impl ChannelExclusion {
     }
 }
 
-/// Everything the daemon left out, for the report to explain.
-///
 /// Absent from the standalone CLI, which has no daemon to ask and therefore
 /// says nothing rather than implying nothing is hidden.
 #[derive(Debug, Clone, Default)]
@@ -357,8 +338,6 @@ pub enum SystemFinding {
     DetectionUnsupported,
 }
 
-/// Normalizes a driver or chip name to its family key.
-///
 /// In-tree and out-of-tree drivers for the same chip have different module
 /// names (`nct6683` in-tree versus `nct6687` out-of-tree), and the chip
 /// database records the *expected* in-tree driver. Comparing exact names would
@@ -373,7 +352,6 @@ fn driver_family(name: &str) -> String {
     name_lower
 }
 
-/// Whether any loaded driver serves the same family as `expected_driver`.
 fn is_chip_served(expected_driver: &str, bound_drivers: &HashSet<String>) -> bool {
     let expected_family = driver_family(expected_driver);
     bound_drivers
@@ -381,19 +359,16 @@ fn is_chip_served(expected_driver: &str, bound_drivers: &HashSet<String>) -> boo
         .any(|bound| driver_family(bound) == expected_family)
 }
 
-/// A chip detected by the Super-I/O probe, reduced to what the findings need.
 pub struct DetectedChipRef<'a> {
     pub name: &'a str,
     pub driver: &'a str,
 }
 
-/// The environment the probe ran in.
 #[allow(clippy::struct_excessive_bools)] // Independent observations, not a state machine.
 pub struct ProbeEnvironment {
     pub is_container: bool,
     pub is_secure_boot: bool,
     pub has_dev_port: bool,
-    /// DMI names a laptop or other portable chassis.
     pub is_portable_chassis: bool,
 }
 
@@ -401,8 +376,6 @@ pub struct ProbeEnvironment {
 /// Hand Held, Sub Notebook, Tablet, Convertible and Detachable.
 const PORTABLE_CHASSIS_TYPES: [u8; 8] = [8, 9, 10, 11, 14, 30, 31, 32];
 
-/// Whether a DMI `chassis_type` value names a portable machine.
-///
 /// An unreadable or unknown value counts as not portable, which keeps any
 /// blocked-probe finding rather than hiding it.
 pub fn is_portable_chassis(chassis_type: &str) -> bool {
@@ -417,8 +390,7 @@ pub fn read_is_portable_chassis() -> bool {
     is_portable_chassis(&crate::logger::read_dmi_system_info("chassis_type"))
 }
 
-/// The machine-scope findings for one detection run. Shared by the health
-/// snapshot and the report so the two cannot disagree.
+/// Shared by the health snapshot and the report so the two cannot disagree.
 pub fn findings_from_detection(
     detection_supported: bool,
     results: &cc_detect::DetectionResults,
@@ -458,8 +430,6 @@ pub fn findings_from_detection(
     findings
 }
 
-/// Adds a finding per driver the kernel refused to load for its signature.
-///
 /// A refusal is the precise reason a chip went missing, so it replaces the
 /// blocked-probe finding, which would only point at the probe.
 fn apply_signature_rejections(findings: &mut Vec<SystemFinding>, signature_rejected: &[String]) {
@@ -480,8 +450,6 @@ fn apply_signature_rejections(findings: &mut Vec<SystemFinding>, signature_rejec
     assert!(findings.iter().any(is_blocked).not());
 }
 
-/// Derives the machine-scope findings.
-///
 /// `bound_drivers` must come from resolving each hwmon device's `device/driver`
 /// symlink, not from the hwmon `name` attribute: `name` is the chip, and for
 /// several families it does not match any module name.
@@ -554,12 +522,9 @@ fn environment_blocker(environment: &ProbeEnvironment) -> Option<EnvironmentBloc
     None
 }
 
-/// Resolves the driver actually bound to each hwmon device.
-///
-/// Reads `<hwmon>/device/driver`, whose symlink target basename is the module
-/// serving the device. This is the authoritative answer and the reason we do
-/// not use the hwmon `name` attribute: `name` is the chip, and for several
-/// families it matches no module name at all.
+/// The `<hwmon>/device/driver` symlink target basename is the module serving
+/// the device. The hwmon `name` attribute is not used: it is the chip, and for
+/// several families it matches no module name at all.
 ///
 /// Devices with no such link (USB and HID hwmon entries among them) simply
 /// contribute nothing, which is correct: they are not Super-I/O chips and
@@ -594,7 +559,6 @@ pub fn resolve_bound_drivers(hwmon_class_path: &Path) -> HashSet<String> {
 
 /// Machine identity, used to pick the right docs anchor and for the report.
 ///
-/// Already read at startup for the log banner and previously discarded.
 /// Deliberately excludes serials and UUIDs: this is destined for a report the
 /// user pastes into a support channel.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -625,8 +589,6 @@ impl SystemInfo {
     }
 }
 
-/// Retains what startup detection learned so it can be served later.
-///
 /// Detection runs before the device repositories are initialized, and module
 /// loading only happens at that point, so re-probing on demand would answer a
 /// different question than the one the user is asking.
@@ -687,12 +649,11 @@ impl HardwareSupportController {
         }
     }
 
-    /// What the last detection run found. `None` means no probe was made.
+    /// `None` means no probe was made.
     pub fn detection(&self) -> Option<cc_detect::DetectionResults> {
         self.detection.borrow().clone()
     }
 
-    /// The findings the health snapshot and the report both answer from.
     pub fn system_findings(&self) -> Vec<SystemFinding> {
         self.system_findings.borrow().clone()
     }
@@ -708,8 +669,6 @@ impl HardwareSupportController {
         *self.system_findings.borrow_mut() = findings;
     }
 
-    /// Records that an hwmon device was left out, and why.
-    ///
     /// Canonicalized on the way in because the report enumerates
     /// `/sys/class/hwmon`, whose entries are symlinks into the bus tree, while
     /// the repository walks its own paths. Both resolve to the same real path.
@@ -723,7 +682,6 @@ impl HardwareSupportController {
             .insert(canonical, reason);
     }
 
-    /// Records that one channel of an otherwise-present device was left out.
     pub fn record_excluded_channel(
         &self,
         path: &Path,
@@ -739,13 +697,11 @@ impl HardwareSupportController {
             .insert((canonical, channel_name.to_string()), reason);
     }
 
-    /// What was left out, for the report.
     pub fn hidden_hardware(&self) -> HiddenHardware {
         self.hidden_hardware.borrow().clone()
     }
 
-    /// Records the drivability of a channel whose repository has no
-    /// sysfs-level facts. One line at each repository's call site.
+    /// For a channel whose repository has no sysfs-level facts.
     pub fn record_driver_channel(&self, device_uid: &str, channel_name: &str, controllable: bool) {
         self.record_channel_diagnosis(
             device_uid,
@@ -754,8 +710,6 @@ impl HardwareSupportController {
         );
     }
 
-    /// Records drivability for every speed channel on a device.
-    ///
     /// For repositories whose only fact is `SpeedOptions::fixed_enabled`.
     /// hwmon does not use this: it has real sysfs evidence and publishes a
     /// specific verdict per channel instead.
@@ -768,7 +722,6 @@ impl HardwareSupportController {
         }
     }
 
-    /// Records a non-hwmon device found at startup, enabled or not.
     pub fn record_device_summary(
         &self,
         device_uid: &str,
@@ -779,8 +732,6 @@ impl HardwareSupportController {
             .insert(device_uid.to_string(), summary);
     }
 
-    /// The retained devices, for the report.
-    ///
     /// Sorted by name so a report generated twice reads the same way; an
     /// unordered map would shuffle the rows between runs.
     pub fn device_summaries(&self) -> Vec<crate::diagnostics::report::DeviceSummary> {
@@ -794,8 +745,6 @@ impl HardwareSupportController {
         summaries
     }
 
-    /// Retains an hwmon device's channel information for the report.
-    ///
     /// The repository has already read every one of these files; re-reading
     /// them to print a report is work the daemon does not need to repeat, and
     /// on a device that talks over a bus it is work that can go wrong.
@@ -803,12 +752,10 @@ impl HardwareSupportController {
         self.hwmon_drivers.borrow_mut().push(driver);
     }
 
-    /// The retained hwmon devices, for the report.
     pub fn hwmon_drivers(&self) -> Vec<Rc<HwmonDriverInfo>> {
         self.hwmon_drivers.borrow().clone()
     }
 
-    /// Records or replaces one channel's diagnosis.
     pub fn record_channel_diagnosis(
         &self,
         device_uid: &str,
@@ -821,9 +768,6 @@ impl HardwareSupportController {
         );
     }
 
-    /// Splits the recorded diagnoses into the permanent capabilities and the
-    /// conditions that can clear.
-    ///
     /// Kept separate because a verdict is a fact about hardware while a
     /// firmware reclaim is a current state, and presenting them together would
     /// misrepresent both. Channels we can drive are omitted from both lists:
@@ -867,7 +811,7 @@ impl HardwareSupportController {
         let Some(results) = detection else {
             return Some(Vec::new());
         };
-        // Sysfs walks, on the blocking pool like the probe before them.
+        // Sysfs walks belong on the blocking pool.
         let resolved = rt::spawn_blocking(|| {
             (
                 resolve_bound_drivers(Path::new(HWMON_CLASS_PATH)),
@@ -888,9 +832,8 @@ impl HardwareSupportController {
         ))
     }
 
-    /// Secure Boot silently defeating module loading is invisible in the app
-    /// today, so the findings are worth a startup line even before any surface
-    /// consumes them.
+    /// Secure Boot silently defeats module loading, so the findings are worth
+    /// a startup log line.
     pub fn log_findings(&self) {
         if self.has_actionable_finding() {
             self.log_machine_context();
@@ -959,11 +902,6 @@ impl HardwareSupportController {
 mod tests {
     use super::*;
 
-    /// Goal: an explicit re-scan must move the findings the health snapshot is
-    /// built from, otherwise `/devices/health` keeps naming a chip as unbound
-    /// after the request that loaded its driver. Method: start from no
-    /// detection at all, hand in results naming a driver nothing can be bound
-    /// to, and read the findings back.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn refreshed_detection_recomputes_the_findings() {
@@ -1003,10 +941,7 @@ mod tests {
         });
     }
 
-    /// Goal: on an architecture with no Super-I/O bus (aarch64), findings say
-    /// detection is unsupported rather than asserting an environment nothing
-    /// observed, and a re-scan cannot talk the controller out of it. Runs on
-    /// every host, so the non-x86 branch stays covered on x86 CI too.
+    /// Runs on every host, so the non-x86 branch stays covered on x86 CI too.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn unsupported_architecture_yields_only_the_unsupported_finding() {
@@ -1047,11 +982,6 @@ mod tests {
         });
     }
 
-    /// Goal: the path every non-hwmon repository publishes through must turn
-    /// `fixed_enabled` into a verdict, skip channels that are not speed
-    /// channels, and leave drivable ones out of the health lists. Method: one
-    /// device carrying all three cases, read back through the same partition
-    /// the health snapshot is built from.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn recorded_driver_channels_become_verdicts() {
@@ -1100,8 +1030,6 @@ mod tests {
         });
     }
 
-    /// The negative space of the case above: a repository that can drive the
-    /// channel must not put it in front of the user at all.
     #[test]
     fn drivable_driver_channel_is_controllable() {
         let diagnosis = diagnose_driver_channel(true);
@@ -1119,23 +1047,18 @@ mod tests {
         }
     }
 
-    /// A writable pwm with nothing reclaiming it is the ordinary healthy case.
     #[test]
     fn writable_pwm_is_controllable() {
         let diagnosis = diagnose_channel(evidence(true, true, true), "nct6687", false);
         assert_eq!(diagnosis.verdict, ChannelVerdict::Controllable);
     }
 
-    /// A channel with no pwm_enable is still fully controllable. Its absence
-    /// only means control cannot be handed back to the BIOS.
     #[test]
     fn missing_pwm_enable_is_not_a_defect() {
         let diagnosis = diagnose_channel(evidence(true, true, false), "some_driver", false);
         assert_eq!(diagnosis.verdict, ChannelVerdict::Controllable);
     }
 
-    /// The override read-back must be ignored when there is no pwm_enable file
-    /// to have read back, otherwise absence would be treated as evidence for.
     #[test]
     fn override_requires_pwm_enable_to_exist() {
         let with_file = diagnose_channel(evidence(true, true, true), "some_driver", true);
@@ -1144,8 +1067,6 @@ mod tests {
         assert_eq!(without_file.verdict, ChannelVerdict::Controllable);
     }
 
-    /// No writable control on a plain driver reports the honest mechanical
-    /// reason rather than sending the user looking for a module.
     #[test]
     fn no_control_on_unknown_family_reports_mechanism() {
         let no_pwm = diagnose_channel(evidence(false, false, false), "some_driver", false);
@@ -1162,8 +1083,6 @@ mod tests {
         assert_eq!(diagnosis.verdict, ChannelVerdict::NoPwm);
     }
 
-    /// Family guidance replaces a no-control verdict, and only that. A working
-    /// channel on the same chip must stay Controllable.
     #[test]
     fn family_guidance_is_evidence_gated() {
         let locked = diagnose_channel(evidence(true, false, false), "nct6798", false);
@@ -1172,8 +1091,6 @@ mod tests {
         assert_eq!(working.verdict, ChannelVerdict::Controllable);
     }
 
-    /// The it87 module presents as it8xxx chip names, so the family predicate
-    /// has to match the chip prefix rather than the module name.
     #[test]
     fn it87_family_matches_chip_names() {
         assert!(is_out_of_tree_candidate_family("it8728"));
@@ -1184,11 +1101,9 @@ mod tests {
         assert!(is_out_of_tree_candidate_family("amdgpu").not());
     }
 
-    /// Regression guard for the worst false positive available to this
-    /// feature. The chip database maps NCT6687D to the in-tree nct6683, but a
-    /// working board may be served by the out-of-tree nct6687. Reporting
-    /// NoDriverBound there would tell a user with working fans to go load
-    /// kernel modules.
+    /// The chip database maps NCT6687D to the in-tree nct6683, but a working
+    /// board may be served by the out-of-tree nct6687. Reporting NoDriverBound
+    /// there would tell a user with working fans to go load kernel modules.
     #[test]
     fn out_of_tree_driver_counts_as_bound() {
         let chips = [DetectedChipRef {
@@ -1203,8 +1118,6 @@ mod tests {
         );
     }
 
-    /// A chip with genuinely nothing loaded for its family is the case the
-    /// finding exists for.
     #[test]
     fn unserved_chip_reports_no_driver_bound() {
         let chips = [DetectedChipRef {
@@ -1234,8 +1147,6 @@ mod tests {
         assert_eq!(findings, vec![SystemFinding::DetectionUnsupported]);
     }
 
-    /// Secure Boot outranks the other blockers because it is the one users are
-    /// least likely to suspect.
     #[test]
     fn secure_boot_outranks_other_blockers() {
         let environment = ProbeEnvironment {
@@ -1253,11 +1164,8 @@ mod tests {
         );
     }
 
-    /// Goal: a blocked probe is reported only where it could have found a chip
-    /// nothing serves. Method: Secure Boot on a desktop, once with only
-    /// non-Super-I/O drivers bound (reported) and once per Super-I/O family
-    /// bound, in-tree and out-of-tree (silent). The bound in-tree case is the
-    /// MSI and ASUS one: its channels already carry the out-of-tree verdict.
+    /// The bound in-tree case is the MSI and ASUS one: its channels already
+    /// carry the out-of-tree verdict.
     #[test]
     fn bound_superio_driver_silences_a_blocked_probe() {
         let environment = secure_boot_environment();
@@ -1275,10 +1183,8 @@ mod tests {
         }
     }
 
-    /// Goal: laptops get no blocked-probe finding, since their fans usually sit
-    /// behind an embedded controller. Method: the same unserved Secure Boot
-    /// machine as a desktop and as a laptop. Blacklisted drivers are still
-    /// reported on the laptop: the gate covers only the blocked probe.
+    /// Blacklisted drivers are still reported on the laptop: the gate covers
+    /// only the blocked probe.
     #[test]
     fn portable_chassis_silences_a_blocked_probe() {
         let desktop = secure_boot_environment();
@@ -1301,10 +1207,6 @@ mod tests {
         );
     }
 
-    /// Goal: a driver the kernel refused for its signature becomes its own
-    /// finding and replaces the blocked-probe one, which would only point at
-    /// the probe. Method: a locked-down, unserved desktop whose fallback had
-    /// one driver rejected, with a blacklisted driver alongside.
     #[test]
     fn signature_rejection_replaces_the_blocked_probe() {
         let mut results = cc_detect::DetectionResults::empty(cc_detect::EnvironmentInfo {
@@ -1335,8 +1237,6 @@ mod tests {
         );
     }
 
-    /// Goal: off `x86_64` nothing was loaded, so a rejection list cannot add
-    /// findings to the unsupported one. Method: a populated list, unsupported.
     #[test]
     fn unsupported_detection_ignores_signature_rejections() {
         let mut results = cc_detect::DetectionResults::empty(cc_detect::EnvironmentInfo {
@@ -1351,9 +1251,7 @@ mod tests {
         );
     }
 
-    /// Goal: only the SMBIOS portable chassis types count, and anything
-    /// unreadable keeps the finding. Method: portable, desktop and malformed
-    /// sysfs values, with the trailing newline sysfs adds.
+    /// The trailing newline is the one sysfs adds.
     #[test]
     fn portable_chassis_types_are_recognized() {
         for portable in ["8", "9", "10\n", "14", "31", "32"] {
@@ -1364,8 +1262,6 @@ mod tests {
         }
     }
 
-    /// A blacklisted driver is strongly actionable and must survive alongside
-    /// the chip scan.
     #[test]
     fn blacklisted_drivers_are_reported() {
         let blacklisted = vec!["it87".to_string()];
@@ -1384,8 +1280,7 @@ mod tests {
         );
     }
 
-    /// Only Controllable counts as drivable. FirmwareOverride in particular
-    /// must not, since the whole point is that the write does not stick.
+    /// FirmwareOverride must not count as drivable: the write does not stick.
     #[test]
     fn only_controllable_is_drivable() {
         assert!(ChannelVerdict::Controllable.is_controllable());

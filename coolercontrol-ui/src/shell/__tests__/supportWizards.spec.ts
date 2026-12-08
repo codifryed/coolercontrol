@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Two things carry this easter egg: the tap run, which sits on a link users
-// click for ordinary reasons and so needs the window to stay a secret rather
-// than a glitch, and the bounce, which has to stay inside the viewport through
-// resizes and dropped frames. Each test takes a fresh module because the tap
-// counter is module state by design (one rail, one run).
+// Each test takes a fresh module because the tap counter is module state by
+// design (one rail, one run).
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {

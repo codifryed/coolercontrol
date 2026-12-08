@@ -26,8 +26,7 @@ interface Props {
 const props = defineProps<Props>()
 
 const deviceStore = useDeviceStore()
-// We need to use the raw state to watch for changes, as the pinia reactive proxy isn't properly
-// reacting to changes from Vue's shallowRef & triggerRef anymore. (
+// Watch the raw state: the pinia proxy does not react to shallowRef and triggerRef changes.
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 const colors = useThemeColorsStore()
@@ -254,8 +253,8 @@ watch(rawStore.currentDeviceStatus, () => {
     })
 })
 
-// Held at module scope so onUnmounted can reach it. An observer left connected keeps the
-// gauge element, and everything its callback closes over, reachable for the life of the page.
+// Module scope so onUnmounted can reach it: a connected observer keeps the gauge element, and
+// everything its callback closes over, alive for the life of the page.
 let resizeObserver: ResizeObserver | null = null
 
 onMounted(() => {

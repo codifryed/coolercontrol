@@ -37,16 +37,12 @@ const _: () =
 // Each cluster's clock takes one read slot.
 const _: () = assert!(CLUSTER_COUNT_MAX <= ReadIndex::MAX as usize);
 
-/// What the CPU repository keeps for an Apple Silicon machine, and has for no other.
 pub struct AppleSilicon {
-    /// Found once at startup. Empty when cpufreq has no policy to read.
     clusters: Vec<Cluster>,
     /// Reads cpufreq on a thread of its own: a clock read waits on the policy lock while the
-    /// governor, a hotplug or a power profile change holds it. Shared with the CPU device.
+    /// governor, a hotplug or a power profile change holds it.
     io: DeviceIo,
-    /// Each cluster's clock in the read table, in cluster order.
     freq_slots: Box<[ReadIndex]>,
-    /// Each cluster's clock as of the latest poll, for the cluster channels.
     cluster_freqs: RefCell<Vec<ChannelStatus>>,
 }
 
@@ -93,9 +89,8 @@ async fn read_khz(io: &DeviceIo, path: &Path) -> Option<u32> {
 }
 
 impl AppleSilicon {
-    /// Finds every cluster of the machine through `io`, and hands `io` each cluster's clock as
-    /// its read table. A cluster's top frequency and its cores never change, so they are read
-    /// here once and each poll reads only the clock.
+    /// A cluster's top frequency and its cores never change, so they are read here once and
+    /// each poll reads only the clock.
     pub async fn find(cpufreq_path: &Path, io: DeviceIo) -> Self {
         let clusters = find_clusters_in(cpufreq_path, &io).await;
         assert!(clusters.len() <= CLUSTER_COUNT_MAX);
@@ -120,8 +115,7 @@ impl AppleSilicon {
         }
     }
 
-    /// The package frequencies, with one clock per cluster in one batch: every core of a cluster
-    /// runs at the cluster's clock. Each cluster's clock is kept until the next poll.
+    /// One clock read per cluster: every core of a cluster runs at the cluster's clock.
     pub async fn read_freqs(&self) -> HashMap<PhysicalID, CpuFreqs> {
         debug_assert_eq!(self.freq_slots.len(), self.clusters.len());
         let mut results = self.io.read_many(self.freq_slots.iter().copied()).await;
@@ -149,8 +143,6 @@ impl AppleSilicon {
             .collect()
     }
 
-    /// Gives each cluster channel the clock of the latest poll. A cluster that poll could not
-    /// read keeps the value the caller gave it.
     pub fn fill_cluster_freqs(&self, statuses: &mut [ChannelStatus]) {
         let cluster_freqs = self.cluster_freqs.borrow();
         for status in statuses {
@@ -160,7 +152,6 @@ impl AppleSilicon {
         }
     }
 
-    /// The cpufreq worker, which the CPU device reads through as well.
     pub fn io(&self) -> &DeviceIo {
         &self.io
     }
@@ -201,9 +192,8 @@ fn policy_number(name: &str) -> Option<u32> {
     name.strip_prefix("policy")?.parse().ok()
 }
 
-/// The cores of a policy, counted from its space-separated list. An unreadable list counts as
-/// one core, so the cluster still weighs in the average. A value holds 21 two-digit core ids,
-/// several times the cores of any Apple cluster.
+/// An unreadable list counts as one core, so the cluster still weighs in the average. A value
+/// holds 21 two-digit core ids, several times the cores of any Apple cluster.
 async fn read_core_count(io: &DeviceIo, path: &Path) -> u32 {
     let core_count = io.read_value(path).await.map_or(0, |cores| {
         cores
@@ -270,7 +260,6 @@ fn khz_to_mhz(khz: f64) -> Mhz {
     (khz / 1000.).round() as Mhz
 }
 
-/// The slowest and fastest cluster, and the average over every core of the clusters read.
 fn package_freqs(readings: &[ClusterReading]) -> HashMap<PhysicalID, CpuFreqs> {
     let khz = readings.iter().map(|(_, khz)| *khz);
     let (Some(min), Some(max)) = (khz.clone().min(), khz.max()) else {
@@ -302,8 +291,6 @@ mod tests {
     const M1_MAX_COMPATIBLE: &[u8] = b"apple,j316c\0apple,t6001\0apple,arm-platform\0";
     const M1_MAX_MODEL: &[u8] = b"Apple MacBook Pro (16-inch, M1 Max, 2021)\0";
 
-    /// Goal: an Apple Silicon machine is named by its device tree model. Method: the
-    /// `compatible` and `model` properties of an M1 Max, as the kernel exposes them.
     #[test]
     fn an_apple_silicon_device_tree_names_the_board() {
         assert_eq!(
@@ -312,8 +299,6 @@ mod tests {
         );
     }
 
-    /// Goal: only an Apple Silicon device tree yields a name, and never an empty one. Method:
-    /// another board's properties, a near miss of the Apple platform string, and an empty model.
     #[test]
     fn any_other_device_tree_is_left_alone() {
         let raspberry_pi = b"raspberrypi,5-model-b\0brcm,bcm2712\0";
@@ -342,8 +327,6 @@ mod tests {
         }
     }
 
-    /// Goal: only `policyN` directories count as clusters. Method: the names cpufreq has
-    /// beside its policies.
     #[test]
     fn only_policy_directories_are_clusters() {
         assert_eq!(policy_number("policy6"), Some(6));
@@ -351,8 +334,7 @@ mod tests {
         assert_eq!(policy_number("boost"), None);
     }
 
-    /// Goal: the package frequencies cover every core while reading each cluster once.
-    /// Method: three clusters of unequal size, so a plain mean of the clusters would be wrong.
+    /// Clusters of unequal size, so a plain mean of the clusters would be wrong.
     #[test]
     fn frequencies_span_every_core_of_the_one_package() {
         let efficiency = cluster("E", 2);
@@ -373,9 +355,6 @@ mod tests {
         assert!(package_freqs(&[]).is_empty());
     }
 
-    /// Goal: clusters are named by kind from their top frequencies, numbered only when a kind
-    /// has more than one, and given no kind when all are alike. Method: the top frequencies of
-    /// machines with one and two clusters of each kind, and of two equal clusters.
     #[test]
     fn clusters_are_named_by_their_kind() {
         assert_eq!(
@@ -408,8 +387,6 @@ mod tests {
         );
     }
 
-    /// Goal: clusters keep policy order whatever order the directory lists them in, and the
-    /// count is bounded. Method: policies out of order, then more than the limit.
     #[test]
     fn clusters_follow_policy_order_and_are_bounded() {
         let clusters = clusters_from(vec![
@@ -464,9 +441,6 @@ mod tests {
         }
     }
 
-    /// Goal: clusters are found once with their core counts, and a poll reads one clock per
-    /// cluster and leaves out a cluster whose clock cannot be read. Method: a fake cpufreq
-    /// directory shaped like the M1 Max, with the last cluster's clock missing.
     #[test]
     #[serial]
     fn clusters_are_found_once_and_read_one_clock_each() {
@@ -511,9 +485,7 @@ mod tests {
         });
     }
 
-    /// Goal: on the device thread, clusters are found and their clocks read through held
-    /// descriptors, one per cluster. Method: a fake cpufreq of two clusters read through a
-    /// threaded `DeviceIo`, then the worker's descriptor count. Gated: it starts a thread.
+    /// Gated: it starts a thread.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -542,8 +514,6 @@ mod tests {
         });
     }
 
-    /// Goal: a machine whose cpufreq has no policy is still an Apple Silicon machine, with no
-    /// frequencies and no cluster channels. Method: a cpufreq directory that does not exist.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -561,9 +531,8 @@ mod tests {
         });
     }
 
-    /// Goal: a cluster channel never carries a clock from an earlier poll. Method: two
-    /// clusters polled twice, with one clock unreadable at the second poll. The clocks are read
-    /// through held descriptors, so the file is overwritten in place rather than removed.
+    /// The clocks are read through held descriptors, so the file is overwritten in place rather
+    /// than removed.
     #[test]
     #[serial]
     fn a_poll_keeps_no_clock_from_the_poll_before() {
@@ -598,9 +567,6 @@ mod tests {
         });
     }
 
-    /// Goal: every cluster gets a channel, whether or not its clock was readable, and a
-    /// cluster clock only fills the channel of its own name. Method: two clusters with one
-    /// reading, beside a package channel.
     #[test]
     fn cluster_clocks_fill_their_own_channels_only() {
         let efficiency = cluster("CPU Freq Efficiency Cluster", 2);

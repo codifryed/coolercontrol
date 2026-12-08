@@ -134,8 +134,6 @@ async fn read_ata_identity(
     }
 }
 
-/// The device's own PCI names, or those of the PCI device that the device at the canonical
-/// path `device` is a part of.
 async fn read_pci_names(
     path: &Path,
     device: Option<&Path>,
@@ -213,8 +211,6 @@ impl Facts {
         sources.contains(&true)
     }
 
-    /// The short name: what the device says of itself, then what its PCI ids, HID strings or
-    /// memory module say, then the board it is part of.
     fn model(&self, hwmon_name: &str) -> Option<String> {
         if self.own_model.is_some() {
             return self.own_model.clone();
@@ -343,8 +339,6 @@ mod tests {
         }
     }
 
-    /// Goal: the model is the most specific name there is, in a fixed order of preference.
-    /// Method: facts holding every source at once, then with each better one taken away.
     #[test]
     fn model_prefers_the_most_specific_source() {
         let mut facts = Facts {
@@ -392,9 +386,6 @@ mod tests {
         assert_eq!(facts.model("nct6687"), None);
     }
 
-    /// Goal: the details state what the short model leaves out, and do not repeat the model.
-    /// Method: the Octo, whose product is its model, and a board sensor, whose model is a
-    /// shortened board name.
     #[test]
     fn details_hold_what_the_model_leaves_out() {
         let octo = Facts {
@@ -432,10 +423,6 @@ mod tests {
         );
     }
 
-    /// Goal: an NVMe drive and a memory module name their manufacturer, and a PCI vendor that
-    /// repeats it is not shown again.
-    /// Method: a drive whose two PCI vendors agree, one whose controller is another maker's,
-    /// and a module with its SPD's maker.
     #[test]
     fn details_name_the_manufacturer_once() {
         let pci = PciDeviceNames {
@@ -490,8 +477,6 @@ mod tests {
         );
     }
 
-    /// Goal: a drive's size reads as the size it is sold as.
-    /// Method: the byte counts real drives report, and the edges of each unit.
     #[test]
     fn capacity_is_in_the_units_drives_are_sold_in() {
         assert_eq!(format_capacity(2_000_398_934_016).as_deref(), Some("2 TB"));
@@ -518,9 +503,6 @@ mod tests {
         assert!(format_capacity(u64::MAX).is_some());
     }
 
-    /// Goal: a drive's facts follow its firmware, in a fixed order, and a fact that is not
-    /// known has no row.
-    /// Method: a hard drive with every fact, then a drive with only a size.
     #[test]
     fn details_state_what_a_drive_reports() {
         let drive = Facts {
@@ -557,8 +539,7 @@ mod tests {
         assert_eq!(keys_of(&details), vec![DeviceDetailKey::Capacity]);
     }
 
-    /// Goal: a value the hardware made too long is cut before it is shown.
-    /// Method: a firmware revision a page long, as a sysfs attribute can be.
+    /// A sysfs attribute can be a page long.
     #[test]
     fn details_bound_what_the_hardware_supplies() {
         let facts = Facts {
@@ -574,8 +555,6 @@ mod tests {
         );
     }
 
-    /// Goal: a device with nothing known about it has no model and no details.
-    /// Method: empty facts.
     #[test]
     fn nothing_known_gives_nothing() {
         let facts = Facts::default();
@@ -584,10 +563,7 @@ mod tests {
         assert!(facts.details(None).is_empty());
     }
 
-    /// Goal: a device off the platform bus is never given the board's name or its details, and a
-    /// drive's own attributes are read as they are.
-    /// Method: a device directory without attributes, then with a drive's. Neither sits under
-    /// the platform bus, so the host's DMI table is not read.
+    /// Neither device sits under the platform bus, so the host's DMI table is not read.
     #[test]
     fn detect_keeps_the_board_off_other_devices() {
         cc_fs::test_runtime(async {
@@ -623,8 +599,6 @@ mod tests {
         });
     }
 
-    /// Goal: a memory module found by detection names the maker its SPD gives.
-    /// Method: a device directory holding a G.Skill module's SPD as its `eeprom`.
     #[test]
     fn detect_names_a_memory_modules_maker() {
         cc_fs::test_runtime(async {
@@ -653,10 +627,7 @@ mod tests {
         });
     }
 
-    /// Goal: the maker comes from the PCI names for an NVMe drive only, and from the SPD for a
-    /// memory module.
-    /// Method: hand-built PCI names under an NVMe and a GPU hwmon name, then a module's SPD
-    /// maker. No PCI ID database is read.
+    /// Hand-built PCI names, so no PCI ID database is read.
     #[test]
     fn maker_follows_the_kind_of_device() {
         let pci = PciDeviceNames {
@@ -677,10 +648,6 @@ mod tests {
         );
     }
 
-    /// Goal: a SATA drive shows its whole model and firmware revision, not the cut SCSI ones,
-    /// and the facts its page states.
-    /// Method: a drive directory with the SCSI attributes and an ATA information page whose
-    /// IDENTIFY strings are longer than those attributes, with a drive's fact words set.
     #[test]
     fn detect_prefers_a_sata_drives_own_answer() {
         cc_fs::test_runtime(async {
@@ -726,9 +693,7 @@ mod tests {
         });
     }
 
-    /// Goal: an NVMe drive found by detection shows its size and the link it is on.
-    /// Method: an hwmon directory whose `device` links to a controller laid out as the kernel
-    /// does, under a PCI device without ids, so no PCI ID database is read.
+    /// The PCI device has no ids, so no PCI ID database is read.
     #[test]
     fn detect_reads_an_nvme_drives_facts() {
         cc_fs::test_runtime(async {
@@ -786,10 +751,8 @@ mod tests {
         });
     }
 
-    /// Goal: a page that does not agree with the drive's SCSI model is not believed, for the
-    /// model, the firmware revision or the drive's facts, and the SCSI values are kept.
-    /// Method: the same drive with its IDENTIFY strings in the other byte order, as a
-    /// big-endian kernel leaves them. They parse to printable text that is not the drive's.
+    /// The IDENTIFY strings are in the other byte order, as a big-endian kernel leaves them. They
+    /// parse to printable text that is not the drive's.
     #[test]
     fn detect_keeps_the_scsi_values_when_the_page_disagrees() {
         cc_fs::test_runtime(async {

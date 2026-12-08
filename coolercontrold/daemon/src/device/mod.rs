@@ -24,7 +24,7 @@ pub use status_ring::StatusSnapshot;
 pub use status_ring::MAX_NAMES;
 use status_ring::{local_time, timestamp_ns, SnapshotFilter, StatusRing};
 
-const STATUS_SIZE_SECONDS: f64 = 3600.; // only store the last 60 min. of recorded data
+const STATUS_SIZE_SECONDS: f64 = 3600.;
 
 /// History slots at the slowest and the fastest poll rate the config allows (it clamps the
 /// rate to 0.5..=5.0 s).
@@ -50,10 +50,9 @@ pub type RPM = u32;
 pub type Mhz = u32;
 pub type Watts = f64;
 
-/// Hook run on each channel a device stores, before it is stored. Lets a single consumer
-/// (today: the calibration true-duty rewrite) adjust the values every reader sees.
+/// Run on each channel before a device stores it, so the calibration true-duty rewrite reaches
+/// every reader.
 pub trait StatusAugmenter {
-    /// Adjusts the values of channel `channel_name`.
     fn augment_channel(
         &self,
         device_uid: &DeviceUID,
@@ -61,7 +60,6 @@ pub trait StatusAugmenter {
         sample: &mut ChannelSample,
     );
 
-    /// Adjusts every channel of `status`.
     fn augment(&self, status: &mut Status, device_uid: &DeviceUID) {
         for channel in &mut status.channels {
             let mut sample = ChannelSample::from(&*channel);
@@ -82,7 +80,6 @@ pub struct ChannelStats {
 }
 
 impl ChannelStats {
-    /// Seed from a first observation. Min/max/avg collapse to the value.
     fn from_first(value: f64) -> Self {
         Self {
             min: value,
@@ -92,10 +89,8 @@ impl ChannelStats {
         }
     }
 
-    /// Fold a new observation into the running stats. Uses cumulative
-    /// average `(avg * count + value) / (count + 1)` so the daemon
-    /// matches the UI's existing client-side formula when the UI
-    /// extends the baseline between `/stats` fetches. Skips NaN.
+    /// Cumulative average `(avg * count + value) / (count + 1)`, so the daemon matches the UI's
+    /// client-side formula when the UI extends the baseline between `/stats` fetches.
     fn fold(&mut self, value: f64) {
         if value.is_nan() {
             return;
@@ -120,13 +115,11 @@ impl ChannelStats {
     }
 }
 
-/// Running stats of how long something takes, in milliseconds. A `Cell`, since a poll records
-/// through a shared borrow while other polls are in flight.
+/// A `Cell`, since a poll records through a shared borrow while other polls are in flight.
 #[derive(Debug, Clone, Default)]
 pub struct TimeStats(Cell<ChannelStats>);
 
 impl TimeStats {
-    /// Folds one duration into the running stats.
     pub fn record(&self, elapsed: Duration) {
         let mut stats_ms = self.0.get();
         stats_ms.fold(elapsed.as_secs_f64() * 1000.);
@@ -135,12 +128,10 @@ impl TimeStats {
         self.0.set(stats_ms);
     }
 
-    /// The running stats in milliseconds. A zero `count` means nothing was recorded yet.
     pub fn stats_ms(&self) -> ChannelStats {
         self.0.get()
     }
 
-    /// `record`, for a time that is not always measured.
     pub fn record_some(&self, elapsed: Option<Duration>) {
         if let Some(elapsed) = elapsed {
             self.record(elapsed);
@@ -266,35 +257,27 @@ pub struct DeviceStats {
 pub struct Device {
     pub name: DeviceName,
 
-    /// The `DeviceType`. This combines with the `type_id` are treated as unique identifiers for things like settings.
     pub d_type: DeviceType,
 
-    /// The index from the type's device list. Most of the time this is stable.
+    /// Assigned in detection order, so adding or removing hardware can shift it.
     pub type_index: TypeIndex,
 
-    /// A Unique identifier that is a hash of a combination of values determined by each repository
     pub uid: DeviceUID,
 
-    /// An optional device identifier. This should be pretty unique,
-    /// like a serial number or pci device path to be taken into account for the uid.
+    /// Something close to unique, like a serial number or PCI device path, that feeds the uid.
     #[allow(clippy::struct_field_names)]
     device_id: Option<String>,
 
-    /// The last hour of statuses, in a ring allocated for the poll rate.
     history: StatusRing,
 
-    /// Specific Liquidctl device information
     pub lc_info: Option<LcInfo>,
 
-    /// General Device information
     pub info: DeviceInfo,
 
-    /// Optional hook run on each status `set_status` stores. See [`StatusAugmenter`].
     status_augmenter: Option<Rc<dyn StatusAugmenter>>,
 
-    /// Running per-channel min/max/avg/count since daemon start. Updated
-    /// inside `set_status` after the augmenter runs (so true-duty rewrites
-    /// feed stats, not the pre-rewrite values).
+    /// Fed after the augmenter runs, so true-duty rewrites reach the stats, not the pre-rewrite
+    /// values.
     stats: DeviceStats,
 
     /// How long this device's status poll takes. Wall time, so a read that sleeps in its
@@ -306,7 +289,6 @@ pub struct Device {
     /// here, and for a device that is never written.
     pub write_time: Rc<TimeStats>,
 
-    /// Whether a name the history could not keep was logged. See [`MAX_NAMES`].
     refused_name_logged: bool,
 }
 
@@ -336,7 +318,6 @@ impl Debug for Device {
 }
 
 impl Device {
-    /// This should be used every time to create a new device struct
     pub fn new(
         name: DeviceName,
         d_type: DeviceType,
@@ -364,13 +345,10 @@ impl Device {
         }
     }
 
-    /// Install the hook `set_status` runs on each status before storing it. Calling twice
-    /// replaces the prior hook.
     pub fn set_status_augmenter(&mut self, augmenter: Rc<dyn StatusAugmenter>) {
         self.status_augmenter = Some(augmenter);
     }
 
-    /// History slots for `poll_rate`: one hour of entries.
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
     fn history_capacity(poll_rate: f64) -> usize {
         let capacity = (STATUS_SIZE_SECONDS / poll_rate).ceil() as usize;
@@ -381,14 +359,12 @@ impl Device {
         capacity
     }
 
-    /// Entries in the status history. Index 0 is the oldest.
+    /// Index 0 is the oldest.
     pub fn history_len(&self) -> usize {
         self.history.len()
     }
 
-    /// Starts the newest entry, stamped `timestamp`, overwriting the oldest once the history
-    /// is full. Every name starts absent from it: write the ones this tick reports. Each
-    /// value passes the augmenter and is folded into the running stats as it is written.
+    /// Every name starts absent from the new entry: write the ones this tick reports.
     pub fn write_status(&mut self, timestamp: DateTime<Local>) -> StatusWriter<'_> {
         let slot = self.history.push(timestamp_ns(timestamp));
         StatusWriter {
@@ -404,19 +380,17 @@ impl Device {
         Some(local_time(self.history.timestamp_ns(index)))
     }
 
-    /// The newest entry's value of temp `name`.
     pub fn latest_temp(&self, name: &str) -> Option<Temp> {
         let index = self.history_len().checked_sub(1)?;
         self.temp_at(index, name)
     }
 
-    /// The newest entry's values of channel `name`.
     pub fn latest_channel(&self, name: &str) -> Option<ChannelSample> {
         let index = self.history_len().checked_sub(1)?;
         self.channel_at(index, name)
     }
 
-    /// The newest entry's temps, in first-seen order.
+    /// In first-seen order.
     pub fn latest_temps(&self) -> impl Iterator<Item = (&str, Temp)> {
         let latest = self.history_len().checked_sub(1);
         latest
@@ -424,7 +398,7 @@ impl Device {
             .flat_map(|index| self.history.temps_at(index))
     }
 
-    /// The newest entry's channels, in first-seen order.
+    /// In first-seen order.
     pub fn latest_channels(&self) -> impl Iterator<Item = (&str, ChannelSample)> {
         let latest = self.history_len().checked_sub(1);
         latest
@@ -432,7 +406,6 @@ impl Device {
             .flat_map(|index| self.history.channels_at(index))
     }
 
-    /// Temp `name` at history `index`. `None` past the end of the history.
     pub fn temp_at(&self, index: usize, name: &str) -> Option<Temp> {
         if index < self.history_len() {
             self.history.temp_at(index, name)
@@ -441,7 +414,6 @@ impl Device {
         }
     }
 
-    /// Channel `name` at history `index`. `None` past the end of the history.
     pub fn channel_at(&self, index: usize, name: &str) -> Option<ChannelSample> {
         if index < self.history_len() {
             self.history.channel_at(index, name)
@@ -450,15 +422,11 @@ impl Device {
         }
     }
 
-    /// Temp `name` over the newest `count` entries, oldest first. Entries without it are
-    /// skipped.
     pub fn temp_tail(&self, name: &str, count: usize) -> impl Iterator<Item = Temp> {
         let len = self.history_len();
         (len.saturating_sub(count)..len).filter_map(move |index| self.temp_at(index, name))
     }
 
-    /// Fills the duty of channel `name` wherever an entry has its rpm but no duty, with
-    /// `duty_for_rpm`. Returns whether any entry was filled.
     pub fn backfill_channel_duty(
         &mut self,
         name: &str,
@@ -467,56 +435,47 @@ impl Device {
         self.history.backfill_channel_duty(name, duty_for_rpm)
     }
 
-    /// Removes the duty of channel `name` from every entry.
     pub fn clear_channel_duty(&mut self, name: &str) {
         self.history.clear_channel_duty(name);
     }
 
-    /// Adds temp `name` to every entry, with `values[index]` at history `index`.
     pub fn add_temp_column(&mut self, name: &str, values: &[Temp]) {
         if self.history.set_temp_everywhere(name, values).not() {
             self.note_refused_name();
         }
     }
 
-    /// Adds channel `name` to every entry, with `samples[index]` at history `index`.
     pub fn add_channel_column(&mut self, name: &str, samples: &[ChannelSample]) {
         if self.history.set_channel_everywhere(name, samples).not() {
             self.note_refused_name();
         }
     }
 
-    /// Removes the temp or channel `name` from every entry.
     pub fn remove_status_name(&mut self, name: &str) {
         self.history.remove_name(name);
     }
 
-    /// The whole history, for the API.
     pub fn snapshot_all(&self) -> StatusSnapshot {
         self.history.snapshot(SnapshotFilter::All)
     }
 
-    /// The entries stamped after `after`, judged entry by entry.
     pub fn snapshot_since(&self, after: DateTime<Local>) -> StatusSnapshot {
         self.history.snapshot_after(timestamp_ns(after))
     }
 
-    /// The newest entry, for the API.
     pub fn snapshot_recent(&self) -> StatusSnapshot {
         self.history.snapshot_latest(SnapshotFilter::All)
     }
 
-    /// Every entry's timestamp with only the temp or channel `name`.
     pub fn snapshot_name(&self, name: &str) -> StatusSnapshot {
         self.history.snapshot(self.history.name_filter(name))
     }
 
-    /// The newest entry's timestamp with only the temp or channel `name`.
     pub fn snapshot_name_recent(&self, name: &str) -> StatusSnapshot {
         self.history.snapshot_latest(self.history.name_filter(name))
     }
 
-    /// History `index` as a `Status`. Allocates.
+    /// Allocates.
     fn status_at(&self, index: usize) -> Status {
         Status {
             timestamp: local_time(self.history.timestamp_ns(index)),
@@ -536,14 +495,12 @@ impl Device {
         }
     }
 
-    /// The newest entry as a `Status`. Allocates; tests only.
     #[cfg(test)]
     pub fn latest_status(&self) -> Option<Status> {
         let index = self.history_len().checked_sub(1)?;
         Some(self.status_at(index))
     }
 
-    /// The whole history as `Status`es, oldest first. Allocates; tests only.
     #[cfg(test)]
     pub fn history_statuses(&self) -> Vec<Status> {
         (0..self.history_len())
@@ -551,16 +508,9 @@ impl Device {
             .collect()
     }
 
-    /// Reset the history and seed it with zeroed entries plus `status`
-    /// as the newest entry. Runs the augmenter on the pushed entry but does
-    /// NOT record stats: some channels (e.g. CPU watts derived from a
-    /// joule-counter delta) have no real reading at init, and folding the
-    /// fabricated 0.0 would lock `min` there forever. Stats are seeded by
-    /// the first main-loop `set_status` call.
-    ///
-    /// Arguments:
-    ///
-    /// * `status`: the first real status, appended as the most recent entry.
+    /// Does not record stats: some channels (e.g. CPU watts derived from a joule-counter delta)
+    /// have no real reading at init, and folding the fabricated 0.0 would lock `min` there
+    /// forever. The first main-loop tick seeds them.
     #[allow(clippy::cast_precision_loss)]
     pub fn initialize_status_history_with(&mut self, mut status: Status, poll_rate: f64) {
         let capacity = Self::history_capacity(poll_rate);
@@ -581,8 +531,6 @@ impl Device {
         self.push_and_augment(&mut status);
     }
 
-    /// Re-seed the history from its newest entry, as `initialize_status_history_with` would
-    /// from a fresh reading. No-op on an empty history.
     pub fn initialize_status_history_from_latest(&mut self, poll_rate: f64) {
         let Some(index) = self.history_len().checked_sub(1) else {
             return;
@@ -591,11 +539,9 @@ impl Device {
         self.initialize_status_history_with(latest, poll_rate);
     }
 
-    /// Replace the entire status history with zeroed copies of the newest entry, the newest
-    /// stamped `timestamp`. Used on wake from sleep when cached values are stale but no real
-    /// reading is available yet. Does NOT record stats; the zeroed wake template is not a
-    /// real reading and would taint min/avg. No-op on an empty history. Reallocates only
-    /// when `poll_rate` changed the slot count.
+    /// Used on wake from sleep, when cached values are stale but no real reading is available
+    /// yet. Does not record stats: the zeroed template is not a real reading and would taint
+    /// min/avg. Reallocates only when `poll_rate` changed the slot count.
     #[allow(clippy::cast_precision_loss)]
     pub fn zero_status_history(&mut self, timestamp: DateTime<Local>, poll_rate: f64) {
         let Some(latest) = self.history_len().checked_sub(1) else {
@@ -618,8 +564,6 @@ impl Device {
         self.push_zeroed(timestamp, &template);
     }
 
-    /// Run the augmenter on `status` and store it as the newest entry. Does not touch
-    /// stats; callers that need stats folded should use `set_status`.
     fn push_and_augment(&mut self, status: &mut Status) {
         if let Some(augmenter) = self.status_augmenter.as_ref() {
             augmenter.augment(status, &self.uid);
@@ -629,23 +573,19 @@ impl Device {
         }
     }
 
-    /// Push a whole `Status` as a tick: run the augmenter and fold the post-augmenter values
-    /// into running stats. Tests only; repositories write their ticks with `write_status`.
+    /// Tests only: repositories write their ticks with `write_status`.
     #[cfg(test)]
     pub fn set_status(&mut self, mut status: Status) {
         self.push_and_augment(&mut status);
         Self::record_stats(&mut self.stats, &status);
     }
 
-    /// Borrow the per-channel running stats.
     pub fn stats(&self) -> &DeviceStats {
         &self.stats
     }
 
-    /// Fold a `Status` into the running stats. Channels and temps absent
-    /// from `status` are not touched (no zero pollution from a tick where
-    /// hwmon dropped a channel). Called from `set_status` after the
-    /// augmenter runs. Names are cloned into the maps on first sight only.
+    /// Channels and temps absent from `status` are not touched: no zero pollution from a tick
+    /// where hwmon dropped a channel.
     #[cfg(test)]
     fn record_stats(device_stats: &mut DeviceStats, status: &Status) {
         for temp in &status.temps {
@@ -695,10 +635,8 @@ impl Device {
         }
     }
 
-    /// Clear all stats and reseed each entry from the most recent status
-    /// with `count=1` so the UI never sees a zero-count window after a
-    /// reset. Channels absent from the most recent status get no entry
-    /// and will reseed naturally on their next observation.
+    /// Reseeds each entry from the most recent status with `count=1`, so the UI never sees a
+    /// zero-count window after a reset.
     pub fn reset_stats(&mut self) {
         self.poll_time.reset();
         self.write_time.reset();
@@ -738,7 +676,6 @@ impl Device {
         }
     }
 
-    /// The columns of a rebuild's names, in order. A refused name gets none.
     fn template_columns<'a>(
         &mut self,
         temps: impl ExactSizeIterator<Item = &'a str>,
@@ -776,8 +713,6 @@ impl Device {
         }
     }
 
-    /// Logs, once per device, that a name went unrecorded: the device reports more names than
-    /// its history keeps.
     fn note_refused_name(&mut self) {
         if self.refused_name_logged {
             return;
@@ -791,14 +726,11 @@ impl Device {
     }
 }
 
-/// The history columns a rebuild fills in every entry: temps set to zero, channels to their
-/// zeroed sample.
 struct TemplateColumns {
     temps: Vec<usize>,
     channels: Vec<(usize, ChannelSample)>,
 }
 
-/// Writes one history entry in place. Made by [`Device::write_status`].
 pub struct StatusWriter<'a> {
     device: &'a mut Device,
     slot: usize,
@@ -809,7 +741,6 @@ pub struct StatusWriter<'a> {
 }
 
 impl StatusWriter<'_> {
-    /// Writes every temp, then every channel, in the order given.
     pub fn write_all(&mut self, temps: &[TempStatus], channels: &[ChannelStatus]) {
         for temp in temps {
             self.temp(&temp.name, temp.temp);
@@ -870,7 +801,6 @@ pub struct ChannelStatus {
     pub pwm_mode: Option<u8>,
 }
 
-/// One channel's values in one history entry. A field is `None` when the entry lacks it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ChannelSample {
     pub rpm: Option<RPM>,
@@ -893,7 +823,6 @@ impl From<&ChannelStatus> for ChannelSample {
 }
 
 impl ChannelSample {
-    /// Writes these values over `channel`'s.
     pub fn apply_to(self, channel: &mut ChannelStatus) {
         channel.rpm = self.rpm;
         channel.duty = self.duty;
@@ -902,8 +831,7 @@ impl ChannelSample {
         channel.pwm_mode = self.pwm_mode;
     }
 
-    /// Every present value set to zero, keeping which fields are present. `pwm_mode` is a
-    /// mode, not a reading, so it stays.
+    /// `pwm_mode` is a mode, not a reading, so it stays.
     fn zeroed(self) -> Self {
         Self {
             rpm: self.rpm.map(|_| 0),
@@ -1009,8 +937,7 @@ pub struct DeviceDetail {
     pub value: String,
 }
 
-/// Cuts each value to `DEVICE_DETAIL_VALUE_LEN_MAX`. The values are what hardware supplied, and
-/// every one is sent with each device info response.
+/// The values are what hardware supplied, and every one is sent with each device info response.
 pub fn bound_detail_values(details: &mut [DeviceDetail]) {
     for detail in details {
         // A cut inside a character would not be text.
@@ -1065,7 +992,6 @@ pub enum DeviceDetailKey {
 }
 
 impl DeviceInfo {
-    /// The detected label for a channel, when the device reports one.
     pub fn detected_channel_label(&self, channel_name: &str) -> Option<String> {
         if let Some(temp_info) = self.temps.get(channel_name) {
             return Some(temp_info.label.clone());
@@ -1096,15 +1022,12 @@ impl Default for DeviceInfo {
     }
 }
 
-/// Describes a single device channel. A channel is exactly one of {speed, lighting, lcd} or
-/// info-only; the mutual exclusivity is enforced by [`ChannelKind`]. `label` is presentation-only
-/// and may accompany any kind.
+/// A channel is exactly one of {speed, lighting, lcd} or info-only, enforced by [`ChannelKind`].
 ///
-/// NOTE: serde and `JsonSchema` are bridged through the private [`ChannelInfoWire`] (below) solely
-/// to keep the REST/OpenAPI wire shape byte-identical to the pre-enum flat struct (all five fields
-/// always present). That bridge, the `#[serde(into/from)]` attribute, and the manual `JsonSchema`
-/// impl are a backward-compatibility shim and can all be deleted together at the next API major
-/// version, after which this type can derive `Serialize`/`Deserialize`/`JsonSchema` directly.
+/// Serde and `JsonSchema` go through the private [`ChannelInfoWire`] to keep the REST/OpenAPI
+/// wire shape flat, with all five fields always present: the UI reads them without null guards.
+/// The wire struct, the `#[serde(into/from)]` attribute, and the manual `JsonSchema` impl can be
+/// deleted together at the next API major version.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(into = "ChannelInfoWire", from = "ChannelInfoWire")]
 pub struct ChannelInfo {
@@ -1112,7 +1035,6 @@ pub struct ChannelInfo {
     pub kind: ChannelKind,
 }
 
-/// The channel type and its type-specific data. Exactly one variant holds for a given channel.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum ChannelKind {
     Speed(SpeedOptions),
@@ -1162,11 +1084,7 @@ impl ChannelInfo {
     }
 }
 
-// Backward-compatibility wire shim for `ChannelInfo` (see the NOTE on that type). Preserves the
-// legacy flat JSON shape for REST and OpenAPI so existing clients keep working (the UI reads
-// `lighting_modes`/`lcd_modes` without null-guards). Delete this struct, the `#[serde(into/from)]`
-// attribute on `ChannelInfo`, and the manual `JsonSchema for ChannelInfo` impl together at the next
-// API major version.
+// The UI reads `lighting_modes`/`lcd_modes` without null-guards. See the note on `ChannelInfo`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 struct ChannelInfoWire {
     label: Option<String>,
@@ -1388,10 +1306,6 @@ mod tests {
 
     const POLL_RATE: f64 = 1.0;
 
-    /// Goal: a detail's value never exceeds its limit, is still text after the cut, and a value
-    /// within the limit is left alone.
-    /// Method: a value at the limit, one past it, one whose cut would leave a trailing space,
-    /// and one whose character of two bytes straddles the limit.
     #[test]
     fn detail_values_are_cut_to_their_limit() {
         let at_limit = "a".repeat(DEVICE_DETAIL_VALUE_LEN_MAX);
@@ -1421,12 +1335,8 @@ mod tests {
         );
     }
 
-    /// A test `StatusAugmenter` that rewrites every channel's duty to a
-    /// fixed sentinel. Lets us verify that `record_stats` reads post-augmenter
-    /// values, not the pre-augmenter status passed into `set_status`.
     struct FixedDutyAugmenter {
         target_duty: f64,
-        /// Channels augmented.
         invocations: RefCell<u32>,
     }
 
@@ -1481,10 +1391,6 @@ mod tests {
         }
     }
 
-    /// Verify the canonical happy path: a status pushed via `set_status`
-    /// updates min/max/avg/count for every present temp and channel
-    /// data field, lazily creating entries the first time. Init seeds
-    /// history only; the first `set_status` seeds stats.
     #[test]
     fn set_status_records_stats_for_all_present_fields() {
         let mut device = make_test_device();
@@ -1507,10 +1413,6 @@ mod tests {
         assert_eq!(fan1.get(&ChannelDataType::Rpm).unwrap().avg, 1200.0);
     }
 
-    /// Multiple `set_status` calls accumulate. Min tracks the lowest, max
-    /// the highest, avg is the cumulative mean, count is total samples.
-    /// Init seeds history only and is not counted; the first `set_status`
-    /// is observation #1.
     #[test]
     fn record_stats_folds_running_min_max_avg_count() {
         let mut device = make_test_device();
@@ -1525,11 +1427,6 @@ mod tests {
         assert!((cpu.avg - 40.0).abs() < 1e-9);
     }
 
-    /// Channels absent from a tick (e.g. hwmon failsafe omission) must
-    /// not pollute their stats. The remaining present channels do update.
-    /// Init seeds history only; the first `set_status` seeds stats for all
-    /// present fields, and a later `set_status` that omits some leaves
-    /// those untouched.
     #[test]
     fn record_stats_skips_absent_channels() {
         let mut device = make_test_device();
@@ -1540,12 +1437,10 @@ mod tests {
             ),
             POLL_RATE,
         );
-        // First real tick seeds stats for cpu, gpu, fan1.
         device.set_status(status_with(
             vec![("cpu", 40.0), ("gpu", 60.0)],
             vec![channel("fan1", Some(50.0), Some(1200))],
         ));
-        // Second push only contains "cpu" and no channels.
         device.set_status(status_with(vec![("cpu", 100.0)], vec![]));
         let stats = device.stats();
         assert_eq!(stats.temps.get("cpu").unwrap().count, 2);
@@ -1564,10 +1459,6 @@ mod tests {
         );
     }
 
-    /// `initialize_status_history_with` deliberately does NOT seed stats:
-    /// some channels (CPU watts from a joule-counter delta) have no real
-    /// reading at init, and folding a fabricated 0.0 would lock min there
-    /// forever. Stats are seeded by the first main-loop `set_status`.
     #[test]
     fn initialize_status_history_does_not_record_stats() {
         let mut device = make_test_device();
@@ -1583,9 +1474,6 @@ mod tests {
         assert!(stats.channels.is_empty());
     }
 
-    /// `zero_status_history` wipes history to zeros for wake-from-sleep
-    /// recovery, but must NOT record those zeros into stats (would
-    /// otherwise pull min to 0 and skew avg).
     #[test]
     fn zero_status_history_does_not_record_stats() {
         let mut device = make_test_device();
@@ -1596,12 +1484,10 @@ mod tests {
             ),
             POLL_RATE,
         );
-        // Seed stats with a real first tick before going to sleep.
         device.set_status(status_with(
             vec![("cpu", 40.0)],
             vec![channel("fan1", Some(50.0), Some(1200))],
         ));
-        // Wake-from-sleep zeroes the history. Stats must be untouched.
         device.zero_status_history(Local::now(), POLL_RATE);
         let stats = device.stats();
         assert_eq!(stats.temps.get("cpu").unwrap().count, 1);
@@ -1611,10 +1497,6 @@ mod tests {
         assert_eq!(fan1.get(&ChannelDataType::Rpm).unwrap().min, 1200.0);
     }
 
-    /// The augmenter fires on the just-pushed entry for both init and
-    /// `set_status`. Stats are only recorded by `set_status` and must see
-    /// the post-augmenter value (the true-duty rewrite), not the raw
-    /// duty passed in.
     #[test]
     fn record_stats_reads_post_augmenter_value() {
         let mut device = make_test_device();
@@ -1645,11 +1527,6 @@ mod tests {
         assert_eq!(duty_stats.min, 99.0);
     }
 
-    /// A tick on a warm device must not allocate: `set_status` borrows the
-    /// newest entry and finds stats by name instead of cloning the status
-    /// and its names. Counts this thread's allocations around one call,
-    /// with the status built beforehand. A name seen for the first time
-    /// still gets its own entry.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn set_status_on_a_warm_device_does_not_allocate() {
@@ -1676,8 +1553,6 @@ mod tests {
         assert_eq!(device.stats().temps.get("cpu").unwrap().count, 2);
     }
 
-    /// A tick written in place on a warm device allocates nothing: no `Status`, no names.
-    /// Counts this thread's allocations around one writer tick after a seeding tick.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn write_status_on_a_warm_device_does_not_allocate() {
@@ -1713,9 +1588,6 @@ mod tests {
         assert_eq!(device.stats().temps.get("cpu").unwrap().count, 2);
     }
 
-    /// The writer stores what `set_status` would: names in any order land in their own
-    /// columns, names not written this tick are absent, and every channel passes the
-    /// augmenter before it is stored and folded into the stats.
     #[test]
     fn write_status_matches_set_status() {
         let augmenter = Rc::new(FixedDutyAugmenter {
@@ -1769,9 +1641,8 @@ mod tests {
         assert!(device.stats().temps.contains_key("cpu").not());
     }
 
-    /// An API copy of the history is one allocation per device, and a tick taken while that
-    /// copy is still being serialized writes in place. Sharing the history behind an `Arc`
-    /// made such a tick copy every entry on the engine thread.
+    /// A tick taken while an API copy is still being serialized writes in place. Sharing the
+    /// history behind an `Arc` made such a tick copy every entry on the engine thread.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn snapshots_copy_once_and_never_make_a_tick_copy_the_history() {
@@ -1803,8 +1674,6 @@ mod tests {
         drop((all, recent, channel));
     }
 
-    /// A device reporting more names than its history keeps still initializes, wakes and
-    /// ticks: the first `MAX_NAMES` temps are kept in every entry, the rest are left out.
     #[test]
     fn a_device_with_too_many_names_keeps_the_first_ones() {
         let too_many: Vec<(String, f64)> = (0..MAX_NAMES + 44)
@@ -1834,8 +1703,6 @@ mod tests {
         assert!(device.refused_name_logged);
     }
 
-    /// One hour of entries at every poll rate the config allows, and none outside it.
-    /// Checks the capacity at both config bounds and two rates between them.
     #[test]
     fn history_capacity_covers_one_hour_at_every_configurable_poll_rate() {
         assert_eq!(Device::history_capacity(0.5), HISTORY_CAPACITY_MAX);
@@ -1847,21 +1714,15 @@ mod tests {
     #[test]
     #[should_panic(expected = "outside the range the config allows")]
     fn a_poll_rate_faster_than_the_config_allows_is_refused() {
-        // Goal: a poll rate below the config's 0.5 s floor fails loudly instead of sizing an
-        // oversized ring. Method: ask for the capacity at 0.25 s.
         let _ = Device::history_capacity(0.25);
     }
 
     #[test]
     #[should_panic(expected = "outside the range the config allows")]
     fn a_poll_rate_slower_than_the_config_allows_is_refused() {
-        // Goal: a poll rate above the config's 5 s ceiling fails loudly instead of sizing an
-        // undersized ring. Method: ask for the capacity at 10 s.
         let _ = Device::history_capacity(10.0);
     }
 
-    /// Waking at the same poll rate reuses the ring; a new rate resizes it to the new slot
-    /// count. Either way every entry is a zeroed copy of the newest one, `poll_rate` apart.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn zero_status_history_reallocates_only_for_a_new_slot_count() {
@@ -1900,8 +1761,6 @@ mod tests {
         }
     }
 
-    /// `reset_stats` clears everything then reseeds from the most recent
-    /// status with count=1. UI never sees a zero-count window.
     #[test]
     fn reset_stats_reseeds_from_latest_status_with_count_one() {
         let mut device = make_test_device();
@@ -1929,9 +1788,6 @@ mod tests {
         assert_eq!(duty.min, 90.0);
     }
 
-    /// Goal: poll time folds each poll as milliseconds, and a stats reset starts it over
-    /// rather than reseeding. Method: record two known durations, check the running
-    /// min/max/avg, then reset the device's stats.
     #[test]
     fn poll_time_folds_milliseconds_and_resets_with_the_stats() {
         let mut device = make_test_device();
@@ -1950,9 +1806,6 @@ mod tests {
         assert_eq!(device.poll_time.stats_ms(), ChannelStats::default());
     }
 
-    /// A channel absent from the most-recent status must NOT carry
-    /// forward a stale stat entry across reset. It reseeds on its
-    /// next real observation.
     #[test]
     fn reset_stats_drops_channels_absent_from_latest_status() {
         let mut device = make_test_device();
@@ -1963,7 +1816,6 @@ mod tests {
             ),
             POLL_RATE,
         );
-        // Most-recent status has no "gpu" temp and no "fan1" channel.
         device.set_status(status_with(vec![("cpu", 50.0)], vec![]));
         device.reset_stats();
         let stats = device.stats();
@@ -1972,7 +1824,6 @@ mod tests {
         assert!(stats.channels.contains_key("fan1").not());
     }
 
-    /// NaN must not poison stats. Folding a NaN is a no-op.
     #[test]
     fn fold_skips_nan() {
         let mut s = ChannelStats::from_first(50.0);
@@ -1981,10 +1832,6 @@ mod tests {
         assert_eq!(s.avg, 50.0);
     }
 
-    /// The first `set_status` after init seeds stats with its own values
-    /// only. The init status leaves no trace in stats: count is 1 after
-    /// one `set_status` (not 2), and min/max/avg reflect the `set_status`
-    /// value, not the init value.
     #[test]
     fn init_then_first_set_status_seeds_stats_from_real_reading() {
         let mut device = make_test_device();
@@ -1997,9 +1844,7 @@ mod tests {
         assert_eq!(cpu.avg, 70.0);
     }
 
-    /// Even though init does not seed stats, it must still run the
-    /// augmenter on the pushed entry so the engine sees the augmented
-    /// value on the first tick (e.g. the true-duty rewrite).
+    /// The engine must see the augmented value on the first tick, though init seeds no stats.
     #[test]
     fn init_runs_augmenter_on_pushed_status() {
         let mut device = make_test_device();
@@ -2018,9 +1863,8 @@ mod tests {
         assert_eq!(fan1.duty, Some(77.0));
     }
 
-    /// Regression: the CPU joule-counter produces 0.0 watts at init
-    /// because there is no prior delta. That 0.0 must not become the
-    /// stats min. The first real main-loop reading is what seeds stats.
+    /// Regression: the CPU joule-counter reports 0.0 watts at init, as there is no prior delta,
+    /// and that 0.0 became the stats min.
     #[test]
     fn init_does_not_record_zero_watts_into_stats() {
         let mut device = make_test_device();
@@ -2080,8 +1924,8 @@ mod tests {
         }
     }
 
-    // The wire shim must always emit all five legacy fields, regardless of variant. This is the
-    // contract the UI depends on (it reads `lighting_modes`/`lcd_modes` without null-guards).
+    // The UI reads `lighting_modes`/`lcd_modes` without null-guards, so all five fields are
+    // always emitted.
     fn assert_all_wire_keys(v: &serde_json::Value) {
         for key in [
             "label",
@@ -2097,8 +1941,6 @@ mod tests {
         }
     }
 
-    // A Speed channel serializes to the legacy flat shape (speed_options set, the rest empty/null)
-    // and round-trips. Verifies the byte-identical wire contract for REST clients.
     #[test]
     fn channel_info_speed_wire_is_flat() {
         let ci = ChannelInfo {
@@ -2115,7 +1957,6 @@ mod tests {
         assert_eq!(back, ci);
     }
 
-    // A Lighting channel: lighting_modes populated, everything else empty/null.
     #[test]
     fn channel_info_lighting_wire_is_flat() {
         let ci = ChannelInfo {
@@ -2128,11 +1969,10 @@ mod tests {
         assert_eq!(v["lighting_modes"].as_array().unwrap().len(), 1);
         assert_eq!(v["lcd_modes"], serde_json::json!([]));
         assert_eq!(v["lcd_info"], serde_json::json!(null));
-        // No deser round-trip here: `LightingMode` uses a serialize-only `rename` on `type_` (a
-        // pre-existing asymmetry). ChannelInfo is response-only, so JSON deser is not a real path.
+        // No deser round-trip: `LightingMode` renames `type_` on serialize only. ChannelInfo is
+        // response-only, so JSON deser is not a real path.
     }
 
-    // An Lcd channel: lcd_modes + lcd_info populated, everything else empty/null.
     #[test]
     fn channel_info_lcd_wire_is_flat() {
         let ci = ChannelInfo {
@@ -2153,11 +1993,10 @@ mod tests {
         assert_eq!(v["lighting_modes"], serde_json::json!([]));
         assert_eq!(v["lcd_modes"].as_array().unwrap().len(), 1);
         assert!(v.get("lcd_info").unwrap().is_object());
-        // No deser round-trip here: `LcdMode` uses a serialize-only `rename` on `type_` (a
-        // pre-existing asymmetry). ChannelInfo is response-only, so JSON deser is not a real path.
+        // No deser round-trip: `LcdMode` renames `type_` on serialize only. ChannelInfo is
+        // response-only, so JSON deser is not a real path.
     }
 
-    // An info-only channel (label only): every type-specific field is empty/null but present.
     #[test]
     fn channel_info_info_only_wire_is_flat() {
         let ci = ChannelInfo {
@@ -2174,8 +2013,6 @@ mod tests {
         assert_eq!(back, ci);
     }
 
-    // Deserializing a malformed flat payload with multiple categories resolves deterministically by
-    // precedence (speed wins), matching the documented `From<ChannelInfoWire>` behavior.
     #[test]
     fn channel_info_deser_precedence_prefers_speed() {
         let v = serde_json::json!({
@@ -2189,8 +2026,6 @@ mod tests {
         assert!(matches!(ci.kind, ChannelKind::Speed(_)));
     }
 
-    // The OpenAPI/JsonSchema for ChannelInfo must remain the flat five-field object (via the wire
-    // shim), so the generated API spec does not change.
     #[test]
     fn channel_info_schema_stays_flat() {
         let schema = schemars::schema_for!(ChannelInfo);

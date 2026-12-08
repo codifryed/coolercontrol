@@ -6,8 +6,6 @@
 //! It is provided by the daemon for all plugins, and just needs it linked in the plugin's HTML file
 //! i.e.: <script type="text/javascript" src="/plugins/lib/cc-plugin-lib.js"></script>
 
-// Internal Variables
-/////////////////////////////////////////////////////////////
 let _messageCount = 0
 let _successfulConfigSaveCallback = () => {}
 let _pluginRestarted = null
@@ -25,12 +23,9 @@ const _decreaseMessageCount = () => {
     if (_messageCount > 0) {
         _messageCount--
     }
-    // dispatch event asynchronously
     setTimeout(() => window.dispatchEvent(new CustomEvent('decreasedMessageCount')), 0)
 }
 
-// Utility Functions
-/////////////////////////////////////////////////////////////
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const waitTillAllMessagesReceived = async () => {
     while (_messageCount !== 0) {
@@ -40,11 +35,8 @@ const waitTillAllMessagesReceived = async () => {
     }
 }
 
-// Message Processing Functions
-/////////////////////////////////////////////////////////////
 const _processMessages = (messageEvent) => {
-    // console.log("iframe message received:", event);
-    // The parent window messages do send an origin, even in a sandbox, so we only accept and send messages to same-origin
+    // Parent window messages carry an origin even in a sandbox, so only same-origin ones are accepted.
     if (!messageEvent.isTrusted || messageEvent.origin !== document.location.origin) {
         console.debug('Received invalid message', messageEvent)
         return
@@ -127,9 +119,6 @@ const _processMessages = (messageEvent) => {
     _decreaseMessageCount()
 }
 
-// Core Plugin Functions
-/////////////////////////////////////////////////////////////
-
 /* Load CC parent Styles into the iframe asynchronously */
 const loadParentStyles = () => {
     _increaseMessageCount()
@@ -174,8 +163,8 @@ const successfulConfigSaveCallback = async (callback) => {
     _successfulConfigSaveCallback = callback
 }
 
-/* Previously closed the plugin modal. Now a no-op — the plugin UI is full-page and has no
-   dismiss action. Kept for backward compatibility with existing plugin code. */
+/* No-op: the plugin UI is full-page and has no dismiss action. Kept so existing plugin code
+   keeps working. */
 const close = () => {
     window.parent.postMessage({ type: 'close' }, document.location.origin)
 }
@@ -210,9 +199,6 @@ const openLink = (url) => {
         window.parent.postMessage(message, targetOrigin)
     }
 }
-
-// Data Exchange Functions
-/////////////////////////////////////////////////////////////
 
 /* A convenience function for simulating a cached synchronous Modes request */
 const getModes = async (force = false) => {
@@ -294,9 +280,6 @@ const pluginFetch = async (path, options = {}) => {
         )
     })
 }
-
-// Plugin Running Functions
-/////////////////////////////////////////////////////////////
 
 /* A convenience function for running the plugin's JavaScript in an async wrapper. */
 const runPluginScript = (mainPluginFunction, loadParentStyle = true) => {

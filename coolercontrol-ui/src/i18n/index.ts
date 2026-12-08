@@ -22,7 +22,7 @@ import { readCachedLanguage, resolveLanguage } from './locale.ts'
 const savedLocale = resolveLanguage(readCachedLanguage())
 
 const i18n = createI18n({
-    legacy: false, // Use Composition API
+    legacy: false,
     locale: savedLocale,
     fallbackLocale: 'en',
     messages: {
@@ -41,8 +41,7 @@ const i18n = createI18n({
     },
     silentTranslationWarn: true,
     silentFallbackWarn: true,
-    warnHtmlMessage: false, // Disable warnings for HTML content in messages
-    // Add additional options to ensure internationalization works properly
+    warnHtmlMessage: false,
     sync: true,
     globalInjection: true,
 })

@@ -13,7 +13,6 @@ pub struct KrakenZ3MockSupport {
 }
 // kraken3.py
 
-/// This is for testing purposes only (mocking)
 impl KrakenZ3MockSupport {
     pub fn new() -> Self {
         Self {
@@ -24,7 +23,7 @@ impl KrakenZ3MockSupport {
 
 impl DeviceSupport for KrakenZ3MockSupport {
     fn supported_driver(&self) -> BaseDriver {
-        BaseDriver::MockKrakenZ3 // for mock testing
+        BaseDriver::MockKrakenZ3
     }
 
     fn extract_info(&self, device_response: &DeviceResponse) -> DeviceInfo {

@@ -41,8 +41,8 @@ const activate = async (modeUID: string): Promise<void> => {
 // Only the active profile is pushed, so each visit fetches the profiles the system offers now.
 onMounted(() => settingsStore.refreshAvailablePowerProfiles())
 
-// Only shown when the daemon actually reached a power profile daemon over D-Bus. On a system
-// without one (TLP only, or none at all) there is nothing to map, so the card stays hidden.
+// Empty unless the daemon reached a power profile daemon over D-Bus. Without one (TLP only, or
+// none at all) there is nothing to map.
 const showPowerProfiles = computed(() => settingsStore.powerProfilesAvailable.length > 0)
 
 // The "no mode" row clears the mapping for that profile. It carries a sentinel

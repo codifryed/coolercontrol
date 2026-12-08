@@ -4,9 +4,8 @@
 -->
 
 <script setup lang="ts">
-// Marks a channel whose readings the daemon actually remaps, and opens its
-// curve. Absent entirely when nothing has been calibrated, so it reads as a
-// positive signal rather than another always-on badge.
+// Absent when nothing is calibrated, so it reads as a positive signal rather
+// than another always-on badge.
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import { mdiSpeedometer, mdiSpeedometerSlow } from '@mdi/js'

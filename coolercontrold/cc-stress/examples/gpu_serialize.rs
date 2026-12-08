@@ -49,7 +49,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     )
 }
 
-/// The real GPU adapter: encode, submit, block on `poll(Wait)`.
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -173,7 +172,6 @@ fn main() {
         .expect("runtime");
     let gpu = Arc::new(rt.block_on(build(&adapter)));
 
-    // Reference: adapter A alone, exactly as a single-GPU system runs today.
     let deadline = Instant::now() + Duration::from_secs(secs);
     let start = Instant::now();
     rt.block_on(async {
@@ -183,11 +181,10 @@ fn main() {
         }
     });
     println!(
-        "A alone                      {:8.1} submits/s",
+        "A alone                        {:8.1} submits/s",
         rate(&gpu, start.elapsed())
     );
 
-    // Shipped structure with two adapters: tokio tasks, one runtime thread.
     let deadline = Instant::now() + Duration::from_secs(secs);
     let start = Instant::now();
     rt.block_on(async {
@@ -214,11 +211,12 @@ fn main() {
             .await;
     });
     println!(
-        "A + B, shipped (tokio tasks) {:8.1} submits/s",
+        "A + B, earlier (tokio tasks)   {:8.1} submits/s",
         rate(&gpu, start.elapsed())
     );
 
-    // One OS thread per adapter: B's blocking wait cannot stall A.
+    // What `run_gpu_stress` ships: one OS thread per adapter, so B's blocking
+    // wait cannot stall A.
     let deadline = Instant::now() + Duration::from_secs(secs);
     let start = Instant::now();
     let gpu_ref: &Gpu = &gpu;
@@ -235,7 +233,7 @@ fn main() {
         });
     });
     println!(
-        "A + B, one thread each       {:8.1} submits/s",
+        "A + B, shipped (thread each)   {:8.1} submits/s",
         rate(&gpu, start.elapsed())
     );
 }

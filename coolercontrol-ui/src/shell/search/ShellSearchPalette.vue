@@ -3,11 +3,11 @@
   SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-<!-- The search palette. ListboxRoot rather than a Combobox popper: the list is
-     always open inside the dialog, and Listbox gives arrow/Home/End/Enter
-     navigation across groups without any positioning machinery.
+<!-- ListboxRoot rather than a Combobox popper: the list is always open inside
+     the dialog, and Listbox gives arrow/Home/End/Enter navigation across groups
+     without any positioning machinery.
 
-     The index is built when the palette opens, never as a computed. Device
+     The index is built when the palette opens, never as a computed: device
      status ticks every poll interval and a reactive index would rebuild on each
      one, for a list nobody is looking at. -->
 
@@ -83,8 +83,6 @@ const rebuild = (): void => {
     })
 }
 
-// Set when the palette closes because a result was taken, so the close handler
-// can tell that apart from a dismissal.
 const activated = ref(false)
 
 watch(paletteOpen, (open) => {
@@ -105,9 +103,6 @@ const groups = computed((): SearchGroup[] =>
     groupResults(searchEntries(entries.value, query.value)),
 )
 
-// Empty query: what you opened last, else the whole map of the app. The map is
-// the point on first run, when there is nothing to recall and the user opened
-// search precisely because they could not find something.
 const recents = computed((): SearchEntry[] =>
     recentIds()
         .map((id) => byId.value.get(id))
@@ -140,8 +135,7 @@ const activate = (entry: SearchEntry): void => {
     else void router.push(entry.target.route)
 }
 
-// The "N more" row is a Listbox item so arrow keys still reach it; selecting it
-// reveals the rest of its group instead of navigating.
+// The "N more" row is a Listbox item so arrow keys still reach it.
 const onSelect = (value: string): void => {
     if (value.startsWith('more:')) {
         const kind = value.slice('more:'.length) as SearchKind

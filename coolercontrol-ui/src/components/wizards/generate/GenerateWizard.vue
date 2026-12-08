@@ -43,12 +43,9 @@ const { openCalibrationWizard } = useToolWizards()
 
 const step: Ref<number> = ref(1)
 
-// A single-channel preselect scopes the whole wizard to just that fan; when
-// absent it enumerates every controllable fan (whole-system).
 const preselect = dialogRef.value.data?.preselect as
     { deviceUID: string; channelName: string } | undefined
 
-// Step 1: assign each controllable fan a role (or leave unset to skip).
 interface FanRow {
     deviceUID: string
     channelName: string
@@ -120,8 +117,7 @@ const kindOptions = [
 
 const assignedCount = (): number => fanRows.value.filter((row) => row.kind != null).length
 
-// Optional hand-off to the Calibration Wizard: calibrating first makes the generated curves more
-// consistent. Pre-selects the fans already given a role; if none yet, the wizard uses its default.
+// Calibrating first makes the generated curves more consistent.
 const calibrateFansFirst = async (): Promise<void> => {
     const preselect = fanRows.value
         .filter((row) => row.kind != null)
@@ -131,14 +127,13 @@ const calibrateFansFirst = async (): Promise<void> => {
     openCalibrationWizard(preselect.length > 0 ? preselect : undefined)
 }
 
-// The kit select models a plain string; a cleared value (skip) maps back to null.
 const setFanKind = (row: FanRow, value: string | undefined): void => {
     row.kind = (value as FanKind) ?? null
 }
 
-// Step 2: the key temps, all chosen by the user. Nothing is guessed: which temps are involved is
-// a real decision (an iGPU box has no GPU temp worth following, and a simple setup may want the
-// CPU temp alone), and picking a GPU temp is what opts a radiator into its GPU Mix.
+// Key temps are never guessed: which temps are involved is a real decision (an iGPU box has no
+// GPU temp worth following, and a simple setup may want the CPU temp alone), and picking a GPU
+// temp is what opts a radiator into its GPU Mix.
 interface TempOption {
     deviceUID: string
     tempName: string
@@ -182,7 +177,6 @@ const fillTemps = (): void => {
 }
 fillTemps()
 
-// Grouped temp selects: bridge the object model to a device/temp key string.
 const tempKey = (deviceUID: string, tempName: string): string => `${deviceUID}/${tempName}`
 const tempOptionGroups = computed<UiOptionGroup[]>(() =>
     tempGroups.value.map((group) => ({
@@ -214,7 +208,6 @@ const gpuTempKey = makeTempKeyModel(gpuTemp)
 const liquidTempKey = makeTempKeyModel(liquidTemp)
 const ambientTempKey = makeTempKeyModel(ambientTemp)
 
-// Step 3: choose the global preset, with optional per-role overrides.
 const presetOptions = [Preset.Silent, Preset.Balanced, Preset.Performance]
 const globalPreset: Ref<Preset> = ref(Preset.Balanced)
 const overridesOpen: Ref<boolean> = ref(false)
@@ -242,7 +235,7 @@ const buildOverrideRows = (): void => {
             })
         }
     }
-    // Case intake and exhaust are coupled into one row (they share a base and preset).
+    // Case intake and exhaust share a base and preset, so they share one row.
     if (assigned.has(FanKind.CaseIntake) || assigned.has(FanKind.CaseExhaust)) {
         rows.push({
             key: 'case',
@@ -254,16 +247,14 @@ const buildOverrideRows = (): void => {
     overrideRows.value = rows
 }
 
-// Untouched override rows follow the global preset. Otherwise rows built (in goToPresets) with
-// the old default stay stale and buildRequest sends them as spurious overrides, which pinned
-// every kind to Balanced regardless of the chosen preset.
+// Untouched override rows follow the global preset. Otherwise rows built in goToPresets keep the
+// old default and buildRequest sends them as spurious overrides, pinning every kind to Balanced.
 watch(globalPreset, (newPreset, oldPreset) => {
     for (const row of overrideRows.value) {
         if (row.preset === oldPreset) row.preset = newPreset
     }
 })
 
-// Preset toggle (single-select segmented control, mirrors the old SelectButton).
 const presetToggleOptions = presetOptions.map((preset) => ({ label: preset, value: preset }))
 const globalPresetModel = computed<string>({
     get: () => globalPreset.value,
@@ -303,7 +294,6 @@ const buildRequest = (): GenerateProfilesRequest => {
     return request
 }
 
-// Step 4: the proposed entities, fetched but not yet persisted.
 const proposal: Ref<GenerateProfilesResponse | null> = ref(null)
 const building: Ref<boolean> = ref(false)
 const applying: Ref<boolean> = ref(false)
@@ -330,9 +320,8 @@ const profileNameByUid = (uid: string): string =>
     settingsStore.profiles.find((profile) => profile.uid === uid)?.name ??
     uid
 
-// The daemon reuses an existing profile instead of proposing a copy, so an assignment can point at
-// something already saved. Those are worth naming: on a re-run the created list is empty and this
-// is all the preview has to show.
+// The daemon reuses an existing profile instead of proposing a copy. On a re-run the created list
+// is empty and these names are all the preview has to show.
 const reusedProfileNames = computed<string[]>(() => {
     const proposed = new Set((proposal.value?.profiles ?? []).map((profile) => profile.uid))
     const names = new Set<string>()
@@ -353,7 +342,6 @@ const fanLabel = (deviceUID: string, channelName: string): string =>
     fanRows.value.find((row) => row.deviceUID === deviceUID && row.channelName === channelName)
         ?.label ?? channelName
 
-// The non-default profile a channel currently has, so the preview can warn before replacing it.
 const currentProfileName = (deviceUID: string, channelName: string): string | undefined => {
     const profileUid = settingsStore.allDaemonDeviceSettings
         .get(deviceUID)
@@ -381,8 +369,8 @@ const applyError = (): void => {
     })
 }
 
-// Persists the proposal in dependency order (custom sensors, functions, then profiles with
-// members before Mix/Overlay parents) and applies each fan to its generated profile.
+// Persists in dependency order: custom sensors, functions, then profiles with members before
+// Mix/Overlay parents.
 const createAndApply = async (): Promise<void> => {
     if (proposal.value == null) return
     applying.value = true
@@ -446,7 +434,7 @@ const createAndApply = async (): Promise<void> => {
                 abortApply()
                 return
             }
-            unpersistedFunctionUIDs.pop() // now in the daemon, so it stays in the store
+            unpersistedFunctionUIDs.pop()
         }
         const existingProfileNames = new Set(settingsStore.profiles.map((profile) => profile.name))
         for (const profile of proposal.value.profiles) {
@@ -458,7 +446,7 @@ const createAndApply = async (): Promise<void> => {
                 abortApply()
                 return
             }
-            unpersistedProfileUIDs.pop() // now in the daemon, so it stays in the store
+            unpersistedProfileUIDs.pop()
         }
         for (const assignment of proposal.value.assignments) {
             await settingsStore.saveDaemonDeviceSettingProfile(
@@ -479,8 +467,8 @@ const createAndApply = async (): Promise<void> => {
         life: 4000,
     })
     closeDialog()
-    // Reload so the new profiles, functions, and custom-sensor channels surface (the menu tree is
-    // event-driven and new sensors add device channels), as the custom-sensor wizard does.
+    // Reload so the new entities surface: the menu tree is event-driven and new sensors add
+    // device channels.
     await deviceStore.waitAndReload(1)
 }
 </script>
@@ -489,7 +477,6 @@ const createAndApply = async (): Promise<void> => {
     <div class="flex flex-col min-w-96 w-[40vw] h-[70vh]">
         <div class="min-h-0 flex-1">
             <UiScrollArea surface="two">
-                <!-- Step 1: assign fans -->
                 <div v-if="step === 1" class="flex flex-col gap-y-3">
                     <small class="ml-1 font-light text-sm">
                         {{ t('components.wizards.generate.assignIntro') }}
@@ -533,7 +520,6 @@ const createAndApply = async (): Promise<void> => {
                     </template>
                 </div>
 
-                <!-- Step 2: key temps -->
                 <div v-else-if="step === 2" class="flex flex-col gap-y-3">
                     <small class="ml-1 font-light text-sm">
                         {{ t('components.wizards.generate.tempsIntro') }}
@@ -595,7 +581,6 @@ const createAndApply = async (): Promise<void> => {
                     </div>
                 </div>
 
-                <!-- Step 3: preset -->
                 <div v-else-if="step === 3" class="flex flex-col gap-y-4">
                     <small class="ml-1 font-light text-sm">
                         {{ t('components.wizards.generate.presetIntro') }}
@@ -630,13 +615,11 @@ const createAndApply = async (): Promise<void> => {
                     </small>
                 </div>
 
-                <!-- Step 4: preview -->
                 <div v-else class="flex flex-col gap-y-3">
                     <small class="ml-1 font-light text-sm">
                         {{ t('components.wizards.generate.previewIntro') }}
                     </small>
 
-                    <!-- Fan assignments -->
                     <div class="flex flex-col gap-y-1">
                         <div class="ml-1 pb-1 border-b border-border-one text-sm font-semibold">
                             {{ t('components.wizards.generate.previewAssignments') }}
@@ -680,7 +663,6 @@ const createAndApply = async (): Promise<void> => {
                         </div>
                     </div>
 
-                    <!-- Reused: already exists, so nothing is created for it -->
                     <div v-if="reusedProfileNames.length > 0" class="flex flex-col gap-y-1">
                         <div class="ml-1 pb-1 border-b border-border-one text-sm font-semibold">
                             {{ t('components.wizards.generate.reusedHeader') }}
@@ -697,7 +679,6 @@ const createAndApply = async (): Promise<void> => {
                         </div>
                     </div>
 
-                    <!-- Will be created -->
                     <div v-if="anyEntityCreated" class="flex flex-col gap-y-1">
                         <div class="ml-1 pb-1 border-b border-border-one text-sm font-semibold">
                             {{ t('components.wizards.generate.willCreateHeader') }}
@@ -756,7 +737,6 @@ const createAndApply = async (): Promise<void> => {
             </UiScrollArea>
         </div>
 
-        <!-- Footer -->
         <div class="flex flex-row justify-between mt-4 shrink-0">
             <UiButton v-if="step === 1" variant="ghost" class="w-24 bg-bg-one" @click="closeDialog">
                 {{ t('common.cancel') }}

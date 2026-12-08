@@ -24,13 +24,11 @@ const props = withDefaults(
         contentClass?: string
         contentStyle?: Record<string, string>
         closable?: boolean
-        // dismissable: allow an outside/overlay click to close (PrimeVue dismissableMask).
+        // PrimeVue's dismissableMask.
         dismissable?: boolean
-        // closeOnEscape: allow the Escape key to close. Kept separate from
-        // dismissable so a dialog can protect against stray outside-clicks while
-        // still honoring an intentional Escape (access tokens / password prompt).
+        // Separate from dismissable so a dialog can ignore stray outside-clicks
+        // while still honoring an intentional Escape (access tokens / password prompt).
         closeOnEscape?: boolean
-        // modal: render the dimming/blocking overlay and trap focus.
         modal?: boolean
     }>(),
     {
@@ -44,7 +42,6 @@ const props = withDefaults(
     },
 )
 
-// Block reka's auto-close on outside-click / escape independently.
 const guardOutside = (event: Event): void => {
     if (!props.dismissable) event.preventDefault()
 }
@@ -58,7 +55,7 @@ const guardEscape = (event: Event): void => {
         <DialogPortal>
             <!-- Opacity only, no backdrop-filter: a blur here flashed and left
                  artifacts under QtWebEngine on NVIDIA when the GPU dropped to a
-                 low power state. The dim carries the separation on its own. -->
+                 low power state. -->
             <DialogOverlay v-if="modal" class="fixed inset-0 z-[1200] bg-black/80" />
             <DialogContent
                 class="fixed left-1/2 top-1/2 z-[1210] max-h-[92vh] max-w-[95vw] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border-one bg-bg-two p-6 text-text-color shadow-xl outline-none"

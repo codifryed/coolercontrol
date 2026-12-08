@@ -14,7 +14,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::ops::Not;
 
-/// Retrieves the persisted Alert list
 pub async fn get_all(
     State(AppState { alert_handle, .. }): State<AppState>,
 ) -> Result<Json<AlertsDto>, CCError> {
@@ -73,8 +72,6 @@ fn validate_alert(alert: &AlertDto) -> Result<(), CCError> {
     validate_thresholds(alert)
 }
 
-/// The effective source list: `channel_sources` when present, otherwise the
-/// legacy single `channel_source`.
 fn effective_sources(alert: &AlertDto) -> Vec<ChannelSource> {
     if alert.channel_sources.is_empty().not() {
         return alert.channel_sources.clone();
@@ -336,7 +333,6 @@ mod tests {
         }
     }
 
-    /// A DTO that passes every check, so each test can break exactly one thing.
     fn valid_dto() -> AlertDto {
         AlertDto {
             uid: "alert-uid".to_string(),
@@ -361,15 +357,12 @@ mod tests {
 
     #[test]
     fn the_valid_baseline_passes() {
-        // Goal: pin the fixture itself, so a later failure names the field a test broke
-        // rather than an unnoticed defect in the baseline.
+        // Pins the fixture, so a later failure names the field a test broke.
         assert!(validate_alert(&valid_dto()).is_ok());
     }
 
     #[test]
     fn effective_sources_prefers_the_multi_source_list() {
-        // Goal: `channel_sources` is authoritative; the legacy single source is only a
-        // fallback for an older client that sends nothing else.
         let mut dto = valid_dto();
         dto.channel_source = Some(source("legacy", ChannelMetric::RPM));
         assert_eq!(effective_sources(&dto), dto.channel_sources);
@@ -403,8 +396,7 @@ mod tests {
 
     #[test]
     fn the_source_maximum_is_the_boundary_not_beyond_it() {
-        // Goal: cover both sides of the cap, since an off-by-one here either rejects a
-        // legitimate alert or lets an unbounded list through to the per-tick walk.
+        // An off-by-one either rejects a legitimate alert or lets an unbounded list through.
         let mut dto = valid_dto();
         dto.channel_sources = (0..MAX_ALERT_SOURCES)
             .map(|i| source(&format!("fan{i}"), ChannelMetric::RPM))
@@ -432,8 +424,7 @@ mod tests {
 
     #[test]
     fn sources_must_share_one_metric() {
-        // Goal: a mixed-metric alert has no single meaningful threshold, and the
-        // evaluator's Temp arm assumes the rejection happened here.
+        // The evaluator's Temp arm assumes the rejection happened here.
         let mut dto = valid_dto();
         dto.channel_sources
             .push(source("temp1", ChannelMetric::Temp));
@@ -470,8 +461,7 @@ mod tests {
 
     #[test]
     fn a_repeat_interval_is_zero_or_at_least_the_floor() {
-        // Goal: 0 disables repeats, and anything positive must clear the floor, so a
-        // typo like 1 cannot notify on every tick.
+        // The floor stops a typo like 1 from notifying on every tick.
         let mut dto = valid_dto();
         dto.repeat_interval = 0.0;
         assert!(validate_thresholds(&dto).is_ok());

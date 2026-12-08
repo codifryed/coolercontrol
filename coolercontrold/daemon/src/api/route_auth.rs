@@ -78,7 +78,6 @@ const UNCALLABLE_OPERATIONS: [(&str, &str); 1] = [("POST", "/shutdown")];
 /// Marks a request for `grant_marked_admin`, standing in for a logged in session cookie.
 const ADMIN_SESSION_HEADER: &str = "x-test-admin-session";
 
-/// What an operation must accept, derived from its spec declaration and method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tier {
     Public,
@@ -121,7 +120,6 @@ struct Operation {
     method: Method,
     path: String,
     tier: Tier,
-    /// Never let a request reach the handler.
     uncallable: bool,
 }
 
@@ -130,9 +128,7 @@ struct Tokens {
     write: String,
 }
 
-/// Goal: every documented operation enforces the auth its spec declares, for every kind of
-/// credential. Method: derive each operation's tier from the spec, call it through the real
-/// route table with each credential, and collect every mismatch so one run lists them all.
+/// Collects every mismatch, so one run lists them all.
 #[test]
 fn every_operation_enforces_its_declared_auth() {
     crate::rt::test_runtime(async {
@@ -172,9 +168,6 @@ fn every_operation_enforces_its_declared_auth() {
     });
 }
 
-/// Goal: the allowlists name only operations the spec still has with the same declaration.
-/// Method: an entry whose operation was removed or moved to another tier fails here, so the
-/// lists cannot keep stale exemptions.
 #[test]
 fn allowlists_match_the_spec() {
     let operations = documented_operations();
@@ -213,8 +206,6 @@ fn allowlists_match_the_spec() {
     }
 }
 
-/// Goal: the tier rules themselves. Method: a write token on a read route passes, a read token
-/// on a write route is forbidden, and a token on a session route is refused outright.
 #[test]
 fn verdicts_follow_tiers() {
     assert_eq!(
@@ -268,7 +259,6 @@ fn verdict(status: StatusCode) -> Verdict {
     }
 }
 
-/// Every operation in the generated spec, with the tier its declaration implies.
 fn documented_operations() -> Vec<Operation> {
     let spec = serde_json::to_value(openapi_spec()).unwrap();
     let paths = spec["paths"].as_object().expect("the spec has paths");
@@ -309,7 +299,6 @@ fn security_schemes(operation: &serde_json::Value) -> Vec<String> {
     schemes
 }
 
-/// A bearer route is read tier for `GET` and write tier for everything else, unless listed.
 fn declared_tier(method: &Method, path: &str, schemes: &[String]) -> Tier {
     if schemes.is_empty() {
         assert!(
@@ -379,7 +368,6 @@ fn build_request(operation: &Operation, credential: Credential, tokens: &Tokens)
     builder.body(Body::empty()).unwrap()
 }
 
-/// Fills each `{param}` with a placeholder, so the request matches the route.
 fn concrete_path(template: &str) -> String {
     let mut path = String::with_capacity(template.len());
     let mut in_param = false;
@@ -398,7 +386,6 @@ fn concrete_path(template: &str) -> String {
     path
 }
 
-/// The documented routes with the layers auth reads: the token store and the session.
 fn test_app(tokens: &Tokens) -> Router {
     let token_handle = TokenHandle::with_tokens(vec![
         stored_token(&tokens.read, false),

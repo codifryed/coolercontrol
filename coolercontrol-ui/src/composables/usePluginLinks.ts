@@ -58,8 +58,6 @@ export function usePluginLinks() {
     }
 
     /**
-     * Ask the user whether to open a link that a plugin supplied.
-     *
      * `isOwnClick` is for the UI's own click handlers only, never for a plugin's message.
      * `isFrameClick` is `frameClickOf` a plugin's message.
      */

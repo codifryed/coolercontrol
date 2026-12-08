@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Panel drag-order persistence on the legacy menuOrder structure, so orders
-// saved by the old tree menu carry over unchanged: top-level entries are
-// device UIDs (children `${uid}_${channel}`) plus the group ids 'dashboards',
-// 'modes', 'profiles', 'functions', 'alerts' (children = entity uids).
+// Kept on the legacy menuOrder structure so orders saved by the old tree menu carry
+// over: top-level entries are device UIDs (children `${uid}_${channel}`) plus the
+// group ids 'dashboards', 'modes', 'profiles', 'functions', 'alerts' (children =
+// entity uids).
 
 import type { MenuOrderIds } from '@/models/UISettings.ts'
 
@@ -23,9 +23,8 @@ export function orderedByGroup<T>(
     return [...items].sort((a, b) => getIndex(a) - getIndex(b))
 }
 
-// Returns a new menuOrder with the group's children order upserted. Callers
-// must assign the result back to the store ref: the UI-settings save watcher
-// only fires on whole-array replacement, not on in-place mutation.
+// Callers must assign the result back to the store ref: the UI-settings save
+// watcher only fires on whole-array replacement, not on in-place mutation.
 export function setGroupOrder(
     menuOrder: MenuOrderIds[],
     groupId: string,
@@ -40,9 +39,6 @@ export function setGroupOrder(
     return next
 }
 
-// Reorders the top-level device entries to the given uid order, keeping
-// non-listed entries (group ids, unknown devices) in their relative positions
-// after the listed ones only if they were not already interleaved.
 export function setTopLevelOrder(menuOrder: MenuOrderIds[], orderedUids: string[]): MenuOrderIds[] {
     const byId = new Map(menuOrder.map((entry) => [entry.id, entry]))
     const listed: MenuOrderIds[] = []
@@ -59,9 +55,6 @@ export function setTopLevelOrder(menuOrder: MenuOrderIds[], orderedUids: string[
     return [...listed, ...rest]
 }
 
-// Reorders only the ids present in `subset` within `all`, preserving every
-// other id's position. Used for pinned lists and per-device channel lists
-// where a panel drags a filtered slice of a shared order.
 export function reorderSubset(all: string[], subset: string[]): string[] {
     const set = new Set(subset)
     let next = 0
@@ -84,11 +77,9 @@ export function setDeviceChildrenSubset(
     return setGroupOrder(menuOrder, deviceUID, reorderSubset(base, subsetIds))
 }
 
-// Pinned rows in the order their ids were pinned, whatever kind each row is.
 // A panel showing more than one kind must not group them: `pinnedIds` is one
 // order, so grouping would put a newly pinned item above older ones and make a
-// drag here mean something else in the panel next door. Ids with no row (a kind
-// this panel does not show, or a deleted entity) drop out.
+// drag here mean something else in the panel next door.
 export function orderPinnedRows<T>(pinnedIds: string[], rowsById: Map<string, T>): T[] {
     const rows: T[] = []
     for (const id of pinnedIds) {

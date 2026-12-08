@@ -33,8 +33,7 @@ interface PanelEntry {
     icon: string
 }
 
-// Anchor params match AppSettings' section and card ids (single scrolling
-// page), in the page's order.
+// Tabs are AppSettings' anchor ids, in the page's order.
 const interfaceEntries = computed((): PanelEntry[] => {
     const entries = [
         { tab: 'general', labelKey: 'layout.settings.general', icon: mdiTuneVariant },

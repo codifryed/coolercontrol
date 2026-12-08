@@ -4,7 +4,7 @@
 """
 Diagnostic harness for AMD RDNA3/RDNA4 PMFW fan control (gpu_od/fan_ctrl).
 
-Written to answer three questions on cards where CoolerControl fails to apply fan settings:
+Written to answer four questions on cards where CoolerControl fails to apply fan settings:
 
   1. Are the zero-RPM endpoints really supported, or does the driver merely create the files?
      On SMU 14.0.2 (RDNA4) the sysfs attributes are created whenever a fan curve is supported,
@@ -67,7 +67,6 @@ ERRNO_NAMES = {
     524: "ENOTSUPP (kernel-internal, feature not supported by this ASIC/firmware)",
 }
 
-# Lines worth pulling out of the kernel log delta.
 DMESG_HIGHLIGHTS = (
     "Invalid overdrive table content",
     "Failed to upload overdrive table",
@@ -115,8 +114,6 @@ def thin_filler():
 
 @dataclass
 class Operation:
-    """One sysfs access, with everything needed to explain why it behaved as it did."""
-
     phase: str
     label: str
     path: str
@@ -199,7 +196,6 @@ class KernelLog:
         return lines
 
     def drain_relevant(self):
-        """New kernel messages that relate to amdgpu or name an OD failure."""
         relevant = []
         for entry in self.drain():
             lowered = entry.lower()
@@ -226,7 +222,6 @@ class Sysfs:
         self.phase = "init"
 
     def read(self, path):
-        """Returns the file contents, or None if the read itself failed."""
         try:
             return Path(path).read_text()
         except OSError as e:
@@ -236,7 +231,6 @@ class Sysfs:
             return None
 
     def write(self, path, value, label):
-        """Writes value to path, recording errno and the kernel messages it produced."""
         op = Operation(phase=self.phase, label=label, path=str(path), wrote=value)
         if self.dry_run:
             op.error = "dry-run, not written"
@@ -260,8 +254,6 @@ class Sysfs:
 
 
 class FanCtrl:
-    """The gpu_od/fan_ctrl interface for one AMD GPU."""
-
     def __init__(self, sysfs, device_path, hwmon_path):
         self.sysfs = sysfs
         self.device_path = device_path
@@ -280,8 +272,6 @@ class FanCtrl:
         self.baseline_points = []
         self.snapshots = []
 
-    # ---------------------------------------------------------------- reading
-
     def read_fan_curve(self):
         return self.sysfs.read(self.fan_curve_path)
 
@@ -296,7 +286,6 @@ class FanCtrl:
         return points
 
     def parse_limits(self, content):
-        """Fills in the OD_RANGE limits. Returns False when they are absent."""
         found_temp = found_duty = False
         for line in (content or "").splitlines():
             temp_match = PATTERN_FAN_CURVE_LIMITS_TEMP.match(line.strip())
@@ -332,7 +321,7 @@ class FanCtrl:
         return snap
 
     def read_temps(self):
-        """Labelled hwmon temperatures. The curve tracks hotspot/junction."""
+        """The curve tracks hotspot/junction."""
         temps = {}
         for temp_file in sorted(self.hwmon_path.glob("temp*_input")):
             raw = self.sysfs.read(temp_file)
@@ -348,7 +337,6 @@ class FanCtrl:
         return temps
 
     def read_fan(self):
-        """(pwm 0-255, rpm) as integers, or None where unreadable."""
         pwm = self.sysfs.read(self.hwmon_path / "pwm1")
         rpm = self.sysfs.read(self.hwmon_path / "fan1_input")
 
@@ -360,13 +348,9 @@ class FanCtrl:
 
         return as_int(pwm), as_int(rpm)
 
-    # ---------------------------------------------------------------- writing
-
     def write_points(self, points, label, stop_on_error=False):
-        """Writes each curve point. Returns the operations performed.
-
-        Unlike the daemon, this does not abort on the first failure by default: knowing
-        whether later points still write is part of what we are measuring.
+        """Unlike the daemon, this does not abort on the first failure by default: knowing whether
+        later points still write is part of what we are measuring.
         """
         ops = []
         for index, (temp, duty) in enumerate(points):
@@ -385,16 +369,12 @@ class FanCtrl:
         return self.sysfs.write(self.fan_curve_path, "r\n", f"{label} reset")
 
     def apply(self, points, label, stop_on_error=False):
-        """Writes points then commits. Returns (point_ops, commit_op)."""
         log.info(f"  applying {label}: {points}")
         point_ops = self.write_points(points, label, stop_on_error)
         commit_op = self.commit(label)
         return point_ops, commit_op
 
-    # ---------------------------------------------------------------- shapes
-
     def shape_ascending(self):
-        """A valid strictly-ascending curve spread across the allowed range."""
         span = self.temp_max - self.temp_min
         duty_span = self.duty_max - self.duty_min
         points = []
@@ -406,10 +386,8 @@ class FanCtrl:
         return points
 
     def points_writable(self, points):
-        """Whether every point is inside the ranges the driver will accept.
-
-        A card with no custom curve set reads back as all zeros, which is below both
-        minimums, so the current curve cannot always be written back verbatim.
+        """A card with no custom curve set reads back as all zeros, which is below both minimums, so
+        the current curve cannot always be written back verbatim.
         """
         return bool(points) and all(
             self.temp_min <= temp <= self.temp_max
@@ -445,7 +423,6 @@ class FanCtrl:
         return points
 
     def shape_flat_ascending_temps(self, duty):
-        """Same duty everywhere, but temps strictly increase."""
         span = self.temp_max - self.temp_min
         points = []
         for i in range(self.point_count):
@@ -457,10 +434,8 @@ class FanCtrl:
         return [(self.temp_max, duty)] * self.point_count
 
     def shape_descending_duty(self):
-        """Ascending temps with descending duties.
-
-        The reporter's LACT readback showed 56% at 40C followed by 35% at 55C, which
-        suggests the firmware does not require monotonic duties. Worth confirming.
+        """The reporter's LACT readback showed 56% at 40C followed by 35% at 55C, which suggests the
+        firmware does not require monotonic duties. Worth confirming.
         """
         span = self.temp_max - self.temp_min
         duty_span = self.duty_max - self.duty_min
@@ -474,8 +449,6 @@ class FanCtrl:
 
 
 class Report:
-    """Accumulates findings so the summary states conclusions, not just raw output."""
-
     def __init__(self):
         self.findings = {}
         self.context = {}
@@ -492,9 +465,6 @@ class Report:
             "snapshots": list(snapshots),
             "operations": [op.as_dict() for op in operations],
         }
-
-
-# -------------------------------------------------------------------------------- discovery
 
 
 def verify_root(dry_run):
@@ -525,7 +495,6 @@ def use_device_path(device_path_arg):
 
 
 def find_amdgpu_hwmon(sysfs_root, device_filter):
-    """Returns (hwmon_path, device_path) for the first matching amdgpu card."""
     pattern = str(Path(sysfs_root) / "sys/class/hwmon/hwmon*/name")
     for name_file in sorted(glob.glob(pattern)):
         try:
@@ -633,9 +602,6 @@ def read_smu_boot_log():
     ]
 
 
-# -------------------------------------------------------------------------------- phases
-
-
 def phase_0_probe(fan, sysfs, report):
     """Read-only capability probe. Nothing here touches the hardware."""
     line_filler()
@@ -664,7 +630,6 @@ def phase_0_probe(fan, sysfs, report):
             log.info(f"  {name}: present (mode {mode})\n{content.rstrip()}")
     report.context["fan_ctrl_files"] = present
 
-    # The point of the whole exercise: an existing file is not a supported feature.
     for name in ("fan_zero_rpm_enable", "fan_zero_rpm_stop_temperature"):
         entry = present.get(name)
         if entry is None:
@@ -804,7 +769,6 @@ def phase_2_shapes(fan, report):
         elif accepted:
             results[name]["readback_matches"] = True
 
-    # Out-of-range values should be rejected at the point write with EINVAL, not at commit.
     thin_filler()
     log.info(
         "out-of-range checks (expect EINVAL on the point write, not EIO on commit)"
@@ -842,7 +806,6 @@ def phase_2_shapes(fan, report):
         "note": f"index {fan.point_count}, one past the last displayed point",
     }
 
-    # Does a half-written table commit?
     thin_filler()
     log.info("partial write: points 0..2 only, then commit")
     fan.reset_curve("partial pre-reset")
@@ -1009,7 +972,6 @@ def phase_4_fan_response(fan, report, settle_seconds):
         )
         report.record("duty_changes_take_effect", False)
 
-    # A pwm1 reading well above the requested duty means the firmware set its own floor.
     if low["pwm_final"] is not None:
         observed = round(low["pwm_final"] / 255 * 100)
         report.record("low_duty_requested_vs_observed", [fan.duty_min, observed])
@@ -1021,7 +983,6 @@ def phase_4_fan_response(fan, report, settle_seconds):
 
 
 def phase_5_zero_rpm(fan, report, assume_yes):
-    """The decisive but risky experiment."""
     line_filler()
     log.warning("PHASE 5: zero-RPM endpoints (DESTRUCTIVE)")
     line_filler()
@@ -1048,29 +1009,26 @@ def phase_5_zero_rpm(fan, report, assume_yes):
         return
     report.record("zero_rpm_endpoint_present", True)
 
-    # 1. A plain value write. The support check runs before the mask update, so this
-    #    should fail cleanly without side effects.
+    # The support check runs before the mask update, so this should fail cleanly
+    # without side effects.
     thin_filler()
     log.info("step 1: write '0' to fan_zero_rpm_enable")
     value_op = fan.sysfs.write(fan.zero_rpm_path, "0\n", "zero_rpm value")
     report.record("zero_rpm_value_write_errno", value_op.errno)
     report.record("zero_rpm_value_write_errno_name", value_op.errno_name)
 
-    # 2. Is a curve still committable after that?
     thin_filler()
     log.info("step 2: retry the baseline curve after the value write")
     fan.reset_curve("post-value-write")
     _, after_value = fan.apply(fan.shape_nudged_baseline(), "after value write")
     report.record("curve_ok_after_zero_rpm_value_write", after_value.ok)
 
-    # 3. The reset write, which is the ungated path.
     thin_filler()
     log.info("step 3: write 'r' to fan_zero_rpm_enable (the ungated restore path)")
     reset_op = fan.sysfs.write(fan.zero_rpm_path, "r\n", "zero_rpm reset")
     report.record("zero_rpm_reset_errno", reset_op.errno)
     report.record("zero_rpm_reset_errno_name", reset_op.errno_name)
 
-    # 4. The decisive check.
     thin_filler()
     log.info("step 4: retry the baseline curve after the reset write (DECISIVE)")
     points = fan.shape_ascending()
@@ -1090,7 +1048,6 @@ def phase_5_zero_rpm(fan, report, assume_yes):
             "card has another cause; check the kernel lines from the failing operations."
         )
 
-    # 5. Is it sticky?
     thin_filler()
     log.info("step 5: repeat the curve commit twice more")
     sticky = []
@@ -1105,7 +1062,6 @@ def phase_5_zero_rpm(fan, report, assume_yes):
         sticky.append(op.ok)
     report.record("curve_ok_on_retries_after_reset", sticky)
 
-    # 6. Can anything clear it short of a module reload?
     thin_filler()
     log.info("step 6: recovery attempts")
     fan.reset_curve("recovery fan_curve")

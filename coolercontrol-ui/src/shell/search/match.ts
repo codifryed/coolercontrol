@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Matching for the search palette. Hand-rolled rather than pulled from a
-// library: shell code may only depend on reka-ui and the kit (see
-// dependency-discipline.spec), the index is a few hundred entries so speed is
-// irrelevant, and the ranking has to order by kind as well as by string
-// closeness, which a generic scorer does not do.
+// Hand-rolled rather than pulled from a library: shell code may only depend on
+// reka-ui and the kit (see dependency-discipline.spec), the index is a few
+// hundred entries so speed is irrelevant, and the ranking has to order by kind
+// as well as by string closeness, which a generic scorer does not do.
 
 import {
     kindRank,
@@ -14,8 +13,6 @@ import {
     type SearchKind,
 } from '@/shell/search/types.ts'
 
-// Tiers, best first. The gaps are wide enough that no field weight can lift a
-// weaker tier above a stronger one.
 const EXACT = 1000
 const PREFIX = 800
 const WORD_PREFIX = 600
@@ -23,11 +20,12 @@ const SUBSTRING = 400
 const SUBSEQUENCE = 200
 const FUZZY = 100
 
-// A hit on the entry's own name beats a hit on where it lives.
+// A hit on the entry's own name beats a hit on where it lives. An entry scores its best tier times
+// field weight, so the field can outrank the tier: a label prefix (800) beats a keyword exact
+// match (700).
 const FIELD_WEIGHTS = { label: 1, labelEn: 0.95, keyword: 0.7, breadcrumb: 0.4 }
 
-// Below this many tier-one hits the typo pass runs. Above it there is already
-// plenty to choose from and a fuzzy hit would only add noise.
+// Above this many tier-one hits a fuzzy hit would only add noise.
 const FUZZY_THRESHOLD = 5
 // Damerau over a long label is both slow and meaningless: an edit distance of
 // one against a forty-character string is not a typo the user made.
@@ -35,13 +33,11 @@ const FUZZY_MAX_LABEL = 24
 
 const DIACRITICS = /\p{Diacritic}/gu
 
-/** Lowercase, strip diacritics, collapse whitespace. */
 export function normalise(value: string): string {
     return value.normalize('NFD').replace(DIACRITICS, '').toLowerCase().trim().replace(/\s+/g, ' ')
 }
 
-// Word starts, so "rate" hits "Poll Rate" and "x670" hits "ASUS PRIME X670".
-// A digit after a letter counts as a boundary for the same reason.
+// A digit after a letter counts as a word start, so "670" hits "X670".
 function wordPrefixIndex(haystack: string, needle: string): number {
     let from = 0
     while (from <= haystack.length - needle.length) {
@@ -56,9 +52,8 @@ function wordPrefixIndex(haystack: string, needle: string): number {
     return -1
 }
 
-// Every needle character in order. Compact runs score higher, so "plrt" prefers
-// "Poll Rate" over a label that merely happens to contain those letters spread
-// far apart.
+// Compact runs score higher, so "plrt" prefers "Poll Rate" over a label that
+// merely contains those letters spread far apart.
 function subsequenceDensity(haystack: string, needle: string): number {
     let at = -1
     let first = -1
@@ -127,7 +122,6 @@ function fields(entry: SearchEntry): Normalised {
     return built
 }
 
-/** Tier-one score for one entry, or 0 when nothing matched. */
 export function scoreEntry(entry: SearchEntry, query: string): number {
     const parts = fields(entry)
     let best = tierScore(parts.label, query) * FIELD_WEIGHTS.label
@@ -144,7 +138,7 @@ export function scoreEntry(entry: SearchEntry, query: string): number {
     return best
 }
 
-/** Typo score for one entry, or 0. Only ever called under the tier-one gate. */
+/** Only ever called under the tier-one gate. */
 export function fuzzyScore(entry: SearchEntry, query: string): number {
     const max = query.length <= 4 ? 1 : 2
     const parts = fields(entry)
@@ -171,8 +165,7 @@ export interface Scored {
     score: number
 }
 
-// Ties break by kind order first (so a fan beats a page at equal closeness),
-// then by the shorter label, then by name for a stable order across rebuilds.
+// The final name tiebreak keeps the order stable across rebuilds.
 function compare(a: Scored, b: Scored): number {
     if (a.score !== b.score) return b.score - a.score
     const kinds = kindRank(a.entry.kind) - kindRank(b.entry.kind)
@@ -182,7 +175,6 @@ function compare(a: Scored, b: Scored): number {
     return a.entry.label.localeCompare(b.entry.label)
 }
 
-/** Ranked matches for `query`, best first. An empty query matches nothing. */
 export function searchEntries(entries: readonly SearchEntry[], query: string): Scored[] {
     const needle = normalise(query)
     if (needle.length === 0) return []
@@ -203,13 +195,9 @@ export function searchEntries(entries: readonly SearchEntry[], query: string): S
     return hits.sort(compare)
 }
 
-/** Matches beyond this many in one group are hidden behind "N more". */
 export const GROUP_CAP = 5
 
 /**
- * Ranked matches folded into per-kind groups, groups ordered by their
- * best-scoring member.
- *
  * Grouping rather than one flat list is the point: with ten devices a
  * three-letter query matches dozens of channels, and a flat list would bury
  * the settings row or the action the user actually meant under them.

@@ -1,7 +1,3 @@
-# CoolerControl Makefile
-#
-# Core build/test/dev targets. Run `make help` for the common ones.
-# Maintainer plumbing is split into make/*.mk (included at the bottom).
 .DEFAULT_GOAL := build
 ap_id := 'org.coolercontrol.CoolerControl'
 liqctld_dir := 'coolercontrol-liqctld'
@@ -9,7 +5,7 @@ daemon_dir := 'coolercontrold'
 ui_dir := 'coolercontrol-ui'
 qt_dir := 'coolercontrol'
 
-# Detect cargo or fallback (prefer newer; mirrors coolercontrold/Makefile ordering)
+# Prefer the newest cargo; mirrors coolercontrold/Makefile ordering.
 CARGO := $(shell command -v cargo || command -v cargo-1.91 || command -v cargo-1.88)
 
 .PHONY: help \
@@ -62,7 +58,6 @@ help:
 	@printf '  Maintainer targets (appimages, docker-*, prerelease-local, bump, release, vendor, assets)\n'
 	@printf '  live in make/*.mk.\n\n'
 
-# Release goals
 # can be run in parallel with make -j2
 build: build-daemon build-qt
 
@@ -269,7 +264,6 @@ uninstall:
 	@-$(RM) -f $(DESTDIR)/usr/share/man/man8/coolercontrold.8
 	@-$(RM) -f $(DESTDIR)/usr/share/man/man1/coolercontrol.1
 
-# helpful std development & testing targets
 # For testing these make targets require that a system package is already installed
 
 # Authenticate up front, then refresh the sudo timestamp every 50s so a long build never

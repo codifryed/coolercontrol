@@ -66,8 +66,8 @@ pub struct GpuAMD {
     pub amd_preloaded_statuses: RefCell<HashMap<TypeIndex, (Vec<ChannelStatus>, Vec<TempStatus>)>>,
     /// The buffers a preload reads into, so the stored status stays readable while it yields.
     amd_spare_statuses: RefCell<HashMap<TypeIndex, (Vec<ChannelStatus>, Vec<TempStatus>)>>,
-    /// Per-device fdinfo clients and delta state, keyed by PCI slot, for GPUs that source
-    /// load from DRM fdinfo instead of `gpu_busy_percent`.
+    /// Keyed by PCI slot, for GPUs that source load from DRM fdinfo instead of
+    /// `gpu_busy_percent`.
     amd_fdinfo_state: RefCell<HashMap<String, FdInfoTracker>>,
     /// Holds the fdinfo reads of a scan, kept so scans do not allocate one per client.
     amd_fdinfo_read_buf: RefCell<Vec<u8>>,
@@ -90,8 +90,7 @@ impl GpuAMD {
     pub async fn init_devices(&self) -> Vec<AMDDriverInfo> {
         let base_paths = devices::find_all_hwmon_device_paths();
         let mut amd_infos = vec![];
-        // Set when an amdgpu device is present but libdrm could not be loaded,
-        // so we can warn once after probing all devices.
+        // Warned once after the loop, not per device.
         let mut libdrm_unavailable = false;
         // Guards against two GPUs resolving to the same UID (e.g. serial-less duplicates that both
         // hash blank). base_paths is path-sorted, so the assignment is stable across boots.
@@ -243,8 +242,6 @@ impl GpuAMD {
         amd_infos
     }
 
-    /// The GPU's UID from its identity, unique among `assigned_uids`.
-    ///
     /// # Errors
     ///
     /// `Stalled` when its identity did not read.
@@ -269,9 +266,6 @@ impl GpuAMD {
         Ok((u_id, device_uid))
     }
 
-    /// Adds the GPU's Load channel unless the user disabled it: from hwmon, or from DRM fdinfo,
-    /// whose source is returned, where the hwmon sensor is unsupported.
-    ///
     /// # Errors
     ///
     /// `Stalled` when the fdinfo fallback's PCI slot did not read.
@@ -352,11 +346,10 @@ impl GpuAMD {
         }
     }
 
-    /// Sets up the DRM fdinfo load fallback for a GPU whose `gpu_busy_percent`
-    /// is unsupported. Gated on `fdinfo_engine_available` (not on a client being
-    /// present), so it works at boot before any GPU client exists yet is not
-    /// enabled on kernels that lack `drm-engine-*` accounting. Load then always
-    /// reports a value (0 while idle).
+    /// Gated on `fdinfo_engine_available` (not on a client being present), so it
+    /// works at boot before any GPU client exists yet is not enabled on kernels
+    /// that lack `drm-engine-*` accounting. Load then always reports a value
+    /// (0 while idle).
     ///
     /// # Errors
     ///
@@ -383,9 +376,7 @@ impl GpuAMD {
         Ok(Some(FdInfoLoad::new(pci_slot)))
     }
 
-    /// Probes whether the amdgpu DRM driver exposes per-engine fdinfo accounting
-    /// for this GPU, independent of any client being active. Opens the GPU's
-    /// render node to create our own DRM client and inspects its
+    /// Opens the GPU's render node to create our own DRM client and inspects its
     /// `/proc/self/fdinfo`: the standard framework that carries `drm-engine-*`
     /// always emits a `drm-client-id`, even when the engine lines are absent
     /// because our probe client has submitted no work.
@@ -425,9 +416,8 @@ impl GpuAMD {
         percent.round()
     }
 
-    /// Queries libdrm for the device name and GPU generation. libdrm is loaded
-    /// dynamically, so it may be absent; that case is reported distinctly via
-    /// `DrmProbe::LibUnavailable` so the caller can warn the user to install it.
+    /// libdrm is loaded dynamically, so it may be absent; `DrmProbe::LibUnavailable`
+    /// reports that so the caller can warn the user to install it.
     ///
     /// # Errors
     ///
@@ -440,10 +430,9 @@ impl GpuAMD {
         let render_path = devices::get_pci_slot_name(base_path, identity)
             .await?
             .map(|slot_name| format!("/dev/dri/by-path/pci-{slot_name}-render"));
-        // libdrm performs synchronous DRM ioctls, so probe off the runtime thread
-        // (the offload-blocking-FFI rule), bounded by a timeout so a wedged driver
-        // cannot stall init. The handle lives entirely inside the closure, never
-        // crossing threads.
+        // libdrm performs synchronous DRM ioctls, so probe off the runtime thread,
+        // bounded by a timeout so a wedged driver cannot stall init. The handle
+        // lives entirely inside the closure, never crossing threads.
         let probe = move || -> DrmProbe {
             let Ok(drm_amdgpu) = LibDrmAmdgpu::new() else {
                 return DrmProbe::LibUnavailable;
@@ -459,9 +448,6 @@ impl GpuAMD {
         }
     }
 
-    /// The GPU's model, and the details that model leaves out. The model is its own attribute,
-    /// then libdrm's name for it, then its PCI ids.
-    ///
     /// # Errors
     ///
     /// `Stalled` when the model or the PCI ids did not read. A detail that did not is left out.
@@ -494,9 +480,7 @@ impl GpuAMD {
         Ok((model, details))
     }
 
-    /// Opens the GPU's DRM render node and reads its device info. Returns `None`
-    /// if the node or any query fails (e.g. permissions). Called on the blocking
-    /// pool via `get_drm_info`; performs synchronous libdrm ioctls inline.
+    /// Synchronous libdrm ioctls: call on the blocking pool.
     fn query_drm_gpu_info(drm_amdgpu: &LibDrmAmdgpu, render_path: &str) -> Option<DrmGpuInfo> {
         let drm_file = cc_fs::open_options()
             .read(true)
@@ -515,12 +499,8 @@ impl GpuAMD {
         })
     }
 
-    /// Gets the PMFW (power management firmware) fan curve information.
-    /// Note: if the device is in auto mode or no custom curve is used,
-    /// all the curve points may be set to 0.
+    /// In auto mode, or with no custom curve, every curve point may read 0.
     /// See: <https://docs.kernel.org/gpu/amdgpu/thermal.html#fan-curve>
-    ///
-    /// Only available on Navi3x (RDNA 3) or newer devices.
     ///
     /// The PMFW tables are read on the GPU's thread: each read takes the SMU mutex.
     async fn get_fan_curve_info(device_path: &Path, io: &DeviceIo) -> Result<FanCurveInfo> {
@@ -583,7 +563,6 @@ impl GpuAMD {
         let regex_fan_limits_duty = Regex::new(PATTERN_FAN_CURVE_LIMITS_DUTY)?;
         for line in fan_curve_file.lines() {
             if let Some(fan_point_cap) = regex_fan_point.captures(line) {
-                // let index: u8 = fan_point_cap.name("index").unwrap().as_str().parse().ok()?;
                 let temp: CurveTemp = fan_point_cap.name("temp").unwrap().as_str().parse()?;
                 let duty: Duty = fan_point_cap.name("duty").unwrap().as_str().parse()?;
                 points.push((temp, duty));
@@ -626,15 +605,12 @@ impl GpuAMD {
         Ok((path, fan_curve, temperature_range, speed_range))
     }
 
-    /// Whether the driver reported an OD feature as usable.
-    ///
     /// The show handlers emit nothing at all when the feature is unsupported, so a present
     /// and readable file proves only that amdgpu created the attribute.
     fn feature_is_supported(content: &str, header: &str) -> bool {
         content.contains(header)
     }
 
-    /// The Zero RPM Enable path, but only when the driver reports the feature as usable.
     async fn get_zero_rpm_enable_path(device_path: &Path, io: &DeviceIo) -> Option<PathBuf> {
         let path = device_path.join("gpu_od/fan_ctrl/fan_zero_rpm_enable");
         io.read_text(&path)
@@ -681,8 +657,6 @@ impl GpuAMD {
         Ok((zero_rpm_stop_temp, zero_rpm_stop_temp_range))
     }
 
-    /// Builds a device for each GPU `init_devices` detected.
-    ///
     /// Takes the detection result rather than detecting again: detection reads every init
     /// attribute and starts each GPU's `ccio-amdgpu` thread, so a second pass would double both.
     #[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
@@ -794,6 +768,7 @@ impl GpuAMD {
                     channels,
                     temp_min,
                     temp_max,
+                    // 17 is the `DeviceInfo` default: a point every 5 degrees from 20 to 100.
                     profile_max_length: amd_driver
                         .fan_curve_info
                         .as_ref()
@@ -840,14 +815,15 @@ impl GpuAMD {
     fn get_min_max_duty(fan_curve_info: Option<&FanCurveInfo>) -> (Duty, Duty) {
         if let Some(fan_curve_info) = fan_curve_info {
             if fan_curve_info.zero_rpm.is_none() {
-                // otherwise we have full range and can use the standard defaults
+                // Without a Zero RPM file a duty of 0 cannot stop the fan (see `set_pmfw_duty`),
+                // so the firmware's range applies.
                 return (
                     fan_curve_info.speed_range.start().to_owned(),
                     fan_curve_info.speed_range.end().to_owned(),
                 );
             }
         }
-        (0, 100) // Standard Defaults
+        (0, 100)
     }
 
     fn get_min_max_temps(fan_curve_info: Option<&FanCurveInfo>) -> (CurveTemp, CurveTemp) {
@@ -857,12 +833,10 @@ impl GpuAMD {
                 fan_curve_info.temperature_range.end().to_owned(),
             )
         } else {
-            (0, 150) // Standard Defaults
+            (0, 150)
         }
     }
 
-    /// If `FanCurve` is present, we check if fan control is enabled, otherwise it must use
-    /// the standard pwm sysfs interface (pre-RDNA3).
     fn get_fan_is_controllable(amd_driver: &AMDDriverInfo) -> bool {
         if let Some(fan_curve_info) = &amd_driver.fan_curve_info {
             // RDNA3/4 with parsed fan curve: controllable only if overdrive enabled
@@ -923,9 +897,8 @@ impl GpuAMD {
             .insert(type_index, spare);
     }
 
-    /// Reads one GPU's status into `channels` and `temps` in place, leaving them as
-    /// `get_amd_status` would build them. A tick that reads the same channels as the last keeps
-    /// every name.
+    /// Refills `channels` and `temps` in place, leaving them as `get_amd_status` would build
+    /// them. A tick that reads the same channels as the last keeps every name.
     pub async fn read_amd_status(
         &self,
         amd_driver: &AMDDriverInfo,
@@ -1000,7 +973,6 @@ impl GpuAMD {
         debug_assert!(temps.len() <= typed(HwmonChannelType::Temp).count());
     }
 
-    /// Reads each load channel, calling `on_load` with the percent of each that read.
     async fn read_loads<'a>(
         driver: &'a AMDDriverInfo,
         mut on_load: impl FnMut(&'a HwmonChannelInfo, f64),
@@ -1088,8 +1060,6 @@ impl GpuAMD {
         }
     }
 
-    /// Returns the whole fan control interface to firmware automatic mode.
-    ///
     /// For the reset-to-default and shutdown paths, where the curve itself must be given back.
     /// Zero RPM goes back to its boot default, which is enabled on most RDNA3/4 cards. Each
     /// restore commits by itself, since the kernel falls through from restore into commit.
@@ -1149,7 +1119,6 @@ impl GpuAMD {
             .amd_driver_infos
             .get(device_uid)
             .with_context(|| "Hwmon Info should exist")?;
-        // RDNA3/4 Fan Curve logic:
         if let Some(fan_curve_info) = &amd_driver_info.fan_curve_info {
             if fan_curve_info.changeable.not() {
                 return Err(anyhow!(
@@ -1174,7 +1143,6 @@ impl GpuAMD {
                 Enable it in the device's Advanced Settings, then reboot."
             ))
         } else {
-            // Standard HWMon Fan controls (pre-RDNA3):
             let channel_info = amd_driver_info
                 .hwmon
                 .channels
@@ -1207,8 +1175,6 @@ impl GpuAMD {
         }
     }
 
-    /// Applies a fixed duty as a flat curve.
-    ///
     /// A duty of 0 turns Zero RPM on, with the stop temperature at its highest so the fan
     /// stays stopped as long as it can, and the floor curve for above it. Any other duty turns
     /// Zero RPM off, which would otherwise stop a fan asked to spin.
@@ -1282,7 +1248,7 @@ impl GpuAMD {
         Self::set_fan_curve(fan_curve, &fan_curve_info.path, io).await
     }
 
-    /// Stages Zero RPM on or off. Nothing reaches the firmware until the next commit.
+    /// Nothing reaches the firmware until the next commit.
     async fn stage_zero_rpm(zero_rpm_path: &Path, enable: bool, io: &DeviceIo) -> Result<()> {
         let binary_bool = u8::from(enable);
         io.write_value(zero_rpm_path, format!("{binary_bool}\n").into_bytes())
@@ -1290,7 +1256,7 @@ impl GpuAMD {
             .map_err(|err| anyhow!("Error applying {binary_bool} to Zero RPM Enable: {err}"))
     }
 
-    /// Stages the Zero RPM stop temperature. Nothing reaches the firmware until the next commit.
+    /// Nothing reaches the firmware until the next commit.
     async fn stage_zero_rpm_stop_temp(
         stop_temp_path: &Path,
         temp: CurveTemp,
@@ -1301,8 +1267,6 @@ impl GpuAMD {
             .map_err(|err| anyhow!("Error applying {temp} to Zero RPM Stop Temperature: {err}"))
     }
 
-    /// Stages every curve point and commits them as one table.
-    ///
     /// A point write only stages a value; the commit uploads all points at once and flips the
     /// firmware into manual curve mode, where it validates every point. Points that were never
     /// staged keep whatever the last reset left, which on a card with no custom curve is 0C/0%,
@@ -1360,8 +1324,6 @@ impl GpuAMD {
             .is_some_and(|errno| errno == libc::EIO)
     }
 
-    /// Returns the curve to firmware automatic mode, discarding anything staged.
-    ///
     /// The kernel falls through from restore into commit, so this needs no separate commit.
     async fn reset_fan_curve(fan_curve_path: &Path, io: &DeviceIo) {
         if let Err(err) = io.write_value(fan_curve_path, b"r\n".to_vec()).await {
@@ -1369,9 +1331,8 @@ impl GpuAMD {
         }
     }
 
-    /// Creates a "flat" fan curve by setting the duty with the `temp_min` and all the rest of
-    /// the points set to `temp_max`. This allows `CoolerControl` to handle Profiles and Functions
-    /// natively, which the firmware cannot do.
+    /// Flat: the duty at `temp_min` and every other point at `temp_max`, so `CoolerControl`
+    /// handles Profiles and Functions itself, which the firmware cannot do.
     fn create_flat_curve(fan_curve_info: &FanCurveInfo, duty: Duty) -> FanCurve {
         let clamped_duty = if fan_curve_info.speed_range.contains(&duty) {
             duty
@@ -1399,8 +1360,6 @@ impl GpuAMD {
         new_fan_curve
     }
 
-    /// Applies a speed profile to the GPU's fan curve.
-    /// This is only supported on Navi3x (RDNA 3/7000 series) or newer devices.
     pub async fn set_amd_fan_curve(
         &self,
         device_uid: &UID,
@@ -1433,8 +1392,6 @@ impl GpuAMD {
             })
     }
 
-    /// Applies a speed profile as the firmware curve.
-    ///
     /// Zero RPM follows the profile: on when the profile reaches 0, off otherwise, so the
     /// firmware never stops a fan the profile wants spinning.
     async fn set_pmfw_profile(
@@ -1448,8 +1405,6 @@ impl GpuAMD {
         Self::apply_fan_ctrl(fan_curve_info, zero_rpm, fan_curve, io).await
     }
 
-    /// Whether a profile turns Zero RPM on, and the stop temperature to stage with it.
-    ///
     /// The stop temperature is where the profile reaches 0. Without a stop temperature file,
     /// the firmware's own threshold applies.
     fn profile_zero_rpm(fan_curve_info: &FanCurveInfo, speed_profile: &[(Temp, Duty)]) -> ZeroRpm {
@@ -1471,16 +1426,11 @@ impl GpuAMD {
         ZeroRpm::Off
     }
 
-    /// Returns the temperature at which the fan curve hits 0.
-    /// If the fan curve never hits 0, returns None.
-    /// We use this to auto-set the `zero_rpm_stop_temp`.
     fn find_zero_rpm_stop_temp(
         fan_curve_info: &FanCurveInfo,
         speed_profile: &[(Temp, Duty)],
     ) -> Option<CurveTemp> {
-        // We don't need to interpolate here really, we can just reverse check the points to find
-        // the first point that hits 0.
-        // (as the curve can never go below 0, and it therefore has to be a point)
+        // No interpolation needed: the curve can never go below 0, so where it hits 0 is a point.
         speed_profile.iter().rev().find_map(|(temp, duty)| {
             if duty < &1 {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1505,7 +1455,6 @@ impl GpuAMD {
         })
     }
 
-    /// Returns a sanitized fan curve with clamped values.
     fn create_fan_curve(
         fan_curve_info: &FanCurveInfo,
         speed_profile: &[(Temp, Duty)],
@@ -1554,18 +1503,13 @@ impl GpuAMD {
             .points
             .last()
             .expect("Should be at least one point");
-        // add any missing points:
         for _ in capped_profile_length..fan_curve_length {
             fan_curve.points.push((last_point.0, last_point.1));
         }
         fan_curve
     }
 
-    /// Caps the speed profile to the max number of points allowed by the fan curve.
-    ///
-    /// If the speed profile is longer than the fan curve, we truncate the speed profile to the
-    /// max number of points allowed by the fan curve. We keep the last point as reference for
-    /// the fan curve, safety-wise, but allow setting it truncated.
+    /// A profile longer than the fan curve is truncated but keeps its last point, safety-wise.
     fn cap_speed_profile(
         speed_profile: &[(Temp, Duty)],
         fan_curve_length: usize,
@@ -1578,14 +1522,13 @@ impl GpuAMD {
                 Graph Profile to match the number of points allowed by the device fan curve.",
                 capped_profile.len()
             );
-            capped_profile.truncate(fan_curve_length - 1); // remove all but the last point
+            capped_profile.truncate(fan_curve_length - 1);
             capped_profile.push(speed_profile.last().copied().unwrap_or((100., 100_u8)));
         }
         capped_profile
     }
 }
 
-/// The Zero RPM setting an apply stages with its curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ZeroRpm {
     /// The firmware never stops the fan.
@@ -1607,8 +1550,8 @@ pub struct AMDDriverInfo {
     pub hwmon: HwmonDriverInfo,
     device_path: PathBuf,
     pub fan_curve_info: Option<FanCurveInfo>,
-    /// Whether the `gpu_od/fan_ctrl/` directory exists (RDNA3/4 indicator).
-    /// Only present once overdrive is enabled, so absence does not rule out RDNA3/4.
+    /// `gpu_od/fan_ctrl/` exists. Only present once overdrive is enabled, so absence does not
+    /// rule out RDNA3/4.
     has_rdna_fan_ctrl: bool,
     /// Whether the ppfeaturemask has the overdrive bit enabled.
     overdrive_enabled: bool,
@@ -1617,8 +1560,7 @@ pub struct AMDDriverInfo {
     /// disabled (so `gpu_od/fan_ctrl` is absent). False when libdrm is unavailable.
     is_rdna3_or_newer: bool,
     /// Set when the hwmon load sensor is unsupported and load is sourced from
-    /// DRM fdinfo instead. The matching per-device delta state lives in
-    /// `GpuAMD::amd_fdinfo_state`.
+    /// DRM fdinfo instead.
     fdinfo_load: Option<FdInfoLoad>,
 }
 
@@ -1637,7 +1579,6 @@ impl AMDDriverInfo {
         }
     }
 
-    /// An RDNA3/4 card with a five point firmware curve, for tests outside this module.
     #[cfg(test)]
     pub fn for_test_with_fan_curve(
         hwmon: HwmonDriverInfo,
@@ -1662,7 +1603,6 @@ impl AMDDriverInfo {
         }
     }
 
-    /// As `for_test_with_fan_curve`, with both Zero RPM files.
     #[cfg(test)]
     pub fn for_test_with_zero_rpm(
         hwmon: HwmonDriverInfo,
@@ -1678,18 +1618,15 @@ impl AMDDriverInfo {
         driver
     }
 
-    /// Whether this card uses the RDNA3/4 PMFW fan-curve interface, for which the
-    /// legacy hwmon pwm controls are non-functional (EINVAL). True if libdrm
-    /// identified it as RDNA3+ or the `gpu_od/fan_ctrl` directory is present.
+    /// True for RDNA3/4 PMFW fan-curve cards, where the legacy hwmon pwm controls
+    /// are non-functional (EINVAL).
     fn uses_pmfw_fan_control(&self) -> bool {
         self.is_rdna3_or_newer || self.has_rdna_fan_ctrl
     }
 }
 
-/// Outcome of probing `gpu_busy_percent` for a GPU's Load channel.
 #[derive(Debug)]
 enum HwmonLoad {
-    /// It answered with a load: the channel.
     Supported(HwmonChannelInfo),
     /// It answered with an error or no load, as on older ASICs: DRM fdinfo stands in.
     Unsupported,
@@ -1697,11 +1634,9 @@ enum HwmonLoad {
     Unanswered,
 }
 
-/// Outcome of probing libdrm for an amdgpu device.
 enum DrmProbe {
     /// libdrm could not be dynamically loaded (not installed, or a static build).
     LibUnavailable,
-    /// libdrm loaded; carries whatever device info could be queried.
     Info(DrmGpuInfo),
 }
 
@@ -1711,32 +1646,24 @@ struct DrmGpuInfo {
     is_rdna3_or_newer: bool,
 }
 
-/// The PMFW (power management firmware) fan curve information.
+/// PMFW (power management firmware) fan curve state.
 /// Only available on Navi3x (RDNA 3/7000 series) or newer devices.
 #[derive(Debug, Clone)]
 pub struct FanCurveInfo {
-    /// Fan curve points
     fan_curve: FanCurve,
 
-    /// Whether the fan curve is changeable or not. Determined by the present of the ranges below.
     changeable: bool,
 
-    /// Temperature range allowed in curve points
     temperature_range: RangeInclusive<CurveTemp>,
 
-    /// Fan speed range allowed in curve points
     speed_range: RangeInclusive<Duty>,
 
-    /// The path to the gpu fan curve file
     path: PathBuf,
 
-    /// The optionally supported (Kernel 6.13+) ability to disable the Zero RPM feature.
-    /// The Path to the sysfs file if exists.
+    /// Kernel 6.13+ only.
     zero_rpm: Option<PathBuf>,
 
-    /// The optionally supported (Kernel 6.13+) ability to disable the Zero RPM Stop Temperature
-    /// feature. Note: Not likely supported for RDNA4 devices (9000 series)
-    /// The Path to the sysfs file if exists.
+    /// Kernel 6.13+ only. SMU 14.0.2 (RDNA4) does not implement it.
     zero_rpm_stop_temp: Option<PathBuf>,
     zero_rpm_stop_temp_range: RangeInclusive<CurveTemp>,
 }
@@ -1758,7 +1685,6 @@ impl Default for FanCurveInfo {
 
 #[derive(Debug, Default, Clone)]
 struct FanCurve {
-    /// Fan curve points in the (temperature, speed) format
     points: Vec<(CurveTemp, Duty)>,
 }
 
@@ -1794,9 +1720,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_warm_update_stores_the_preloaded_status_without_allocating() {
-        // Goal: the update pass writes the preloaded values into the history in place,
-        // stamped with the tick's timestamp. Method: one tick warms the stats, then count
-        // the allocations of the next.
         use crate::config::Config;
         use crate::device::{ChannelStatus, Device, DeviceInfo, DeviceType, Status, TempStatus};
         use chrono::Local;
@@ -1858,10 +1781,8 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     #[serial_test::serial]
     fn a_snapshot_during_a_preload_writes_last_ticks_status() {
-        // Goal: a preload reads into spare buffers, so a snapshot taken while its read is
-        // pending still writes last tick's status. Method: preload a one-temp GPU on a temp dir,
-        // change the temp, poll a second preload once so its read is in flight, update the
-        // device, then finish the preload. Gated: the read runs on a real IO thread.
+        // The second preload is polled once so its read is in flight when the device updates.
+        // Gated: the read runs on a real IO thread.
         use crate::config::Config;
         use crate::device::{Device, DeviceInfo, DeviceType};
         use crate::repositories::hwmon::hwmon_repo::{HwmonChannelInfo, HwmonChannelType};
@@ -1922,10 +1843,8 @@ mod tests {
 
     #[test]
     fn a_stalled_detail_read_keeps_the_gpu() {
-        // Goal: a GPU is not dropped for a value that is only shown. A stall on its video memory
-        // leaves that detail out, and its model is still read. Method: play the identity worker
-        // on the test thread, answer every read from disk but the video memory's, and drop that
-        // one unanswered, which the reader sees as a stall.
+        // The identity worker is played on the test thread: every read is answered from disk
+        // but the video memory's, which is dropped unanswered and reads as a stall.
         use crate::device::DeviceDetailKey;
         use crate::repositories::hwmon::device_io::Request;
         use futures_util::future::{select, Either};
@@ -1968,10 +1887,8 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     #[serial_test::serial]
     fn initialization_builds_only_the_detected_gpus() {
-        // Goal: AMD GPUs are detected once. Initialization builds a device for each GPU the
-        // detection step handed it and detects nothing itself. Method: initialize from one
-        // hand-made GPU on a temp dir; a second detection on a host with an AMD GPU would add
-        // more. Gated: the device's driver info reads the host's kernel version.
+        // A second detection on a host with an AMD GPU would add more devices. Gated: the
+        // device's driver info reads the host's kernel version.
         use crate::config::Config;
         use std::rc::Rc;
 
@@ -1998,8 +1915,6 @@ mod tests {
         });
     }
 
-    /// Goal: the per-tick AMD status hands back the temps it read, each under its own name and in
-    /// channel order. Method: two temp channels on a temp dir, then read the status once.
     #[test]
     fn the_amd_status_reports_each_temp_it_read() {
         use crate::config::Config;
@@ -2046,11 +1961,8 @@ mod tests {
         });
     }
 
-    /// Goal: a tick refills the stored status in place: it ends as a fresh build would, and a tick
-    /// reading the same channels keeps every stored name. Method: a fan, a power and a temp
-    /// channel on a temp dir, read three ticks into one pair, the last with the fan's pwm
-    /// unreadable, comparing each against `get_amd_status` and the names' buffers against the
-    /// first tick's.
+    /// The names' buffer pointers are compared against the first tick's, so a rebuilt name
+    /// fails the test.
     #[test]
     fn a_tick_refills_the_stored_amd_status_in_place() {
         use crate::config::Config;
@@ -2149,20 +2061,16 @@ mod tests {
 
     #[test]
     fn create_fan_curve_valid_length() {
-        // given
         let fan_curve_info = basic_test_fan_curve_info();
         let speed_profile = vec![(25.0, 29), (35.2, 30), (62.5, 50), (81.3, 75), (100.0, 100)];
 
-        // when
         let resulting_fan_curve = GpuAMD::create_fan_curve(&fan_curve_info, &speed_profile, false);
 
-        // then
         assert_eq!(resulting_fan_curve.points.len(), 5);
     }
 
     #[test]
     fn create_fan_curve_caps_to_length() {
-        // given
         let fan_curve_info = basic_test_fan_curve_info();
         let speed_profile = vec![
             (25.0, 29),
@@ -2173,10 +2081,8 @@ mod tests {
             (100.0, 100),
         ];
 
-        // when
         let resulting_fan_curve = GpuAMD::create_fan_curve(&fan_curve_info, &speed_profile, false);
 
-        // then
         assert_eq!(resulting_fan_curve.points.len(), 5);
         let (curve_temps, curve_duties): (Vec<u8>, Vec<u8>) =
             resulting_fan_curve.points.into_iter().unzip();
@@ -2190,14 +2096,11 @@ mod tests {
 
     #[test]
     fn create_fan_curve_expands_to_length() {
-        // given
         let fan_curve_info = basic_test_fan_curve_info();
         let speed_profile = vec![(25.0, 29), (62.5, 50), (81.3, 75), (100.0, 100)];
 
-        // when
         let resulting_fan_curve = GpuAMD::create_fan_curve(&fan_curve_info, &speed_profile, false);
 
-        // then
         assert_eq!(resulting_fan_curve.points.len(), 5);
         let (curve_temps, curve_duties): (Vec<u8>, Vec<u8>) =
             resulting_fan_curve.points.into_iter().unzip();
@@ -2211,14 +2114,11 @@ mod tests {
 
     #[test]
     fn create_fan_curve_rounds_temps() {
-        // given
         let fan_curve_info = basic_test_fan_curve_info();
         let speed_profile = vec![(25.0, 29), (35.2, 30), (62.5, 50), (81.7, 75), (100.0, 100)];
 
-        // when
         let resulting_fan_curve = GpuAMD::create_fan_curve(&fan_curve_info, &speed_profile, false);
 
-        // then
         let (curve_temps, _): (Vec<u8>, Vec<u8>) = resulting_fan_curve.points.into_iter().unzip();
         let expected_curve_temps = vec![25, 35, 63, 82, 100];
         assert_eq!(curve_temps, expected_curve_temps);
@@ -2226,7 +2126,6 @@ mod tests {
 
     #[test]
     fn create_fan_curve_clamps_temps_and_duties() {
-        // given
         let fan_curve_info = FanCurveInfo {
             changeable: true,
             temperature_range: RangeInclusive::new(50, 90),
@@ -2242,10 +2141,8 @@ mod tests {
         };
         let speed_profile = vec![(25.0, 29), (35.2, 30), (62.5, 50), (81.7, 75), (100.0, 100)];
 
-        // when
         let resulting_fan_curve = GpuAMD::create_fan_curve(&fan_curve_info, &speed_profile, false);
 
-        // then
         let (curve_temps, curve_duties): (Vec<u8>, Vec<u8>) =
             resulting_fan_curve.points.into_iter().unzip();
         let (expected_curve_temps, expected_curve_duties): (Vec<u8>, Vec<u8>) =
@@ -2258,28 +2155,22 @@ mod tests {
 
     #[test]
     fn find_zero_rpm_stop_temp() {
-        // given
         let fan_curve_info = basic_test_fan_curve_info();
         let speed_profile = vec![(25.0, 0), (35.2, 30), (62.5, 50), (81.3, 75), (100.0, 100)];
 
-        // when
         let stop_temp = GpuAMD::find_zero_rpm_stop_temp(&fan_curve_info, &speed_profile);
 
-        // then
         assert!(stop_temp.is_some(), "Expected a stop temp");
         assert_eq!(stop_temp.unwrap(), 25);
     }
 
     #[test]
     fn find_zero_rpm_stop_temp_highest() {
-        // given
         let fan_curve_info = basic_test_fan_curve_info();
         let speed_profile = vec![(25.0, 0), (35.2, 0), (62.5, 0), (81.3, 75), (100.0, 100)];
 
-        // when
         let stop_temp = GpuAMD::find_zero_rpm_stop_temp(&fan_curve_info, &speed_profile);
 
-        // then
         assert!(stop_temp.is_some(), "Expected a stop temp");
         assert_eq!(stop_temp.unwrap(), 63);
     }
@@ -2316,19 +2207,16 @@ mod tests {
 
     #[test]
     fn fan_controllable_pre_rdna3() {
-        // Pre-RDNA3 GPUs have no fan curve info and no gpu_od directory
         let driver = basic_test_amd_driver(None, false, false);
         assert!(GpuAMD::get_fan_is_controllable(&driver));
     }
 
-    // Verify RDNA3/4 with fan curve and overdrive enabled is controllable.
     #[test]
     fn fan_controllable_with_overdrive_enabled() {
         let driver = basic_test_amd_driver(Some(basic_test_fan_curve_info()), true, true);
         assert!(GpuAMD::get_fan_is_controllable(&driver));
     }
 
-    // Verify RDNA3/4 with fan curve but overdrive disabled is not controllable.
     #[test]
     fn fan_not_controllable_with_overdrive_disabled() {
         let mut info = basic_test_fan_curve_info();
@@ -2339,14 +2227,12 @@ mod tests {
 
     #[test]
     fn fan_not_controllable_rdna_without_fan_curve_and_no_overdrive() {
-        // RDNA3/4 GPU where fan_curve_info failed to parse, overdrive not enabled
         let driver = basic_test_amd_driver(None, true, false);
         assert!(GpuAMD::get_fan_is_controllable(&driver).not());
     }
 
     #[test]
     fn fan_controllable_rdna_without_fan_curve_but_overdrive_enabled() {
-        // RDNA3/4 GPU where fan_curve_info failed to parse, but overdrive is enabled
         let driver = basic_test_amd_driver(None, true, true);
         assert!(GpuAMD::get_fan_is_controllable(&driver));
     }
@@ -2359,15 +2245,12 @@ mod tests {
         assert!(GpuAMD::get_fan_is_controllable(&driver).not());
     }
 
-    // Same libdrm-detected RDNA3/4 card once overdrive is enabled: controllable.
     #[test]
     fn fan_controllable_rdna3_libdrm_with_overdrive() {
         let driver = rdna3_libdrm_driver(true);
         assert!(GpuAMD::get_fan_is_controllable(&driver));
     }
 
-    // libdrm detection alone marks the card as a PMFW fan-control card, even with
-    // no gpu_od directory; a pre-RDNA3 card (neither signal) does not.
     #[test]
     fn uses_pmfw_fan_control_from_libdrm_or_gpu_od() {
         assert!(rdna3_libdrm_driver(false).uses_pmfw_fan_control());
@@ -2398,9 +2281,6 @@ mod tests {
 
     #[test]
     fn init_probes_and_pmfw_tables_are_read_on_the_gpu_thread() {
-        // Goal: the load probe and the PMFW tables, which wait on the SMU, are asked of the GPU's
-        // worker rather than read on the runtime thread. Method: probe through a wedged worker and
-        // look for each read on its queue.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
             let (io, mut rx) = DeviceIo::wedged_for_test(Duration::from_millis(20));
@@ -2434,11 +2314,8 @@ mod tests {
     #[test]
     #[serial]
     fn extract_load_status_returns_value_on_success() {
-        // Verifies a readable gpu_busy_percent results in a channel status
-        // with the expected duty.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: gpu_busy_percent sysfs file is present and parseable.
             cc_fs::write(ctx.test_base_path.join("gpu_busy_percent"), b"42".to_vec())
                 .await
                 .unwrap();
@@ -2459,10 +2336,8 @@ mod tests {
                 fdinfo_load: None,
             };
 
-            // when:
             let result = extract_load_status(&driver).await;
 
-            // then:
             assert_eq!(result.len(), 1);
             assert_eq!(result[0].name, "load");
             assert_eq!(result[0].duty, Some(42.0));
@@ -2472,12 +2347,9 @@ mod tests {
     #[test]
     #[serial]
     fn extract_load_status_skips_on_failure() {
-        // Verifies that when gpu_busy_percent is missing, no channel
-        // status is emitted at all. Fabricating a 0% duty would lie to
-        // downstream GPU fan curves.
+        // Fabricating a 0% duty would lie to downstream GPU fan curves.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: load channel configured but sysfs file absent.
             let driver = AMDDriverInfo {
                 hwmon: HwmonDriverInfo {
                     channels: vec![HwmonChannelInfo {
@@ -2495,10 +2367,8 @@ mod tests {
                 fdinfo_load: None,
             };
 
-            // when:
             let result = extract_load_status(&driver).await;
 
-            // then:
             assert_eq!(result.len(), 0);
         });
     }
@@ -2506,10 +2376,8 @@ mod tests {
     #[test]
     #[serial]
     fn extract_load_status_ignores_non_load_channels() {
-        // Verifies that non-Load channel types never emit load entries.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: only a Temp channel exists; no Load channels.
             cc_fs::write(ctx.test_base_path.join("gpu_busy_percent"), b"50".to_vec())
                 .await
                 .unwrap();
@@ -2530,10 +2398,8 @@ mod tests {
                 fdinfo_load: None,
             };
 
-            // when:
             let result = extract_load_status(&driver).await;
 
-            // then:
             assert_eq!(result.len(), 0);
         });
     }
@@ -2559,8 +2425,6 @@ mod tests {
 
     #[test]
     fn feature_is_supported_requires_the_header() {
-        // Verifies support is judged by content, not by the file being readable: the driver
-        // emits the header only when the ASIC actually supports the feature.
         assert!(GpuAMD::feature_is_supported(
             ZERO_RPM_ENABLE_SUPPORTED,
             HEADER_ZERO_RPM_ENABLE
@@ -2591,11 +2455,9 @@ mod tests {
     #[test]
     #[serial]
     fn fan_curve_without_points_is_not_usable() {
-        // Verifies a curve file that parses into nothing is rejected rather than yielding a
-        // zero-length curve, which would underflow cap_speed_profile's `fan_curve_length - 1`.
+        // A zero-length curve would underflow cap_speed_profile's `fan_curve_length - 1`.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: a fan_curve carrying only its range lines.
             write_fan_ctrl_file(
                 &ctx,
                 "fan_curve",
@@ -2604,11 +2466,9 @@ mod tests {
             )
             .await;
 
-            // when:
             let result =
                 GpuAMD::get_fan_curve_with_ranges(&ctx.test_base_path, &DeviceIo::default()).await;
 
-            // then:
             assert!(result.is_err());
         });
     }
@@ -2616,18 +2476,15 @@ mod tests {
     #[test]
     #[serial]
     fn fan_curve_without_od_range_is_not_usable() {
-        // Verifies a curve with no OD_RANGE is rejected. Keeping it would leave both ranges at
-        // 0..=0, silently clamping every applied duty and temperature to zero.
+        // Keeping it would leave both ranges at 0..=0, silently clamping every applied duty
+        // and temperature to zero.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: points but no limits.
             write_fan_ctrl_file(&ctx, "fan_curve", "OD_FAN_CURVE:\n0: 40C 30%\n1: 60C 50%\n").await;
 
-            // when:
             let result =
                 GpuAMD::get_fan_curve_with_ranges(&ctx.test_base_path, &DeviceIo::default()).await;
 
-            // then:
             assert!(result.is_err());
         });
     }
@@ -2635,18 +2492,14 @@ mod tests {
     #[test]
     #[serial]
     fn zero_rpm_enable_found_when_driver_reports_support() {
-        // Verifies a card whose driver emits the header is detected as supporting Zero RPM.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: fan_zero_rpm_enable holds real content.
             let expected =
                 write_fan_ctrl_file(&ctx, "fan_zero_rpm_enable", ZERO_RPM_ENABLE_SUPPORTED).await;
 
-            // when:
             let result =
                 GpuAMD::get_zero_rpm_enable_path(&ctx.test_base_path, &DeviceIo::default()).await;
 
-            // then:
             assert_eq!(result, Some(expected));
         });
     }
@@ -2654,18 +2507,15 @@ mod tests {
     #[test]
     #[serial]
     fn zero_rpm_enable_rejected_when_file_reads_empty() {
-        // Verifies the R9700 case: the attribute exists and reads without error, but is empty
-        // because the feature is unsupported. Writing to it would return ENOTSUPP.
+        // The R9700 case: the attribute exists and reads without error, but is empty because
+        // the feature is unsupported. Writing to it would return ENOTSUPP.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: fan_zero_rpm_enable is present but empty.
             write_fan_ctrl_file(&ctx, "fan_zero_rpm_enable", ZERO_RPM_ENABLE_UNSUPPORTED).await;
 
-            // when:
             let result =
                 GpuAMD::get_zero_rpm_enable_path(&ctx.test_base_path, &DeviceIo::default()).await;
 
-            // then:
             assert_eq!(result, None);
         });
     }
@@ -2673,16 +2523,13 @@ mod tests {
     #[test]
     #[serial]
     fn zero_rpm_enable_rejected_when_file_absent() {
-        // Verifies pre-6.13 kernels, where the attribute does not exist at all.
+        // Pre-6.13 kernels: the attribute does not exist at all.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: no gpu_od/fan_ctrl tree at all.
 
-            // when:
             let result =
                 GpuAMD::get_zero_rpm_enable_path(&ctx.test_base_path, &DeviceIo::default()).await;
 
-            // then:
             assert_eq!(result, None);
         });
     }
@@ -2690,10 +2537,8 @@ mod tests {
     #[test]
     #[serial]
     fn zero_rpm_stop_temp_found_with_range_when_supported() {
-        // Verifies the stop temperature is accepted and its OD_RANGE parsed when present.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: fan_zero_rpm_stop_temperature holds real content.
             let expected = write_fan_ctrl_file(
                 &ctx,
                 "fan_zero_rpm_stop_temperature",
@@ -2701,7 +2546,6 @@ mod tests {
             )
             .await;
 
-            // when:
             let (path, range) = GpuAMD::get_zero_rpm_stop_temp_with_range(
                 &ctx.test_base_path,
                 &DeviceIo::default(),
@@ -2709,7 +2553,6 @@ mod tests {
             .await
             .unwrap();
 
-            // then:
             assert_eq!(path, Some(expected));
             assert_eq!(range, 25..=100);
         });
@@ -2718,15 +2561,12 @@ mod tests {
     #[test]
     #[serial]
     fn zero_rpm_stop_temp_rejected_when_file_reads_empty() {
-        // Verifies SMU 14.0.2 (RDNA4), which has no stop temperature support. A readable but
-        // empty file must not be treated as supported, or every write returns an error and the
-        // parsed range silently stays 0..=0.
+        // SMU 14.0.2 (RDNA4) has no stop temperature support. A readable but empty file
+        // treated as supported would make every write fail and leave the range at 0..=0.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: the attribute is present but empty.
             write_fan_ctrl_file(&ctx, "fan_zero_rpm_stop_temperature", "\n").await;
 
-            // when:
             let (path, range) = GpuAMD::get_zero_rpm_stop_temp_with_range(
                 &ctx.test_base_path,
                 &DeviceIo::default(),
@@ -2734,7 +2574,6 @@ mod tests {
             .await
             .unwrap();
 
-            // then:
             assert_eq!(path, None);
             assert_eq!(range, 0..=0);
         });
@@ -2743,21 +2582,16 @@ mod tests {
     #[test]
     #[serial]
     fn set_fan_curve_commits_after_staging_every_point() {
-        // Verifies the commit is the last thing written, so the firmware receives the whole
-        // table in one upload.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: a writable fan_curve file.
             let path = write_fan_ctrl_file(&ctx, "fan_curve", "").await;
             let fan_curve = FanCurve {
                 points: vec![(25, 25), (50, 50), (75, 75)],
             };
 
-            // when:
             let result = GpuAMD::set_fan_curve(fan_curve, &path, &DeviceIo::default()).await;
             let last_written = cc_fs::read_txt(&path).await.unwrap();
 
-            // then:
             assert!(result.is_ok());
             assert_eq!(last_written, "c\n");
         });
@@ -2766,12 +2600,9 @@ mod tests {
     #[test]
     #[serial]
     fn set_fan_curve_reports_the_failing_point_and_skips_the_commit() {
-        // Verifies a point that cannot be staged aborts the whole apply. Committing a
-        // half-staged table is what the firmware rejects with EIO (OD_FAN_CURVE_PWM_ERROR),
-        // because the points never written keep the 0C/0% defaults left by the last reset.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: a fan_curve path that cannot be written, because its parent is a file.
+            // Unwritable: its parent is a file.
             let blocker = ctx.test_base_path.join("not_a_dir");
             cc_fs::write(&blocker, b"x".to_vec()).await.unwrap();
             let path = blocker.join("fan_curve");
@@ -2779,10 +2610,8 @@ mod tests {
                 points: vec![(25, 25), (50, 50)],
             };
 
-            // when:
             let result = GpuAMD::set_fan_curve(fan_curve, &path, &DeviceIo::default()).await;
 
-            // then:
             let err = result.unwrap_err().to_string();
             assert!(err.contains("Error applying '0 25 25'"), "actual: {err}");
             assert!(err.contains("committing").not(), "actual: {err}");
@@ -2791,8 +2620,6 @@ mod tests {
 
     #[test]
     fn commit_error_explains_a_firmware_rejection() {
-        // Verifies an EIO commit failure carries the recovery guidance, since the bare errno
-        // gives a user no way to tell a rejected table from a wedged OverDrive state.
         let err: anyhow::Error = std::io::Error::from_raw_os_error(libc::EIO).into();
 
         let described = GpuAMD::describe_commit_error(&err).to_string();
@@ -2807,8 +2634,8 @@ mod tests {
 
     #[test]
     fn commit_error_stays_terse_for_other_errnos() {
-        // Verifies unrelated failures are not dressed up with firmware guidance that would
-        // send the user looking for a kernel message that is not there.
+        // Firmware guidance on an unrelated errno would send the user looking for a kernel
+        // message that is not there.
         for errno in [libc::EINVAL, libc::EACCES, libc::ENOTSUP] {
             let err: anyhow::Error = std::io::Error::from_raw_os_error(errno).into();
 
@@ -2843,8 +2670,7 @@ mod tests {
         }
     }
 
-    /// A five point card with the given Zero RPM endpoints, for a recording device. The paths
-    /// are never opened.
+    /// For a recording device: the paths are never opened.
     fn recorded_fan_curve_info(zero_rpm: bool, stop_temp: bool) -> FanCurveInfo {
         FanCurveInfo {
             temperature_range: RangeInclusive::new(25, 100),
@@ -2892,9 +2718,8 @@ mod tests {
 
     #[test]
     fn a_duty_turns_zero_rpm_off_in_the_same_upload_as_the_curve() {
-        // Goal: current PMFW stops the fan when a curve upload lacks the Zero RPM flag, so
-        // Zero RPM off must be staged with the curve and committed once. Method: apply a duty
-        // through a recording device and compare every write, which also rules out an `r`.
+        // Current PMFW stops the fan when a curve upload lacks the Zero RPM flag. Comparing
+        // every write also rules out an `r`.
         cc_fs::test_runtime(async {
             let info = recorded_fan_curve_info(true, true);
             let (io, mut recorder) = DeviceIo::recording_for_test();
@@ -2911,9 +2736,7 @@ mod tests {
 
     #[test]
     fn a_zero_duty_stages_the_highest_stop_temp_and_the_floor_curve() {
-        // Goal: a zero duty keeps the fan stopped as long as possible and leaves the firmware
-        // on a CoolerControl curve, not its own, above the stop temperature. Method: apply 0
-        // through a recording device and compare every write.
+        // Above the stop temperature the firmware stays on a CoolerControl curve, not its own.
         cc_fs::test_runtime(async {
             let info = recorded_fan_curve_info(true, true);
             let (io, mut recorder) = DeviceIo::recording_for_test();
@@ -2930,9 +2753,8 @@ mod tests {
 
     #[test]
     fn a_zero_duty_without_a_stop_temp_file_stages_the_floor_curve() {
-        // Goal: RDNA4 on kernels without the stop temperature file still stops the fan on a
-        // zero duty, at the firmware's threshold. Method: apply 0 to a card with only the
-        // Zero RPM file and compare every write.
+        // RDNA4 on kernels without the stop temperature file: the fan stops at the firmware's
+        // threshold.
         cc_fs::test_runtime(async {
             let info = recorded_fan_curve_info(true, false);
             let (io, mut recorder) = DeviceIo::recording_for_test();
@@ -2949,8 +2771,7 @@ mod tests {
 
     #[test]
     fn a_card_without_zero_rpm_gets_only_the_curve() {
-        // Goal: a card without the Zero RPM file is never written one. Method: apply a duty
-        // and a zero duty, which clamps to the floor, and compare every write.
+        // The zero duty clamps to the floor.
         cc_fs::test_runtime(async {
             let info = recorded_fan_curve_info(false, false);
             let (io, mut recorder) = DeviceIo::recording_for_test();
@@ -2972,9 +2793,8 @@ mod tests {
 
     #[test]
     fn a_profile_reaching_zero_stages_its_stop_temp_with_the_curve() {
-        // Goal: the stop temperature shares the Zero RPM flag, so it must ride in the curve's
-        // upload or the firmware resets it. Method: apply a profile that reaches 0 at 40C and
-        // compare every write.
+        // The stop temperature shares the Zero RPM flag, so it must ride in the curve's upload
+        // or the firmware resets it.
         cc_fs::test_runtime(async {
             let info = recorded_fan_curve_info(true, true);
             let (io, mut recorder) = DeviceIo::recording_for_test();
@@ -2993,8 +2813,6 @@ mod tests {
 
     #[test]
     fn a_profile_reaching_zero_without_a_stop_temp_file_turns_zero_rpm_on() {
-        // Goal: without a stop temperature file, a profile that reaches 0 still gets Zero RPM,
-        // at the firmware's threshold. Method: apply such a profile and compare every write.
         cc_fs::test_runtime(async {
             let info = recorded_fan_curve_info(true, false);
             let (io, mut recorder) = DeviceIo::recording_for_test();
@@ -3013,9 +2831,6 @@ mod tests {
 
     #[test]
     fn a_profile_that_never_reaches_zero_turns_zero_rpm_off() {
-        // Goal: the firmware must not stop a fan the profile wants spinning, so a profile that
-        // stays above 0 turns Zero RPM off, and no stop temperature or reset is written.
-        // Method: apply such a profile to a card with both files and compare every write.
         cc_fs::test_runtime(async {
             let info = recorded_fan_curve_info(true, true);
             let (io, mut recorder) = DeviceIo::recording_for_test();
@@ -3035,9 +2850,7 @@ mod tests {
     #[test]
     #[serial]
     fn failing_to_turn_zero_rpm_off_still_applies_the_curve() {
-        // Goal: a spinning fan is the safe side, so a Zero RPM write that fails must not block
-        // the duty. Method: point Zero RPM under a file so its write fails, apply a duty, and
-        // check the curve was still committed.
+        // Zero RPM points under a file so its write fails.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
             let blocker = ctx.test_base_path.join("not_a_dir");
@@ -3059,9 +2872,8 @@ mod tests {
     #[test]
     #[serial]
     fn failing_to_turn_zero_rpm_on_fails_before_any_commit() {
-        // Goal: a zero duty that cannot turn Zero RPM on must say so, not commit a floor curve
-        // that leaves the fan spinning silently. Method: point Zero RPM under a file so its
-        // write fails, apply 0, and check the curve file was never written.
+        // Committing a floor curve would leave the fan spinning silently. Zero RPM points under
+        // a file so its write fails.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
             let blocker = ctx.test_base_path.join("not_a_dir");
@@ -3083,10 +2895,6 @@ mod tests {
     #[test]
     #[serial]
     fn failing_to_stage_the_stop_temp_fails_before_any_commit() {
-        // Goal: with Zero RPM on, a stop temperature that cannot be staged must fail the apply
-        // before the curve goes out, even though Zero RPM itself staged. Method: point the stop
-        // temperature under a file so its write fails, apply 0, and check Zero RPM was staged
-        // but the curve file was never written.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
             let blocker = ctx.test_base_path.join("not_a_dir");
@@ -3114,9 +2922,6 @@ mod tests {
 
     #[test]
     fn resetting_restores_every_setting_and_stages_nothing() {
-        // Goal: the reset and shutdown path hands everything back with restores, each of which
-        // commits by itself, and never stages a value. Method: reset through a recording
-        // device and compare every write.
         cc_fs::test_runtime(async {
             let info = recorded_fan_curve_info(true, true);
             let (io, mut recorder) = DeviceIo::recording_for_test();
@@ -3135,9 +2940,8 @@ mod tests {
         });
     }
 
-    /// Goal: the shutdown reset must go through the device's worker, not inline, or a wedged
-    /// card blocks shutdown past its budget. Method: reset through a worker nobody drains and
-    /// assert it gives up instead of writing.
+    /// The shutdown reset must go through the device's worker, not inline, or a wedged card
+    /// blocks shutdown past its budget.
     #[test]
     #[serial]
     fn resetting_a_wedged_device_fails_instead_of_blocking() {
@@ -3154,9 +2958,6 @@ mod tests {
         });
     }
 
-    /// Goal: a failed curve reset must surface even when the Zero RPM resets also fail, since the
-    /// fan is then still on the daemon's curve. Method: fail all three writes through a worker
-    /// nobody drains and assert the returned error is the curve's.
     #[test]
     #[serial]
     fn a_failed_curve_reset_outranks_failed_zero_rpm_resets() {
@@ -3180,17 +2981,12 @@ mod tests {
     #[test]
     #[serial]
     fn resetting_to_default_does_return_the_fan_curve() {
-        // Verifies the reset-to-default and shutdown path still hands the curve back to the
-        // firmware, which is the one case where resetting it is the whole point.
         cc_fs::test_runtime(async {
             let ctx = load_setup();
-            // given: a device with both Zero RPM endpoints present.
             let info = fan_curve_info_with_paths(&ctx).await;
 
-            // when:
             let result = GpuAMD::reset_fan_curve_and_zero_rpm(&info, &DeviceIo::default()).await;
 
-            // then:
             let curve = cc_fs::read_txt(&info.path).await.unwrap();
             let zero_rpm = cc_fs::read_txt(info.zero_rpm.as_ref().unwrap())
                 .await
@@ -3203,9 +2999,6 @@ mod tests {
 
     #[test]
     fn an_unanswered_load_channel_leaves_load_off_without_fdinfo() {
-        // Goal: a load read that got no answer adds no Load channel and never probes the fdinfo
-        // fallback. Method: init the channel through a GPU worker that never answers and an
-        // identity reader whose worker records every read, then require no channel and no read.
         cc_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("gpu_busy_percent"), "42\n").unwrap();
@@ -3238,9 +3031,6 @@ mod tests {
 
     #[test]
     fn a_load_read_with_no_answer_takes_no_fallback() {
-        // Goal: only an answered error moves Load to DRM fdinfo; a read that got no answer, as from
-        // a GPU waking from D3cold, leaves Load off instead of committing the boot to fdinfo.
-        // Method: probe a readable load, an absent one and one through a worker that never answers.
         cc_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("gpu_busy_percent"), "42\n").unwrap();

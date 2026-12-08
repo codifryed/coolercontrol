@@ -21,20 +21,16 @@ const FRAME_ANCESTORS_COUNT_MAX: usize = 16;
 const HOST_LEN_MAX: usize = 253;
 const LABEL_LEN_MAX: usize = 63;
 
-/// The header values that depend on `frame_ancestors`. Composed once at startup, so no
-/// request pays for it.
+/// Composed once at startup, so no request pays for it.
 #[derive(Debug, Clone)]
 pub struct FramePolicy {
-    /// The `Content-Security-Policy` of the UI document.
     pub document_csp: HeaderValue,
-    /// The `Content-Security-Policy` of a plugin's UI pages. The UI document frames those,
-    /// and a browser checks every ancestor, so whatever frames the UI must be allowed here
-    /// as well.
+    /// The UI document frames plugin pages, and a browser checks every ancestor, so whatever
+    /// frames the UI must be allowed here as well.
     pub plugin_csp: HeaderValue,
 }
 
 impl Default for FramePolicy {
-    /// Nothing may frame the UI, and only the UI may frame a plugin page.
     fn default() -> Self {
         Self {
             document_csp: HeaderValue::from_static(base::CONTENT_SECURITY_POLICY),
@@ -44,8 +40,8 @@ impl Default for FramePolicy {
 }
 
 impl FramePolicy {
-    /// Widens the default policy by the configured origins. An invalid entry is logged and
-    /// skipped: that origin then cannot frame the UI, which is the safe direction to fail.
+    /// An invalid entry is logged and skipped: that origin then cannot frame the UI, which is the
+    /// safe direction to fail.
     pub fn from_config(entries: &[String]) -> Self {
         let origins = valid_origins(entries);
         if origins.is_empty() {
@@ -85,8 +81,8 @@ impl FramePolicy {
     }
 }
 
-/// `baseline` with `directive` swapped for `replacement`. `None` unless the baseline holds
-/// the directive exactly once: a swap of anything else would not say what the config asks.
+/// `None` unless the baseline holds the directive exactly once: a swap of anything else would
+/// not say what the config asks.
 fn swap_directive(baseline: &str, directive: &str, replacement: &str) -> Option<String> {
     if baseline.matches(directive).count() == 1 {
         Some(baseline.replacen(directive, replacement, 1))
@@ -95,8 +91,6 @@ fn swap_directive(baseline: &str, directive: &str, replacement: &str) -> Option<
     }
 }
 
-/// The configured entries that name an origin, as the policy writes them. Whatever is left
-/// out is logged.
 fn valid_origins(entries: &[String]) -> Vec<&str> {
     let screened = screen(entries);
     for (entry, reason) in &screened.refused {
@@ -108,18 +102,15 @@ fn valid_origins(entries: &[String]) -> Vec<&str> {
     screened.origins
 }
 
-/// The configured entries, sorted into what the policy takes and what it leaves out.
 #[derive(Debug, PartialEq, Eq)]
 struct Screened<'a> {
     origins: Vec<&'a str>,
-    /// The entries that name no origin, each with the reason.
     refused: Vec<(&'a str, EntryError)>,
-    /// Whether more entries were configured than are read.
     is_truncated: bool,
 }
 
-/// Sorts the entries without logging. Only the first `FRAME_ANCESTORS_COUNT_MAX` are read,
-/// valid or not, so one constant bounds the loop and both lists.
+/// Only the first `FRAME_ANCESTORS_COUNT_MAX` are read, valid or not, so one constant bounds the
+/// loop and both lists.
 fn screen(entries: &[String]) -> Screened<'_> {
     let read_count = entries.len().min(FRAME_ANCESTORS_COUNT_MAX);
     let mut origins = Vec::with_capacity(read_count);
@@ -139,7 +130,6 @@ fn screen(entries: &[String]) -> Screened<'_> {
     }
 }
 
-/// Why a `frame_ancestors` entry is not used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 enum EntryError {
     #[error("it must start with http:// or https://")]
@@ -157,8 +147,6 @@ enum EntryError {
     Port,
 }
 
-/// The origin an entry names, as the policy writes it: `scheme://host[:port]`.
-///
 /// Only an exact origin is taken. A wildcard or a keyword would let more frame the UI than
 /// the entry reads as, and a path never matches, since browsers compare ancestors by origin.
 /// What is returned holds nothing that could end the directive or start another.
@@ -200,8 +188,8 @@ fn ancestor_origin(entry: &str) -> Result<&str, EntryError> {
     Ok(origin)
 }
 
-/// Whether `host` is a DNS name or a dotted IPv4 address. Both are dot-separated labels, and
-/// a policy's host allows no character beyond theirs.
+/// A DNS name and a dotted IPv4 address are both dot-separated labels, and a policy's host
+/// allows no character beyond theirs.
 fn host_is_valid(host: &str) -> bool {
     if host.is_empty() {
         return false;
@@ -246,9 +234,6 @@ mod tests {
         entries.iter().map(ToString::to_string).collect()
     }
 
-    /// Goal: a daemon with no `frame_ancestors` sends exactly the policy it always has, with
-    /// no composition involved. Method: the default, an empty list and a list of only
-    /// invalid entries all yield the baseline constant, which itself denies framing.
     #[test]
     fn no_valid_entry_keeps_the_baseline() {
         assert_eq!(
@@ -276,9 +261,6 @@ mod tests {
         }
     }
 
-    /// Goal: configured origins replace `'none'` and nothing else in the policy changes.
-    /// Method: compose with two valid entries around an invalid one, and compare against the
-    /// baseline with only that directive swapped.
     #[test]
     fn valid_entries_replace_none() {
         let policy = FramePolicy::from_config(&entries(&[
@@ -301,9 +283,6 @@ mod tests {
         );
     }
 
-    /// Goal: a plugin page stays framed by the UI and additionally admits what frames the
-    /// UI, with nothing else in its policy changed. Method: compose and compare against
-    /// the baseline with only that directive restored.
     #[test]
     fn valid_entries_join_self_on_plugin_pages() {
         let policy = FramePolicy::from_config(&entries(&[
@@ -320,9 +299,6 @@ mod tests {
         );
     }
 
-    /// Goal: a baseline that drifted from what composition expects is never served widened
-    /// or half-widened. Method: swap in a baseline that holds the directive once, not at
-    /// all, and twice, and only the first yields a policy.
     #[test]
     fn a_drifted_baseline_is_not_swapped() {
         let replacement = "frame-ancestors https://localhost:9090";
@@ -350,9 +326,6 @@ mod tests {
         }
     }
 
-    /// Goal: every shape of exact origin is taken, and comes out as the policy writes it.
-    /// Method: each scheme, host form and port, with and without the address bar's
-    /// trailing slash, must yield the entry minus that slash.
     #[test]
     fn an_exact_origin_is_taken() {
         let hosts = [
@@ -374,7 +347,6 @@ mod tests {
         }
     }
 
-    /// Entries that are not an exact origin, by the reason each is refused for.
     const REFUSED: [(EntryError, &[&str]); 5] = [
         (
             EntryError::Scheme,
@@ -449,9 +421,7 @@ mod tests {
         ),
     ];
 
-    /// Goal: anything looser or other than an exact origin is refused, for the reason the
-    /// log will give. Method: one table per reason, covering the keywords and wildcards a
-    /// policy would otherwise honor.
+    /// The tables cover the keywords and wildcards a policy would otherwise honor.
     #[test]
     fn anything_but_an_exact_origin_is_refused() {
         for (reason, table) in REFUSED {
@@ -465,9 +435,6 @@ mod tests {
         assert_eq!(ancestor_origin(&label_too_long), Err(EntryError::Host));
     }
 
-    /// Goal: an entry cannot smuggle a second source or directive into the policy. Method:
-    /// entries carrying each separator a policy has are refused whole, and the composed
-    /// policies stay the baselines.
     #[test]
     fn an_entry_cannot_extend_the_policy() {
         let smuggling = entries(&[
@@ -490,9 +457,6 @@ mod tests {
         assert_eq!(policy.plugin_csp, plugins::PLUGIN_CONTENT_SECURITY_POLICY);
     }
 
-    /// Goal: the list is bounded, and the bound drops the tail rather than the head.
-    /// Method: one entry more than the cap, each a distinct origin, then a valid origin
-    /// behind a cap's worth of invalid entries.
     #[test]
     fn entries_past_the_cap_are_dropped() {
         let configured: Vec<String> = (0..=FRAME_ANCESTORS_COUNT_MAX)
@@ -513,9 +477,6 @@ mod tests {
         assert!(valid_origins(&padded).is_empty());
     }
 
-    /// Goal: truncation is flagged exactly when more entries are configured than are read,
-    /// and an entry past the cap is neither used nor refused. Method: screen every length
-    /// of a list that holds an invalid entry within the cap and one of each kind past it.
     #[test]
     fn only_entries_past_the_cap_truncate() {
         let mut configured: Vec<String> = (1..FRAME_ANCESTORS_COUNT_MAX)
@@ -554,8 +515,7 @@ mod tests {
         assert!(past_the_cap.is_truncated);
     }
 
-    /// Goal: the trailing slash of an entry never reaches the policy, where it would read
-    /// as a path. Method: compose from an entry written with one.
+    /// A trailing slash in the policy would read as a path.
     #[test]
     fn a_trailing_slash_is_not_written() {
         let policy = FramePolicy::from_config(&entries(&["https://cockpit.example.com:9090/"]));

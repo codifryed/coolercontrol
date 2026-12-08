@@ -1,40 +1,32 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The tray shows the sensors the user pinned, so a glance at the menu answers "what are
-// my temps doing" without reopening the window. Qt cannot ask the SPA for the values:
-// once the window is in the tray the renderer is discarded. So the SPA pushes only the
-// identity and label of each pin, and Qt fetches the readings itself.
+// Qt cannot ask the SPA for values once the window is in the tray (the renderer is
+// discarded), so the SPA pushes only the identity and label of each pin and Qt fetches
+// the readings itself.
 //
-// Only sensor pins are pushed. `pinnedIds` also holds dashboard UIDs, which are
-// distinguished here by matching against the known sensor set rather than by guessing
-// at the id format.
+// `pinnedIds` also holds dashboard UIDs. Sensor pins are told apart by matching the
+// known sensor set rather than by guessing at the id format.
 //
-// Colour and route are resolved here rather than in Qt: the colour falls back through
-// the same accessor the Monitoring panel uses, and channelRoute deliberately sends a
-// controllable fan to its Cooling page and a custom sensor to its editor. Duplicating
-// either rule in C++ would let the tray drift away from the rest of the UI. The unit of a
-// speed value is read from the label here for the same reason.
+// Colour, route, and speed unit are resolved here rather than in Qt: duplicating those
+// rules in C++ would let the tray drift away from the rest of the UI.
 
 import type { Device, UID } from '@/models/Device'
 import type { ChannelUnitOf } from '@/shell/channelUnit.ts'
 import { monitoringSensors } from '@/shell/monitoring/sensors.ts'
 import { pinId } from '@/shell/cooling/channels.ts'
 
-// No cap: the user pinned these deliberately, and the tray moves them into a submenu
-// once there are enough to crowd the main menu. Readings cost one bulk request per poll
-// regardless of how many are pinned, so the list length does not drive request volume.
+// No cap: the tray moves a long list into a submenu, and readings cost one bulk
+// request per poll however many are pinned.
 
 export interface QtPinnedSensor {
     deviceUid: UID
     channelName: string
     label: string
     isTemp: boolean
-    /** Effective colour (user's if set, else the generated default), as the panel shows it. */
     color: string
-    /** Resolved canonical target, so Qt never has to reimplement channelRoute. */
     route: string
-    /** Unit of the speed value when the label names one. Absent means rpm. */
+    /** Absent means rpm. */
     unit?: string
 }
 
@@ -52,7 +44,7 @@ export function buildPinnedSensors(
             known.set(pinId(sensor.deviceUID, sensor.channelName), sensor)
         }
     }
-    // pinnedIds order is the user's chosen order, so preserve it.
+    // pinnedIds order is the user's chosen order.
     return pinnedIds
         .map((id) => known.get(id))
         .filter((s): s is NonNullable<typeof s> => s != null)

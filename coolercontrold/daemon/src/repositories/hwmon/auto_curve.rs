@@ -1,30 +1,21 @@
 // SPDX-FileCopyrightText: 2025 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! This module handles the `auto_points` for hwmon devices.
+//! hwmon `auto_point` firmware curves.
 //! See: `https://www.kernel.org/doc/Documentation/hwmon/sysfs-interface`
 //!
-//! It seems not all device drivers 100% follow the standard above, so there is some flexibility
-//! built in. The main access points:
+//! Not all drivers follow the standard, so the access points are handled flexibly:
 //!
-//! `pwm[1-*]_enable`
-//! Works the same for normal pwm fans as well, with `2` being auto-mode.
+//! `pwm[1-*]_enable`: `2` is auto-mode, as for normal pwm fans.
 //!
-//! `pwm[1-*]_auto_channels_temp`
-//! This is how temperature-associated curve points are assigned to specific fan channels.
-//! If this is present, then multi-temperature auto curves should be supported.
+//! `pwm[1-*]_auto_channels_temp`: assigns temperature-associated curve points to fan channels.
+//! Its presence means multi-temperature auto curves are supported.
 //!
-//! `temp[1-*]_auto_point[1-*]_[pwm|temp]`
-//! These files contain the temperature-based curve points, or curves that are assigned
-//! to specific temperature channels.
-//! This looks to sometimes also appear for pwm-based curves, particularly if the *_temp point
-//! is not available. (*_pwm only) In those cases, the temperature values for the points are fixed.
-//! These devices unfortunately need to be handled individually - as there's no way to know what the
-//! fixed temperature values are without looking at the kernel module documentation.
+//! `temp[1-*]_auto_point[1-*]_[pwm|temp]`: curve points assigned to temperature channels.
+//! Some drivers expose only `*_pwm` here. The temperature of each point is then fixed and
+//! documented only by the kernel module, so those devices are handled individually.
 //!
-//! `pwm[1-*]_auto_point[1-*]_[pwm|temp]`
-//! These files contain the pwm-associated curve points that can be set, or curves
-//! that are assigned to specific fan channels. i.e. pwm1 and pwm2.
+//! `pwm[1-*]_auto_point[1-*]_[pwm|temp]`: curve points assigned to fan channels.
 
 use crate::device::{Duty, Temp};
 use crate::repositories::hwmon::device_io::DeviceIo;
@@ -46,9 +37,7 @@ type CurvePWM = u8;
 
 const PATTERN_TEMP_AUTO_POINT: &str =
     r"^temp(?P<temp_number>\d+)_auto_point(?P<point_number>\d+)_(?P<type>pwm|temp)$";
-// This is used to assign temp-associated curves to pwm channels
 macro_rules! format_pwm_auto_channels_temp { ($($arg:tt)*) => {{ format!("pwm{}_auto_channels_temp", $($arg)*) }}; }
-// This is currently only used by the nct6775 driver (for many devices)
 macro_rules! format_pwm_temp_sel { ($($arg:tt)*) => {{ format!("pwm{}_temp_sel", $($arg)*) }}; }
 macro_rules! format_pwm_auto_point_exists { ($($arg:tt)*) => {{ format!("pwm{}_auto_point1_pwm", $($arg)*) }}; }
 macro_rules! format_pwm_auto_point_regex { ($($arg:tt)*) => {{ format!(r"^pwm{}_auto_point(?P<point_number>\d+)_(?P<type>pwm|temp)$", $($arg)*) }}; }
@@ -59,21 +48,15 @@ macro_rules! format_temp_auto_point_pwm { ($($arg:tt)*) => {{ format!("temp{}_au
 macro_rules! format_temp_auto_point_temp { ($($arg:tt)*) => {{ format!("temp{}_auto_point{}_temp", $($arg)*) }}; }
 const CURVE_RANGE_PWM: RangeInclusive<CurvePWM> = 0..=255;
 const CURVE_RANGE_DUTY: RangeInclusive<CurvePWM> = 0..=100;
-const CURVE_RANGE_TEMP: RangeInclusive<CurveTemp> = 0..=100_000; // millidegrees
-                                                                 // These devices from the nzxt-kraken3 driver require special handling
+const CURVE_RANGE_TEMP: RangeInclusive<CurveTemp> = 0..=100_000;
 const DEVICE_NAMES_NZXT_KRAKEN3: [&str; 3] = ["z53", "kraken2023", "kraken2023elite"];
 const POINT_LENGTH_NZXT_KRAKEN3: u8 = 40;
 const CURVE_RANGE_TEMP_NZXT_KRAKEN3: RangeInclusive<CurveTemp> = 20..=59;
-const DISABLED_DRIVER_NAMES: [&str; 1] = ["it87"]; // Driver's that have issues or poor implementation for auto curves
+// it87's auto point interface is non-standard, so firmware profiles there only log warnings.
+const DISABLED_DRIVER_NAMES: [&str; 1] = ["it87"];
 
-/// This initializes pwm channels that support auto curves.
-///
-/// This function currently supports fans that also have pwmN controls (fixed speed), which
-/// looks to be the vast majority of drivers.
-///
-/// There are two types of auto curves:
-/// 1. Temperature-based curves (for chips that support multiple temperature channels with curves)
-/// 2. PWM-based curves
+/// Only fans that also have pwmN controls (fixed speed) are supported, which looks to be the
+/// vast majority of drivers.
 pub async fn init_auto_curve_fans(
     base_path: &Path,
     fans: &mut Vec<HwmonChannelInfo>,
@@ -87,7 +70,7 @@ pub async fn init_auto_curve_fans(
     }
     for fan in fans {
         if fan.caps.is_fan_controllable().not() {
-            continue; // we only support fans that have pwmN controls
+            continue;
         }
         if is_temp_sel(base_path, fan.number) {
             init_temp_sel_pwm_based_curve(base_path, fan, device_name, io).await?;
@@ -102,8 +85,6 @@ pub async fn init_auto_curve_fans(
     Ok(())
 }
 
-/// Checks for the existence of `pwm[1-*]_auto_channels_temp` for this fan channel, which
-/// indicates that this fan channel supports temperature-associated auto curves.
 fn is_temp_based(base_path: &Path, fan_number: u8) -> bool {
     cc_fs::exists(base_path.join(format_pwm_auto_channels_temp!(fan_number).as_str()))
 }
@@ -112,10 +93,8 @@ fn is_pwm_based(base_path: &Path, fan_number: u8) -> bool {
     cc_fs::exists(base_path.join(format_pwm_auto_point_exists!(fan_number).as_str()))
 }
 
-/// Checks for the existence of `pwm[1-*]_temp_sel` for this fan channel, which
-/// indicates that this device supports temperature-based but PWM-associated auto curves,
-/// with temperature selectors for each PWM channel.
-/// This is currently only known to by used by the `nct6775` kernel driver.
+/// `pwm[1-*]_temp_sel` marks temperature-based but PWM-associated auto curves, with a temperature
+/// selector per PWM channel. Only the `nct6775` kernel driver is known to use it.
 fn is_temp_sel(base_path: &Path, fan_number: u8) -> bool {
     cc_fs::exists(base_path.join(format_pwm_temp_sel!(fan_number).as_str()))
         && is_pwm_based(base_path, fan_number)
@@ -194,7 +173,6 @@ fn init_temp_based_curve(base_path: &Path, fan: &mut HwmonChannelInfo) -> Result
 }
 
 fn init_pwm_based_curve(base_path: &Path, fan: &mut HwmonChannelInfo) -> Result<()> {
-    // standard case for pwm-associated curve points
     let regex_pwm_auto_points = Regex::new(format_pwm_auto_point_regex!(fan.number).as_str())?;
     let mut can_set_pwm_point_values = false;
     let mut can_set_temp_point_values = false;
@@ -260,7 +238,6 @@ async fn init_temp_sel_pwm_based_curve(
     device_name: &str,
     io: &DeviceIo,
 ) -> Result<()> {
-    // This is currently only known to by used by the `nct6775` kernel driver.
     let regex_pwm_auto_points = Regex::new(format_pwm_auto_point_regex!(fan.number).as_str())?;
     let mut can_set_pwm_point_values = false;
     let mut can_set_temp_point_values = false;
@@ -354,8 +331,6 @@ pub async fn apply_curve(
                 .get(&temp_channel_info.name)
                 .copied()
                 .with_context(|| {
-                    // If there is not a curve_length stored for this temp source channel
-                    // than firmware-profiles are not supported for this temp source
                     let available_temp_names = temp_lengths.keys().map(ToString::to_string).collect::<Vec<String>>().join(", ");
                     format!("Firmware Curves for temperature channel: {} are not supported. Please use one of: [{available_temp_names}]", temp_channel_info.name)
                 })?;
@@ -411,7 +386,6 @@ fn normalize_speed_profile(
                 .min(CURVE_RANGE_PWM.start().max(&pwm_value))
         };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        // to millidegrees
         let temp_millidegrees = (temp * 1000.0).round() as CurveTemp;
         let clamped_temp = if CURVE_RANGE_TEMP.contains(&temp_millidegrees) {
             temp_millidegrees
@@ -428,7 +402,6 @@ fn normalize_speed_profile(
         };
         normalized_curve.push((clamped_temp, clamped_pwm));
     }
-    // add any missing points:
     let last_point = *normalized_curve
         .last()
         .expect("Should be at least one point");
@@ -438,11 +411,7 @@ fn normalize_speed_profile(
     normalized_curve
 }
 
-/// Caps the speed profile to the max number of points allowed by the hwmon curve.
-///
-/// If the speed profile is longer than the fan curve, we truncate the speed profile to the
-/// max number of points allowed by the fan curve. We keep the last point as reference for
-/// the fan curve, safety-wise, but allow setting it truncated.
+/// A profile longer than the hwmon curve is truncated, keeping its last point for safety.
 fn cap_speed_profile(speed_profile: &[(Temp, Duty)], fan_curve_length: usize) -> Vec<(Temp, Duty)> {
     let mut capped_profile = speed_profile.to_vec();
     if capped_profile.len() > fan_curve_length {
@@ -452,7 +421,7 @@ fn cap_speed_profile(speed_profile: &[(Temp, Duty)], fan_curve_length: usize) ->
                 Graph Profile to match the number of points allowed by the device fan curve.",
             capped_profile.len()
         );
-        capped_profile.truncate(fan_curve_length - 1); // remove all but the last point
+        capped_profile.truncate(fan_curve_length - 1);
         capped_profile.push(speed_profile.last().copied().unwrap_or((100., 100_u8)));
     }
     capped_profile
@@ -568,8 +537,6 @@ async fn set_temp_auto_point_temp(
         })
 }
 
-/// This applies the temperature curve to the pwm channel, so that the pwm channel uses the
-/// specified temperature channel's curve.
 async fn apply_temp_curve_to_pwm_channel(
     base_path: &Path,
     temp_channel_number: u8,
@@ -587,18 +554,12 @@ async fn apply_temp_curve_to_pwm_channel(
         })
 }
 
-/// This handles the special case of the `nzxt-kraken3` driver.
-///
-/// It contains a pwm-bases auto curve, but with the `temp` prefix and no `temp` suffixes.
-/// This indicates that the temperature point values are fixed, and cannot be changed,
-/// and so only setting `pwm` values is supported, for each temperature degree (point number) in
-/// it's self-defined range: [20-49] degrees. Each of the 40 points is a fixed temperature value
-/// in this range.
+/// The `nzxt-kraken3` driver exposes a pwm-based curve under the `temp` prefix with no `temp`
+/// suffixes: the temperature of each of its 40 points is fixed, one per degree in [20-59], so
+/// only `pwm` values can be set.
 ///
 /// See: `https://docs.kernel.org/hwmon/nzxt-kraken3.html`
 fn init_kraken3_auto_curve(base_path: &Path, fan: &mut HwmonChannelInfo) -> Result<()> {
-    // the kraken auto points use the temp prefix, even though they're pwm-associated, so we treat
-    // them like pwm_auto_points.
     let regex_temp_auto_points = Regex::new(format_temp_auto_point_regex!(fan.number).as_str())?;
     let mut found_auto_points = false;
     let mut can_set_pwm_point_values = false;
@@ -695,8 +656,7 @@ fn interpolate_kraken3_curve(speed_profile: &[(Temp, Duty)]) -> Vec<CurvePWM> {
         normalized_profile.push((f64::from(clamped_temp), clamped_duty));
     }
     for temp in CURVE_RANGE_TEMP_NZXT_KRAKEN3 {
-        // the kraken3 driver only allows setting pwm values and the temp values are fixed,
-        // so we interpolate to get the full range of pwm values.
+        // The temp of each kraken3 point is fixed, so the profile is interpolated onto all of them.
         let duty = engine::utils::interpolate_profile(&normalized_profile, f64::from(temp));
         let pwm_value = fans::duty_to_pwm_value(duty);
         interpolated_pwms.push(pwm_value);
@@ -720,7 +680,7 @@ async fn apply_kraken3_curve(
     }
     for (index, pwm) in interpolated_pwms.into_iter().enumerate() {
         let point = index + 1;
-        // the kraken3 uses temp, since it has fixed temp values (doesn't make sense to me, but hey)
+        // kraken3 points use the temp prefix: see `init_kraken3_auto_curve`.
         set_temp_auto_point_pwm(base_path, pwm_channel_number, point, pwm, io).await?;
     }
     Ok(())
@@ -735,7 +695,6 @@ mod tests {
     use std::path::PathBuf;
 
     struct HwmonFileContext {
-        /// Owns the fixture directory, which is removed when the context drops.
         _dir: tempfile::TempDir,
         test_base_path: PathBuf,
     }
@@ -754,7 +713,6 @@ mod tests {
     fn is_temp_based_success() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(
                 test_base_path.join("pwm1_auto_channels_temp"),
@@ -763,10 +721,8 @@ mod tests {
             .await
             .unwrap();
 
-            // when
             let result = is_temp_based(test_base_path, 1);
 
-            // then
             assert!(result);
         });
     }
@@ -776,7 +732,6 @@ mod tests {
     fn is_temp_based_missing() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(
                 test_base_path.join("pwm8_auto_channels_temp"),
@@ -785,10 +740,8 @@ mod tests {
             .await
             .unwrap();
 
-            // when
             let result = is_temp_based(test_base_path, 1);
 
-            // then
             assert!(
                 result.not(),
                 "pwm number is different and should return false"
@@ -801,16 +754,13 @@ mod tests {
     fn is_pwm_based_success() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("pwm1_auto_point1_pwm"), b"1".to_vec())
                 .await
                 .unwrap();
 
-            // when
             let result = is_pwm_based(test_base_path, 1);
 
-            // then
             assert!(result);
         });
     }
@@ -820,16 +770,13 @@ mod tests {
     fn is_pwm_based_missing() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("pwm8_auto_point1_pwm"), b"1".to_vec())
                 .await
                 .unwrap();
 
-            // when
             let result = is_pwm_based(test_base_path, 1);
 
-            // then
             assert!(
                 result.not(),
                 "pwm number is different and should return false"
@@ -840,49 +787,38 @@ mod tests {
     #[test]
     #[serial]
     fn cap_speed_profile_truncates_and_keeps_last() {
-        // given
         let profile = vec![(20.0, 10u8), (40.0, 50u8), (60.0, 80u8), (80.0, 100u8)];
         let fan_curve_length = 3usize;
 
-        // when
         let capped = cap_speed_profile(&profile, fan_curve_length);
 
-        // then
         assert_eq!(capped.len(), fan_curve_length);
         assert_eq!(capped[0], (20.0, 10u8));
         assert_eq!(capped[1], (40.0, 50u8));
-        // last element should be the original last from the input
         assert_eq!(capped[2], (80.0, 100u8));
     }
 
     #[test]
     #[serial]
     fn normalize_speed_profile_clamps_and_fills() {
-        // given
-        // Includes out-of-range values to exercise clamping
         let profile = vec![(
-            -10.0, // below min temp
+            -10.0,
             255u8, // above 100% duty, but treated as duty in percent by duty_to_pwm_value
         )];
         let curve_len = 3usize;
 
-        // when
         let normalized = normalize_speed_profile(&profile, curve_len);
 
-        // then
         assert_eq!(normalized.len(), curve_len);
-        // temp should be clamped to 0..=100_000 and rounded to u32
         assert!(
             normalized[0].0 >= *CURVE_RANGE_TEMP.start()
                 && normalized[0].0 <= *CURVE_RANGE_TEMP.end()
         );
         assert_eq!(normalized[0].0, 0);
-        // pwm value should be within 0..=255
         assert!(
             normalized[0].1 >= *CURVE_RANGE_PWM.start()
                 && normalized[0].1 <= *CURVE_RANGE_PWM.end()
         );
-        // remaining points should be filled with the last point
         assert_eq!(normalized[1], normalized[0]);
         assert_eq!(normalized[2], normalized[0]);
     }
@@ -890,17 +826,11 @@ mod tests {
     #[test]
     #[serial]
     fn normalize_speed_profile_output() {
-        // given
-        let profile = vec![(
-            40.3, // 40.3C
-            50u8, // 50%
-        )];
+        let profile = vec![(40.3, 50u8)];
         let curve_len = 2usize;
 
-        // when
         let normalized = normalize_speed_profile(&profile, curve_len);
 
-        // then
         assert_eq!(normalized[0].0, 40_300);
         assert_eq!(normalized[0].1, 128);
     }
@@ -908,16 +838,11 @@ mod tests {
     #[test]
     #[serial]
     fn interpolate_kraken3_curve_basic() {
-        // given
-        // A simple 2-point profile spanning the kraken range to check length and rough behavior
         let profile = vec![(20.0, 0u8), (59.0, 100u8)];
 
-        // when
         let pwms = interpolate_kraken3_curve(&profile);
 
-        // then
         assert_eq!(pwms.len(), POINT_LENGTH_NZXT_KRAKEN3 as usize);
-        // endpoints should map close to min/max after conversion (within bounds 0..=255)
         assert!(!pwms.is_empty());
         assert!(pwms.last().is_some());
         assert!(pwms[0] <= *CURVE_RANGE_PWM.end());
@@ -932,7 +857,6 @@ mod tests {
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
-            // given: create temp1_auto_point{1..40}_pwm to simulate kraken3
             for i in 1..=POINT_LENGTH_NZXT_KRAKEN3 as usize {
                 let name = format!("temp1_auto_point{i}_pwm");
                 cc_fs::write(test_base_path.join(name), b"0".to_vec())
@@ -945,10 +869,8 @@ mod tests {
                 ..Default::default()
             };
 
-            // when
             let res = init_kraken3_auto_curve(test_base_path, &mut fan);
 
-            // then
             assert!(res.is_ok());
             match fan.auto_curve {
                 AutoCurveInfo::PWM { point_length } => {
@@ -965,7 +887,6 @@ mod tests {
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
-            // given: two temps with different number of points
             cc_fs::write(
                 test_base_path.join("temp1_auto_point1_temp"),
                 b"20".to_vec(),
@@ -1000,10 +921,8 @@ mod tests {
                 ..Default::default()
             };
 
-            // when
             let res = init_temp_based_curve(test_base_path, &mut fan);
 
-            // then
             assert!(res.is_ok());
             match fan.auto_curve {
                 AutoCurveInfo::Temp { temp_lengths } => {
@@ -1021,7 +940,6 @@ mod tests {
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
-            // given
             cc_fs::write(test_base_path.join("pwm1_auto_point1_temp"), b"20".to_vec())
                 .await
                 .unwrap();
@@ -1041,10 +959,8 @@ mod tests {
                 ..Default::default()
             };
 
-            // when
             let res = init_pwm_based_curve(test_base_path, &mut fan);
 
-            // then
             assert!(res.is_ok());
             match fan.auto_curve {
                 AutoCurveInfo::PWM { point_length } => assert_eq!(point_length, 2),
@@ -1059,8 +975,6 @@ mod tests {
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
-            // given
-            // Pre-create files which apply_pwm_curve will write to
             cc_fs::write(test_base_path.join("pwm1_auto_point1_pwm"), b"".to_vec())
                 .await
                 .unwrap();
@@ -1081,7 +995,6 @@ mod tests {
             };
             let curve = vec![(30_000u32, 100u8), (40_000u32, 120u8)];
 
-            // when
             let res = apply_pwm_curve(
                 test_base_path,
                 channel.number,
@@ -1090,7 +1003,6 @@ mod tests {
             )
             .await;
 
-            // then
             assert!(res.is_ok());
             let pwm1 = cc_fs::read_sysfs(test_base_path.join("pwm1_auto_point1_pwm"))
                 .await
@@ -1117,7 +1029,6 @@ mod tests {
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
-            // given
             cc_fs::write(test_base_path.join("temp1_auto_point1_pwm"), b"".to_vec())
                 .await
                 .unwrap();
@@ -1131,7 +1042,6 @@ mod tests {
             };
             let curve = vec![(25_000u32, 80u8)];
 
-            // when
             let res = apply_temp_curve(
                 test_base_path,
                 temp_source_channel.number,
@@ -1140,7 +1050,6 @@ mod tests {
             )
             .await;
 
-            // then
             assert!(res.is_ok());
             let pwm = cc_fs::read_sysfs(test_base_path.join("temp1_auto_point1_pwm"))
                 .await
@@ -1159,14 +1068,12 @@ mod tests {
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
-            // given
             cc_fs::write(test_base_path.join("pwm1_auto_channels_temp"), b"".to_vec())
                 .await
                 .unwrap();
             let temp_channel_number: u8 = 2;
             let pwm_channel_number: u8 = 1;
 
-            // when
             let res = apply_temp_curve_to_pwm_channel(
                 test_base_path,
                 temp_channel_number,
@@ -1175,7 +1082,6 @@ mod tests {
             )
             .await;
 
-            // then
             assert!(res.is_ok());
             let val = cc_fs::read_sysfs(test_base_path.join("pwm1_auto_channels_temp"))
                 .await
@@ -1190,7 +1096,6 @@ mod tests {
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
-            // given: create files for all kraken points
             for i in 1..=POINT_LENGTH_NZXT_KRAKEN3 as usize {
                 let name = format!("temp1_auto_point{i}_pwm");
                 cc_fs::write(test_base_path.join(name), b"".to_vec())
@@ -1204,7 +1109,6 @@ mod tests {
             };
             let pwms = vec![128u8; POINT_LENGTH_NZXT_KRAKEN3 as usize];
 
-            // when
             let res = apply_kraken3_curve(
                 test_base_path,
                 channel.number,
@@ -1213,9 +1117,7 @@ mod tests {
             )
             .await;
 
-            // then
             assert!(res.is_ok());
-            // spot check a few points
             let p1 = cc_fs::read_sysfs(test_base_path.join("temp1_auto_point1_pwm"))
                 .await
                 .unwrap();
@@ -1236,7 +1138,6 @@ mod tests {
     fn is_temp_sel_success() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("pwm1_temp_sel"), b"1".to_vec())
                 .await
@@ -1245,10 +1146,8 @@ mod tests {
                 .await
                 .unwrap();
 
-            // when
             let result = is_temp_sel(test_base_path, 1);
 
-            // then
             assert!(result);
         });
     }
@@ -1258,16 +1157,13 @@ mod tests {
     fn is_temp_sel_missing_temp_sel() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("pwm1_auto_point1_pwm"), b"1".to_vec())
                 .await
                 .unwrap();
 
-            // when
             let result = is_temp_sel(test_base_path, 1);
 
-            // then
             assert!(
                 result.not(),
                 "should return false when pwm_temp_sel is missing"
@@ -1280,16 +1176,13 @@ mod tests {
     fn is_temp_sel_missing_pwm_based() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("pwm1_temp_sel"), b"1".to_vec())
                 .await
                 .unwrap();
 
-            // when
             let result = is_temp_sel(test_base_path, 1);
 
-            // then
             assert!(
                 result.not(),
                 "should return false when pwm_auto_point1_pwm is missing"
@@ -1303,15 +1196,12 @@ mod tests {
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
-            // given
             cc_fs::write(test_base_path.join("pwm2_auto_point3_pwm"), b"".to_vec())
                 .await
                 .unwrap();
 
-            // when
             let res = set_pwm_auto_point_pwm(test_base_path, 2, 3, 150, &DeviceIo::default()).await;
 
-            // then
             assert!(res.is_ok());
             let val = cc_fs::read_sysfs(test_base_path.join("pwm2_auto_point3_pwm"))
                 .await
@@ -1326,16 +1216,13 @@ mod tests {
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
-            // given
             cc_fs::write(test_base_path.join("pwm3_auto_point2_temp"), b"".to_vec())
                 .await
                 .unwrap();
 
-            // when
             let res =
                 set_pwm_auto_point_temp(test_base_path, 3, 2, 45_000, &DeviceIo::default()).await;
 
-            // then
             assert!(res.is_ok());
             let val = cc_fs::read_sysfs(test_base_path.join("pwm3_auto_point2_temp"))
                 .await
@@ -1350,16 +1237,13 @@ mod tests {
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
-            // given
             cc_fs::write(test_base_path.join("temp2_auto_point1_pwm"), b"".to_vec())
                 .await
                 .unwrap();
 
-            // when
             let res =
                 set_temp_auto_point_pwm(test_base_path, 2, 1, 200, &DeviceIo::default()).await;
 
-            // then
             assert!(res.is_ok());
             let val = cc_fs::read_sysfs(test_base_path.join("temp2_auto_point1_pwm"))
                 .await
@@ -1374,16 +1258,13 @@ mod tests {
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
-            // given
             cc_fs::write(test_base_path.join("temp3_auto_point4_temp"), b"".to_vec())
                 .await
                 .unwrap();
 
-            // when
             let res =
                 set_temp_auto_point_temp(test_base_path, 3, 4, 60_000, &DeviceIo::default()).await;
 
-            // then
             assert!(res.is_ok());
             let val = cc_fs::read_sysfs(test_base_path.join("temp3_auto_point4_temp"))
                 .await

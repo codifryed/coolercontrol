@@ -76,9 +76,6 @@ const selectedOffset: Ref<number | undefined> = ref()
 const selectedPointIndex: Ref<number | undefined> = ref()
 const tableDataKey: Ref<number> = ref(0)
 
-// THIS IS ALMOST A STRAIGHT COPY from OverlayProfileEditorChart
-//------------------------------------------------------------------------------------------------------------------------------------------
-// User Control Graph
 const defaultSymbolSize: number = deviceStore.getREMSize(1.0)
 const defaultSymbolColor: string = colors.themeColors.bg_two
 const selectedSymbolSize: number = deviceStore.getREMSize(1.25)
@@ -295,18 +292,15 @@ const option = {
                 width: 6,
                 type: 'solid',
                 shadowColor: undefined,
-                // size of the blur around the line:
                 shadowBlur: 20,
             },
             emphasis: {
-                disabled: true, // won't work anyway with our draggable graphics that lay on top
+                disabled: true, // the draggable graphics on top block it
             },
-            // This is for the symbols that don't have draggable graphics on top, aka the last point
             cursor: 'no-drop',
             data: data,
         },
         {
-            // Invisible wide line for easier click hit detection
             id: 'hit-area',
             type: 'line',
             smooth: 0.0,
@@ -323,7 +317,6 @@ const option = {
             data: data,
         },
         {
-            // this is used as a non-interactable line area style
             id: 'line-area',
             type: 'line',
             smooth: 0.0,
@@ -340,7 +333,7 @@ const option = {
                     0,
                     1,
                     0,
-                    0, // this point is set once graph is rendered
+                    0, // set once the graph is rendered
                     [
                         {
                             offset: 0,
@@ -370,14 +363,12 @@ const option = {
 }
 
 const controlPointMotionForDutyX = (posX: number, selectedPointIndex: number): void => {
-    // We use 1 whole degree of separation between points so point index works perfect:
+    // Points stay at least 1% duty apart, so a point's index bounds its duty range.
     const minActivePosition = dutyMin + selectedPointIndex
     const maxActivePosition = dutyMax - (data.length - (selectedPointIndex + 1))
     if (selectedPointIndex === 0) {
-        // starting point is horizontally fixed
         posX = minActivePosition
     } else if (selectedPointIndex === data.length - 1) {
-        // final point is horizontally fixed
         posX = maxActivePosition
     }
     if (posX < minActivePosition) {
@@ -386,15 +377,13 @@ const controlPointMotionForDutyX = (posX: number, selectedPointIndex: number): v
         posX = maxActivePosition
     }
     data[selectedPointIndex].value[0] = posX
-    // handle the points above the current point
     for (let i = selectedPointIndex + 1; i < data.length; i++) {
-        const indexDiff = i - selectedPointIndex // index difference = 1% duty difference
+        const indexDiff = i - selectedPointIndex
         const comparisonLimit = posX + indexDiff
         if (data[i].value[0] <= comparisonLimit) {
             data[i].value[0] = comparisonLimit
         }
     }
-    // handle points below the current point
     for (let i = 0; i < selectedPointIndex; i++) {
         const indexDiff = selectedPointIndex - i
         const comparisonLimit = posX - indexDiff
@@ -415,7 +404,6 @@ const controlPointMotionForOffsetY = (posY: number, selectedPointIndex: number):
     emit('offsetProfile', collectPoints())
 }
 
-//----------------------------------------------------------------------------------------------------------------------
 const controlGraph = ref<InstanceType<typeof VChart> | null>(null)
 const wizardPanel = ref<HTMLElement | null>(null)
 const profileDisplay = ref<HTMLElement | null>(null)
@@ -426,7 +414,7 @@ const setDutyAndOffsetValues = (dataIndex: number): void => {
 }
 
 const onPointDragging = (dataIndex: number, posXY: [number, number]): void => {
-    // Point dragging needs to be very fast and efficient. We'll set the points to their allowed positions on drag end
+    // Dragging must stay cheap, so constraints are applied on drag end.
     data[dataIndex].value = posXY
     controlGraph.value?.setOption({
         series: [
@@ -438,7 +426,6 @@ const onPointDragging = (dataIndex: number, posXY: [number, number]): void => {
 }
 
 const afterPointDragging = (dataIndex: number, posXY: [number, number]): void => {
-    // what needs to happen AFTER the dragging is done:
     controlPointMotionForDutyX(posXY[0], dataIndex)
     controlPointMotionForOffsetY(posXY[1], dataIndex)
     controlGraph.value?.setOption({
@@ -508,7 +495,7 @@ const createGraphicDataFromPointData = () => {
             shape: {
                 cx: 0,
                 cy: 0,
-                r: selectedSymbolSize / 2 + 3, // a little extra space to make it easier to click
+                r: selectedSymbolSize / 2 + 3, // extra radius makes the point easier to grab
             },
             cursor: 'grab',
             silent: false,
@@ -516,7 +503,7 @@ const createGraphicDataFromPointData = () => {
             draggable: true,
             ondrag: function (eChartEvent: any) {
                 if (eChartEvent?.event?.buttons !== 1) {
-                    return // only apply on left button press
+                    return
                 }
                 const posXY = (controlGraph.value?.convertFromPixel('grid', [
                     (this as any).x,
@@ -527,10 +514,8 @@ const createGraphicDataFromPointData = () => {
                 this.cursor = 'grabbing'
             },
             onmouseup: function () {
-                // We use 'onmouseup' instead of 'ondragend' here because onmouseup is only triggered in ECharts by the release
-                // of the left mouse button, and ondragend is triggered by both left and right mouse buttons,
-                // causing undesired behavior when deleting a selected point.
-                // NOTE: the button number returned in both functions is 0 (none)
+                // onmouseup, not ondragend: ECharts fires ondragend on a right-button release too,
+                // which broke deleting a selected point. Both report button 0, so it cannot be checked.
                 const posXY = (controlGraph.value?.convertFromPixel('grid', [
                     (this as any).x,
                     (this as any).y,
@@ -540,7 +525,7 @@ const createGraphicDataFromPointData = () => {
                 this.cursor = 'grab'
             },
             ondragend: function () {
-                // the only real benefit of ondragend, is that it works even when the point has moved out of scope of the graph
+                // ondragend still fires when the point is dragged off the graph, where onmouseup does not.
                 const [posX, posY] = (controlGraph.value?.convertFromPixel('grid', [
                     (this as any).x,
                     (this as any).y,
@@ -553,27 +538,25 @@ const createGraphicDataFromPointData = () => {
             },
             onmouseover: function (eChartEvent: any) {
                 if (eChartEvent?.event?.buttons !== 0) {
-                    // EChart button numbers are different. 0=None, 1=Left, 2=Right
-                    return // only react when no buttons are pressed (better drag UX)
+                    return
                 }
                 dutyOffsetTextWatchStopper()
                 setDutyAndOffsetValues(dataIndex)
-                selectedPointIndex.value = dataIndex // sets the selected point on move over
+                selectedPointIndex.value = dataIndex
                 showTooltip(dataIndex)
                 this.cursor = 'grab'
             },
             onmouseout: function (eChartEvent: any) {
                 if (eChartEvent?.event?.buttons !== 0) {
-                    return // only react when no buttons are pressed (better drag UX)
+                    return
                 }
-                dutyOffsetTextWatchStopper() // make sure we stop and runny watchers before changing the reference
+                dutyOffsetTextWatchStopper()
                 dutyOffsetTextWatchStopper = createWatcherOfDutyOffsetText()
                 hideTooltip()
             },
             z: 100,
         }
     }
-    // clear and push
     graphicData.length = 0
     graphicData.push(
         ...data.map((item, dataIndex) => createGraphicDataForPoint(dataIndex, item.value)),
@@ -581,7 +564,6 @@ const createGraphicDataFromPointData = () => {
 }
 
 const createDraggableGraphics = (): void => {
-    // Add shadow circles (which is not visible) to enable drag.
     createGraphicDataFromPointData()
     controlGraph.value?.setOption({ graphic: graphicData })
     graphicsCreated = true
@@ -599,7 +581,7 @@ const addPointToLine = (params: any) => {
         params.offsetX,
         params.offsetY,
     ]) as [number, number]) ?? [0, 0]
-    // Clamp offset to min/max (with hi-res graphs, sometimes it went out of max bounds)
+    // On hi-res graphs the converted offset can land past its bounds.
     posXY[1] = Math.min(Math.max(posXY[1], offsetMin), offsetMax)
     let indexToInsertAt = 1
     for (const [i, point] of data.entries()) {
@@ -615,7 +597,6 @@ const addPointToLine = (params: any) => {
             color: selectedSymbolColor,
         },
     })
-    // best to recreate all the graphics for this
     createGraphicDataFromPointData()
     // @ts-ignore
     option.series[0].data = data
@@ -644,12 +625,11 @@ const addPointToLine = (params: any) => {
         true,
     )
     controlGraph.value?.setOption(option)
-    // select the new point under the cursor:
     dutyOffsetTextWatchStopper()
     setDutyAndOffsetValues(indexToInsertAt)
-    // this needs a bit of time for the graph to refresh before being set correctly:
+    // Selecting before the graph refreshes does not take.
     setTimeout(() => (selectedPointIndex.value = indexToInsertAt), 50)
-    setTimeout(() => showTooltip(indexToInsertAt), 350) // wait until point animation is complete before showing tooltip
+    setTimeout(() => showTooltip(indexToInsertAt), 350) // after the point animation ends
     tableDataKey.value++
     emit('offsetProfile', collectPoints())
 }
@@ -657,7 +637,7 @@ const addPointToLine = (params: any) => {
 const deletePointFromLine = (params: any) => {
     if (params.componentType !== 'graphic' || params.event?.target?.id == null) {
         if (params.stop) {
-            params.stop() // this stops any context menu from appearing in the graph
+            params.stop()
         }
         return
     }
@@ -667,14 +647,13 @@ const deletePointFromLine = (params: any) => {
     }
     const dataIndexToRemove: number = Number(params.event!.target!.id)
     if (dataIndexToRemove === 0 || dataIndexToRemove === data.length - 1) {
-        return // we don't remove first or last points
+        return
     }
     data.splice(dataIndexToRemove, 1)
-    // best to recreate all the graphics for this
     selectedPointIndex.value = undefined
     hideTooltip()
     createGraphicDataFromPointData()
-    // needed to properly remove the graphic from the graph instance:
+    // Needed to remove the deleted point's graphic from the chart instance.
     // @ts-ignore
     option.series[0].data = data
     // @ts-ignore
@@ -706,13 +685,8 @@ const deletePointFromLine = (params: any) => {
     emit('offsetProfile', collectPoints())
 }
 
-//--------------------------------------------------------------------------------------------------
-// Points Table Overlay
-
-// Minimum duty separation between points (1%)
 const MIN_DUTY_SEPARATION = 1
 
-// Points table position (local state, not persisted)
 // The wizard's profile has no UID yet, so its table position cannot be keyed to one: it opens at
 // the default and a move lasts for this wizard run.
 const tablePosition: Ref<OverlayPosition> = ref('bottom-right')
@@ -728,14 +702,12 @@ const cycleTablePosition = () => {
     tablePosition.value = tablePosition.value === 'top-left' ? 'bottom-right' : 'top-left'
 }
 
-// Select point from table
 const selectPointFromTable = (idx: number): void => {
     dutyOffsetTextWatchStopper()
     selectedPointIndex.value = idx
     setDutyAndOffsetValues(idx)
 }
 
-// Calculate min/max duty for a specific point index (for table editing)
 const getPointDutyMin = (idx: number): number => {
     return dutyMin + idx
 }
@@ -746,7 +718,6 @@ const getPointDutyMax = (idx: number): number => {
     return dutyMax - (data.length - 1 - idx)
 }
 
-// Update point value from table (reuses existing constraint functions)
 const updatePointFromTable = (idx: number, newDuty: number, newOffset: number): void => {
     selectPointFromTable(idx)
     controlPointMotionForDutyX(newDuty, idx)
@@ -767,7 +738,6 @@ const refreshGraphAfterTableEdit = (): void => {
     tableDataKey.value++
 }
 
-// Increment/decrement handlers for table cells
 const incrementPointDuty = (idx: number): void => {
     const newDuty = Math.min(data[idx].value[0] + 1, getPointDutyMax(idx))
     updatePointFromTable(idx, newDuty, data[idx].value[1])
@@ -788,7 +758,6 @@ const decrementPointOffset = (idx: number): void => {
     updatePointFromTable(idx, data[idx].value[0], newOffset)
 }
 
-// Scroll wheel handlers for table cells
 const handleDutyTableScroll = (event: WheelEvent, idx: number): void => {
     event.preventDefault()
     if (event.deltaY < 0) incrementPointDuty(idx)
@@ -801,7 +770,6 @@ const handleOffsetTableScroll = (event: WheelEvent, idx: number): void => {
     else decrementPointOffset(idx)
 }
 
-// Direct input handlers for table cells
 const handleDutyTableInput = (idx: number, value: number | null): void => {
     if (value == null || Number.isNaN(value) || idx === 0 || idx === data.length - 1) return
     const clampedDuty = Math.max(getPointDutyMin(idx), Math.min(value, getPointDutyMax(idx)))
@@ -814,15 +782,14 @@ const handleOffsetTableInput = (idx: number, value: number | null): void => {
     updatePointFromTable(idx, data[idx].value[0], clampedOffset)
 }
 
-// Press-and-hold repeat functionality for increment/decrement buttons
 let repeatTimeout: ReturnType<typeof setTimeout> | null = null
 let repeatInterval: ReturnType<typeof setInterval> | null = null
-const REPEAT_DELAY = 400 // Initial delay before repeat starts (ms)
-const REPEAT_RATE = 75 // Interval between repeats (ms)
+const REPEAT_DELAY = 400
+const REPEAT_RATE = 75
 
 const startRepeat = (action: () => void): void => {
     stopRepeat()
-    action() // Execute immediately on press
+    action()
     repeatTimeout = setTimeout(() => {
         repeatInterval = setInterval(action, REPEAT_RATE)
     }, REPEAT_DELAY)
@@ -839,24 +806,19 @@ const stopRepeat = (): void => {
     }
 }
 
-// Add point after the selected index
 const addPointFromTable = (afterIdx: number): void => {
     if (data.length >= profileMaxLength) return
-    if (afterIdx >= data.length - 1) return // Can't add after last point
+    if (afterIdx >= data.length - 1) return
 
-    // Calculate midpoint between current and next point
     const currentPoint = data[afterIdx].value
     const nextPoint = data[afterIdx + 1].value
 
-    // Ensure minimum duty separation
     const dutyGap = nextPoint[0] - currentPoint[0]
     const requiredGap = MIN_DUTY_SEPARATION * 2
 
-    // If gap is too small, try to make room by moving adjacent points
     if (dutyGap < requiredGap) {
         const deficit = requiredGap - dutyGap
 
-        // Calculate how much room we have to move each point
         let lowerMinDuty: number
         if (afterIdx === 0) {
             lowerMinDuty = dutyMin
@@ -873,10 +835,8 @@ const addPointFromTable = (afterIdx: number): void => {
         }
         const upperRoom = Math.max(0, upperMaxDuty - nextPoint[0])
 
-        // Check if we have enough total room
-        if (lowerRoom + upperRoom < deficit) return // Can't make enough room
+        if (lowerRoom + upperRoom < deficit) return
 
-        // Move points to make room
         const lowerMove = Math.min(lowerRoom, deficit)
         const upperMove = deficit - lowerMove
         if (lowerMove > 0) currentPoint[0] -= lowerMove
@@ -927,10 +887,9 @@ const addPointFromTable = (afterIdx: number): void => {
     emit('offsetProfile', collectPoints())
 }
 
-// Remove point at index
 const removePointFromTable = (idx: number): void => {
     if (data.length <= profileMinLength) return
-    if (idx === 0 || idx === data.length - 1) return // Can't remove first/last
+    if (idx === 0 || idx === data.length - 1) return
 
     data.splice(idx, 1)
     selectedPointIndex.value = undefined
@@ -945,12 +904,10 @@ const removePointFromTable = (idx: number): void => {
     emit('offsetProfile', collectPoints())
 }
 
-// Check if point can be removed
 const canRemovePoint = (idx: number): boolean => {
     return data.length > profileMinLength && idx !== 0 && idx !== data.length - 1
 }
 
-// Check if point can be added after this index
 const canAddPointAfter = (idx: number): boolean => {
     if (data.length >= profileMaxLength) return false
     if (idx >= data.length - 1) return false
@@ -962,7 +919,6 @@ const canAddPointAfter = (idx: number): boolean => {
 
     if (dutyGap >= requiredGap) return true
 
-    // Check if we can make room by moving adjacent points
     const deficit = requiredGap - dutyGap
     let lowerMinDuty: number
     if (idx === 0) {
@@ -982,8 +938,6 @@ const canAddPointAfter = (idx: number): boolean => {
 
     return lowerRoom + upperRoom >= deficit
 }
-
-//--------------------------------------------------------------------------------------------------
 
 const dutyScrolled = (event: WheelEvent): void => {
     if (selectedDuty.value == null) return
@@ -1060,7 +1014,6 @@ const updatePosition = (): void => {
         })),
     })
 }
-//----------------------------------------------------------------------------------------------------------------------
 
 const addScrollEventListeners = (): void => {
     // @ts-ignore
@@ -1083,7 +1036,6 @@ let graphicsCreated = false
 let graphicsTimeout: ReturnType<typeof setTimeout> | null = null
 
 onMounted(async () => {
-    // Make sure on selected Point change, that there is only one.
     watch(selectedPointIndex, (dataIndex) => {
         for (const [index, pointData] of data.entries()) {
             if (index === dataIndex) {
@@ -1101,18 +1053,17 @@ onMounted(async () => {
     window.addEventListener('resize', updateResponsiveGraphHeight)
     setTimeout(updateResponsiveGraphHeight)
 
-    // handle the graphics on graph resize & zoom
     controlGraph.value?.chart?.on('dataZoom', updatePosition)
     window.addEventListener('resize', updatePosition)
     addScrollEventListeners()
 
     graphicsTimeout = setTimeout(() => {
-        // debounce because we need to wait for the graph to be rendered
+        // Debounced so positions are read after the graph has rendered.
         debouncedUpdatePosition = _.debounce(updatePosition, 200, { leading: false })
         resizeObserver = new ResizeObserver(debouncedUpdatePosition)
         resizeObserver.observe(controlGraph.value?.$el)
-        createDraggableGraphics() // we need to create AFTER the element is visible and rendered
-    }, 500) // due to graph resizing, we really need a substantial delay on creation
+        createDraggableGraphics()
+    }, 500) // the graph must be visible and done resizing before the graphics are created
 })
 onUnmounted(() => {
     window.removeEventListener('resize', updateResponsiveGraphHeight)
@@ -1147,7 +1098,6 @@ const nextStep = () => {
                 @zr:click="addPointToLine"
                 @zr:contextmenu="deletePointFromLine"
             />
-            <!-- Points Table Overlay -->
             <div
                 class="absolute z-10 bg-bg-two/90 border border-border-one rounded-lg shadow-lg max-h-[calc(100vh-6rem)] overflow-y-auto"
                 :class="tablePositionClasses"
@@ -1188,12 +1138,10 @@ const nextStep = () => {
                             }"
                             @click="selectPointFromTable(idx)"
                         >
-                            <!-- Point Index -->
                             <td class="px-2 py-0.5 text-text-color-secondary">
                                 {{ idx + 1 }}
                             </td>
 
-                            <!-- Duty Cell with +/- buttons -->
                             <td class="pr-2 py-1">
                                 <div
                                     class="flex items-center justify-center gap-0.5"
@@ -1256,7 +1204,6 @@ const nextStep = () => {
                                 </div>
                             </td>
 
-                            <!-- Offset Cell with +/- buttons -->
                             <td class="pr-2 py-1">
                                 <div
                                     class="flex items-center justify-center gap-0.5"
@@ -1306,7 +1253,6 @@ const nextStep = () => {
                                 </div>
                             </td>
 
-                            <!-- Action buttons (add/remove) -->
                             <td class="px-1 py-0.5">
                                 <div class="flex gap-0.5 opacity-0 group-hover:opacity-100">
                                     <UiButton
@@ -1368,7 +1314,6 @@ const nextStep = () => {
 </template>
 
 <style scoped lang="scss">
-// Points table inputs: no native number spinners.
 .table-input::-webkit-outer-spin-button,
 .table-input::-webkit-inner-spin-button {
     -webkit-appearance: none;

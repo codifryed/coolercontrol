@@ -8,11 +8,8 @@ import { describe, expect, it } from 'vitest'
 import en from '@/i18n/locales/en.ts'
 import { ChannelVerdict, verdictDocsLink } from '@/models/DeviceHealth.ts'
 
-// The verdict labels are chosen in a switch inside the notice and badge
-// components rather than read from a table, so the static i18n sweep does see
-// them. These tests guard the two things the sweep cannot: that the set of
-// verdicts and the set of keys stay in step, and that the docs mapping does
-// not quietly lose an anchor.
+// These guard what the static i18n sweep cannot: that the verdicts and their
+// keys stay in step, and that the docs mapping does not quietly lose an anchor.
 
 const VERDICT_KEYS: Record<ChannelVerdict, string | undefined> = {
     [ChannelVerdict.Controllable]: undefined,
@@ -54,7 +51,7 @@ describe('channel verdicts', () => {
 
     it('sends an Apple device to the Apple page instead', () => {
         // These fans have no pwm file, so the laptops anchor describes
-        // hardware they are not. Every other device keeps the general anchor.
+        // hardware they are not.
         const general = verdictDocsLink(ChannelVerdict.PwmReadOnly)
         const intel = verdictDocsLink(ChannelVerdict.PwmReadOnly, 'applesmc')
         const silicon = verdictDocsLink(ChannelVerdict.NotSupportedByDriver, 'macsmc_hwmon')
@@ -75,7 +72,6 @@ describe('channel verdicts', () => {
         expect(verdictDocsLink(verdict, 'applesmc', 'MacBook Fans')).toBe(intel)
         // The Apple Silicon driver's name has a hyphen, its hwmon name does not.
         expect(verdictDocsLink(verdict, 'macsmc-hwmon', 'Mac Studio')).toBe(silicon)
-        // Without a known driver name the device name still decides.
         expect(verdictDocsLink(verdict, undefined, 'macsmc_hwmon')).toBe(silicon)
         expect(verdictDocsLink(verdict, 'platform', 'applesmc')).toBe(intel)
         expect(verdictDocsLink(verdict, undefined, 'MacBook Fans')).toBe(general)

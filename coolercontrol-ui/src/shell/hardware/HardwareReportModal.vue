@@ -4,9 +4,8 @@
 -->
 
 <script setup lang="ts">
-// Shows the hardware support report before it leaves the machine. The user
-// reads exactly what they are about to paste; nothing is sent anywhere by the
-// app itself. The daemon excludes serials and uuids when building the text.
+// The user reads exactly what they are about to paste; the app sends nothing itself.
+// The daemon excludes serials and uuids when building the text.
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { copyText } from '@/shell/clipboard'
@@ -47,9 +46,7 @@ async function load(): Promise<void> {
     loading.value = false
 }
 
-// Reload when opened and whenever the compact/full choice changes, so the
-// preview always shows the text the copy button will put on the clipboard. The
-// fences are the one difference, and they are formatting rather than content.
+// The preview always shows what copy puts on the clipboard, fences aside.
 watch(open, (isOpen) => {
     if (isOpen) void load()
 })

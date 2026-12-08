@@ -31,8 +31,8 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const { getLimitInfo } = useProfileLimitInfo()
 const deviceStore = useDeviceStore()
-// We need to use the raw state to watch for changes, as the pinia reactive proxy isn't properly
-// reacting to changes from Vue's shallowRef & triggerRef anymore.
+// Watch the raw state: the pinia reactive proxy does not react to changes from Vue's
+// shallowRef and triggerRef.
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 
@@ -90,14 +90,13 @@ const fillTempSources = () => {
             })
         }
         if (deviceSource.temps.length === 0) {
-            continue // when all of a devices temps are hidden
+            continue
         }
         tempSources.value.push(deviceSource)
     }
 }
 fillTempSources()
 
-// set chosenTemp on startup if set in profile
 if (props.tempSource != null) {
     for (const availableTempSource of tempSources.value) {
         if (availableTempSource.deviceUID !== props.tempSource.device_uid) {
@@ -165,7 +164,6 @@ const updateTemps = () => {
 }
 
 watch(settingsStore.allUIDeviceSettings, () => {
-    // update all temp sources:
     fillTempSources()
 })
 watch(rawStore.currentDeviceStatus, () => {

@@ -11,7 +11,6 @@ import {
 } from '../CCSettings.ts'
 import { ChannelExtensionNames } from '../SpeedOptions.ts'
 
-// What the daemon sends for GET /settings/devices.
 const daemonPayload = {
     uid: 'device-uid',
     name: 'nct6687',
@@ -41,7 +40,7 @@ describe('CoolerControlDeviceSettingsDTO', () => {
     it('sends back only the fields the daemon owns', () => {
         const settings = plainToInstance(CoolerControlDeviceSettingsDTO, daemonPayload)
 
-        // What actually reaches the daemon: JSON drops the undefined optionals.
+        // JSON drops the undefined optionals.
         const wire = JSON.parse(JSON.stringify(instanceToPlain(settings))) as {
             channel_settings: Record<string, Record<string, unknown>>
         }

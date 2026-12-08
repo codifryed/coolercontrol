@@ -36,12 +36,7 @@ macro_rules! format_fan_max { ($($arg:tt)*) => {{ format!("fan{}_max", $($arg)*)
 macro_rules! format_fan_output { ($($arg:tt)*) => {{ format!("fan{}_output", $($arg)*) }}; }
 macro_rules! format_fan_input { ($($arg:tt)*) => {{ format!("fan{}_input", $($arg)*) }}; }
 
-/// This is a `HWMon` repository extension for Apple hardware supported by the Linux Kernel.
-///
-/// In particular the `applesmc` driver, which used in Intel-based Apple computers.
 /// See: `https://github.com/torvalds/linux/blob/master/drivers/hwmon/applesmc.c`
-///
-/// Apple Silicon has its own module, `macsmc_hwmon`.
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct AppleSmcLegacy {
     path: PathBuf,
@@ -77,8 +72,7 @@ impl AppleSmcLegacy {
         }
     }
 
-    /// Says why a fan cannot be controlled, or cannot be stopped. Repository init only, so it
-    /// is logged once per start and never by a hardware report.
+    /// Repository init only, so it is logged once per start and never by a hardware report.
     pub async fn log_fan_limits(base_path: &Path, channels: &[HwmonChannelInfo], io: &DeviceIo) {
         for channel in channels {
             if channel.hwmon_type != HwmonChannelType::Fan {
@@ -116,7 +110,6 @@ impl AppleSmcLegacy {
         Ok(fans)
     }
 
-    /// Detects which fans of this `applesmc` device are controllable
     async fn detect_apple_smc_fans(
         base_path: &Path,
         file_name: &str,
@@ -125,7 +118,7 @@ impl AppleSmcLegacy {
     ) -> Result<()> {
         let regex_output_file = Regex::new(PATTERN_FAN_OUTPUT_FILE_NUMBER)?;
         if regex_output_file.is_match(file_name).not() {
-            return Ok(()); // skip if not an applicable fan file
+            return Ok(());
         }
         let channel_number: u8 = regex_output_file
             .captures(file_name)
@@ -144,17 +137,14 @@ impl AppleSmcLegacy {
         let caps = fan_caps
             .entry(channel_number)
             .or_insert(HwmonChannelCapabilities::empty());
-        // APPLE_SMC cap means it fulfills all our base requirements for fan control,
-        //  otherwise it will likely be detected as a rpm-only non-controllable fan
-        // Note: all rpm endpoints must be exposed for us to interpolate Duty and support this driver
+        // All rpm endpoints must be exposed to interpolate Duty. A fan without them is
+        // detected as rpm-only.
         caps.insert(HwmonChannelCapabilities::APPLE_SMC);
         caps.insert(HwmonChannelCapabilities::FAN_WRITABLE);
         caps.insert(HwmonChannelCapabilities::RPM);
         Ok(())
     }
 
-    /// Whether the fan behind a `fanN_output` file has everything control needs. With
-    /// `log_error`, says what is missing.
     async fn is_controllable(
         base_path: &Path,
         channel_number: u8,
@@ -175,7 +165,7 @@ impl AppleSmcLegacy {
         )
         .await;
         if rpm.is_none() {
-            return false; // no indicator of speed
+            return false;
         }
         if Self::fan_manual_is_writable(base_path, channel_number, log_error).not() {
             return false;
@@ -200,7 +190,7 @@ impl AppleSmcLegacy {
                     );
                 }
             })
-            // This check should be sufficient, as we're running as root:
+            // Running as root, the mode bits are the whole answer.
             .is_ok_and(|att| att.permissions().readonly().not());
         if log_error && output_writable.not() {
             warn!(
@@ -223,7 +213,7 @@ impl AppleSmcLegacy {
                     );
                 }
             })
-            // This check should be sufficient, as we're running as root:
+            // Running as root, the mode bits are the whole answer.
             .is_ok_and(|att| att.permissions().readonly().not());
         if log_error && manual_writable.not() {
             warn!(
@@ -244,7 +234,7 @@ impl AppleSmcLegacy {
                     min_path.display()
                 );
             })
-            // This check should be sufficient, as we're running as root:
+            // Running as root, the mode bits are the whole answer.
             .is_ok_and(|att| att.permissions().readonly().not());
         if min_writable.not() {
             warn!(
@@ -256,7 +246,6 @@ impl AppleSmcLegacy {
         min_writable
     }
 
-    /// Converts fan capabilities to `HwmonChannelInfo`
     async fn caps_to_hwmon_fans(
         base_path: &Path,
         fan_caps: HashMap<u8, HwmonChannelCapabilities>,
@@ -286,11 +275,7 @@ impl AppleSmcLegacy {
         Ok(fans)
     }
 
-    /// Reads the Apple SMC duty + rpm for one channel and returns
-    /// the resulting `ChannelStatus`, or `None` if any expected
-    /// field failed. Mirror of `fans::read_one_fan_status` for the
-    /// Apple SMC code path; pulled out so the preload loop can
-    /// acquire the device permit per channel.
+    /// One channel per call so the preload loop can acquire the device permit per channel.
     pub async fn read_one_fan_status(
         &self,
         driver: &Rc<HwmonDriverInfo>,
@@ -338,9 +323,7 @@ impl AppleSmcLegacy {
         })
     }
 
-    /// Reads only the RPM portion of an Apple SMC fan channel.
-    /// Mirrors `fans::read_one_fan_rpm_only` for the slow-device
-    /// preload path; see that function's doc for the rationale.
+    /// Slow-device preload path; see `fans::read_one_fan_rpm_only` for the rationale.
     pub async fn read_one_fan_rpm_only(
         &self,
         driver: &Rc<HwmonDriverInfo>,
@@ -516,9 +499,8 @@ impl AppleSmcLegacy {
             })
     }
 
-    /// Interpolates a duty value from a given RPM value.
-    /// We also round the result to a single decimal point and then round to the nearest integer.
-    /// This is to avoid floating point precision issues and gives us a more accurate result.
+    /// Rounded to one decimal, then to the nearest integer, to avoid floating point precision
+    /// issues.
     fn interpolate_duty_from_rpm(&self, channel_number: u8, rpm: RPM) -> Option<f64> {
         self.fans.get(&channel_number).map(|fan| {
             if rpm == 0 {
@@ -556,7 +538,6 @@ struct AppleFanInfo {
     default_min_rpm: RPM,
 }
 
-/// Tests
 #[cfg(test)]
 #[allow(clippy::float_cmp)]
 mod tests {
@@ -593,7 +574,6 @@ mod tests {
     #[test]
     #[serial]
     fn test_interpolate_duty_from_rpm_zero() {
-        // given:
         let mut fans = HashMap::new();
         fans.insert(
             1,
@@ -607,17 +587,14 @@ mod tests {
             fans,
         };
 
-        // when:
         let duty = apple_smc.interpolate_duty_from_rpm(1, 0);
 
-        // then:
         assert_eq!(duty, Some(0.0));
     }
 
     #[test]
     #[serial]
     fn test_interpolate_duty_from_rpm_max() {
-        // given:
         let mut fans = HashMap::new();
         fans.insert(
             1,
@@ -631,17 +608,14 @@ mod tests {
             fans,
         };
 
-        // when:
         let duty = apple_smc.interpolate_duty_from_rpm(1, 5000);
 
-        // then:
         assert_eq!(duty, Some(100.0));
     }
 
     #[test]
     #[serial]
     fn test_interpolate_duty_from_rpm_above_max() {
-        // given:
         let mut fans = HashMap::new();
         fans.insert(
             1,
@@ -655,17 +629,14 @@ mod tests {
             fans,
         };
 
-        // when:
         let duty = apple_smc.interpolate_duty_from_rpm(1, 6000);
 
-        // then:
         assert_eq!(duty, Some(100.0));
     }
 
     #[test]
     #[serial]
     fn test_interpolate_duty_from_rpm_mid() {
-        // given:
         let mut fans = HashMap::new();
         fans.insert(
             1,
@@ -679,33 +650,27 @@ mod tests {
             fans,
         };
 
-        // when:
         let duty = apple_smc.interpolate_duty_from_rpm(1, 2500);
 
-        // then:
         assert_eq!(duty, Some(50.0));
     }
 
     #[test]
     #[serial]
     fn test_interpolate_duty_from_rpm_not_found() {
-        // given:
         let apple_smc = AppleSmcLegacy {
             path: PathBuf::new(),
             fans: HashMap::new(),
         };
 
-        // when:
         let duty = apple_smc.interpolate_duty_from_rpm(1, 2500);
 
-        // then:
         assert_eq!(duty, None);
     }
 
     #[test]
     #[serial]
     fn test_interpolate_rpm_from_duty_zero() {
-        // given:
         let mut fans = HashMap::new();
         fans.insert(
             1,
@@ -719,17 +684,14 @@ mod tests {
             fans,
         };
 
-        // when:
         let rpm = apple_smc.interpolate_rpm_from_duty(1, 0);
 
-        // then:
         assert_eq!(rpm, 0);
     }
 
     #[test]
     #[serial]
     fn test_interpolate_rpm_from_duty_max() {
-        // given:
         let mut fans = HashMap::new();
         fans.insert(
             1,
@@ -743,17 +705,14 @@ mod tests {
             fans,
         };
 
-        // when:
         let rpm = apple_smc.interpolate_rpm_from_duty(1, 100);
 
-        // then:
         assert_eq!(rpm, 5000);
     }
 
     #[test]
     #[serial]
     fn test_interpolate_rpm_from_duty_mid() {
-        // given:
         let mut fans = HashMap::new();
         fans.insert(
             1,
@@ -767,20 +726,16 @@ mod tests {
             fans,
         };
 
-        // when:
         let rpm = apple_smc.interpolate_rpm_from_duty(1, 50);
 
-        // then:
         assert_eq!(rpm, 2500);
     }
 
     #[test]
     #[serial]
     fn interpolate_rpm_from_duty_clamps_to_the_fan_max() {
-        // Full duty maps to the fan's own max, above and below the 6500 default, never past it.
         // 6499 rounds up to 6500 in the interpolation, so it pins the clamp.
         for max_rpm in [6_499, 8_000] {
-            // given:
             let mut fans = HashMap::new();
             fans.insert(
                 1,
@@ -793,11 +748,7 @@ mod tests {
                 path: PathBuf::new(),
                 fans,
             };
-
-            // when:
             let rpm = apple_smc.interpolate_rpm_from_duty(1, 100);
-
-            // then:
             assert_eq!(rpm, max_rpm);
         }
     }
@@ -805,16 +756,13 @@ mod tests {
     #[test]
     #[serial]
     fn test_interpolate_rpm_from_duty_not_found() {
-        // given:
         let apple_smc = AppleSmcLegacy {
             path: PathBuf::new(),
             fans: HashMap::new(),
         };
 
-        // when:
         let rpm = apple_smc.interpolate_rpm_from_duty(1, 50);
 
-        // then:
         assert_eq!(rpm, DEFAULT_MAX_FAN_SPEED);
     }
 
@@ -823,11 +771,9 @@ mod tests {
     fn test_detect_apple_smc_fans_no_output_file() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             let mut fan_caps = HashMap::new();
 
-            // when:
             let result = AppleSmcLegacy::detect_apple_smc_fans(
                 test_base_path,
                 "fan1_input",
@@ -836,7 +782,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(result.is_ok());
             assert!(fan_caps.is_empty());
         });
@@ -847,7 +792,6 @@ mod tests {
     fn test_detect_apple_smc_fans_complete() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_output"), b"2500".to_vec())
                 .await
@@ -866,7 +810,6 @@ mod tests {
                 .unwrap();
             let mut fan_caps = HashMap::new();
 
-            // when:
             let result = AppleSmcLegacy::detect_apple_smc_fans(
                 test_base_path,
                 "fan1_output",
@@ -875,7 +818,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(result.is_ok());
             assert_eq!(fan_caps.len(), 1);
             let caps = fan_caps.get(&1).unwrap();
@@ -890,7 +832,6 @@ mod tests {
     fn test_detect_apple_smc_fans_missing_manual() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_output"), b"2500".to_vec())
                 .await
@@ -906,7 +847,6 @@ mod tests {
                 .unwrap();
             let mut fan_caps = HashMap::new();
 
-            // when:
             let result = AppleSmcLegacy::detect_apple_smc_fans(
                 test_base_path,
                 "fan1_output",
@@ -915,7 +855,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert!(result.is_ok());
             assert!(fan_caps.is_empty());
         });
@@ -930,9 +869,7 @@ mod tests {
         )
     }
 
-    /// A fan is controllable only with every one of its files, and detection must reach the
-    /// same verdict as the start-up log that explains it. Takes one file at a time away from
-    /// a complete fan and asks both ways.
+    /// Detection must reach the same verdict as the start-up log that explains it.
     #[test]
     #[serial]
     fn a_fan_missing_any_file_is_not_controllable() {
@@ -965,7 +902,7 @@ mod tests {
     }
 
     /// The driver marks a file it will not take writes on as read-only, and control needs to
-    /// write both the speed and the mode. Locks each of the two in turn.
+    /// write both the speed and the mode.
     #[test]
     #[serial]
     fn a_fan_with_a_read_only_control_file_is_not_controllable() {
@@ -1002,7 +939,6 @@ mod tests {
     fn test_init_apple_fans() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_output"), b"2500".to_vec())
                 .await
@@ -1035,10 +971,8 @@ mod tests {
                 .await
                 .unwrap();
 
-            // when:
             let result = AppleSmcLegacy::init_fans(test_base_path, &DeviceIo::default()).await;
 
-            // then:
             assert!(result.is_ok());
             let fans = result.unwrap();
             assert_eq!(fans.len(), 2);
@@ -1056,7 +990,6 @@ mod tests {
     fn test_init_fans_returns_disabled_channels() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_output"), b"2500".to_vec())
                 .await
@@ -1073,12 +1006,10 @@ mod tests {
             cc_fs::write(test_base_path.join("fan1_max"), b"6500".to_vec())
                 .await
                 .unwrap();
-            // when:
             let channels = AppleSmcLegacy::init_fans(test_base_path, &DeviceIo::default())
                 .await
                 .unwrap();
 
-            // then:
             assert_eq!(channels.len(), 1);
             assert_eq!(channels[0].name, "fan1");
         });
@@ -1089,17 +1020,14 @@ mod tests {
     fn test_get_fan_min() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_min"), b"600".to_vec())
                 .await
                 .unwrap();
 
-            // when:
             let result =
                 AppleSmcLegacy::get_fan_min(test_base_path, 1, false, &DeviceIo::default()).await;
 
-            // then:
             assert_eq!(result, Some(600));
         });
     }
@@ -1110,17 +1038,14 @@ mod tests {
         // The spin-up guard belongs to fanN_input only: a 65535 min reads back as itself.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_min"), b"65535".to_vec())
                 .await
                 .unwrap();
 
-            // when:
             let result =
                 AppleSmcLegacy::get_fan_min(test_base_path, 1, false, &DeviceIo::default()).await;
 
-            // then:
             assert_eq!(result, Some(65_535));
         });
     }
@@ -1130,17 +1055,14 @@ mod tests {
     fn test_get_fan_max() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_max"), b"6500".to_vec())
                 .await
                 .unwrap();
 
-            // when:
             let result =
                 AppleSmcLegacy::get_fan_max(test_base_path, 1, false, &DeviceIo::default()).await;
 
-            // then:
             assert_eq!(result, Some(6500));
         });
     }
@@ -1151,17 +1073,14 @@ mod tests {
         // The spin-up guard belongs to fanN_input only: a 65535 max reads back as itself.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_max"), b"65535".to_vec())
                 .await
                 .unwrap();
 
-            // when:
             let result =
                 AppleSmcLegacy::get_fan_max(test_base_path, 1, false, &DeviceIo::default()).await;
 
-            // then:
             assert_eq!(result, Some(65_535));
         });
     }
@@ -1171,7 +1090,6 @@ mod tests {
     fn test_set_to_auto_control() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_min"), b"0".to_vec())
                 .await
@@ -1192,10 +1110,8 @@ mod tests {
                 fans,
             };
 
-            // when:
             let result = apple_smc.set_to_auto_control(1, &DeviceIo::default()).await;
 
-            // then:
             let fan_min = cc_fs::read_sysfs(test_base_path.join("fan1_min"))
                 .await
                 .unwrap();
@@ -1213,7 +1129,6 @@ mod tests {
     fn test_set_to_manual_control() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_min"), b"600".to_vec())
                 .await
@@ -1234,12 +1149,10 @@ mod tests {
                 fans,
             };
 
-            // when:
             let result = apple_smc
                 .set_to_manual_control(1, &DeviceIo::default())
                 .await;
 
-            // then:
             let fan_min = cc_fs::read_sysfs(test_base_path.join("fan1_min"))
                 .await
                 .unwrap();
@@ -1257,7 +1170,6 @@ mod tests {
     fn test_set_fan_duty() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_output"), b"0".to_vec())
                 .await
@@ -1275,10 +1187,8 @@ mod tests {
                 fans,
             };
 
-            // when:
             let result = apple_smc.set_fan_duty(1, 50, &DeviceIo::default()).await;
 
-            // then:
             let fan_output = cc_fs::read_sysfs(test_base_path.join("fan1_output"))
                 .await
                 .unwrap();
@@ -1292,7 +1202,6 @@ mod tests {
     fn test_get_fan_duty() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_input"), b"2500".to_vec())
                 .await
@@ -1310,12 +1219,10 @@ mod tests {
                 fans,
             };
 
-            // when:
             let result = apple_smc
                 .get_fan_duty(&DeviceIo::default(), 1, None, None)
                 .await;
 
-            // then:
             assert_eq!(result, Some(50.0));
         });
     }
@@ -1325,7 +1232,6 @@ mod tests {
     fn test_extract_fan_statuses() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_input"), b"2500".to_vec())
                 .await
@@ -1396,10 +1302,8 @@ mod tests {
                 ..Default::default()
             });
 
-            // when:
             let (statuses, any_failure) = apple_smc.extract_fan_statuses(&driver).await;
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(statuses.len(), 2);
             assert_eq!(statuses[0].name, "fan1");
@@ -1416,7 +1320,6 @@ mod tests {
     fn test_new_apple_smc() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_min"), b"600".to_vec())
                 .await
@@ -1440,11 +1343,9 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             }];
 
-            // when:
             let apple_smc =
                 AppleSmcLegacy::new(test_base_path, &channels, &DeviceIo::default()).await;
 
-            // then:
             assert_eq!(apple_smc.fans.len(), 1);
             let fan_info = apple_smc.fans.get(&1).unwrap();
             assert_eq!(fan_info.max_rpm, 6500);
@@ -1457,7 +1358,6 @@ mod tests {
     fn test_new_apple_smc_with_defaults() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             let channels = vec![HwmonChannelInfo {
                 hwmon_type: HwmonChannelType::Fan,
@@ -1475,11 +1375,9 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             }];
 
-            // when:
             let apple_smc =
                 AppleSmcLegacy::new(test_base_path, &channels, &DeviceIo::default()).await;
 
-            // then:
             assert_eq!(apple_smc.fans.len(), 1);
             let fan_info = apple_smc.fans.get(&1).unwrap();
             assert_eq!(fan_info.max_rpm, DEFAULT_MAX_FAN_SPEED);
@@ -1493,7 +1391,6 @@ mod tests {
         // A fan_max of 0 falls back to the default max, so full duty still spins the fan.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_max"), b"0".to_vec())
                 .await
@@ -1513,12 +1410,8 @@ mod tests {
                 temp_path: None,
                 read_slot: ChannelReadSlots::default(),
             }];
-
-            // when:
             let apple_smc =
                 AppleSmcLegacy::new(test_base_path, &channels, &DeviceIo::default()).await;
-
-            // then:
             let fan_info = apple_smc.fans.get(&1).unwrap();
             assert_eq!(fan_info.max_rpm, DEFAULT_MAX_FAN_SPEED);
             assert_eq!(
@@ -1533,16 +1426,13 @@ mod tests {
     fn test_fan_output_is_writable() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_output"), b"2500".to_vec())
                 .await
                 .unwrap();
 
-            // when:
             let result = AppleSmcLegacy::fan_output_is_writable(test_base_path, 1, true);
 
-            // then:
             assert!(result);
         });
     }
@@ -1552,13 +1442,10 @@ mod tests {
     fn test_fan_output_is_writable_not_exists() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
 
-            // when:
             let result = AppleSmcLegacy::fan_output_is_writable(test_base_path, 1, true);
 
-            // then:
             assert!(!result);
         });
     }
@@ -1568,16 +1455,13 @@ mod tests {
     fn test_fan_manual_is_writable() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_manual"), b"0".to_vec())
                 .await
                 .unwrap();
 
-            // when:
             let result = AppleSmcLegacy::fan_manual_is_writable(test_base_path, 1, true);
 
-            // then:
             assert!(result);
         });
     }
@@ -1587,13 +1471,10 @@ mod tests {
     fn test_fan_manual_is_writable_not_exists() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
 
-            // when:
             let result = AppleSmcLegacy::fan_manual_is_writable(test_base_path, 1, true);
 
-            // then:
             assert!(!result);
         });
     }
@@ -1603,16 +1484,13 @@ mod tests {
     fn test_fan_min_is_writable() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_min"), b"600".to_vec())
                 .await
                 .unwrap();
 
-            // when:
             let result = AppleSmcLegacy::fan_min_is_writable(test_base_path, 1);
 
-            // then:
             assert!(result);
         });
     }
@@ -1622,13 +1500,10 @@ mod tests {
     fn test_fan_min_is_writable_not_exists() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
 
-            // when:
             let result = AppleSmcLegacy::fan_min_is_writable(test_base_path, 1);
 
-            // then:
             assert!(!result);
         });
     }
@@ -1638,17 +1513,14 @@ mod tests {
     fn test_set_fan_output() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_output"), b"0".to_vec())
                 .await
                 .unwrap();
 
-            // when:
             let result =
                 AppleSmcLegacy::set_fan_output(test_base_path, 1, 3000, &DeviceIo::default()).await;
 
-            // then:
             let fan_output = cc_fs::read_sysfs(test_base_path.join("fan1_output"))
                 .await
                 .unwrap();
@@ -1662,7 +1534,6 @@ mod tests {
     fn test_caps_to_hwmon_fans() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             let mut fan_caps = HashMap::new();
             fan_caps.insert(
@@ -1673,12 +1544,10 @@ mod tests {
             );
             fan_caps.insert(2, HwmonChannelCapabilities::RPM);
 
-            // when:
             let result =
                 AppleSmcLegacy::caps_to_hwmon_fans(test_base_path, fan_caps, &DeviceIo::default())
                     .await;
 
-            // then:
             assert!(result.is_ok());
             let fans = result.unwrap();
             assert_eq!(fans.len(), 2);
@@ -1690,7 +1559,6 @@ mod tests {
     fn test_caps_to_hwmon_fans_with_label() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_label"), b"Left Fan".to_vec())
                 .await
@@ -1703,12 +1571,10 @@ mod tests {
                     | HwmonChannelCapabilities::RPM,
             );
 
-            // when:
             let result =
                 AppleSmcLegacy::caps_to_hwmon_fans(test_base_path, fan_caps, &DeviceIo::default())
                     .await;
 
-            // then:
             assert!(result.is_ok());
             let fans = result.unwrap();
             assert_eq!(fans.len(), 1);
@@ -1721,7 +1587,6 @@ mod tests {
     fn test_new_skips_non_apple_smc_channels() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             let channels = vec![
                 HwmonChannelInfo {
@@ -1730,7 +1595,7 @@ mod tests {
                     pwm_enable_default: None,
                     name: "fan1".to_string(),
                     label: None,
-                    caps: HwmonChannelCapabilities::RPM, // Not APPLE_SMC
+                    caps: HwmonChannelCapabilities::RPM,
                     auto_curve: AutoCurveInfo::None,
                     pwm_path: None,
                     rpm_path: None,
@@ -1752,11 +1617,9 @@ mod tests {
                 },
             ];
 
-            // when:
             let apple_smc =
                 AppleSmcLegacy::new(test_base_path, &channels, &DeviceIo::default()).await;
 
-            // then:
             assert!(apple_smc.fans.is_empty());
         });
     }
@@ -1766,7 +1629,6 @@ mod tests {
     fn test_extract_fan_statuses_skips_non_fan_channels() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_input"), b"2500".to_vec())
                 .await
@@ -1825,10 +1687,8 @@ mod tests {
                 ..Default::default()
             });
 
-            // when:
             let (statuses, any_failure) = apple_smc.extract_fan_statuses(&driver).await;
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(statuses.len(), 1);
             assert_eq!(statuses[0].name, "fan1");
@@ -1840,7 +1700,6 @@ mod tests {
     fn test_extract_fan_statuses_rpm_only_fan() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("fan1_input"), b"2500".to_vec())
                 .await
@@ -1855,7 +1714,7 @@ mod tests {
                 pwm_enable_default: None,
                 name: "fan1".to_string(),
                 label: None,
-                caps: HwmonChannelCapabilities::RPM, // RPM only, not APPLE_SMC
+                caps: HwmonChannelCapabilities::RPM,
                 auto_curve: AutoCurveInfo::None,
                 pwm_path: None,
                 rpm_path: None,
@@ -1874,25 +1733,19 @@ mod tests {
                 ..Default::default()
             });
 
-            // when:
             let (statuses, any_failure) = apple_smc.extract_fan_statuses(&driver).await;
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(statuses.len(), 1);
             assert_eq!(statuses[0].name, "fan1");
             assert_eq!(statuses[0].rpm, Some(2500));
-            assert_eq!(statuses[0].duty, None); // No duty for RPM-only fan
+            assert_eq!(statuses[0].duty, None);
         });
     }
-
-    // --- extract_fan_statuses: ordering and failures ---
 
     #[test]
     #[serial]
     fn extract_fan_statuses_preserves_channel_order() {
-        // Verifies the streaming variant invokes the sink once per
-        // successful channel in channel-definition order.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
@@ -1964,11 +1817,9 @@ mod tests {
                 ..Default::default()
             });
 
-            // when:
             let (statuses, any_failure) = apple_smc.extract_fan_statuses(&driver).await;
             let received: Vec<String> = statuses.into_iter().map(|s| s.name).collect();
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(received, vec!["fan1", "fan2"]);
         });
@@ -1977,8 +1828,6 @@ mod tests {
     #[test]
     #[serial]
     fn extract_fan_statuses_skips_failed_channels() {
-        // Verifies the sink is not invoked for a channel whose RPM
-        // read fails, and any_failure is set.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
@@ -2048,11 +1897,9 @@ mod tests {
                 ..Default::default()
             });
 
-            // when:
             let (statuses, any_failure) = apple_smc.extract_fan_statuses(&driver).await;
             let received: Vec<String> = statuses.into_iter().map(|s| s.name).collect();
 
-            // then:
             assert!(any_failure);
             assert_eq!(received, vec!["fan1"]);
         });
@@ -2061,8 +1908,6 @@ mod tests {
     #[test]
     #[serial]
     fn extract_fan_statuses_empty_when_no_channels() {
-        // Verifies the sink is never invoked for a driver with no
-        // fan channels, and any_failure is false.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;

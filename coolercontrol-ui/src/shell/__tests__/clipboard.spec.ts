@@ -8,8 +8,7 @@ describe('copyText', () => {
     let copied: string | null = null
     let host: Element | null = null
 
-    // The textarea fallback, through `execCommand`, which jsdom lacks. Records what was
-    // copied and where the textarea was.
+    // jsdom lacks `execCommand`, which the textarea fallback copies through.
     function stubFallback(succeeds: boolean = true): ReturnType<typeof vi.fn> {
         const execCommand = vi.fn((command: string): boolean => {
             const textarea = document.querySelector('textarea')

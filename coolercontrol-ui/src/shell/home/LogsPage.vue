@@ -45,8 +45,6 @@ const copyDebugCommand = async (): Promise<void> => {
     })
 }
 
-// Level filter; ?level=warn|error pre-selects (the status row deep-links to
-// warnings when the daemon status is degraded, and to everything when it is not).
 type LogLevelFilter = 'all' | 'warn' | 'error'
 const filterFromQuery = (): LogLevelFilter =>
     route.query.level === 'warn' || route.query.level === 'error'
@@ -80,7 +78,6 @@ const isUserScrolledUp = ref(false)
 const checkIfScrolledToBottom = () => {
     if (!logContainer.value) return
     const { scrollTop, scrollHeight, clientHeight } = logContainer.value
-    // Consider "at bottom" if within 5px of the bottom
     isUserScrolledUp.value = scrollHeight - scrollTop - clientHeight > 5
 }
 

@@ -9702,7 +9702,7 @@
         ]
       },
       "ChannelVerdict": {
-        "description": "Why a fan channel can or cannot be driven, from local evidence only.\n\n `FirmwareOverride`, `IgnoresDuty` and `Unverifiable` can only come from a\n duty-response probe, which is not part of this work. They stay in the\n taxonomy and in the wire shape so the probe can land later without moving\n the API; until then nothing produces them, which is the honest answer.",
+        "description": "Why a fan channel can or cannot be driven, from local evidence only.\n\n `IgnoresDuty` and `Unverifiable` need a duty-response probe, which the\n daemon does not run, so nothing reports them. They are reserved in the wire\n shape so a probe can add them without changing the API.",
         "oneOf": [
           {
             "description": "`pwmN` is present and writable and nothing has reclaimed it.",

@@ -31,7 +31,6 @@ LICENSE = "GPL-3.0-or-later"
 # Absolute path so the calls below cannot resolve through a mutated PATH.
 GIT = shutil.which("git")
 
-# extension -> comment style
 STYLES = {
     "rs": "slash",
     "ts": "slash",

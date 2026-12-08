@@ -58,7 +58,6 @@ onMounted(async () => {
     if (batchActive()) step.value = 2
 })
 
-// Step 1: pick the fans to calibrate (uncalibrated pre-selected).
 interface FanRow {
     deviceUID: string
     channelName: string
@@ -98,7 +97,7 @@ const fillFans = (): void => {
                 calibrationStore.statusFor(device.uid, channelName)?.phase === 'completed'
             // Under firmware control the daemon bakes the calibration into the
             // curve it hands the firmware, but the cold-start kick cannot be
-            // expressed there, so a sweep buys less. Still selectable.
+            // expressed there, so a sweep buys less.
             // Opting in is not enough: unless the assigned profile is one the
             // device can run itself, the daemon keeps computing the curve and
             // calibration applies in full, so gate on the same condition.
@@ -183,18 +182,16 @@ const toggleAll = (): void => {
     }
 }
 // Alerts watching the selected fans are paused only while each fan's own
-// sweep runs; this is the informational note under the picker.
+// sweep runs.
 const pausedAlertCount = computed(() => watchingAlertCount(selectedRows.value))
-// Master "select all" checkbox: indeterminate when only some are selected,
-// and clicking it (any state) toggles the whole list.
 const partiallySelected = computed(() => selectedRows.value.length > 0 && !allSelected.value)
 const selectAllModel = computed<boolean>({
     get: () => allSelected.value,
     set: () => toggleAll(),
 })
 
-// How many fans to calibrate at once. 1 (sequential) is the safe default;
-// the daemon clamps it to the number of selected fans.
+// 1 (sequential) is the safe default; the daemon clamps it to the number of
+// selected fans.
 const concurrency: Ref<number> = ref(1)
 const starting: Ref<boolean> = ref(false)
 const startBatch = async (): Promise<void> => {
@@ -224,7 +221,6 @@ const cancelBatch = async (): Promise<void> => {
     await calibrationStore.cancelBatch()
 }
 
-// Step 2: observe the daemon-driven batch.
 const entries = computed<Array<CalibrationBatchEntry>>(
     () => calibrationStore.batchStatus?.entries ?? [],
 )
@@ -239,8 +235,8 @@ const currentNumber = computed(() => {
     const index = entries.value.findIndex((entry) => entry.phase === 'running')
     return index >= 0 ? index + 1 : finishedCount.value
 })
-// One bar for the whole batch: settled fans count in full, running ones by
-// their own percent, so it advances smoothly at any concurrency.
+// Settled fans count in full, running ones by their own percent, so the bar
+// advances smoothly at any concurrency.
 const batchPercent = computed(() => {
     if (totalCount.value === 0) return 0
     const sum = entries.value.reduce((total, entry) => {
@@ -278,9 +274,8 @@ const runningText = (entry: CalibrationBatchEntry): string => {
     return `${stageLabel(entry.stage)} ${entry.percent}%`
 }
 
-// A completed fan's persisted calibration may carry warnings (e.g. no RPM
-// detected). Read them from the per-channel status the store refreshes on
-// batch completion, formatted like the channel popover shows them.
+// Read from the per-channel status, which the store refreshes on batch
+// completion.
 const entryWarnings = (entry: CalibrationBatchEntry): string => {
     if (entry.phase !== 'done') return ''
     const status = calibrationStore.statusFor(entry.device_uid, entry.channel_name)
@@ -320,7 +315,6 @@ const phaseClass = (phase: CalibrationBatchEntry['phase']): string => {
     <div class="flex flex-col min-w-96 w-[40vw] h-[70vh]">
         <div class="min-h-0 flex-1">
             <UiScrollArea surface="two">
-                <!-- Step 1: pick fans -->
                 <div v-if="step === 1" class="flex flex-col gap-y-3">
                     <small class="ml-1 font-light text-sm">
                         {{ t('components.wizards.calibration.pickIntro') }}
@@ -442,7 +436,6 @@ const phaseClass = (phase: CalibrationBatchEntry['phase']): string => {
                     </div>
                 </div>
 
-                <!-- Step 2: observe the daemon-driven batch -->
                 <div v-else class="flex flex-col gap-y-2">
                     <small class="ml-1 font-light text-sm">
                         {{
@@ -524,7 +517,6 @@ const phaseClass = (phase: CalibrationBatchEntry['phase']): string => {
             </UiScrollArea>
         </div>
 
-        <!-- Footer -->
         <div class="flex flex-row justify-between mt-4 shrink-0">
             <UiButton
                 v-if="step === 1"

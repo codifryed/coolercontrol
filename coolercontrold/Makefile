@@ -1,10 +1,8 @@
-# CoolerControl Daemon Makefile
 .DEFAULT_GOAL := build
 prefix := '/usr'
 executable := 'coolercontrold'
 release :=
 
-# Detect cargo or fallback (prefer newer)
 CARGO := $(shell command -v cargo || command -v cargo-1.91 || command -v cargo-1.88)
 
 # ccont uses cargo-zigbuild so it needs to override the build commands. However, it does not take

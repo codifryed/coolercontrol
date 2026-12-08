@@ -109,7 +109,6 @@ describe('attribute formatting', () => {
 
         expect(formatAttributeNumber(scaled)).toBe('382.8')
         expect(formatAttributeValue(scaled, t, 'mbar')).toBe('382.8 mbar')
-        // Float noise on a whole value does not grow a decimal.
         expect(formatAttributeNumber({ ...scaled, value: 500.000000001 })).toBe('500')
     })
 
@@ -163,7 +162,6 @@ describe('attribute formatting', () => {
         expect(limitLinesFrom([limit], 1, t, 'ubar')[0].label).toBe(
             `fan1_max 472${DIGIT_GROUP_SEPARATOR}800 ubar`,
         )
-        // Only speeds take it: a pulse count has no unit and a temperature keeps its own.
         expect(
             formatAttributeValue({ name: 'fan1_pulses', kind: 'FAN_PULSES', value: 2 }, t, 'ubar'),
         ).toBe('2')

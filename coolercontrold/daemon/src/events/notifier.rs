@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-/// Maximum buffered notifications before oldest are dropped.
+/// Twice the other event channels: several alerts can fire at once.
 const NOTIFICATION_CHANNEL_CAPACITY: usize = 16;
 
 /// Icon types for desktop notifications.
@@ -34,9 +34,6 @@ pub struct DesktopNotification {
     pub urgency: u8, // 0 = low, 1 = normal, 2 = critical
 }
 
-/// Broadcast-only handle for publishing notification events to SSE
-/// subscribers. No actor task needed; this is a thin wrapper around a
-/// tokio broadcast channel.
 #[derive(Clone)]
 pub struct NotificationHandle {
     broadcaster: broadcast::Sender<DesktopNotification>,
@@ -52,8 +49,6 @@ impl NotificationHandle {
         }
     }
 
-    /// Broadcasts a notification to all connected SSE subscribers.
-    /// No-op if there are no active listeners.
     pub fn broadcast(&self, notification: DesktopNotification) {
         if self.broadcaster.receiver_count() > 0 {
             let _ = self.broadcaster.send(notification);
@@ -69,12 +64,8 @@ impl NotificationHandle {
     }
 }
 
-/// Broadcasts a desktop notification event to connected clients via SSE.
-///
-/// The daemon no longer sends D-Bus notifications directly (system
-/// services cannot reach user session buses on dbus-broker systems).
-/// Instead, clients (Qt app, web UI) receive the event and handle
-/// display natively.
+/// System services cannot reach user session buses on dbus-broker systems, so
+/// clients (Qt app, web UI) receive the event and display it natively.
 pub fn notify_all_sessions(
     summary: &str,
     body: &str,
@@ -105,7 +96,6 @@ mod tests {
 
     #[test]
     fn notification_icon_serializes_to_snake_case() {
-        // Icon variants must serialize as snake_case for SSE consumers.
         let json = serde_json::to_string(&NotificationIcon::Triggered).unwrap();
         assert_eq!(json, "\"triggered\"");
         let json = serde_json::to_string(&NotificationIcon::Shutdown).unwrap();
@@ -114,14 +104,12 @@ mod tests {
 
     #[test]
     fn notification_icon_deserializes_from_snake_case() {
-        // Consumers must be able to deserialize icon names back.
         let icon: NotificationIcon = serde_json::from_str("\"error\"").unwrap();
         assert!(matches!(icon, NotificationIcon::Error));
     }
 
     #[test]
     fn desktop_notification_serde_roundtrip() {
-        // A notification must survive JSON serialization and deserialization.
         let notification = DesktopNotification {
             title: "Alert Triggered".to_string(),
             body: "CPU temperature exceeded threshold".to_string(),
@@ -139,7 +127,6 @@ mod tests {
 
     #[test]
     fn notification_handle_broadcast_no_receivers() {
-        // Broadcasting with no receivers must not panic.
         let handle = NotificationHandle::new(CancellationToken::new());
         handle.broadcast(DesktopNotification {
             title: "test".to_string(),
@@ -148,12 +135,10 @@ mod tests {
             audio: false,
             urgency: 1,
         });
-        // No panic = success.
     }
 
     #[test]
     fn notification_handle_broadcast_with_receiver() {
-        // A subscribed receiver must receive the broadcast notification.
         let handle = NotificationHandle::new(CancellationToken::new());
         let mut rx = handle.broadcaster().subscribe();
         handle.broadcast(DesktopNotification {
@@ -171,7 +156,6 @@ mod tests {
 
     #[test]
     fn notify_all_sessions_without_handle_does_not_panic() {
-        // Calling with None handle must be a safe no-op.
         notify_all_sessions("Test", "Body", NotificationIcon::Info, false, None, None);
     }
 }

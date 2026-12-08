@@ -1,13 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Centralized path definitions for the daemon.
-//!
-//! All filesystem paths derived from the config directory are defined
-//! here. The base directory defaults to `/etc/coolercontrol` but can
-//! be overridden at startup via the `CC_CONFIG_DIR` environment
-//! variable.
-
 use std::ops::Not;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -16,7 +9,6 @@ use std::sync::LazyLock;
 use crate::{ENV_CONFIG_DIR, ENV_DATA_DIR};
 use crate::{ENV_PLUGINS_DIR, ENV_SERVICE_DIR};
 
-// -- config dir (independent of data_dir) --
 const DEFAULT_CONFIG_DIR: &str = "/etc/coolercontrol";
 #[cfg(not(test))]
 static CONFIG_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -28,7 +20,6 @@ static CONFIG_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
 #[cfg(test)]
 static CONFIG_DIR: LazyLock<PathBuf> = LazyLock::new(|| test_sandbox_dir("config"));
 
-// -- data dir (runtime state, independent of config_dir) --
 const DEFAULT_DATA_DIR: &str = "/var/lib/coolercontrol";
 #[cfg(not(test))]
 static DATA_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -38,8 +29,7 @@ static DATA_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
 #[cfg(test)]
 static DATA_DIR: LazyLock<PathBuf> = LazyLock::new(|| test_sandbox_dir("data"));
 
-/// One writable per-process sandbox directory under the system temp dir. The pid keeps
-/// parallel test processes (workspace crates, reruns) from sharing state.
+/// The pid keeps parallel test processes (workspace crates, reruns) from sharing state.
 #[cfg(test)]
 fn test_sandbox_dir(kind: &str) -> PathBuf {
     let dir =
@@ -51,34 +41,27 @@ fn test_sandbox_dir(kind: &str) -> PathBuf {
     dir
 }
 
-// -- plugins (defaults under data_dir; overridable via CC_PLUGINS_DIR) --
 static PLUGINS_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
     std::env::var(ENV_PLUGINS_DIR).map_or_else(|_| data_dir().join("plugins"), PathBuf::from)
 });
 
-// -- service manager unit/script dir (overridable via CC_SERVICE_DIR) --
 // Unset leaves each service manager on its own default, so only distros that need it pay
 // any attention to this.
 #[cfg(not(test))]
 static SERVICE_DIR: LazyLock<Option<PathBuf>> =
     LazyLock::new(|| parse_service_dir_override(std::env::var(ENV_SERVICE_DIR).ok()));
 // Same sandbox rule as CONFIG_DIR: the env override is ignored so a developer or packager
-// with CC_SERVICE_DIR exported cannot change what the suite sees. The parsing itself is
-// tested directly through `parse_service_dir_override`.
+// with CC_SERVICE_DIR exported cannot change what the suite sees.
 #[cfg(test)]
 static SERVICE_DIR: LazyLock<Option<PathBuf>> = LazyLock::new(|| None);
 
-// -- config --
 static CONFIG_FILE: LazyLock<PathBuf> = LazyLock::new(|| config_dir().join("config.toml"));
 static UI_CONFIG_FILE: LazyLock<PathBuf> = LazyLock::new(|| config_dir().join("config-ui.json"));
-// Rotated, timestamped configuration backups live under this directory.
 static BACKUPS_DIR: LazyLock<PathBuf> = LazyLock::new(|| config_dir().join("backups"));
 
-// -- auth (credentials stay in /etc) --
 static PASSWD_FILE: LazyLock<PathBuf> = LazyLock::new(|| config_dir().join(".passwd"));
 static TOKENS_FILE: LazyLock<PathBuf> = LazyLock::new(|| config_dir().join(".tokens"));
 
-// -- features --
 static ALERT_CONFIG_FILE: LazyLock<PathBuf> = LazyLock::new(|| config_dir().join("alerts.json"));
 static MODE_CONFIG_FILE: LazyLock<PathBuf> = LazyLock::new(|| config_dir().join("modes.json"));
 static CALIBRATION_CONFIG_FILE: LazyLock<PathBuf> =
@@ -86,36 +69,33 @@ static CALIBRATION_CONFIG_FILE: LazyLock<PathBuf> =
 static DETECT_OVERRIDE_FILE: LazyLock<PathBuf> = LazyLock::new(|| config_dir().join("detect.toml"));
 static OVERRIDES_FILE: LazyLock<PathBuf> = LazyLock::new(|| config_dir().join("overrides.toml"));
 
-// -- LCD images --
-// One file per device channel. Earlier daemons wrote a single shared file per content type,
-// so two screens overwrote each other's image; those names are kept only for the migration.
+// One file per device channel: a single shared file per content type let two screens
+// overwrite each other's image. The legacy names are kept only for the migration.
 static LCD_IMAGE_DIR: LazyLock<PathBuf> = LazyLock::new(|| config_dir().join("lcd_images"));
 static LEGACY_LCD_IMAGE_PNG: LazyLock<PathBuf> =
     LazyLock::new(|| config_dir().join("lcd_image.png"));
 static LEGACY_LCD_IMAGE_GIF: LazyLock<PathBuf> =
     LazyLock::new(|| config_dir().join("lcd_image.gif"));
 
-// -- auth (runtime session state in /var/lib) --
+// Config and credentials stay in /etc; state the daemon writes as it runs goes to /var/lib,
+// per Linux directory conventions.
 static SESSION_KEY_FILE: LazyLock<PathBuf> = LazyLock::new(|| data_dir().join(".session_key"));
 static SESSIONS_DIR: LazyLock<PathBuf> = LazyLock::new(|| data_dir().join("sessions"));
 
-// -- alert logs (runtime state in /var/lib; separate from alert config in /etc) --
 static ALERT_LOGS_FILE: LazyLock<PathBuf> = LazyLock::new(|| data_dir().join("alert-logs.json"));
 
+/// Kept as a symlink to the plugins dir for users and docs, and as a convenient place to find
+/// plugin files.
 static LEGACY_PLUGINS_DIR: LazyLock<PathBuf> = LazyLock::new(|| config_dir().join("plugins"));
 
-/// Base configuration directory.
 pub fn config_dir() -> &'static Path {
     &CONFIG_DIR
 }
 
-/// Runtime state directory (`/var/lib/coolercontrol`).
 pub fn data_dir() -> &'static Path {
     &DATA_DIR
 }
 
-/// The directory a service manager writes its plugin unit/script files to: the
-/// `CC_SERVICE_DIR` override when one is set, otherwise `manager_default`.
 pub fn service_dir(manager_default: &Path) -> PathBuf {
     debug_assert!(manager_default.is_absolute());
     SERVICE_DIR
@@ -123,8 +103,6 @@ pub fn service_dir(manager_default: &Path) -> PathBuf {
         .map_or_else(|| manager_default.to_path_buf(), Path::to_path_buf)
 }
 
-/// Validates the raw `CC_SERVICE_DIR` value, extracted for testability.
-///
 /// Only an absolute path is accepted. The daemon runs as root and writes service
 /// definitions here, so a relative path would resolve against whatever working directory
 /// the service manager happened to start it in. A rejected value falls back to the
@@ -156,7 +134,6 @@ pub fn ui_config_file() -> &'static Path {
     &UI_CONFIG_FILE
 }
 
-/// Directory holding rotated, timestamped configuration backups.
 pub fn backups_dir() -> &'static Path {
     &BACKUPS_DIR
 }
@@ -197,8 +174,6 @@ pub fn plugins_dir() -> &'static Path {
     &PLUGINS_DIR
 }
 
-/// Legacy plugin directory path (`/etc/coolercontrol/plugins`), used only
-/// for backward-compatibility symlink creation.
 pub fn legacy_plugins_dir() -> &'static Path {
     &LEGACY_PLUGINS_DIR
 }
@@ -211,29 +186,20 @@ pub fn overrides_file() -> &'static Path {
     &OVERRIDES_FILE
 }
 
-/// Per-channel LCD image storage, so two screens cannot share and overwrite one image.
 pub fn lcd_image_dir() -> &'static Path {
     &LCD_IMAGE_DIR
 }
 
-/// The single shared LCD image files written by earlier daemons, one per content type.
-/// Used only to migrate old configs onto per-channel paths.
 pub fn legacy_lcd_image_files() -> [&'static Path; 2] {
     [&LEGACY_LCD_IMAGE_PNG, &LEGACY_LCD_IMAGE_GIF]
 }
 
-/// Ensures the plugins directory exists at its canonical location and
-/// creates a backward-compatibility symlink from the legacy path
-/// (`/etc/coolercontrol/plugins`) if needed. Migrates existing plugin
-/// data from the legacy location on first run after upgrade.
 pub async fn ensure_plugins_dir() -> anyhow::Result<()> {
     let canonical = plugins_dir();
     let legacy = legacy_plugins_dir();
     migrate_plugins_dir(canonical, legacy).await
 }
 
-/// Ensures the data directory exists and migrates session data from the
-/// old config directory location.
 pub async fn ensure_data_dir() -> anyhow::Result<()> {
     use crate::cc_fs;
     use std::fs::Permissions;
@@ -251,7 +217,6 @@ pub async fn ensure_data_dir() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Core session-data migration logic, extracted for testability.
 pub fn migrate_session_data(config: &Path, data: &Path, new_key: &Path, new_sessions: &Path) {
     use log::{info, warn};
 
@@ -259,7 +224,6 @@ pub fn migrate_session_data(config: &Path, data: &Path, new_key: &Path, new_sess
         return;
     }
 
-    // Migrate .session_key
     let old_key = config.join(".session_key");
     if old_key.exists() && !new_key.exists() {
         info!("Migrating session key to {}", new_key.display());
@@ -268,7 +232,6 @@ pub fn migrate_session_data(config: &Path, data: &Path, new_key: &Path, new_sess
         }
     }
 
-    // Migrate sessions/ directory
     let old_sessions = config.join("sessions");
     if old_sessions.is_dir() && !old_sessions.is_symlink() && !new_sessions.exists() {
         info!("Migrating sessions to {}", new_sessions.display());
@@ -278,7 +241,7 @@ pub fn migrate_session_data(config: &Path, data: &Path, new_key: &Path, new_sess
     }
 }
 
-/// Move a file or directory, falling back to `mv` for cross-filesystem moves.
+/// `rename` fails across filesystems, so fall back to `mv`.
 fn move_file(src: &Path, dst: &Path) -> anyhow::Result<()> {
     if std::fs::rename(src, dst).is_ok() {
         return Ok(());
@@ -293,26 +256,22 @@ fn move_file(src: &Path, dst: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Core migration logic, extracted for testability.
 pub async fn migrate_plugins_dir(canonical: &Path, legacy: &Path) -> anyhow::Result<()> {
     use crate::cc_fs;
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
 
-    // Step 1: Create canonical directory with traversal permissions.
     cc_fs::create_dir_all(canonical).await?;
     if let Some(parent) = canonical.parent() {
         // 0o711: root has full access; cc-plugin-user can traverse into subdirectories.
         cc_fs::set_permissions(parent, Permissions::from_mode(0o711)).await?;
     }
 
-    // Step 2: No symlink needed when both paths resolve to the same location.
     if canonical == legacy {
         return Ok(());
     }
 
-    // Step 3: Clear the legacy path so the compatibility symlink can be placed. It may move
-    // every plugin, with a `mv` across filesystems, so it runs off the runtime thread.
+    // May move every plugin, with a `mv` across filesystems, so off the runtime thread.
     let (canonical_owned, legacy_owned) = (canonical.to_path_buf(), legacy.to_path_buf());
     let prepared = crate::rt::spawn_blocking(move || {
         prepare_legacy_path_for_symlink(&canonical_owned, &legacy_owned)
@@ -322,7 +281,6 @@ pub async fn migrate_plugins_dir(canonical: &Path, legacy: &Path) -> anyhow::Res
         return Ok(());
     }
 
-    // Step 4: Create the backward-compatibility symlink.
     if !legacy.exists() && !legacy.is_symlink() {
         if let Err(err) = std::os::unix::fs::symlink(canonical, legacy) {
             use log::warn;
@@ -337,8 +295,6 @@ pub async fn migrate_plugins_dir(canonical: &Path, legacy: &Path) -> anyhow::Res
     Ok(())
 }
 
-/// Prepares the legacy path for compatibility symlink creation.
-///
 /// Returns `true` when the caller should proceed to create a symlink,
 /// `false` when either the symlink already points to `canonical` (done)
 /// or the legacy directory could not be removed (skip symlink).
@@ -347,15 +303,14 @@ fn prepare_legacy_path_for_symlink(canonical: &Path, legacy: &Path) -> anyhow::R
 
     let is_symlink = legacy.is_symlink();
     if !legacy.exists() && !is_symlink {
-        return Ok(true); // nothing to clear; ready to create symlink
+        return Ok(true);
     }
 
     if is_symlink {
         let target = std::fs::read_link(legacy)?;
         if target == canonical {
-            return Ok(false); // already correct; nothing to do
+            return Ok(false);
         }
-        // Stale symlink pointing elsewhere; remove and recreate.
         info!(
             "Replacing stale plugin symlink {} -> {}",
             legacy.display(),
@@ -377,15 +332,13 @@ fn prepare_legacy_path_for_symlink(canonical: &Path, legacy: &Path) -> anyhow::R
                 "Could not remove old plugins directory {}: {err}",
                 legacy.display()
             );
-            return Ok(false); // leave legacy dir in place; skip symlink creation
+            return Ok(false);
         }
     }
 
     Ok(true)
 }
 
-/// Moves each entry from the legacy plugins directory into the canonical one.
-/// Logs and skips entries that already exist at the destination or fail to move.
 fn migrate_legacy_plugin_entries(canonical: &Path, legacy: &Path) {
     use log::warn;
     let Ok(entries) = std::fs::read_dir(legacy) else {
@@ -402,7 +355,6 @@ fn migrate_legacy_plugin_entries(canonical: &Path, legacy: &Path) {
             );
             continue;
         }
-        // Try atomic rename first; fall back to `mv` for cross-filesystem moves.
         if std::fs::rename(&src, &dst).is_err() {
             let moved = std::process::Command::new("mv")
                 .arg(src.as_os_str())
@@ -425,8 +377,7 @@ mod tests {
 
     #[test]
     fn service_dir_override_accepts_an_absolute_path() {
-        // Goal: the value NixOS sets is taken as-is. Method: feed the writable runtime
-        // directory systemd also reads and pin the parsed result.
+        // The value NixOS sets: the writable runtime directory systemd also reads.
         assert_eq!(
             parse_service_dir_override(Some("/run/systemd/system".to_string())),
             Some(PathBuf::from("/run/systemd/system"))
@@ -435,8 +386,6 @@ mod tests {
 
     #[test]
     fn service_dir_override_trims_surrounding_whitespace() {
-        // Goal: a value that picked up padding from a unit file still resolves. Method:
-        // pad both ends and assert the path is unpadded.
         assert_eq!(
             parse_service_dir_override(Some("  /run/systemd/system \n".to_string())),
             Some(PathBuf::from("/run/systemd/system"))
@@ -445,10 +394,6 @@ mod tests {
 
     #[test]
     fn service_dir_override_rejects_unusable_values() {
-        // Goal: nothing that would put unit files somewhere unintended gets through. The
-        // daemon runs as root, so a relative path would resolve against whatever working
-        // directory the service manager started it in. Method: the negative space, unset
-        // and every malformed shape, all of which must fall back to the manager default.
         assert_eq!(parse_service_dir_override(None), None);
         assert_eq!(parse_service_dir_override(Some(String::new())), None);
         assert_eq!(parse_service_dir_override(Some("   ".to_string())), None);
@@ -468,9 +413,7 @@ mod tests {
 
     #[test]
     fn service_dir_falls_back_to_the_manager_default() {
-        // Goal: a daemon with no override left exactly where it was before. Method: the
-        // override static is sandboxed to None in test builds, so the accessor must hand
-        // back each manager's own directory unchanged.
+        // The override static is sandboxed to None in test builds.
         assert_eq!(
             service_dir(Path::new("/etc/systemd/system")),
             PathBuf::from("/etc/systemd/system")
@@ -483,17 +426,14 @@ mod tests {
 
     #[test]
     fn production_defaults_are_unchanged() {
-        // Guards the production constants; the runtime statics are sandboxed in test
-        // builds, so the defaults can only be asserted as constants here.
+        // The runtime statics are sandboxed in test builds, so the defaults can only be asserted
+        // as constants.
         assert_eq!(DEFAULT_CONFIG_DIR, "/etc/coolercontrol");
         assert_eq!(DEFAULT_DATA_DIR, "/var/lib/coolercontrol");
     }
 
     #[test]
     fn test_build_dirs_are_sandboxed_and_writable() {
-        // Test builds must never point at system directories: any test may freeze these
-        // statics process-wide, and a package build may run the suite as root. Both dirs
-        // must live under the system temp dir and accept writes.
         let temp_base = std::env::temp_dir();
         for dir in [config_dir(), data_dir()] {
             assert!(
@@ -573,7 +513,6 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let canonical = tmp.path().join("var/lib/coolercontrol/plugins");
             let legacy = tmp.path().join("etc/coolercontrol/plugins");
-            // Ensure parent of legacy exists.
             std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
 
             migrate_plugins_dir(&canonical, &legacy).await.unwrap();
@@ -590,7 +529,6 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let canonical = tmp.path().join("var/lib/coolercontrol/plugins");
             let legacy = tmp.path().join("etc/coolercontrol/plugins");
-            // Create legacy dir with a plugin inside.
             std::fs::create_dir_all(legacy.join("test-plugin")).unwrap();
             std::fs::write(legacy.join("test-plugin/manifest.toml"), "id = \"test\"").unwrap();
 
@@ -612,7 +550,6 @@ mod tests {
             std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
             std::os::unix::fs::symlink(&canonical, &legacy).unwrap();
 
-            // Should be a no-op.
             migrate_plugins_dir(&canonical, &legacy).await.unwrap();
 
             assert!(canonical.is_dir());
@@ -682,7 +619,6 @@ mod tests {
         std::fs::create_dir_all(&config).unwrap();
         std::fs::create_dir_all(&data).unwrap();
 
-        // Both old and new key exist - should keep new.
         let old_key = config.join(".session_key");
         let new_key = data.join(".session_key");
         std::fs::write(&old_key, "old").unwrap();
@@ -690,7 +626,7 @@ mod tests {
 
         migrate_session_data(&config, &data, &new_key, &data.join("sessions"));
 
-        assert!(old_key.exists()); // not moved
+        assert!(old_key.exists());
         assert_eq!(std::fs::read_to_string(&new_key).unwrap(), "new");
     }
 
@@ -705,7 +641,6 @@ mod tests {
 
         migrate_session_data(&dir, &dir, &key, &dir.join("sessions"));
 
-        // Key should be untouched.
         assert_eq!(std::fs::read_to_string(&key).unwrap(), "val");
     }
 }

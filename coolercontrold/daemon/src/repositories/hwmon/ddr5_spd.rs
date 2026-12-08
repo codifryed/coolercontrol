@@ -68,8 +68,6 @@ pub fn model(eeprom: &[u8]) -> Option<String> {
     Some(model)
 }
 
-/// Who made the module, as its model names them. None for any other memory type, and for a
-/// maker that is not listed.
 pub fn module_maker(eeprom: &[u8]) -> Option<&'static str> {
     if is_ddr5(eeprom).not() {
         return None;
@@ -77,7 +75,7 @@ pub fn module_maker(eeprom: &[u8]) -> Option<&'static str> {
     maker(eeprom)
 }
 
-/// Whether the contents are a DDR5 module's: any other memory type is laid out differently.
+/// Any other memory type is laid out differently.
 fn is_ddr5(eeprom: &[u8]) -> bool {
     eeprom.get(MEMORY_TYPE_OFFSET) == Some(&MEMORY_TYPE_DDR5)
 }
@@ -162,8 +160,6 @@ fn capacity_gb(eeprom: &[u8]) -> Option<u32> {
     Some(gigabits / 8)
 }
 
-/// The part number with its padding removed. None for a field that is blank or not printable
-/// ASCII.
 fn part_number(eeprom: &[u8]) -> Option<String> {
     let field = eeprom.get(PART_NUMBER)?;
     debug_assert_eq!(field.len(), PART_NUMBER.len());
@@ -182,13 +178,11 @@ fn part_number(eeprom: &[u8]) -> Option<String> {
     String::from_utf8(text.to_vec()).ok()
 }
 
-/// SPD contents for tests, built field by field.
 #[cfg(test)]
 pub struct TestSpd(Vec<u8>);
 
 #[cfg(test)]
 impl TestSpd {
-    /// Blank DDR5 contents of `len` bytes.
     pub fn ddr5(len: usize) -> Self {
         let mut eeprom = vec![0u8; len];
         if let Some(byte) = eeprom.get_mut(MEMORY_TYPE_OFFSET) {
@@ -246,8 +240,6 @@ impl TestSpd {
 mod tests {
     use super::*;
 
-    /// Goal: the maker is given on its own as the model names it, and only for DDR5.
-    /// Method: the real module, the same contents as another memory type, and no contents.
     #[test]
     fn names_the_maker_of_a_ddr5_module_only() {
         let eeprom = TestSpd::g_skill_24_gb().bytes();
@@ -257,8 +249,6 @@ mod tests {
         assert_eq!(module_maker(&[]), None);
     }
 
-    /// Goal: a real module decodes to its full model name.
-    /// Method: the fields read from a 24 GB G.Skill module.
     #[test]
     fn names_a_real_module_in_full() {
         let eeprom = TestSpd::g_skill_24_gb().bytes();
@@ -268,8 +258,6 @@ mod tests {
         );
     }
 
-    /// Goal: each part the contents do not give is left out, and the rest still shows.
-    /// Method: drop the maker, the geometry and the part number in turn.
     #[test]
     fn leaves_out_what_the_contents_do_not_give() {
         let unlisted_maker = TestSpd::g_skill_24_gb().maker(0x00, 0x00).bytes();
@@ -289,8 +277,6 @@ mod tests {
         );
     }
 
-    /// Goal: contents that identify nothing give no model, never the memory type alone.
-    /// Method: blank DDR5 contents, another memory type, a first page only, and nothing.
     #[test]
     fn gives_none_when_nothing_identifies_the_module() {
         assert_eq!(model(&TestSpd::ddr5(1024).bytes()), None);
@@ -301,8 +287,6 @@ mod tests {
         assert_eq!(model(&[]), None);
     }
 
-    /// Goal: capacity follows the density, width, die count and rank fields.
-    /// Method: known module layouts, each with its gigabyte total.
     #[test]
     fn computes_capacity_from_the_geometry() {
         let capacity = |density_package, io_width, organization, bus| {
@@ -325,9 +309,6 @@ mod tests {
         assert_eq!(capacity(0x64, 0x00, 0x08, 0x22), Some(256));
     }
 
-    /// Goal: a field the standard does not define, or a layout this does not cover, gives no
-    /// capacity instead of a wrong one.
-    /// Method: one out-of-range field at a time, then an asymmetric module.
     #[test]
     fn gives_no_capacity_for_undefined_fields() {
         let capacity = |density_package, io_width, organization, bus| {
@@ -348,8 +329,6 @@ mod tests {
         assert_eq!(capacity_gb(&TestSpd::ddr5(128).bytes()), None, "short read");
     }
 
-    /// Goal: the part number is taken without its padding, whether spaces or NULs.
-    /// Method: a real part number padded each way, and one with a space inside.
     #[test]
     fn part_number_is_read_without_its_padding() {
         let spaces = TestSpd::ddr5(1024)
@@ -362,8 +341,6 @@ mod tests {
         assert_eq!(part_number(&inner_space).as_deref(), Some("CMK32 GX5"));
     }
 
-    /// Goal: a blank or unprintable part number gives none, never garbage.
-    /// Method: spaces only, NULs only, bytes outside ASCII, and a short read.
     #[test]
     fn part_number_is_none_when_blank_or_unprintable() {
         let blank = TestSpd::ddr5(1024)

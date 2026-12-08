@@ -39,7 +39,6 @@ bitflags! {
     /// What one entry holds of a channel: the channel itself, then one bit per field with a value.
     #[derive(Debug, Clone, Copy)]
     struct ChannelFlags: u8 {
-        /// The channel is in the entry.
         const PRESENT = 1;
         // One bit per field, so all of them fit the one stored byte.
         const RPM = 1 << 1;
@@ -55,8 +54,7 @@ bitflags! {
 struct FieldSeries {
     /// Summed value size of the series before this one: this one begins at `start * capacity`.
     start: usize,
-    /// Bytes per value, as `size_of` gives for the stored type. The series spans
-    /// `size * capacity` bytes.
+    /// Bytes per value.
     size: usize,
 }
 
@@ -67,7 +65,6 @@ struct PresenceSeries(FieldSeries);
 impl PresenceSeries {
     fn get(self, bytes: &[u8], capacity: usize, slot: usize) -> bool {
         let [present] = read(bytes, capacity, self.0, slot);
-        // `set` stores 1 for present and 0 for absent.
         present != 0
     }
 
@@ -173,7 +170,6 @@ impl SensorLayout {
     }
 
     fn add_series(&mut self, size: usize) -> FieldSeries {
-        // The stride sums every earlier series' value size, so the new series starts after them.
         let series = FieldSeries {
             start: self.stride,
             size,
@@ -182,7 +178,6 @@ impl SensorLayout {
         series
     }
 
-    /// Every series, the timestamps first.
     fn all_series(&self) -> impl Iterator<Item = FieldSeries> + '_ {
         let temps = self
             .temps
@@ -345,8 +340,7 @@ impl StatusRing {
         self.len
     }
 
-    /// Empties the ring, names included, and sizes it to `capacity` slots. The buffer is only
-    /// reallocated when the capacity changes; it is then reserved for the old names, which a
+    /// Drops the names too. On a capacity change the buffer is reserved for the old names, which a
     /// rebuild usually adds again.
     pub fn reset(&mut self, capacity: usize) {
         assert!(capacity > 0);
@@ -366,8 +360,7 @@ impl StatusRing {
         self.fit_series();
     }
 
-    /// Sizes the buffer to the layout after series were added. Exact: the ring never grows
-    /// again, so amortized slack would be held for good.
+    /// Exact: the ring never grows again, so amortized slack would be held for good.
     fn fit_series(&mut self) {
         // Each series spans size * capacity bytes, so all of them span stride * capacity.
         let size = self.layout.stride * self.capacity;
@@ -387,8 +380,7 @@ impl StatusRing {
         (self.head + self.capacity - self.len + index) % self.capacity
     }
 
-    /// Starts a new newest entry stamped `timestamp_ns` and returns its slot. Overwrites the
-    /// oldest entry when full. Every name starts absent from it.
+    /// Overwrites the oldest entry when full. Every name starts absent from the new entry.
     pub fn push(&mut self, timestamp_ns: i64) -> usize {
         let slot = self.head;
         // Past the last slot, the head wraps to the first.
@@ -439,10 +431,8 @@ impl StatusRing {
             present,
             value,
         });
-        // The column just pushed.
         let index = layout.temps.len() - 1;
         self.fit_series();
-        // Every column has a write record, and the buffer spans the grown layout.
         assert_eq!(self.temp_written.len(), self.layout.temps.len());
         assert_eq!(self.bytes.len(), self.layout.stride * self.capacity);
         Some(index)
@@ -473,10 +463,8 @@ impl StatusRing {
             watts: None,
             pwm_mode: None,
         });
-        // The column just pushed.
         let index = layout.channels.len() - 1;
         self.fit_series();
-        // Every column has a write record, and the buffer spans the grown layout.
         assert_eq!(self.channel_written.len(), self.layout.channels.len());
         assert_eq!(self.bytes.len(), self.layout.stride * self.capacity);
         Some(index)
@@ -701,7 +689,6 @@ impl StatusRing {
         true
     }
 
-    /// The names present in history `index`, each channel with its values zeroed.
     pub fn zeroed_names_at(&self, index: usize) -> ZeroedNames {
         let slot = self.slot(index);
         let mut temps = Vec::with_capacity(self.layout.temps.len());
@@ -720,7 +707,6 @@ impl StatusRing {
         ZeroedNames { temps, channels }
     }
 
-    /// Removes the duty of channel `name` from every entry.
     pub fn clear_channel_duty(&mut self, name: &str) {
         let Some(column) = self.layout.channel_index(name) else {
             return;
@@ -738,7 +724,6 @@ impl StatusRing {
         }
     }
 
-    /// Drops the temp and the channel called `name`, and their series.
     pub fn remove_name(&mut self, name: &str) {
         let temp = self.layout.temp_index(name);
         let channel = self.layout.channel_index(name);
@@ -873,7 +858,6 @@ impl StatusRing {
         }
     }
 
-    /// The filter keeping only the temp or channel `name`.
     pub fn name_filter(&self, name: &str) -> SnapshotFilter {
         SnapshotFilter::Name {
             temp: self.layout.temp_index(name),
@@ -888,7 +872,6 @@ impl Debug for StatusRing {
         debug
             .field("len", &self.len)
             .field("capacity", &self.capacity);
-        // The newest index, when the ring holds any entry.
         if let Some(index) = self.len.checked_sub(1) {
             debug
                 .field("latest_temps", &self.temps_at(index).collect::<Vec<_>>())
@@ -901,7 +884,6 @@ impl Debug for StatusRing {
     }
 }
 
-/// Which names a snapshot serializes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotFilter {
     All,
@@ -913,7 +895,7 @@ pub enum SnapshotFilter {
 }
 
 /// An owned copy of a device's history, made on the engine thread and serialized on the API
-/// thread. Serializes as the array of `Status` the API has always sent.
+/// thread. Serializes as an array of `Status`.
 #[derive(Clone)]
 pub struct StatusSnapshot {
     layout: Arc<SensorLayout>,
@@ -974,14 +956,12 @@ impl StatusSnapshot {
 
     /// The newest entry's temps, in first-seen order.
     pub fn latest_temps(&self) -> impl Iterator<Item = (&str, Temp)> {
-        // The newest entry's slot, when the snapshot holds any entry.
         let slot = self.len.checked_sub(1).map(|index| self.slot(index));
         slot.into_iter().flat_map(|slot| self.temps_in(slot))
     }
 
     /// The newest entry's channels, in first-seen order.
     pub fn latest_channels(&self) -> impl Iterator<Item = (&str, ChannelSample)> {
-        // The newest entry's slot, when the snapshot holds any entry.
         let slot = self.len.checked_sub(1).map(|index| self.slot(index));
         slot.into_iter().flat_map(|slot| self.channels_in(slot))
     }
@@ -1141,7 +1121,6 @@ mod tests {
         }
     }
 
-    /// Pushes an entry stamped `at` with `temp1` and, when given, `fan1`.
     fn push(ring: &mut StatusRing, at: i64, temp: f64, rpm: Option<u32>) {
         let slot = ring.push(at);
         let column = ring.temp_column("temp1").unwrap();
@@ -1160,8 +1139,6 @@ mod tests {
 
     #[test]
     fn a_full_ring_overwrites_its_oldest_entry() {
-        // Goal: once full, each push replaces the oldest entry and indices stay oldest
-        // first. Method: five pushes into three slots, then read every index back.
         let mut ring = StatusRing::new(3);
         for at in 1..=5 {
             push(&mut ring, at, f64::from(u8::try_from(at).unwrap()), None);
@@ -1174,9 +1151,6 @@ mod tests {
 
     #[test]
     fn an_overwritten_slot_forgets_the_names_it_held() {
-        // Goal: a slot reused by a push starts empty, so a name the new entry lacks is
-        // absent rather than the value of the entry it replaced.
-        // Method: three pushes into two slots, the last without fan1, then read fan1 back.
         let mut ring = StatusRing::new(2);
         push(&mut ring, 1, 40.0, Some(1200));
         push(&mut ring, 2, 41.0, Some(1210));
@@ -1187,10 +1161,6 @@ mod tests {
 
     #[test]
     fn a_name_first_seen_late_is_absent_from_older_entries() {
-        // Goal: adding a column marks it absent everywhere before, and a channel field seen
-        // for the first time is absent from entries that had the channel without it.
-        // Method: push an entry, then add a temp and a channel field in a second entry and read
-        // both entries back.
         let mut ring = StatusRing::new(4);
         push(&mut ring, 1, 40.0, Some(1200));
         let slot = ring.push(2);
@@ -1216,10 +1186,6 @@ mod tests {
 
     #[test]
     fn removing_a_name_keeps_every_other_value() {
-        // Goal: dropping a column compacts the series without disturbing any other name's
-        // values, presence or first-seen order.
-        // Method: fill three entries with three names, remove the middle one, then compare the
-        // rest against a copy taken before and push once more.
         let mut ring = StatusRing::new(3);
         for at in 1..=3 {
             let slot = ring.push(at);
@@ -1239,16 +1205,12 @@ mod tests {
         assert_eq!(after, before);
         let names: Vec<&str> = ring.temps_at(2).map(|(name, _)| name).collect();
         assert_eq!(names, vec!["a", "c"]);
-        // Pushing after the relayout still works.
         push(&mut ring, 4, 44.0, Some(1));
         assert_eq!(ring.temp_at(2, "temp1"), Some(44.0));
     }
 
     #[test]
     fn names_that_rolled_off_make_room_for_new_ones() {
-        // Goal: a source that invents a new name every tick cannot grow the ring past
-        // `MAX_NAMES`: names absent from every held entry are dropped to make room.
-        // Method: four slots, ten times `MAX_NAMES` distinct names, one per entry.
         let mut ring = StatusRing::new(4);
         for at in 0..i64::try_from(10 * MAX_NAMES).unwrap() {
             let slot = ring.push(at);
@@ -1262,7 +1224,6 @@ mod tests {
         assert!(ring.layout.channels.len() <= MAX_NAMES);
         // Timestamp, then per name a temp (1 + 8) and a channel (1 + 4 rpm), over 4 slots.
         assert!(ring.bytes.len() <= (8 + MAX_NAMES * (9 + 5)) * 4);
-        // The newest entry (index 3 of 4) keeps the last name pushed.
         assert_eq!(
             ring.temp_at(3, &format!("invented{}", 10 * MAX_NAMES - 1)),
             Some(1.0)
@@ -1271,9 +1232,6 @@ mod tests {
 
     #[test]
     fn a_new_name_is_refused_while_every_kept_name_is_in_use() {
-        // Goal: past `MAX_NAMES` names that all have values in the history, a new name gets
-        // no column and the names already kept are untouched.
-        // Method: fill one entry with `MAX_NAMES` temps, ask for one more, then read the kept ones.
         let mut ring = StatusRing::new(2);
         let slot = ring.push(1);
         for index in 0..MAX_NAMES {
@@ -1281,7 +1239,6 @@ mod tests {
             ring.set_temp(slot, column, 2.0);
         }
         assert_eq!(ring.temp_column("one too many"), None);
-        // The first and the last kept names.
         assert_eq!(ring.temp_at(0, "t0"), Some(2.0));
         assert_eq!(ring.temp_at(0, &format!("t{}", MAX_NAMES - 1)), Some(2.0));
         // Channels have their own allowance.
@@ -1290,10 +1247,6 @@ mod tests {
 
     #[test]
     fn duty_backfill_fills_only_rpm_entries_without_duty_and_clear_removes_it() {
-        // Goal: the calibration backfill fills duty where the channel has rpm and no duty,
-        // reports whether it filled anything, and the clear removes duty everywhere.
-        // Method: entries with rpm only, no fan and rpm plus duty, then backfill, backfill with
-        // no duty and clear.
         let mut ring = StatusRing::new(4);
         push(&mut ring, 1, 40.0, Some(1000));
         push(&mut ring, 2, 40.0, None);
@@ -1321,9 +1274,6 @@ mod tests {
 
     #[test]
     fn a_snapshot_is_independent_of_later_writes() {
-        // Goal: a snapshot owns its copy. Writes and new names after it was taken do not
-        // reach it, and the newest-entry copy holds exactly that entry.
-        // Method: take both snapshots of a one-entry ring, write and add a name, then read them.
         let mut ring = StatusRing::new(3);
         push(&mut ring, 1, 40.0, Some(1200));
         let all = ring.snapshot(SnapshotFilter::All);
@@ -1345,9 +1295,7 @@ mod tests {
 
     #[test]
     fn a_since_snapshot_holds_only_the_entries_after_it() {
-        // Goal: a `since` snapshot copies only the entries stamped after the bound, judged
-        // entry by entry, and serializes exactly as the whole history filtered by hand would.
-        // Method: a full ring with a clock step back, then compare against a filtered copy.
+        // Stamps step back from 5 to 3, as a clock step would.
         let mut ring = StatusRing::new(4);
         for (at, rpm) in [
             (1, None),
@@ -1360,7 +1308,6 @@ mod tests {
         }
         let since = ring.snapshot_after(2);
         assert_eq!(since.len, 3);
-        // Only the three entries after the bound are copied.
         assert_eq!(since.bytes.len(), ring.layout.stride * 3);
         let mut expected = StatusRing::new(3);
         for (at, rpm) in [(5, None), (3, Some(1300)), (6, None)] {
@@ -1377,8 +1324,6 @@ mod tests {
 
     #[test]
     fn an_empty_ring_snapshots_to_no_entries() {
-        // Goal: a device without status yet answers with an empty array, as before.
-        // Method: serialize every snapshot kind of a fresh ring.
         let ring = StatusRing::new(3);
         let json = |snapshot: &StatusSnapshot| serde_json::to_string(snapshot).unwrap();
         assert_eq!(json(&ring.snapshot(SnapshotFilter::All)), "[]");
@@ -1389,10 +1334,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn timestamps_round_trip_through_nanoseconds() {
-        // Goal: storing an instant as UTC nanoseconds and rendering it again yields the same
-        // instant with the same local offset.
-        // Method: convert the current local time there and back, then compare instant, offset and
-        // RFC 3339 text.
         let now = Local::now();
         let rendered = local_time(timestamp_ns(now));
         assert_eq!(rendered, now);

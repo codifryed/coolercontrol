@@ -4,8 +4,6 @@
 -->
 
 <script setup lang="ts">
-// What the selected alert sources really read, and the limits their drivers report, so a
-// threshold can be picked from real numbers rather than guessed.
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon'
 import { mdiMinusThick, mdiRefresh } from '@mdi/js'
@@ -39,7 +37,6 @@ const props = defineProps<{
     sources: Array<ReferenceSource>
     metric: ChannelMetric | undefined
     thresholds: Thresholds
-    // The alert's "Condition Triggered Longer Than".
     warmupSeconds: number
 }>()
 const emit = defineEmits<{ apply: [target: ThresholdTarget, value: number] }>()
@@ -60,8 +57,7 @@ const attributeKey = (source: ReferenceSource): string =>
     `${source.deviceUID}/${source.channelName}`
 
 // The card follows its own width, not the window's: the side panel and the source list
-// take a varying share of it. With room, time outside gets columns that line up across the
-// sources. Without, it moves to a line under each source.
+// take a varying share of it.
 const WIDE_REM_MIN = 38
 const root = ref<HTMLElement>()
 const wide = ref(false)
@@ -74,8 +70,7 @@ onMounted(() => {
     resizeObserver.observe(root.value)
 })
 
-// Driver attributes per channel. Each one costs a device read, so a channel is read once,
-// when it is first selected, and only one at a time.
+// Each costs a device read, so a channel is read once, when first selected, one at a time.
 const attributes = shallowRef(new Map<string, Array<ChannelAttribute>>())
 const hasDriverLimits = computed(() => metricHasDriverLimits(props.metric))
 let reading = false
@@ -119,9 +114,7 @@ interface OutsideItem {
     key: string
     label: string
     text: string
-    // Nothing was outside, so the item recedes.
     none: boolean
-    // The stretch is long enough to have triggered the alert.
     triggers: boolean
 }
 interface Outside {
@@ -144,8 +137,7 @@ const shareText = (count: number, readings: number): string => {
     const shown = percent < 1 ? '<1' : percent.toFixed(0)
     return ` (${shown} ${t('common.percentUnit')})`
 }
-// How the source's recent readings sit against the thresholds as they are set right now.
-// It covers the status history the UI holds, which is what the daemon keeps: the last hour.
+// Covers the status history the UI holds, which is what the daemon keeps: the last hour.
 const outsideOf = (source: ReferenceSource): Outside | null => {
     if (dataType.value == null) return null
     const device = [...deviceStore.allDevices()].find((d) => d.uid === source.deviceUID)
@@ -212,8 +204,7 @@ const allSources = computed(() =>
 const outsideMinutes = computed(() =>
     rows.value.reduce((minutes, row) => Math.max(minutes, row.outside?.minutes ?? 0), 0),
 )
-// Each part shows only where it applies. The wide table explains the time outside beside
-// its own heading.
+// The wide table explains the time outside beside its own heading.
 const help = computed(() => {
     const parts = [t('views.alerts.referenceHelp')]
     if (rows.value.some((row) => row.limits.length > 0)) {

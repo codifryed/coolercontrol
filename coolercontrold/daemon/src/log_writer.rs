@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The thread that writes log lines to the journal or stderr.
-//!
 //! Either sink can stop reading for a while: journald flushing, restarting or backed up, or a
 //! stderr pipe nobody drains. A write then blocks whichever thread logged, the main thread
 //! included. So lines go through a bounded queue to one `cc-log` thread, the only thread that
@@ -43,16 +41,14 @@ enum Message<E> {
     Drained(SyncSender<()>),
 }
 
-/// The queue to the `cc-log` thread. Clones share the queue and its drop count.
 pub struct LogWriter<E> {
     tx: SyncSender<Message<E>>,
     dropped_count: Arc<AtomicUsize>,
 }
 
 impl<E: Send + 'static> LogWriter<E> {
-    /// Starts the `cc-log` thread, which hands each entry to `write`. `report` turns the record
-    /// that reports dropped entries into an entry, which skips the queue. `sink` names the sink in
-    /// that record.
+    /// `report` turns the record that reports dropped entries into an entry, which skips the
+    /// queue. `sink` names the sink in that record.
     pub fn start(
         sink: &'static str,
         write: impl FnMut(E) + Send + 'static,
@@ -74,7 +70,6 @@ impl<E: Send + 'static> LogWriter<E> {
         Ok(Self { tx, dropped_count })
     }
 
-    /// Queues `entry` without waiting. A full queue drops it and counts it.
     pub fn push(&self, entry: E) {
         match self.tx.try_send(Message::Entry(entry)) {
             // Disconnected: the thread is gone, so nothing is left to write this or report it.
@@ -85,12 +80,10 @@ impl<E: Send + 'static> LogWriter<E> {
         }
     }
 
-    /// Waits until every entry queued so far is written, for at most `DRAIN_TIMEOUT`.
     pub fn drain(&self) {
         self.drain_within(DRAIN_TIMEOUT);
     }
 
-    /// `drain` with a timeout of the caller's.
     pub fn drain_within(&self, timeout: Duration) {
         debug_assert!(timeout.is_zero().not());
         // The writer cannot wait for itself: a panic in a sink lands here on its own thread.
@@ -142,7 +135,6 @@ impl io::Write for LogWriter<Vec<u8>> {
     }
 }
 
-/// What the `cc-log` thread owns.
 struct WriterThread<E, W, R> {
     write: W,
     report: R,
@@ -255,8 +247,8 @@ mod tests {
     use std::io::Write;
     use std::sync::Mutex;
 
-    /// A writer whose sink records each entry and, once `hold` is set, blocks on the first entry
-    /// until the returned gate sender is dropped. `started` fires when the sink takes an entry.
+    /// A writer whose sink records each entry, blocking on the first until `gate` is dropped.
+    /// `started` fires when the sink takes an entry.
     struct Held {
         writer: LogWriter<String>,
         written: Arc<Mutex<Vec<String>>>,
@@ -299,8 +291,6 @@ mod tests {
         )
     }
 
-    // Goal: entries reach the sink in the order they were queued, and `drain` returns only once
-    // they all have. Method: an open sink records entries; queue ten, drain, read the record.
     #[test]
     fn entries_are_written_in_order_before_drain_returns() {
         let mut held = held_writer();
@@ -315,10 +305,6 @@ mod tests {
         assert_eq!(held.writer.dropped_count(), 0);
     }
 
-    // Goal: a sink that stops reading never blocks the logging thread; lines past the queue are
-    // dropped and counted, the ones queued are still written once the sink reads again, and the
-    // whole count is reported to the sink despite the full queue. Method: wedge the sink on the
-    // first entry, fill the queue, push three more, then reopen and drain.
     #[test]
     fn a_full_queue_drops_and_counts_without_blocking() {
         let mut held = held_writer();
@@ -341,9 +327,6 @@ mod tests {
         assert_eq!(held.writer.dropped_count(), 0);
     }
 
-    // Goal: the drop count reaches the sink before a drain is answered, since an exit follows
-    // the drain. Method: wedge the sink, queue a drain marker ahead of a full queue's worth of
-    // lines, drop three more, reopen, and read the sink as soon as the marker is answered.
     #[test]
     fn dropped_lines_are_reported_before_a_drain_is_answered() {
         let mut held = held_writer();
@@ -366,8 +349,6 @@ mod tests {
         assert_eq!(held.writer.dropped_count(), 0);
     }
 
-    // Goal: env_logger's pipe writes become one entry per write, bytes intact. Method: two
-    // writes through `io::Write`, then drain and compare.
     #[test]
     fn each_pipe_write_is_one_line() {
         let written = Arc::new(Mutex::new(Vec::new()));
@@ -401,7 +382,6 @@ mod tests {
         String,
     );
 
-    /// Records the fields of each record it is given.
     struct Fields(Mutex<Vec<Logged>>);
 
     impl Log for Fields {
@@ -423,9 +403,6 @@ mod tests {
         fn flush(&self) {}
     }
 
-    // Goal: a record rebuilt on the writer thread carries every field the journal writes, static
-    // or not. Method: queue one record with static fields and one with borrowed ones, replay both
-    // into a logger that records their fields.
     #[test]
     fn a_queued_record_keeps_its_fields() {
         let target = String::from("dynamic::target");
@@ -485,9 +462,6 @@ mod tests {
         );
     }
 
-    // Goal: `drain` gives up on a sink that never reads again, so an exit cannot hang on it.
-    // Method: wedge the sink, fill the queue so the marker cannot even be queued, then drain
-    // with a short timeout and time it.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn drain_gives_up_on_a_wedged_sink() {
@@ -509,9 +483,6 @@ mod tests {
         );
     }
 
-    // Goal: a drain on the writer thread itself (a sink that panicked reaches the panic hook
-    // there) returns at once instead of waiting on itself. Method: drain a wedged writer with a
-    // long timeout from a thread carrying the writer's name, and time it.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn drain_on_the_writer_thread_returns_at_once() {

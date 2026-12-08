@@ -1,26 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Unified write entry point for calibrated channels.
-//!
-//! Every duty write goes through [`dispatch`]:
-//!
-//! - **Passthrough** for uncalibrated, stepped, or under-diagnosis channels.
-//! - **Kick-then-settle**: an `Off` -> spinning transition on a smooth
-//!   calibration writes the kick duty, then spawns a deferred sustain write.
-//! - **Mid-kick adjust**: writes that arrive while `Kicking` only update the
-//!   pending sustain target, they do not re-kick.
-//!
-//! [`dispatch`] reports which of these it did as an [`AppliedDuty`], so the
-//! caller's log line can show the device duty beside the true duty it came
-//! from.
-//!
-//! The deferred path uses `tokio::task::spawn_local` rather than a
-//! `moro_local::Scope` because dispatch is called from inside an
-//! already-spawned scope task, and re-entering the scope panics with
-//! `RefCell already borrowed`. The `Rc::clone` cost, plus the one name
-//! resolution the deferred task's log lines need, is paid once per
-//! Off->Kicking transition (rare).
+//! Unified write entry point for calibrated channels: every duty write goes
+//! through [`dispatch`].
 
 // `state` / `store` / `writer` / `writes` are well-established semantic
 // names in this module (the state map, the calibration store, the duty
@@ -42,12 +24,12 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// Device-duty decrement per walk-down step after the kick window. Small
-/// enough that fan controllers with steep cutoff thresholds can follow
+/// Small enough that fan controllers with steep cutoff thresholds can follow
 /// the descent without cutting power on the way down.
 const WALK_STEP_DUTY: Duty = 3;
 
-/// Time held between walk-down steps.
+/// Gives fans with sluggish controllers time to settle at each intermediate
+/// duty before the next step down.
 const WALK_STEP_INTERVAL_MS: u64 = 1000;
 
 /// Upper bound on walk-down iterations. The walk decreases by exactly
@@ -57,11 +39,8 @@ const WALK_STEP_INTERVAL_MS: u64 = 1000;
 const MAX_WALK_STEPS: u32 = 34;
 const _: () = assert!((MAX_WALK_STEPS as usize) * (WALK_STEP_DUTY as usize) > 100);
 
-/// Hardware-write abstraction the dispatcher targets.
-///
-/// Production code wraps `Rc<dyn Repository>` in `RepoWriter` (below).
-/// Tests implement this trait directly to capture the sequence of writes.
-/// Dispatched statically, so a write boxes no future of its own.
+/// A trait so tests can capture the sequence of writes. Dispatched statically,
+/// so a write boxes no future of its own.
 // The daemon's runtime is single-threaded, so no caller needs the future to be `Send`.
 #[allow(async_fn_in_trait)]
 pub trait DutyWriter {
@@ -73,11 +52,6 @@ pub trait DutyWriter {
     ) -> Result<()>;
 }
 
-/// Production adapter: turns a `Repository` into a `DutyWriter` by
-/// delegating to `apply_setting_speed_fixed`.
-///
-/// Constructed at every dispatch call site (engine commander, manual
-/// setting path). Tiny and cheap.
 pub struct RepoWriter {
     repo: Rc<dyn Repository>,
 }
@@ -87,8 +61,6 @@ impl RepoWriter {
         Self { repo }
     }
 
-    /// Convenience: returns an `Rc<RepoWriter>` ready to hand to
-    /// `dispatch`. Call sites typically use this form.
     pub fn rc(repo: Rc<dyn Repository>) -> Rc<Self> {
         Rc::new(Self::new(repo))
     }
@@ -108,20 +80,25 @@ impl DutyWriter for RepoWriter {
     }
 }
 
-/// What one dispatch did with the true duty it was handed. Every duty here
-/// is a device duty.
+/// Every duty here is a device duty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppliedDuty {
     /// Uncalibrated or stepped channel: the duty was written unchanged.
     Unmapped,
-    /// Calibrated channel: `device_duty` was written.
-    Mapped { device_duty: Duty },
+    Mapped {
+        device_duty: Duty,
+    },
     /// Calibrated channel starting from rest: `kick` was written, and
     /// `sustain` follows once the kick window and its walk-down end.
-    Kick { kick: Duty, sustain: Duty },
+    Kick {
+        kick: Duty,
+        sustain: Duty,
+    },
     /// Calibrated channel with a kick in flight: nothing was written, the
     /// kick now settles at `sustain`.
-    Retargeted { sustain: Duty },
+    Retargeted {
+        sustain: Duty,
+    },
     /// Channel under diagnosis: nothing was written.
     Skipped,
 }
@@ -133,8 +110,6 @@ impl AppliedDuty {
         self == Self::Skipped
     }
 
-    /// Log form of this outcome for the `true_duty` that was dispatched:
-    /// the true duty, then the device duty wherever a calibration mapped it.
     pub fn describe(self, true_duty: Duty) -> AppliedDutyLog {
         AppliedDutyLog {
             applied: self,
@@ -171,17 +146,8 @@ impl fmt::Display for AppliedDutyLog {
     }
 }
 
-/// Outcome of the synchronous part of a dispatch. Returned by
-/// `dispatch_core`; the public `dispatch` entry point uses it to
-/// decide whether to schedule a deferred sustain write.
 enum DispatchOutcome {
-    /// All work completed; no follow-up needed.
     Done(AppliedDuty),
-    /// The kick was written and the channel is now `Kicking`. A
-    /// deferred task must, after `kick_duration_ms`, run the walk-down
-    /// via `complete_kick_with_walk` starting at `kick_duty`. When
-    /// `walk_enabled` is false the deferred task calls `complete_kick`
-    /// directly, jumping from kick to sustain in one write.
     SustainPending {
         kick_duration_ms: u32,
         kick_duty: Duty,
@@ -191,7 +157,6 @@ enum DispatchOutcome {
 }
 
 impl DispatchOutcome {
-    /// What the synchronous part did, in the form `dispatch` reports.
     fn applied(&self) -> AppliedDuty {
         match *self {
             Self::Done(applied) => applied,
@@ -207,24 +172,15 @@ impl DispatchOutcome {
     }
 }
 
-/// Apply a user-facing `true_duty` to the channel, and report what was
-/// written for it.
+/// The clone of `state`, `writer` and the channel's names into the spawned
+/// task, and the name resolution its log lines need, happen only on the rare
+/// `Off -> Kicking` transition; the per-tick paths clone nothing and resolve
+/// no names.
 ///
-/// On a smooth-curve channel transitioning out of `Off`, the kick
-/// duty is written immediately and a deferred sustain-write task is
-/// spawned via `tokio::task::spawn_local`. The clone of `state`,
-/// `writer` and the channel's names into the spawned task, and the name
-/// resolution its log lines need, only happen on this rare transition;
-/// the hot per-tick paths (mid-kick update, On-state write, passthrough
-/// for uncalibrated/stepped channels) do zero clones and resolve no names.
-///
-/// `moro_local::Scope::spawn` is intentionally not used here even
-/// though the main loop has a scope available: `dispatch` is called
-/// from inside futures that are themselves already spawned on the
-/// main scope, and re-entering `scope.spawn` from inside an active
-/// scope task panics with `RefCell already borrowed` in
-/// `moro-local 0.4.0`. `tokio::task::spawn_local` has no such
-/// restriction.
+/// Not `moro_local::Scope::spawn`: `dispatch` is called from inside futures
+/// already spawned on the main scope, and re-entering `scope.spawn` from an
+/// active scope task panics with `RefCell already borrowed` in
+/// `moro-local 0.4.0`.
 pub async fn dispatch(
     state: &Rc<FanStateMap>,
     store: &CalibrationStore,
@@ -246,9 +202,8 @@ pub async fn dispatch(
         let state_owned = Rc::clone(state);
         let writer_owned = Rc::clone(writer);
         let key = channel.to_key();
-        // Resolved here, on the Off -> Kicking transition only: the deferred task outlives this
-        // borrow of the store, and resolving inside the error arms would repeat the work on
-        // every failing walk step.
+        // Resolved here: the deferred task outlives this borrow of the store, and resolving
+        // inside the error arms would repeat the work on every failing walk step.
         let log_label = store.log_device_channel(device_uid, channel_name);
         rt::spawn(async move {
             rt::sleep(Duration::from_millis(u64::from(kick_duration_ms))).await;
@@ -271,11 +226,6 @@ pub async fn dispatch(
     Ok(applied)
 }
 
-/// Synchronous dispatch logic. Performs the immediate hardware write
-/// (passthrough, write-zero, kick, or sustain-on-On) and updates the
-/// per-channel state machine. Returns `SustainPending` only on the
-/// `Off -> Kicking` transition so the caller can schedule the
-/// deferred sustain write.
 async fn dispatch_core(
     state: &Rc<FanStateMap>,
     store: &CalibrationStore,
@@ -305,8 +255,6 @@ async fn dispatch_core(
     dispatch_mapped(state, writer, plan, channel, true_duty).await
 }
 
-/// Non-zero write on a smooth calibration: kick from `Off`, retarget a kick
-/// in flight, or write the sustain duty when `On`.
 async fn dispatch_mapped(
     state: &Rc<FanStateMap>,
     writer: &Rc<impl DutyWriter + 'static>,
@@ -341,7 +289,6 @@ async fn dispatch_mapped(
     }
 }
 
-/// Transition any state to `Off` and write 0 to hardware.
 async fn handle_write_zero(
     state: &Rc<FanStateMap>,
     writer: &Rc<impl DutyWriter + 'static>,
@@ -361,9 +308,6 @@ async fn handle_write_zero(
         .await
 }
 
-/// Start a kick: set state to `Kicking` and write `kick_duty`. Returns
-/// to the caller, which schedules the deferred sustain write. A failed
-/// write returns the channel to `Off`. No spawns inside this helper.
 async fn start_kick(
     state: &Rc<FanStateMap>,
     writer: &Rc<impl DutyWriter + 'static>,
@@ -403,9 +347,8 @@ async fn start_kick(
     written
 }
 
-/// While `Kicking`, only the pending sustain target is updated; the
-/// deferred task will pick it up when the kick window elapses. Avoids
-/// re-kicking when the user oscillates the target mid-kick.
+/// Only the pending sustain target changes, so a target that oscillates
+/// mid-kick does not re-kick.
 fn update_kick_target(
     state: &Rc<FanStateMap>,
     channel: ChannelRef<'_>,
@@ -425,8 +368,6 @@ fn update_kick_target(
     );
 }
 
-/// When the channel is `On`, a new dispatch simply writes the new
-/// sustain duty. State stays `On`.
 async fn write_sustain_on(
     state: &Rc<FanStateMap>,
     writer: &Rc<impl DutyWriter + 'static>,
@@ -448,9 +389,6 @@ async fn write_sustain_on(
         .await
 }
 
-/// Finalize a pending kick: if the channel is still in `Kicking`,
-/// transition to `On` and write the latest `sustain_target`. Called
-/// at the tail of `complete_kick_with_walk` and directly by unit tests.
 pub async fn complete_kick(
     state: &Rc<FanStateMap>,
     writer: &Rc<impl DutyWriter + 'static>,
@@ -487,27 +425,17 @@ pub async fn complete_kick(
     }
 }
 
-/// Step the device duty down from `kick_duty` to the channel's current
-/// `sustain_target`, then finalize via `complete_kick`. Re-reads
-/// `sustain_target` at every step so a mid-walk profile re-evaluation
-/// either extends the walk to a lower target or jumps up if the target
-/// rose above the current walk position. Aborts cleanly if the state
-/// leaves `Kicking` (write-zero or diagnosis start).
-/// One walk iteration's decision, computed purely from the current channel state and walk position.
-/// Kept separate from the timing loop so the step logic (including mid-walk target changes) is
+/// Separate from the timing loop so the step logic, including mid-walk target changes, is
 /// testable without a runtime.
 #[derive(Debug, PartialEq, Eq)]
 enum WalkStep {
-    /// Channel left the kicking state (Off/On): stop without further writes.
     Abort,
-    /// Target reached or the next step would land on it: hand off to `complete_kick`.
     Finalize,
-    /// Write this intermediate duty, then continue walking.
     Write(Duty),
 }
 
-/// Pure per-iteration walk decision. The caller passes the freshly-read `FanState`, so a target
-/// lowered or raised mid-walk is picked up on the next step (Graph-profile responsiveness).
+/// The caller passes the freshly read `FanState`, so a target lowered or raised mid-walk is
+/// picked up on the next step (Graph-profile responsiveness).
 fn next_walk_step(channel_state: FanState, walk_position: Duty) -> WalkStep {
     let target = match channel_state {
         FanState::Kicking { sustain_target } => sustain_target,
@@ -552,8 +480,8 @@ pub async fn complete_kick_with_walk(
     }
 }
 
-/// Intermediate walk-down write. Logs and continues on error so a
-/// transient hardware failure does not abandon the fan at the kick duty.
+/// Logs and continues on error so a transient hardware failure does not
+/// abandon the fan at the kick duty.
 async fn write_walk_step(
     writer: &Rc<impl DutyWriter + 'static>,
     channel: ChannelRef<'_>,
@@ -575,14 +503,11 @@ mod tests {
     use super::super::ChannelKey;
     use super::*;
 
-    /// Stands in for the resolved name the production caller passes down.
     const LABEL: &str = "dev-a | fan1";
     use crate::device::RPM;
     use chrono::Local;
     use std::cell::RefCell;
 
-    /// Build a uniform 5%-step `Vec<DutySample>` curve from a closure
-    /// that maps each duty index (0..21) to an RPM value.
     fn build_curve<F: FnMut(usize) -> RPM>(mut rpm_at: F) -> Vec<DutySample> {
         (0..21usize)
             .map(|i| DutySample {
@@ -592,17 +517,12 @@ mod tests {
             .collect()
     }
 
-    /// Test writer that captures every (uid, channel, duty) write in
-    /// order. Cheap to clone via `Rc` so the test keeps a handle to
-    /// inspect after invoking dispatch.
     struct MockWriter {
         writes: Rc<RefCell<Vec<(String, String, Duty)>>>,
         fail_next: Rc<RefCell<bool>>,
     }
 
     impl MockWriter {
-        /// Returns the writer as the Rc the dispatch signature expects,
-        /// plus a handle to the captured writes.
         fn make() -> (Rc<Self>, Rc<RefCell<Vec<(String, String, Duty)>>>) {
             let writes = Rc::new(RefCell::new(Vec::new()));
             let writer = Rc::new(Self {
@@ -612,7 +532,6 @@ mod tests {
             (writer, writes)
         }
 
-        /// Like `make`, but the first write fails.
         fn make_failing_first() -> (Rc<Self>, Rc<RefCell<Vec<(String, String, Duty)>>>) {
             let writes = Rc::new(RefCell::new(Vec::new()));
             let writer = Rc::new(Self {
@@ -647,8 +566,6 @@ mod tests {
         (dev.to_string(), chan.to_string())
     }
 
-    /// Build a smooth calibration with predictable values:
-    /// `min_start_duty=5`, `rpm_max=2000`, `kick_duration_ms=500`.
     fn smooth_cal() -> Calibration {
         let up = build_curve(|i| 100 * u32::try_from(i).expect("fits in u32"));
         let down = up.clone();
@@ -719,9 +636,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_warm_dispatch_builds_no_channel_key() {
-        // Goal: a duty write on a channel already seen clones none of its names, on both the
-        // uncalibrated passthrough and a calibrated channel that is `On`, and boxes no writer
-        // future. Method: seed each channel's entry, then count one dispatch to each.
         let state = Rc::new(FanStateMap::new());
         let store = CalibrationStore::empty();
         let device_uid = "dev-a".to_string();
@@ -753,9 +667,6 @@ mod tests {
     #[test]
     fn uncalibrated_channel_passes_through() {
         crate::rt::test_runtime(async {
-            // Goal: with no calibration stored, dispatch must write the
-            // user's true_duty value verbatim. This is the path most users
-            // start on before opting into calibration.
             let state = Rc::new(FanStateMap::new());
             let store = CalibrationStore::empty();
             let (writer, writes) = MockWriter::make();
@@ -774,9 +685,6 @@ mod tests {
     #[test]
     fn stepped_calibration_passes_through() {
         crate::rt::test_runtime(async {
-            // Goal: a stepped calibration must keep mapping disabled so
-            // the user's value reaches the hardware unchanged. The state
-            // machine must not transition into Kicking.
             let state = Rc::new(FanStateMap::new());
             let store = CalibrationStore::empty();
             store.insert_unsaved(k("dev-a", "fan1"), stepped_cal());
@@ -794,9 +702,8 @@ mod tests {
     #[test]
     fn channel_under_diagnosis_is_a_noop() {
         crate::rt::test_runtime(async {
-            // Goal: while the diagnoser owns the channel, dispatch must do
-            // nothing. The diagnoser writes directly to the repo so engine
-            // ticks would otherwise stomp the sweep.
+            // The diagnoser writes directly to the repo, so an engine tick here
+            // would stomp the sweep.
             let state = Rc::new(FanStateMap::new());
             state.set_under_diagnosis(k("dev-a", "fan1"), true);
             let store = CalibrationStore::empty();
@@ -805,7 +712,6 @@ mod tests {
             let applied = dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 42)
                 .await
                 .expect("ok");
-            // Reported as skipped, so a caller does not log it as applied.
             assert_eq!(applied, AppliedDuty::Skipped);
             assert!(writes.borrow().is_empty());
         });
@@ -814,10 +720,6 @@ mod tests {
     #[test]
     fn off_to_kicking_writes_kick_duty_and_updates_state() {
         crate::rt::test_runtime(async {
-            // Goal: a calibrated smooth channel transitioning out of Off
-            // must (1) write the kick duty to hardware, (2) record the
-            // intended sustain duty in the state map for the deferred
-            // task to consume.
             let local = tokio::task::LocalSet::new();
             local
                 .run_until(async {
@@ -829,16 +731,12 @@ mod tests {
                         dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 50)
                             .await
                             .expect("ok");
-                    // One write so far: the kick. The sustain write is
-                    // scheduled via spawn_local; we never drive the timer in
-                    // this test, so the spawned future never fires before
-                    // the LocalSet is dropped.
+                    // The timer is never driven here, so the deferred sustain
+                    // write never fires before the LocalSet is dropped.
                     assert_eq!(writes.borrow().len(), 1);
                     let kick_written = writes.borrow()[0].2;
                     let mapped = smooth_cal().true_to_device(50).expect("smooth");
                     assert_eq!(kick_written, mapped.kick);
-                    // The report carries both device duties: the kick just
-                    // written and the sustain the deferred task will write.
                     assert_eq!(
                         applied,
                         AppliedDuty::Kick {
@@ -861,9 +759,6 @@ mod tests {
     #[test]
     fn failed_kick_write_returns_to_off_and_next_dispatch_kicks() {
         crate::rt::test_runtime(async {
-            // Goal: a kick write that fails must not strand the channel in
-            // Kicking, where no deferred task would ever leave it. The channel
-            // returns to Off and the next dispatch kicks again.
             let local = tokio::task::LocalSet::new();
             local
                 .run_until(async {
@@ -910,9 +805,6 @@ mod tests {
     #[test]
     fn write_zero_from_kicking_returns_to_off() {
         crate::rt::test_runtime(async {
-            // Goal: a user-cancel (true_duty=0) while a kick is in flight
-            // must immediately write 0 and set state to Off. The deferred
-            // task, when it eventually fires, must observe Off and skip.
             let local = tokio::task::LocalSet::new();
             local
                 .run_until(async {
@@ -932,8 +824,6 @@ mod tests {
                     assert_eq!(log.len(), 2);
                     assert_eq!(log[1].2, 0);
                     assert_eq!(state.entry(&k("dev-a", "fan1")).state, FanState::Off);
-                    // Now finalize the kick manually; should be a no-op
-                    // because state has moved to Off.
                     complete_kick(&state, &writer, (&k("dev-a", "fan1")).into(), LABEL).await;
                     assert_eq!(writes.borrow().len(), 2);
                     assert_eq!(state.entry(&k("dev-a", "fan1")).state, FanState::Off);
@@ -945,9 +835,6 @@ mod tests {
     #[test]
     fn mid_kick_dispatch_updates_sustain_target_without_writing() {
         crate::rt::test_runtime(async {
-            // Goal: while the fan is mid-kick, a new dispatch only updates
-            // the pending sustain target. No hardware write happens until
-            // the deferred task fires; then the latest sustain wins.
             let local = tokio::task::LocalSet::new();
             local
                 .run_until(async {
@@ -978,8 +865,6 @@ mod tests {
                             sustain_target: expected_sustain
                         }
                     );
-                    // Finalize manually: now the second sustain target
-                    // should be written, state becomes On.
                     complete_kick(&state, &writer, (&k("dev-a", "fan1")).into(), LABEL).await;
                     assert_eq!(writes.borrow().len(), 2);
                     assert_eq!(writes.borrow()[1].2, expected_sustain);
@@ -992,10 +877,6 @@ mod tests {
     #[test]
     fn on_state_writes_sustain_directly() {
         crate::rt::test_runtime(async {
-            // Goal: once the channel is On, subsequent dispatches go
-            // straight to the new sustain duty with no kick. The deferred
-            // task does not run because the state machine never re-entered
-            // Off.
             let local = tokio::task::LocalSet::new();
             local
                 .run_until(async {
@@ -1034,10 +915,8 @@ mod tests {
     #[test]
     fn complete_kick_on_off_state_is_noop() {
         crate::rt::test_runtime(async {
-            // Goal: complete_kick must defensively no-op if the state is
-            // already Off or On (e.g. a stale spawned task whose channel
-            // got reset). Prevents the task from overwriting a user-set
-            // zero with a stale sustain.
+            // A stale spawned task must not overwrite a user-set zero with a
+            // stale sustain.
             let state = Rc::new(FanStateMap::new());
             let key = k("dev-a", "fan1");
             state.replace(
@@ -1055,16 +934,12 @@ mod tests {
         });
     }
 
-    // Step interval is 0 in tests so the walk's inter-step sleeps resolve instantly on any runtime
-    // (no dependency on Tokio's paused virtual clock).
+    // 0 so the walk's inter-step sleeps resolve instantly on any runtime, with no dependency on
+    // Tokio's paused virtual clock.
     const TEST_STEP_INTERVAL_MS: u64 = 0;
 
     #[test]
     fn walk_steps_down_in_increments() {
-        // Goal: kick > sustain by more than one WALK_STEP_DUTY exercises
-        // the walk path. The deferred task writes intermediate duties
-        // stepping toward sustain by WALK_STEP_DUTY each, ending with a
-        // final write at sustain and Kicking -> On.
         crate::rt::test_runtime(async {
             let state = Rc::new(FanStateMap::new());
             let key = k("dev-a", "fan1");
@@ -1077,9 +952,8 @@ mod tests {
                     commanded_true_duty: None,
                 },
             );
-            // Walk: 20 -> 17 -> 14 -> 11 -> 8 -> 5 (four stepped
-            // writes plus the final write of the target via
-            // complete_kick). Step size is WALK_STEP_DUTY = 3.
+            // Walk: 20 -> 17 -> 14 -> 11 -> 8 -> 5: four stepped writes plus the
+            // final write of the target via complete_kick.
             complete_kick_with_walk(
                 &state,
                 &writer,
@@ -1102,10 +976,7 @@ mod tests {
 
     #[test]
     fn walk_skipped_when_kick_equals_sustain() {
-        // Goal: at high true-duty where the boost is a no-op, kick ==
-        // sustain. The walk loop must take the first-iteration finalize
-        // branch with no intermediate writes: just one write at sustain
-        // plus Kicking -> On.
+        // At high true-duty the boost is a no-op, so kick == sustain.
         crate::rt::test_runtime(async {
             let state = Rc::new(FanStateMap::new());
             let key = k("dev-a", "fan1");
@@ -1136,21 +1007,14 @@ mod tests {
 
     #[test]
     fn walk_picks_up_mid_walk_lower_target() {
-        // Goal: lowering sustain_target mid-walk must extend the walk to the new (lower) endpoint.
-        // `next_walk_step` re-reads the target each call, so a Graph profile dropping the target
-        // between steps continues stepping down instead of finalizing early. The full write
-        // sequence with a fixed target is covered by `walk_steps_down_in_increments`.
-        // First step from the kick duty (30) toward target 15.
         assert_eq!(
             next_walk_step(FanState::Kicking { sustain_target: 15 }, 30),
             WalkStep::Write(27)
         );
-        // Target lowered to 10: stepping from 27 keeps walking down, not finalizing at 15.
         assert_eq!(
             next_walk_step(FanState::Kicking { sustain_target: 10 }, 27),
             WalkStep::Write(24)
         );
-        // Finalizes once the next step would land on the lowered target.
         assert_eq!(
             next_walk_step(FanState::Kicking { sustain_target: 10 }, 12),
             WalkStep::Finalize
@@ -1159,15 +1023,12 @@ mod tests {
 
     #[test]
     fn walk_jumps_up_when_mid_walk_target_rises() {
-        // Goal: if the target rises to or above the current walk position (a temperature spike
-        // during the walk), the walk must stop stepping down and finalize at the new higher target.
-        // Models the cooling-responsiveness requirement.
-        // First step from the kick duty (30) toward a low target.
+        // A target that rises to or above the walk position (a temperature spike during the
+        // walk) must finalize at once: cooling responsiveness.
         assert_eq!(
             next_walk_step(FanState::Kicking { sustain_target: 5 }, 30),
             WalkStep::Write(27)
         );
-        // Target rises to 28 (>= current position 27): finalize immediately at the higher target.
         assert_eq!(
             next_walk_step(FanState::Kicking { sustain_target: 28 }, 27),
             WalkStep::Finalize
@@ -1176,8 +1037,7 @@ mod tests {
 
     #[test]
     fn walk_aborts_when_state_goes_off() {
-        // Goal: if the channel transitions to Off mid-walk (a user cancel or diagnosis start), the
-        // walk must abort without further writes so we do not stomp the just-written zero.
+        // Aborting keeps the walk from stomping the just-written zero.
         crate::rt::test_runtime(async {
             let state = Rc::new(FanStateMap::new());
             let key = k("dev-a", "fan1");
@@ -1207,10 +1067,8 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn dispatch_skips_walk_when_override_disables_it() {
-        // Goal: with `walk_after_kick_override = Some(false)`, the deferred task must call
-        // complete_kick (single sustain write) instead of complete_kick_with_walk: kick, then
-        // sustain, no intermediate walk steps. The kick-duration override is 0 so the deferred task
-        // runs promptly without depending on a paused clock.
+        // The kick-duration override is 0 so the deferred task runs promptly without depending on
+        // a paused clock.
         crate::rt::test_runtime(async {
             let state = Rc::new(FanStateMap::new());
             let store = CalibrationStore::empty();
@@ -1222,14 +1080,12 @@ mod tests {
             dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 50)
                 .await
                 .expect("kick");
-            // Kick is written synchronously.
             assert_eq!(writes.borrow().len(), 1);
             let mapped = cal.true_to_device(50).expect("smooth");
             assert_eq!(writes.borrow()[0].2, mapped.kick);
 
-            // Let the deferred task (kick window = 0) run. Without the walk it lands exactly one
-            // more write (the sustain) and the state becomes On; the walk path would produce
-            // multiple intermediate writes, so a single sustain write distinguishes them.
+            // The walk path would produce several intermediate writes, so a single sustain
+            // write distinguishes the two.
             crate::rt::sleep(Duration::from_millis(20)).await;
 
             let log = writes.borrow().clone();
@@ -1242,10 +1098,6 @@ mod tests {
     #[test]
     fn dispatch_records_commanded_true_duty_across_state_transitions() {
         crate::rt::test_runtime(async {
-            // Goal: every write-bearing transition records the input true_duty
-            // in the state map so the augmenter's hybrid path can read it back.
-            // Off->Kicking, Kicking-update, write-zero, and the On-state write
-            // each must update commanded_true_duty.
             let local = tokio::task::LocalSet::new();
             local
                 .run_until(async {
@@ -1255,30 +1107,25 @@ mod tests {
                     store.insert_unsaved(key.clone(), smooth_cal());
                     let (writer, _writes) = MockWriter::make();
 
-                    // Off -> Kicking with commanded=50.
                     dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 50)
                         .await
                         .expect("kick");
                     assert_eq!(state.entry(&key).commanded_true_duty, Some(50));
 
-                    // Mid-kick update to commanded=70.
                     dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 70)
                         .await
                         .expect("update");
                     assert_eq!(state.entry(&key).commanded_true_duty, Some(70));
 
-                    // Finalize the kick so state moves to On.
                     complete_kick(&state, &writer, (&key).into(), LABEL).await;
                     assert_eq!(state.entry(&key).state, FanState::On);
                     assert_eq!(state.entry(&key).commanded_true_duty, Some(70));
 
-                    // On-state write at commanded=40.
                     dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 40)
                         .await
                         .expect("on-write");
                     assert_eq!(state.entry(&key).commanded_true_duty, Some(40));
 
-                    // Write-zero clears the channel and records the zero command.
                     dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 0)
                         .await
                         .expect("zero");

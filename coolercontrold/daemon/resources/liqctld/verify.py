@@ -10,10 +10,6 @@ import sys
 
 
 def get_liquidctl_version() -> str:
-    """
-    Return the liquidctl version.
-    This should be called after checking for the liquidctl package.
-    """
     try:
         return importlib.metadata.version("liquidctl")
     except importlib.metadata.PackageNotFoundError:
@@ -28,9 +24,6 @@ def get_liquidctl_version() -> str:
 
 
 def main():
-    """
-    This script verifies that the necessary Python dependencies are installed.
-    """
     root_logger = log.getLogger("root")
     root_logger.setLevel(log.INFO)
     formatter = log.Formatter("%(levelname)s%(message)s")

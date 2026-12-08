@@ -72,7 +72,7 @@ const WORKER_STACK_BYTES: usize = 256 * 1024;
 ///
 /// Deliberately generous, and matched to the hwmon read permit budget: `asus_rog_ryujin` waits up
 /// to 1.5 s per round trip and does four on its first read, and timing that out would mark a
-/// working device unreachable. Being generous costs nothing now that the wait no longer parks the
+/// working device unreachable. Being generous costs nothing, as the wait does not park the
 /// runtime.
 #[allow(clippy::cast_precision_loss)]
 #[must_use]
@@ -82,33 +82,29 @@ pub fn reply_timeout_for(poll_rate: f64) -> Duration {
     Duration::from_secs_f64(poll_rate * MISSING_STATUS_THRESHOLD as f64)
 }
 
-/// `reply_timeout_for` the configured poll rate.
 #[must_use]
 pub fn reply_timeout_from(config: &Config) -> Duration {
     reply_timeout_for(config.poll_rate_or_default())
 }
 
-/// What the caller can observe about a device's IO.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeviceHealth {
     /// Answering normally, or not isolated at all (`DeviceIo::Inline`).
     Healthy,
-    /// At least one reply timed out, but not yet enough to give up on it.
-    Degraded { consecutive_timeouts: u8 },
+    Degraded {
+        consecutive_timeouts: u8,
+    },
     /// Not answering. Out of the per-tick rotation until the next probe is due.
-    Unreachable { consecutive_timeouts: u8 },
+    Unreachable {
+        consecutive_timeouts: u8,
+    },
 }
 
-/// One device's sysfs IO.
-///
-/// `Inline` is the historical behaviour and what tests use: reads run on the caller's runtime
-/// against a shared descriptor cache. `Threaded` moves them to a thread of the device's own.
 /// A timeout only exists on the `Threaded` path, because a timer cannot fire while an inline read
-/// holds the runtime it lives on.
+/// holds the runtime it lives on. `Inline` is what tests use.
 #[derive(Clone, Debug)]
 pub enum DeviceIo {
-    /// Reads run on the caller's runtime against a descriptor cache of their own, exactly as
-    /// before this type existed.
+    /// Reads run on the caller's runtime.
     Inline(cc_fs::SysfsFdCache),
     /// `Rc` because a device's `HwmonDriverInfo` is cloned around the main thread; every clone
     /// must talk to the same worker.
@@ -116,8 +112,8 @@ pub enum DeviceIo {
 }
 
 impl Default for DeviceIo {
-    /// Not isolated. Every device starts here and the hwmon repo promotes the ones it can, so a
-    /// failure to start a worker degrades to the historical behaviour instead of losing a device.
+    /// Every device starts inline and the hwmon repo promotes the ones it can, so a failure to
+    /// start a worker loses the isolation instead of the device.
     fn default() -> Self {
         Self::Inline(cc_fs::SysfsFdCache::default())
     }
@@ -164,10 +160,8 @@ impl DeviceIo {
         })))
     }
 
-    /// Starts an isolated worker, falling back to inline IO if the OS refuses the thread.
-    ///
-    /// The fallback loses the isolation, not the device, which is the right way round: a machine
-    /// short on threads should still report its temperatures.
+    /// The fallback loses the isolation, not the device: a machine short on threads should still
+    /// report its temperatures.
     #[must_use]
     pub fn isolated_or_inline(device_name: &str, reply_timeout: Duration) -> Self {
         match Self::threaded(device_name, reply_timeout) {
@@ -237,7 +231,6 @@ impl DeviceIo {
         }
     }
 
-    /// `read_bytes` as UTF-8 text.
     pub async fn read_text(&self, path: &Path) -> Result<String> {
         let bytes = self.read_bytes(path).await?;
         Ok(String::from_utf8(bytes)?)
@@ -265,7 +258,7 @@ impl DeviceIo {
     ///
     /// # Errors
     ///
-    /// When the worker is gone or does not answer.
+    /// Never: a worker that does not take delivery is sent the table again with its next batch.
     pub async fn install_registry(&self, paths: Vec<PathBuf>) -> Result<()> {
         match self {
             Self::Inline(fds) => {
@@ -337,7 +330,6 @@ impl DeviceIo {
         }
     }
 
-    /// Writes one attribute, replacing its contents.
     pub async fn write_value(&self, path: &Path, data: Vec<u8>) -> Result<()> {
         match self {
             // Writes are open-write-close on both paths: a held descriptor buys nothing when the
@@ -483,7 +475,6 @@ impl DeviceIo {
         }
     }
 
-    /// Whether this device is answering. Always `Healthy` when not isolated.
     #[must_use]
     pub fn health(&self) -> DeviceHealth {
         match self {
@@ -527,8 +518,6 @@ impl DeviceIo {
     }
 }
 
-/// What we have observed about one device's responsiveness.
-///
 /// Split from `Worker` because it says nothing about sysfs: the NVML worker counts timeouts,
 /// goes unreachable and probes back on exactly the same rules.
 #[derive(Debug)]
@@ -589,7 +578,7 @@ impl HealthState {
         self.probe_after.set(None);
     }
 
-    /// The device did not answer in time. `what` names the operation, for the log only.
+    /// `what` names the operation, for the log only.
     pub fn record_timeout(&self, what: &dyn std::fmt::Display) {
         let timeouts = self.consecutive_timeouts.get().saturating_add(1);
         self.consecutive_timeouts.set(timeouts);
@@ -611,12 +600,10 @@ impl HealthState {
         }
     }
 
-    /// Leaves the unreachable and answering-again warnings to the owner.
     pub fn leave_announcements_to_owner(&self) {
         self.announces.set(false);
     }
 
-    /// Lets the next dispatch through even if the device is currently unreachable.
     pub fn allow_next_dispatch(&self) {
         self.probe_after.set(None);
     }
@@ -712,8 +699,6 @@ impl WorkerLiveness {
 }
 
 impl Worker {
-    /// Send one request and wait for its reply, within the device's budget.
-    ///
     /// Only a timeout counts against the device's health. An `io::Error` coming back means the
     /// device answered and the answer was an error, which says nothing about whether it is wedged.
     ///
@@ -853,7 +838,6 @@ impl Worker {
         self.state.health()
     }
 
-    /// Delivers the read table if the worker has not taken it yet.
     async fn ensure_registry(&self) {
         let Some(paths) = self.pending_registry.borrow().clone() else {
             return;
@@ -886,7 +870,6 @@ pub enum Request {
         buffers: BatchBuffers,
         reply: ReplySender<Result<BatchBuffers>>,
     },
-    /// Hands the worker its read table. Sent once, after detection settles the channel set.
     Install {
         paths: Vec<PathBuf>,
         reply: oneshot::Sender<Result<()>>,
@@ -911,8 +894,6 @@ pub enum Request {
     ClearDescriptors,
 }
 
-/// Plays the worker of a `DeviceIo::recording_for_test` device on the test thread, and keeps
-/// the writes it answered in the order it received them.
 #[cfg(test)]
 #[derive(Debug)]
 pub struct WriteRecorder {
@@ -922,8 +903,6 @@ pub struct WriteRecorder {
 
 #[cfg(test)]
 impl WriteRecorder {
-    /// Runs `future` to completion while answering every write it makes with `Ok`.
-    ///
     /// Any other request is dropped unanswered, which its caller sees as a gone worker.
     pub async fn serve<F: Future>(&mut self, future: F) -> F::Output {
         let rx = &mut self.rx;
@@ -946,7 +925,6 @@ impl WriteRecorder {
         }
     }
 
-    /// Every write answered so far, as `(path, data)`.
     #[must_use]
     pub fn writes(&self) -> &[(PathBuf, String)] {
         &self.writes
@@ -979,7 +957,6 @@ impl ReadBatch<'_> {
         std::mem::replace(&mut self.values[index], Ok(SysfsValue::empty()))
     }
 
-    /// Every result in order, each taken as by `take`.
     pub fn take_all(&mut self) -> impl Iterator<Item = Result<SysfsValue>> + '_ {
         self.values
             .iter_mut()
@@ -1006,8 +983,6 @@ impl Drop for ReadBatch<'_> {
     }
 }
 
-/// The worker thread body: its own descriptor cache, one blocking request at a time, until the
-/// last `DeviceIo` handle is dropped and the queue closes.
 fn run_worker(mut rx: mpsc::Receiver<Request>) {
     let fds = cc_fs::SysfsFdCache::default();
     while let Some(request) = rx.blocking_recv() {
@@ -1138,7 +1113,6 @@ fn unreachable(device_name: &str, what: &dyn Display) -> anyhow::Error {
     )
 }
 
-/// `value` in decimal, written into `digits`, as a sysfs attribute takes a number.
 fn decimal_digits(value: u8, digits: &mut [u8; 3]) -> &[u8] {
     let mut start = digits.len();
     let mut rest = value;
@@ -1185,8 +1159,6 @@ mod tests {
 
     #[test]
     fn reply_timeout_from_follows_the_configured_poll_rate() {
-        // Goal: the reply timeout scales with the configured poll rate. Method: set a non-default
-        // rate and compare against the timeout derived from it.
         let config = Config::init_default_config().unwrap();
         let mut settings = config.get_settings().unwrap();
         settings.poll_rate = 2.5;
@@ -1195,8 +1167,6 @@ mod tests {
         assert_ne!(reply_timeout_for(2.5), reply_timeout_for(1.0));
     }
 
-    /// Goal: a write a real worker answers is timed, and one the device never
-    /// answered is not. Method: write through a worker, then through a wedged one.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn an_answered_write_is_timed_and_an_unanswered_one_is_not() {
@@ -1217,9 +1187,8 @@ mod tests {
         });
     }
 
-    /// Goal: the descriptor cache is the reason a device thread is cheaper than a pool, but it
-    /// lives on the worker where nothing could see it, so the no-leak claim was only ever proven
-    /// for `Inline`. Method: batch the same paths twice on a real worker and count its cache.
+    /// The cache lives on the worker where nothing else can see it, so reuse was otherwise only
+    /// proven for `Inline`.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_worker_holds_its_descriptors_across_batches() {
@@ -1250,9 +1219,6 @@ mod tests {
         });
     }
 
-    /// Goal: a device already wedged when detection ends cannot take delivery of its read table,
-    /// and it must still report timeouts rather than failing every read as unregistered and
-    /// looking healthy while it does. Method: install against a worker nobody drains, then batch.
     #[test]
     fn a_wedged_device_still_times_out_when_it_never_took_its_table() {
         crate::rt::test_runtime(async {
@@ -1274,14 +1240,8 @@ mod tests {
         });
     }
 
-    // --- pair_with_results: keeping a positional reply aligned ---
-
-    /// Goal: slots are positional, so a channel with no slot must get nothing, not the next
-    /// channel's value. The debug assertion in the readers catches a missing slot in tests; this
-    /// is what keeps release builds correct.
-    ///
-    /// Method: gaps at both ends and in the middle, then pair the reply the way the readers do and
-    /// check each value lands on its own channel.
+    /// The debug assertion in the readers catches a missing slot in tests; this is what keeps
+    /// release builds correct.
     #[test]
     fn an_unslotted_channel_gets_no_result_so_the_reply_stays_aligned() {
         let channels = [None, Some(7), None, Some(3), None];
@@ -1299,9 +1259,6 @@ mod tests {
         );
     }
 
-    /// Goal: a per-tick single read through its slot must not build the fallback path, which
-    /// costs a heap allocation per read. Method: read once with a slot and once without, counting
-    /// how often each builds its path, and check both read the file.
     #[test]
     fn only_an_unslotted_read_builds_its_path() {
         crate::rt::test_runtime(async {
@@ -1326,10 +1283,7 @@ mod tests {
         });
     }
 
-    // --- ReadBatch: buffers that come home ---
-
-    /// Plays the worker for one batch: fills every slot and replies, returning where the two
-    /// buffers live so a test can tell a reused buffer from a new one.
+    /// Returns where the two buffers live, so a test can tell a reused buffer from a new one.
     async fn serve_one_batch_by_hand(rx: &mut mpsc::Receiver<Request>) -> (usize, usize) {
         let Some(Request::ReadMany { mut buffers, reply }) = rx.recv().await else {
             panic!("expected a batch");
@@ -1349,10 +1303,6 @@ mod tests {
         addresses
     }
 
-    /// Goal: a warm batch must travel in the buffers the last one brought back, which is what
-    /// keeps the per-tick read path from allocating. Method: play the worker by hand, note where
-    /// each batch's buffers live, and check the second batch arrives in the first one's. Also
-    /// check the result buffer is out while a batch is alive and home once it drops.
     #[test]
     fn a_warm_batch_travels_in_the_last_batchs_buffers() {
         crate::rt::test_runtime(async {
@@ -1392,9 +1342,8 @@ mod tests {
         });
     }
 
-    /// Goal: a batch that times out must not leave the next batch without results; it just
-    /// loses the buffers and its reply slot, so a late reply can never reach the next batch.
-    /// Method: time a batch out, let its late reply land, then serve the next by hand.
+    /// A timed-out batch loses its buffers and its reply slot, so a late reply can never reach
+    /// the next batch.
     #[test]
     fn a_batch_after_a_timeout_still_reads() {
         crate::rt::test_runtime(async {
@@ -1424,9 +1373,6 @@ mod tests {
         });
     }
 
-    /// Goal: a warm batch costs the worker thread no heap, so the `ccio-*` threads stop
-    /// allocating per tick. Method: serve the same batch twice against real files on the test
-    /// thread, and count the second.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_warm_batch_allocates_nothing_on_the_worker() {
@@ -1473,9 +1419,6 @@ mod tests {
         }
     }
 
-    /// Goal: taking values out of a batch allocates nothing, and a position taken twice still
-    /// reads as an error, never as a number. Method: count the allocations of two takes, then
-    /// parse what a second take of the same position returns.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn taking_a_batched_result_allocates_nothing() {
@@ -1497,10 +1440,7 @@ mod tests {
         assert!(again.is_err());
     }
 
-    // --- HealthState: the rules both workers share ---
-
-    /// Goal: a device is only given up on after the full budget, or one slow read would suspend
-    /// a working device. Method: count timeouts up to the threshold and check each verdict.
+    /// Giving up before the full budget would let one slow read suspend a working device.
     #[test]
     fn health_degrades_before_it_gives_up() {
         let state = HealthState::new("gpu0".to_owned());
@@ -1524,8 +1464,6 @@ mod tests {
         );
     }
 
-    /// Goal: an unreachable device must stop being dispatched to, or every tick queues work
-    /// nobody drains and pays a timeout to learn what it already knew.
     #[test]
     fn an_unreachable_device_is_not_dispatched_to_until_its_probe() {
         let state = HealthState::new("gpu0".to_owned());
@@ -1538,8 +1476,7 @@ mod tests {
         assert!(state.dispatchable(), "the probe is due, let one through");
     }
 
-    /// Goal: a device that answers again must clear completely, so a later blip starts from zero
-    /// rather than tipping it straight back to unreachable.
+    /// A later blip must start from zero rather than tip it straight back to unreachable.
     #[test]
     fn answering_clears_the_whole_history() {
         let state = HealthState::new("gpu0".to_owned());
@@ -1564,10 +1501,6 @@ mod tests {
         }
     }
 
-    /// Goal: a batch must be positional and per-path, because every caller zips the results back
-    /// against the channels that asked for them. A shifted or collapsed result would silently
-    /// report one channel's value under another channel's name.
-    /// Method: mix readable and missing paths and assert each slot carries its own outcome.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_batch_returns_one_result_per_path_in_order() {
@@ -1597,8 +1530,6 @@ mod tests {
         });
     }
 
-    /// Goal: batching is the whole point of `read_many`, so it must cost one message rather than
-    /// one per path. Method: drain the queue after a batch and count what was actually sent.
     #[test]
     fn a_batch_costs_one_message_regardless_of_size() {
         crate::rt::test_runtime(async {
@@ -1617,8 +1548,7 @@ mod tests {
         });
     }
 
-    /// Goal: when the device does not answer at all, every path in the batch has to fail, or a
-    /// caller zipping results would read a stale slot as a fresh value.
+    /// A caller zipping results would read a slot left unfailed as a fresh value.
     #[test]
     fn a_batch_that_times_out_fails_every_path() {
         crate::rt::test_runtime(async {
@@ -1632,8 +1562,7 @@ mod tests {
         });
     }
 
-    /// Goal: an empty batch must not dispatch. A device with no channels of a given kind calls
-    /// this every tick, and a round trip for nothing is exactly the cost batching exists to remove.
+    /// A device with no channels of a given kind calls this every tick.
     #[test]
     fn an_empty_batch_dispatches_nothing() {
         crate::rt::test_runtime(async {
@@ -1643,8 +1572,7 @@ mod tests {
         });
     }
 
-    /// Goal: the inline variant must agree with the threaded one, since tests and any device
-    /// without a worker take that path.
+    /// Tests and any device without a worker take the inline path.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn inline_batches_match_the_threaded_results() {
@@ -1676,9 +1604,6 @@ mod tests {
         });
     }
 
-    /// Goal: thread names must fit the kernel's 15-byte cap, whatever the device is called.
-    /// Method: check a short name is kept whole (positive space) and an over-long one is truncated
-    /// rather than rejected (negative space), with the prefix intact in both.
     #[test]
     fn worker_thread_name_fits_the_kernel_limit() {
         let short = worker_thread_name("octo");
@@ -1696,9 +1621,6 @@ mod tests {
         assert!(std::str::from_utf8(wide.as_bytes()).is_ok());
     }
 
-    /// Goal: the inline variant must behave exactly as the historical path did, since every test
-    /// in the daemon and every non-isolated device relies on it. Method: read a real file through
-    /// `DeviceIo::default()` and compare with the expected contents.
     #[test]
     fn inline_reads_the_file_contents() {
         crate::rt::test_runtime(async {
@@ -1715,9 +1637,6 @@ mod tests {
         });
     }
 
-    /// Goal: the inline path reads on the runtime thread, so it must give other tasks a turn
-    /// between reads rather than hold the thread for a whole batch. Method: poll a three-slot
-    /// batch with a no-op waker and count the polls: one yield per read, then the result.
     #[test]
     fn an_inline_batch_yields_after_each_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -1738,9 +1657,6 @@ mod tests {
         assert_eq!(polls, 4, "three reads must yield three times, then finish");
     }
 
-    /// Goal: a real worker thread must return the same bytes the inline path would, so isolating a
-    /// device changes only where the read runs. Method: start a worker, read a file written from
-    /// the test thread, and read it again after a rewrite to prove the descriptor stays live.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn threaded_reads_the_file_contents() {
@@ -1758,9 +1674,7 @@ mod tests {
         });
     }
 
-    /// Goal: writes must cross the thread boundary too, because the failsafe's job is to write to
-    /// healthy devices while another is wedged. Method: write through a worker and read the file
-    /// back from the test thread.
+    /// The failsafe's job is to write to healthy devices while another is wedged.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn threaded_writes_the_file_contents() {
@@ -1778,9 +1692,6 @@ mod tests {
         });
     }
 
-    /// Goal: a duty written through a slot reaches the file the slot was registered with, and
-    /// only an unslotted write builds its path. Method: register two files on a real worker,
-    /// write each way, and read both back.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_slotted_write_reaches_its_registered_file() {
@@ -1804,8 +1715,6 @@ mod tests {
         });
     }
 
-    /// Goal: a write through a slot the table does not have fails, and touches no file.
-    /// Method: write through slot 1 of a one-entry table.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_write_through_an_unregistered_slot_fails() {
@@ -1821,8 +1730,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "0\n");
     }
 
-    /// Goal: a slotted write costs the worker thread no heap. Method: serve one write against a
-    /// real file on the test thread, then count a second.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_slotted_write_allocates_nothing_on_the_worker() {
@@ -1860,8 +1767,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "255");
     }
 
-    /// Goal: a value is written as the decimal a sysfs attribute parses, at every width.
-    /// Method: format the bounds and a value of each digit count.
     #[test]
     fn a_value_is_written_in_decimal() {
         let mut digits = [0; 3];
@@ -1870,10 +1775,6 @@ mod tests {
         }
     }
 
-    /// Goal: whole-attribute reads cross the thread boundary unchanged, past the 64 bytes of a
-    /// `SysfsValue`, so moving a label or `uevent` read onto the worker changes only where it runs.
-    /// Method: read a multi-line text file and a binary file through a real worker and inline, and
-    /// compare both with what was written.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn threaded_whole_attribute_reads_match_inline() {
@@ -1900,9 +1801,6 @@ mod tests {
         });
     }
 
-    /// Goal: a caller can tell a worker that never answered from a driver that answered with an
-    /// error, its own `ETIMEDOUT` included, without changing what either error says. Method: time
-    /// out, gate and lose a wedged worker, and compare with answered errors of every kind.
     #[test]
     fn only_a_missing_answer_reads_as_unanswered() {
         crate::rt::test_runtime(async {
@@ -1935,9 +1833,6 @@ mod tests {
         });
     }
 
-    /// Goal: a worker's liveness outlives its handle and follows its thread alone, so an owner
-    /// can drop a stalled worker and still tell when its thread is gone. Method: drop the handle
-    /// of a wedged worker, then the token standing in for its thread; and ask an inline one.
     #[test]
     fn liveness_follows_the_thread_not_the_handle() {
         let (io, _rx, running) = DeviceIo::wedged_running_for_test(TEST_TIMEOUT);
@@ -1952,8 +1847,6 @@ mod tests {
         assert!(DeviceIo::default().liveness().is_none());
     }
 
-    /// Goal: a real worker's thread ends once its last handle is dropped and it is idle, and its
-    /// liveness says so. Method: start a worker, drop it, and wait a bounded time for the thread.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn an_idle_worker_exits_once_its_last_handle_drops() {
@@ -1973,10 +1866,8 @@ mod tests {
         );
     }
 
-    /// Goal: a device that answers with an error is alive, and must not be counted as wedged.
-    /// Otherwise a board full of unreadable attributes would mark its device unreachable. Method:
-    /// read a missing file through a real worker and assert the error surfaces while health does
-    /// not move.
+    /// A device that answers with an error is alive: otherwise a board full of unreadable
+    /// attributes would mark its device unreachable.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn an_io_error_does_not_count_against_health() {
@@ -1993,9 +1884,6 @@ mod tests {
         });
     }
 
-    /// Goal: a read that never comes back must return control to the caller, which is the entire
-    /// point of the work. Method: dispatch to a queue nobody drains and assert the call returns a
-    /// timeout inside a bounded wall-clock window, and that the device is recorded as degraded.
     #[test]
     fn a_wedged_device_times_out_instead_of_blocking() {
         crate::rt::test_runtime(async {
@@ -2023,8 +1911,7 @@ mod tests {
         });
     }
 
-    /// Goal: writes and control requests count toward the threshold too, so the warning must not
-    /// call every timeout a read. Method: render the warning and check its wording.
+    /// Writes and control requests count toward the threshold too.
     #[test]
     fn the_unreachable_warning_counts_requests_not_reads() {
         let warning = unreachable_warning("gpu0", UNREACHABLE_AFTER_TIMEOUTS);
@@ -2035,8 +1922,6 @@ mod tests {
         assert!(warning.contains("reads").not(), "got: {warning}");
     }
 
-    /// Goal: a timeout message must name the operation that stalled, so a wedged fan write is not
-    /// reported as a read. Method: time out a read and a write and check each message's verb.
     #[test]
     fn a_timeout_names_the_operation_that_stalled() {
         crate::rt::test_runtime(async {
@@ -2055,10 +1940,6 @@ mod tests {
         });
     }
 
-    /// Goal: a device that stays wedged must leave the per-tick rotation, or every tick pays a
-    /// full timeout to learn what the last one already knew, and the queue grows without bound.
-    /// Method: time out exactly the threshold number of times, then assert the next dispatch is
-    /// refused immediately rather than after another timeout.
     #[test]
     fn a_wedged_device_becomes_unreachable_and_stops_dispatching() {
         crate::rt::test_runtime(async {
@@ -2086,9 +1967,6 @@ mod tests {
         });
     }
 
-    /// Goal: leaving the warnings to the owner must change only who logs, never the health rules
-    /// the owner reads back. Method: wedge a worker that leaves its announcements to the owner,
-    /// time it out to the threshold and check it went unreachable as any other does.
     #[test]
     fn an_owner_announced_device_keeps_the_health_rules() {
         crate::rt::test_runtime(async {
@@ -2112,9 +1990,7 @@ mod tests {
         });
     }
 
-    /// Goal: the queue must not grow while a device is unreachable, which is what bounds memory
-    /// for a device that never comes back. Method: wedge the device past the threshold, then
-    /// dispatch many more times and assert nothing further was enqueued.
+    /// This is what bounds memory for a device that never comes back.
     #[test]
     fn an_unreachable_device_enqueues_nothing_further() {
         crate::rt::test_runtime(async {
@@ -2134,9 +2010,6 @@ mod tests {
         });
     }
 
-    /// Goal: a device that recovers must come back without a daemon restart, so the unreachable
-    /// state has to be a pause and not a death sentence. Method: mark a real worker unreachable
-    /// with its probe already due, then read a real file and assert health resets.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn an_unreachable_device_recovers_on_its_next_probe() {
@@ -2164,8 +2037,6 @@ mod tests {
         });
     }
 
-    /// Goal: a probe that is not yet due must not dispatch, or the backoff does nothing. Method:
-    /// mark the device unreachable with a probe well in the future and assert the gate holds.
     #[test]
     fn an_unreachable_device_waits_for_its_probe_interval() {
         crate::rt::test_runtime(async {
@@ -2190,8 +2061,6 @@ mod tests {
         });
     }
 
-    /// Goal: a dead worker must be distinguishable from a slow one, and must not take a full
-    /// timeout to report. Method: drop the receiver so the channel closes, then dispatch.
     #[test]
     fn a_gone_worker_reports_immediately() {
         crate::rt::test_runtime(async {
@@ -2211,9 +2080,7 @@ mod tests {
         });
     }
 
-    /// Goal: clearing descriptors must be safe on both variants and on a wedged device, because
-    /// suspend calls it without knowing a device's state. Method: call it on each and assert no
-    /// panic and no health change.
+    /// Suspend calls it without knowing a device's state.
     #[test]
     fn clearing_descriptors_is_harmless() {
         crate::rt::test_runtime(async {
@@ -2229,9 +2096,6 @@ mod tests {
         });
     }
 
-    /// Goal: the recorder must answer writes and keep every one in order, repeats included,
-    /// since that is what a file-backed test cannot see. Method: write the same path twice and
-    /// another once through the recorder, then compare the record, and check a read is refused.
     #[test]
     fn a_recording_device_keeps_every_write_in_order() {
         crate::rt::test_runtime(async {
@@ -2261,7 +2125,6 @@ mod tests {
         });
     }
 
-    /// Count and discard whatever is sitting in a worker's queue.
     fn drain(rx: &mut mpsc::Receiver<Request>) -> usize {
         let mut count = 0;
         while rx.try_recv().is_ok() {

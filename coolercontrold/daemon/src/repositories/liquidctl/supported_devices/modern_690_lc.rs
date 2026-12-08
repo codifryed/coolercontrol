@@ -41,7 +41,7 @@ impl DeviceSupport for Modern690LcSupport {
             },
         );
         channels.insert(
-            "fan".to_string(), // fan supports speed profiles
+            "fan".to_string(),
             ChannelInfo {
                 label: None,
                 kind: ChannelKind::Speed(SpeedOptions {
@@ -64,7 +64,6 @@ impl DeviceSupport for Modern690LcSupport {
             );
         }
         // for this device this is actually time-to-color for 2 modes, and speed for rainbow mode
-        // slow -> fast order might actually be reversed for rainbow, but unconfirmed
         let lighting_speeds = vec![
             "6".to_string(),
             "5".to_string(),
@@ -91,7 +90,6 @@ impl DeviceSupport for Modern690LcSupport {
     }
 
     fn get_color_channel_modes(&self, _channel_name: Option<&str>) -> Vec<LightingMode> {
-        // alert temp is also supported for this device
         let color_modes = vec![
             ColorMode::new("blackout", 0, 0, false, false),
             ColorMode::new("fixed", 1, 1, false, false),

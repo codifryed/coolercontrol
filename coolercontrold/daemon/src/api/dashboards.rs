@@ -141,8 +141,6 @@ fn validate(request: &DashboardSaveRequest) -> Result<(), CCError> {
     Ok(())
 }
 
-/// Returns the UI settings document with the Dashboard saved into it, and the Dashboard's uid.
-///
 /// An empty `document` is a daemon whose UI has never saved: the result then holds the
 /// Dashboard alone. The UI fills every other setting with its default, but not the list of
 /// Dashboards: a list that is not empty replaces the UI's built-in one, so the saved Dashboard
@@ -224,8 +222,6 @@ mod tests {
         serde_json::from_str(document).expect("valid JSON")
     }
 
-    /// Goal: the reason this endpoint exists is that every other UI setting survives a save.
-    /// Method: save into a document with other settings and another dashboard, then compare.
     #[test]
     fn save_leaves_the_rest_of_the_document_alone() {
         let before = r#"{"themeMode":"dark","homeDashboard":"u1",
@@ -244,9 +240,8 @@ mod tests {
         );
     }
 
-    /// Goal: a client that runs twice must not pile up copies, and a dashboard the user has
-    /// since adjusted keeps its uid and chart options.
-    /// Method: save over a dashboard of the same name that carries an extra option.
+    /// A client that runs twice must not pile up copies, and a dashboard the user has since
+    /// adjusted keeps its uid and chart options.
     #[test]
     fn save_replaces_a_dashboard_of_the_same_name() {
         let before = r#"{"dashboards":[{"uid":"u7","name":"Cooling","timeRangeSeconds":300,
@@ -263,8 +258,7 @@ mod tests {
         assert_eq!(after["homeDashboard"], "u7");
     }
 
-    /// Goal: a first setup can happen before the UI ever saved its settings.
-    /// Method: save into an empty document.
+    /// A first setup can happen before the UI ever saved its settings.
     #[test]
     fn save_into_an_empty_document_creates_it() {
         let (after, uid) = save_into("", &request("Cooling", true)).unwrap();
@@ -273,17 +267,13 @@ mod tests {
         assert_eq!(after["homeDashboard"], uid.as_str());
     }
 
-    /// Goal: a document this code does not understand is refused, never overwritten.
-    /// Method: save into text that is not JSON, and into one whose dashboards are no list.
     #[test]
     fn save_refuses_a_document_it_cannot_read() {
         assert!(save_into("not json", &request("Cooling", false)).is_err());
         assert!(save_into(r#"{"dashboards":7}"#, &request("Cooling", false)).is_err());
     }
 
-    /// Goal: a same-name dashboard whose stored uid is unusable is refused with an error, not
-    /// a panic in the settings actor.
-    /// Method: save over dashboards with an empty, a missing and a non-string uid.
+    /// An unusable stored uid must be an error, not a panic in the settings actor.
     #[test]
     fn save_refuses_a_dashboard_without_a_usable_uid() {
         for stored in [
@@ -296,8 +286,6 @@ mod tests {
         }
     }
 
-    /// Goal: bad requests stop before anything is read or written.
-    /// Method: validate a request with no channels and one with a blank channel name.
     #[test]
     fn validate_rejects_empty_channels() {
         let mut empty = request("Cooling", false);
@@ -309,8 +297,6 @@ mod tests {
         assert!(validate(&request("Cooling", false)).is_ok());
     }
 
-    /// Goal: no field of a request can grow the saved document without bound.
-    /// Method: validate each bounded field at its limit and one past it.
     #[test]
     fn validate_bounds_every_field() {
         let mut uid = request("Cooling", false);

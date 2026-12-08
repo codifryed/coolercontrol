@@ -22,7 +22,7 @@ export enum CustomSensorMixFunctionType {
     Sum = 'Sum',
 }
 
-// The channel metric a sensor reads and reports. All of its sources share it.
+// All of a sensor's sources share its metric.
 export enum CustomSensorMetric {
     Temp = 'Temp',
     Duty = 'Duty',
@@ -49,11 +49,6 @@ export function getCustomSensorMetricDisplayName(metric: CustomSensorMetric): st
     }
 }
 
-/**
- * 获取CustomSensorType的本地化显示名称
- * @param type CustomSensorType枚举值
- * @returns 本地化的显示名称
- */
 export function getCustomSensorTypeDisplayName(type: CustomSensorType): string {
     const { t } = i18n.global
     switch (type) {
@@ -72,11 +67,6 @@ export function getCustomSensorTypeDisplayName(type: CustomSensorType): string {
     }
 }
 
-/**
- * 获取CustomSensorMixFunctionType的本地化显示名称
- * @param type CustomSensorMixFunctionType枚举值
- * @returns 本地化的显示名称
- */
 export function getCustomSensorMixFunctionTypeDisplayName(
     type: CustomSensorMixFunctionType,
 ): string {
@@ -103,13 +93,8 @@ export type Weight = number
 
 export class CustomSensorTempSource {
     constructor(
-        /**
-         * The associated device uid containing current temp values for this source
-         */
         readonly device_uid: UID,
-        /**
-         * The internal name for this Temperature Source. Not the frontend_name or external_name
-         */
+        /** The internal name, not the frontend_name or external_name. */
         readonly temp_name: string,
     ) {}
 }
@@ -117,15 +102,13 @@ export class CustomSensorTempSource {
 export class CustomSensorChannelSource {
     constructor(
         readonly device_uid: UID,
-        /**
-         * The internal name for this channel. Not the label.
-         */
+        /** The internal name, not the label. */
         readonly channel_name: string,
     ) {}
 }
 
-// One source of a Custom Sensor. A temperature sensor's sources are temps, under
-// `temp_source`. A sensor of any other metric reads channels, under `channel_source`.
+// A temperature sensor's sources are temps, under `temp_source`. A sensor of any
+// other metric reads channels, under `channel_source`.
 export class CustomSensorSourceData {
     @Type(() => CustomSensorTempSource)
     temp_source?: CustomSensorTempSource
@@ -164,7 +147,6 @@ export class CustomSensorSourceData {
         return this.temp_source?.device_uid ?? this.channel_source?.device_uid ?? ''
     }
 
-    // The temp or channel name on the source device.
     get name(): string {
         return this.temp_source?.temp_name ?? this.channel_source?.channel_name ?? ''
     }

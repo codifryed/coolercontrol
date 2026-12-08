@@ -64,7 +64,6 @@ list_targets() {
     fi
 }
 
-# Runs one target for fuzz_time seconds. Returns non-zero when libFuzzer found a failure.
 run_target() {
     local target=$1
     mkdir -p "${fuzz_dir}/corpus/${target}"

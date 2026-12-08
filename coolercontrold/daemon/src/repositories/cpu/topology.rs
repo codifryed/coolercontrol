@@ -10,7 +10,6 @@ use anyhow::{anyhow, Result};
 use crate::device::{DeviceDetail, DeviceDetailKey, Mhz, MAX_DEVICE_DETAILS};
 use crate::repositories::cpu::percent::{CpuPercent, MAX_LOGICAL_CPUS};
 
-/// The ID of the actual physical CPU. On most systems, there is only one:
 pub type PhysicalID = u8;
 
 /// Packages on a dual-socket board, which is as wide as commodity x86 goes. Only a capacity hint,
@@ -24,17 +23,12 @@ pub struct CpuFreqs {
     pub avg: Mhz,
 }
 
-/// What `/proc/cpuinfo` says about this machine's processors.
+/// Parsed once from `/proc/cpuinfo`. Only the processor map changes after startup, when a CPU
+/// goes offline or comes online.
 ///
-/// Every fact here is parsed from that one file, so it is parsed once into this rather than
-/// separately at each place that needs a piece of it. Only the processor map changes after
-/// startup, when a CPU goes offline or comes online.
-///
-/// The default is the empty topology a repository holds before it has read cpuinfo. Every
-/// accessor answers safely for it: no packages, no names, no processors.
+/// The default is the empty topology a repository holds before it has read cpuinfo.
 #[derive(Debug, Default)]
 pub struct CpuTopology {
-    /// Every physical id cpuinfo names, ascending.
     packages: BTreeSet<PhysicalID>,
     model_names: BTreeMap<PhysicalID, String>,
     /// Physical ids in the order the kernel numbers package zones, i.e. ascending APIC id.
@@ -43,12 +37,12 @@ pub struct CpuTopology {
     processor_owners: RefCell<Vec<Option<PhysicalID>>>,
     /// Each processor's `core id` at startup, indexed by processor id. Only labels use it.
     core_ids: Vec<Option<u32>>,
-    /// What each package says of itself beyond its name. Display only.
+    /// Display only.
     identities: BTreeMap<PhysicalID, CpuIdentity>,
 }
 
-/// What a package's first processor block says of the package, as cpuinfo printed it. Every
-/// processor of a package repeats the same values.
+/// Taken from a package's first processor block: every processor of a package repeats the same
+/// values.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct CpuIdentity {
     microcode: Option<String>,
@@ -83,7 +77,6 @@ impl CpuIdentity {
     }
 }
 
-/// One online processor (thread) of a package, as cpuinfo listed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackageThread {
     pub processor_id: usize,
@@ -99,8 +92,7 @@ impl CpuTopology {
         Self::parse_with_board_model(cpu_info_data, None)
     }
 
-    /// Parses cpuinfo text. Errors when it names no processor that devices can be keyed by, which
-    /// is what the caller needs before it can build any CPU device at all. When cpuinfo names no
+    /// Errors when cpuinfo names no processor that devices can be keyed by. When it names no
     /// model, as on Apple Silicon, the fallback board model stands in.
     pub fn parse_with_board_model(
         cpu_info_data: &str,
@@ -143,7 +135,6 @@ impl CpuTopology {
         })
     }
 
-    /// The average load of one package's online processors, or `None` when none are online.
     pub fn package_load_percent(
         &self,
         cpu_load_percents: &[CpuPercent],
@@ -182,12 +173,9 @@ impl CpuTopology {
         online_count == processor_owners.iter().flatten().count()
     }
 
-    /// Re-reads which physical id each online processor belongs to, so load follows processors
-    /// going offline and coming online.
-    ///
-    /// Returns the new per-package counts when they changed, and nothing when they did not. An
-    /// unreadable cpuinfo is an error and leaves the current map in place: a map built from data
-    /// this bad would put a package's load on the wrong processors.
+    /// Returns the new per-package counts only when they changed. An unreadable cpuinfo leaves
+    /// the current map in place: a map built from bad data would put a package's load on the
+    /// wrong processors.
     pub fn refresh_owners(
         &self,
         cpu_info_data: &str,
@@ -204,7 +192,6 @@ impl CpuTopology {
         Ok(Some(processor_counts))
     }
 
-    /// The package's online processors, ascending by processor id.
     pub fn package_threads(&self, physical_id: PhysicalID) -> Vec<PackageThread> {
         let processor_owners = self.processor_owners.borrow();
         let mut threads = Vec::with_capacity(processor_owners.len());
@@ -221,8 +208,6 @@ impl CpuTopology {
         threads
     }
 
-    /// The model name to show for a CPU device.
-    ///
     /// A device keyed by its package zone has no physical id, so it takes the fallback.
     /// Multi-socket x86 requires identical processors, so any known name describes every package.
     /// The lowest id is used rather than any, so the name and the UID derived from it cannot vary
@@ -236,8 +221,8 @@ impl CpuTopology {
             .map(|(_, model_name)| model_name.clone())
     }
 
-    /// What to show of a CPU device's hardware beyond its name. Resolved as the name is: a
-    /// device without a physical id of its own takes the lowest package's.
+    /// Resolved as the name is: a device without a physical id of its own takes the lowest
+    /// package's.
     pub fn details(&self, physical_id: Option<PhysicalID>) -> Vec<DeviceDetail> {
         let identity = physical_id
             .and_then(|id| self.identities.get(&id))
@@ -259,7 +244,6 @@ impl CpuTopology {
         self.packages.contains(&physical_id)
     }
 
-    /// The physical ids cpuinfo names, ascending.
     pub fn packages(&self) -> impl DoubleEndedIterator<Item = PhysicalID> + '_ {
         self.packages.iter().copied()
     }
@@ -278,9 +262,6 @@ impl CpuTopology {
 
     /// How many online processors a package holds. Counted from the processor map rather than
     /// stored, so it can never disagree with the map the load percentages are summed over.
-    ///
-    /// Nothing in the daemon needs this: the count that used to be stored per package was written
-    /// and never read. It is kept for the tests that assert what a given cpuinfo parses to.
     #[cfg(test)]
     pub fn processor_count(&self, physical_id: PhysicalID) -> usize {
         self.processor_owners
@@ -304,7 +285,6 @@ struct ProcessorEntry {
     identity: CpuIdentity,
 }
 
-/// Splits one cpuinfo line into its key and value. Skips empty and non-key-value lines.
 fn cpuinfo_field(line: &str) -> Option<(&str, &str)> {
     let mut fields = line.split(':');
     match (fields.next(), fields.next()) {
@@ -313,8 +293,6 @@ fn cpuinfo_field(line: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// Reads every processor block in one pass.
-///
 /// A physical id that does not parse is an error: it is the one value every CPU device is keyed
 /// by, so a machine that reports a bad one is doing something unexpected and should say so rather
 /// than quietly show fewer processors than it has. The others are left out on a bad parse, since
@@ -361,7 +339,6 @@ fn non_blank(value: &str) -> Option<String> {
     value.is_empty().not().then(|| value.to_owned())
 }
 
-/// Each package's identity, from the first processor block that names the package.
 fn identities(entries: &[ProcessorEntry]) -> BTreeMap<PhysicalID, CpuIdentity> {
     let mut identities = BTreeMap::new();
     for entry in entries {
@@ -414,8 +391,6 @@ fn apic_order(entries: &[ProcessorEntry]) -> Vec<PhysicalID> {
         .collect()
 }
 
-/// Each online processor's physical id, indexed by processor id.
-///
 /// cpuinfo lists only online processors. Where there is no physical id at all, as on the
 /// Raspberry Pi, every processor belongs to the single package 0 that `parse` fakes for it.
 fn processor_owners(entries: &[ProcessorEntry]) -> Vec<Option<PhysicalID>> {
@@ -440,7 +415,6 @@ fn processor_owners(entries: &[ProcessorEntry]) -> Vec<Option<PhysicalID>> {
     processor_owners
 }
 
-/// Each processor's `core id`, indexed by processor id, within the load collector's bound.
 fn core_ids(entries: &[ProcessorEntry]) -> Vec<Option<u32>> {
     let mut core_ids: Vec<Option<u32>> = Vec::with_capacity(entries.len().min(MAX_LOGICAL_CPUS));
     for entry in entries {
@@ -459,23 +433,15 @@ fn core_ids(entries: &[ProcessorEntry]) -> Vec<Option<u32>> {
     core_ids
 }
 
-/// The average, highest and lowest frequency of every package, from cpuinfo.
-///
-/// This is read every poll, unlike the rest of the topology, so it keeps its own tight loop. The
-/// most reliable source is cpuinfo: it says which frequency belongs to which physical CPU, which
-/// `CoolerControl`'s multi-processor support needs, and it is cached and so consistently fast.
-/// See: <https://github.com/giampaolo/psutil/issues/1851>
-/// The alternatives are `/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq` and
-/// `/sys/devices/system/cpu/cpufreq/policy[0-9]*/scaling_cur_freq`, which have been reported as
+/// Read every poll, unlike the rest of the topology, so it keeps its own tight loop. cpuinfo is
+/// the source because it says which frequency belongs to which physical CPU, and it is cached and
+/// so consistently fast. See: <https://github.com/giampaolo/psutil/issues/1851>
+/// The alternatives, `/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq` and
+/// `/sys/devices/system/cpu/cpufreq/policy[0-9]*/scaling_cur_freq`, have been reported as
 /// significantly slower on some systems, and give no way to tie a frequency to a package.
 ///
-/// Frequencies are folded into a slot per physical id as they are read, and written into `freqs`,
-/// cleared first, so a poll into last poll's map allocates nothing. A malformed entry leaves it
-/// empty.
-///
-/// Each processor's own frequency is also written to `thread_freqs`, indexed by processor id, in
-/// the same pass. It is cleared first, and a processor cpuinfo does not list, or one past its end,
-/// is left `None`. An empty slice skips this, keeping the loop as cheap as before.
+/// `freqs` and `thread_freqs` are cleared first and refilled in place, so a poll allocates
+/// nothing. A malformed entry leaves both empty. An empty `thread_freqs` skips the thread pass.
 pub fn parse_freqs_into(
     cpu_info_data: &str,
     freqs: &mut HashMap<PhysicalID, CpuFreqs>,
@@ -531,7 +497,6 @@ pub fn parse_freqs_into(
             freq_present = false;
         }
     }
-    // Pairs each slot with the physical id that indexes it.
     for (physical_id, tally) in (0..=PhysicalID::MAX).zip(&tallies) {
         if tally.count > 0 {
             freqs.insert(physical_id, tally.freqs());
@@ -539,7 +504,6 @@ pub fn parse_freqs_into(
     }
 }
 
-/// `parse_freqs_into` a new map, without thread frequencies.
 #[cfg(test)]
 pub fn parse_freqs(cpu_info_data: &str) -> HashMap<PhysicalID, CpuFreqs> {
     let mut freqs = HashMap::new();
@@ -557,7 +521,6 @@ fn mhz_from(freq_mhz: f64) -> Mhz {
 /// A `PhysicalID` is a `u8`, so one slot per possible value holds every package without a map.
 const PHYSICAL_ID_SLOTS: usize = PhysicalID::MAX as usize + 1;
 
-/// The frequencies one package's processors reported in a poll, folded as they are read.
 #[derive(Clone, Copy)]
 struct FreqTally {
     freq_mhz_min: f64,
@@ -592,7 +555,6 @@ impl FreqTally {
         if freq_mhz.total_cmp(&self.freq_mhz_max).is_gt() {
             self.freq_mhz_max = freq_mhz;
         }
-        // A running total and count, for the mean `freqs` takes.
         self.freq_mhz_sum += freq_mhz;
         self.count += 1;
         debug_assert!(self.freq_mhz_min.total_cmp(&self.freq_mhz_max).is_le());
@@ -604,7 +566,6 @@ impl FreqTally {
         CpuFreqs {
             min: mhz_from(self.freq_mhz_min),
             max: mhz_from(self.freq_mhz_max),
-            // The mean over every processor the package reported.
             avg: mhz_from(self.freq_mhz_sum / f64::from(self.count)),
         }
     }
@@ -620,9 +581,7 @@ mod tests {
     use crate::repositories::cpu::percent::CpuPercent;
     use std::collections::HashMap;
 
-    /// Goal: a CPU device shows its cores, threads, signature and microcode, in that order.
-    /// Method: a real single-package dump, asked by its physical id and, as a zone-keyed device
-    /// asks, without one.
+    /// A zone-keyed device asks without a physical id.
     #[test]
     fn details_state_what_the_package_says_of_itself() {
         let topology = CpuTopology::parse(fixtures::AMD_SINGLE_CPU).unwrap();
@@ -642,9 +601,8 @@ mod tests {
         }
     }
 
-    /// Goal: a machine whose cpuinfo holds none of these says nothing, and a signature missing
-    /// a part is left out rather than shown short.
-    /// Method: the Raspberry Pi dump, which has no physical id, then a block without a stepping.
+    /// The Raspberry Pi dump has no physical id. A signature missing a part is left out rather
+    /// than shown short.
     #[test]
     fn details_leave_out_what_cpuinfo_does_not_say() {
         let topology = CpuTopology::parse(fixtures::RASPBERRY_PI_5).unwrap();
@@ -665,8 +623,6 @@ mod tests {
         assert_eq!(details[0].value, "0x1f");
     }
 
-    /// Goal: a single-package machine parses to one package, named by its model name. Method: the
-    /// AMD and Intel single-socket dumps.
     #[test]
     fn a_single_package_parses_to_one_processor() {
         for (cpu_info_data, model_name) in [
@@ -679,25 +635,19 @@ mod tests {
                 "Intel(R) Core(TM) i5-8265U CPU @ 1.60GHz",
             ),
         ] {
-            // when:
             let topology = CpuTopology::parse(cpu_info_data).unwrap();
 
-            // then:
             assert_eq!(topology.package_count(), 1);
             assert_eq!(topology.model_name(Some(0)).as_deref(), Some(model_name));
-            // then: the one package answers without a zone id, whatever its physical id is.
             assert_eq!(topology.only_package(), Some(0));
         }
     }
 
-    /// Goal: a dual-socket machine parses to two packages, each with its own model name. Method:
-    /// the AMD double dump, whose two names differ so they cannot be confused.
+    /// The AMD double dump's two names differ, so they cannot be confused.
     #[test]
     fn a_double_package_parses_to_two_processors() {
-        // when:
         let topology = CpuTopology::parse(fixtures::AMD_DOUBLE_CPU).unwrap();
 
-        // then:
         assert_eq!(topology.package_count(), 2);
         assert_eq!(topology.packages().collect::<Vec<PhysicalID>>(), vec![0, 1]);
         assert_eq!(
@@ -708,43 +658,31 @@ mod tests {
             topology.model_name(Some(1)).as_deref(),
             Some("AMD Ryzen 7 5800X 8-Core Processor#2")
         );
-        // then: with more than one package there is no single package to short circuit to.
         assert_eq!(topology.only_package(), None);
     }
 
-    /// Goal: a machine with no physical id at all still gets one package to hang its device on,
-    /// named by the board model. Method: the Raspberry Pi 5 dump, which has a `Model` line and no
-    /// `physical id` line.
+    /// The Raspberry Pi 5 dump has a `Model` line and no `physical id` line.
     #[test]
     fn a_machine_without_physical_ids_fakes_one_package() {
-        // when:
         let topology = CpuTopology::parse(fixtures::RASPBERRY_PI_5).unwrap();
 
-        // then:
         assert_eq!(topology.package_count(), 1);
         assert_eq!(
             topology.model_name(Some(0)).as_deref(),
             Some("Raspberry Pi Compute Module 5 Rev 1.0")
         );
-        // then: all four of its processors belong to that one faked package.
         assert_eq!(topology.processor_count(0), 4);
     }
 
-    /// Goal: cpuinfo that names no processor is an error, since no CPU device can be keyed by it.
-    /// Method: empty text, and text with no processor block.
     #[test]
     fn cpuinfo_without_a_processor_is_an_error() {
         assert!(CpuTopology::parse("").is_err());
         assert!(CpuTopology::parse("some other file entirely\n").is_err());
     }
 
-    /// Goal: a physical id that cannot be read means the machine is reporting something
-    /// unexpected, and every CPU device is keyed by that id, so it must fail loudly rather than
-    /// silently show fewer processors. Method: a cpuinfo whose second package has a bad id, and
-    /// one with a bad value under a key nothing is keyed by.
     #[test]
     fn an_unreadable_physical_id_is_an_error() {
-        // given: a machine that would otherwise parse to two packages.
+        // Would otherwise parse to two packages.
         let bad_physical_id = concat!(
             "processor\t: 0\n",
             "model name\t: Test CPU\n",
@@ -755,7 +693,6 @@ mod tests {
             "physical id\t: not a number\n",
         );
 
-        // then: the whole parse fails, rather than reporting a single package.
         let result = CpuTopology::parse(bad_physical_id);
         assert!(result.is_err(), "expected an error, got: {result:?}");
         assert!(result
@@ -763,7 +700,6 @@ mod tests {
             .to_string()
             .contains("unreadable physical id"));
 
-        // then: a bad value nothing is keyed by is left out instead, since it costs no device.
         let bad_apic_id = concat!(
             "processor\t: 0\n",
             "model name\t: Test CPU\n",
@@ -775,28 +711,22 @@ mod tests {
         assert!(topology.apic_order().is_empty());
     }
 
-    /// Goal: each package's processor count must be its own, not a running total across packages,
-    /// which is what left every package but the last without a load channel. Method: the dual
-    /// Xeon dump, 8 logical processors per package.
+    /// A running total across packages left every package but the last without a load channel.
+    /// The dual Xeon dump has 8 logical processors per package.
     #[test]
     fn each_package_counts_its_own_processors() {
-        // when:
         let topology = CpuTopology::parse(fixtures::INTEL_DOUBLE_CPU).unwrap();
 
-        // then:
         assert_eq!(topology.processor_count(0), 8);
         assert_eq!(topology.processor_count(1), 8);
     }
 
-    /// Goal: load is counted per package by processor id, so the map must follow cpuinfo's own
-    /// pairing of processor and physical id. Method: the dual Xeon dump, whose kernel interleaves
-    /// the packages (even processors on package 0, odd on package 1).
+    /// The dual Xeon dump's kernel interleaves the packages: even processors on package 0, odd
+    /// on package 1.
     #[test]
     fn the_processor_map_follows_cpuinfo() {
-        // given:
         let topology = CpuTopology::parse(fixtures::INTEL_DOUBLE_CPU).unwrap();
 
-        // then: every processor is owned by the package cpuinfo pairs it with.
         let owners = topology.processor_owners.borrow();
         assert_eq!(owners.len(), 16);
         for (processor_id, physical_id) in owners.iter().enumerate() {
@@ -804,12 +734,10 @@ mod tests {
         }
     }
 
-    /// Goal: every package reports the load of its own processors, which 3.1.0 lost when it moved
-    /// to a single whole-system load that only the last package could match. Method: the dual
-    /// Xeon topology with package 0's processors fully busy and package 1's idle.
+    /// 3.1.0 lost per-package load when, for #529, it moved to a single whole-system load that
+    /// only the last package could match.
     #[test]
     fn every_package_gets_its_own_load() {
-        // given:
         let topology = CpuTopology::parse(fixtures::INTEL_DOUBLE_CPU).unwrap();
         let percents = (0..16)
             .map(|cpu_id| CpuPercent {
@@ -818,38 +746,28 @@ mod tests {
             })
             .collect::<Vec<CpuPercent>>();
 
-        // then:
         assert_eq!(topology.package_load_percent(&percents, 0), Some(100.0));
         assert_eq!(topology.package_load_percent(&percents, 1), Some(0.0));
-        // then: a package cpuinfo does not know has no load at all.
         assert_eq!(topology.package_load_percent(&percents, 2), None);
     }
 
-    /// Goal: load must follow processors going offline and coming online, and the map is only
-    /// re-read when the online set actually changed. Method: the dual Xeon topology checked
-    /// against online sets that match it and that do not, then refreshed from a smaller cpuinfo.
     #[test]
     fn the_processor_map_is_refreshed_when_the_online_set_changes() {
-        // given:
         let topology = CpuTopology::parse(fixtures::INTEL_DOUBLE_CPU).unwrap();
 
-        // then: the map matches the processors it was parsed from.
         assert!(topology.owners_are_current(0..16));
-        // then: a processor going offline or coming online no longer matches.
         assert!(topology.owners_are_current(0..15).not());
         assert!(topology.owners_are_current(0..17).not());
 
-        // when: refreshed from a cpuinfo listing three packages instead.
         let processor_counts = topology
             .refresh_owners(fixtures::PACKAGE_1_OFFLINE)
             .unwrap();
 
-        // then: the new counts are reported, one processor per package.
         assert_eq!(
             processor_counts.unwrap().into_iter().collect::<Vec<_>>(),
             vec![(0, 1), (2, 1), (3, 1)]
         );
-        // then: refreshing again with no change reports nothing, so nothing is logged.
+        // No change reports nothing, so nothing is logged.
         assert_eq!(
             topology
                 .refresh_owners(fixtures::PACKAGE_1_OFFLINE)
@@ -858,59 +776,42 @@ mod tests {
         );
     }
 
-    /// Goal: load follows processors going offline and online at runtime, without an error and
-    /// without a fabricated 0. Method: the dual Xeon topology given samples covering only some of
-    /// package 0's processors, then none of package 1's.
     #[test]
     fn a_package_averages_only_the_processors_that_reported() {
-        // given:
         let topology = CpuTopology::parse(fixtures::INTEL_DOUBLE_CPU).unwrap();
         let percent = |cpu_id: u16, percent: f32| CpuPercent { cpu_id, percent };
 
-        // then: package 0 averages only the processors it has online.
         let some_offline = [percent(0, 20.0), percent(2, 40.0), percent(1, 90.0)];
         assert_eq!(topology.package_load_percent(&some_offline, 0), Some(30.0));
         assert_eq!(topology.package_load_percent(&some_offline, 1), Some(90.0));
 
-        // then: a package with every processor offline has no average, which `collect_load`
-        // reports as 0 so the channel stays in the status.
+        // A package with every processor offline has no average, which `package_load` reports
+        // as 0 so the channel stays in the status.
         let package_1_offline = [percent(0, 20.0), percent(2, 40.0)];
         assert_eq!(topology.package_load_percent(&package_1_offline, 1), None);
     }
 
-    /// Goal: package zones are numbered by ascending APIC id, not by physical id, so the order
-    /// must come from the APIC ids. Method: a machine whose two physical ids run opposite to
-    /// their APIC ids, which is the only shape that tells the two apart.
     #[test]
     fn packages_are_ordered_by_apic_id() {
-        // then: the ordinary case, where the two orderings agree.
+        // The ordinary case: the two orderings agree.
         let topology = CpuTopology::parse(fixtures::INTEL_DOUBLE_CPU).unwrap();
         assert_eq!(topology.apic_order(), [0, 1]);
 
-        // then: with the APIC ids inverted, the order follows them and not the physical ids.
         let topology = CpuTopology::parse(fixtures::INVERTED_APIC).unwrap();
         assert_eq!(topology.apic_order(), [1, 0]);
     }
 
-    /// Goal: a device keyed by a package zone has no physical id, and still needs a name that
-    /// cannot vary between runs. Method: a two-package topology asked for a known id, an unknown
-    /// id, and no id at all.
     #[test]
     fn a_nameless_device_falls_back_to_the_lowest_known_name() {
-        // given:
         let topology = CpuTopology::parse(fixtures::INTEL_DOUBLE_CPU).unwrap();
         let expected = topology.model_name(Some(0)).unwrap();
 
-        // then: an unknown id and no id both take the lowest known name.
         assert_eq!(topology.model_name(Some(7)), Some(expected.clone()));
         assert_eq!(topology.model_name(None), Some(expected));
     }
 
-    /// Goal: frequencies are read every poll and must be reported per package. Method: the dumps
-    /// with known frequencies, plus the two that have none.
     #[test]
     fn frequencies_are_parsed_per_package() {
-        // then: one package.
         let freqs = parse_freqs(fixtures::AMD_SINGLE_CPU);
         assert_eq!(freqs.len(), 1);
         assert_eq!(
@@ -922,7 +823,6 @@ mod tests {
             })
         );
 
-        // then: two packages, each with its own.
         let freqs = parse_freqs(fixtures::AMD_DOUBLE_CPU);
         assert_eq!(freqs.len(), 2);
         assert_eq!(
@@ -942,7 +842,7 @@ mod tests {
             })
         );
 
-        // then: a package whose processors all report the same frequency.
+        // A package whose processors all report the same frequency.
         let freqs = parse_freqs(fixtures::INTEL_SINGLE_CPU);
         assert_eq!(
             freqs.get(&0),
@@ -953,13 +853,11 @@ mod tests {
             })
         );
 
-        // then: cpuinfo without frequencies gives none, rather than a fabricated 0.
+        // None, rather than a fabricated 0.
         assert!(parse_freqs(fixtures::RASPBERRY_PI_5).is_empty());
         assert!(parse_freqs("").is_empty());
     }
 
-    /// Goal: the per-poll parse allocates nothing once its map has room, however many processors
-    /// each package has. Method: parse the two-package dump once, then count a second parse.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn parsing_frequencies_into_last_polls_map_allocates_nothing() {
@@ -973,8 +871,6 @@ mod tests {
         assert_eq!(allocations, 0);
     }
 
-    /// Goal: a poll reports only what it read, never a package left over from the last. Method:
-    /// parse the two-package dump, then the one-package dump into the same map.
     #[test]
     fn a_parse_into_last_polls_map_keeps_nothing_of_it() {
         let mut freqs = parse_freqs(fixtures::AMD_DOUBLE_CPU);
@@ -984,8 +880,6 @@ mod tests {
         assert_eq!(freqs, parse_freqs(fixtures::AMD_SINGLE_CPU));
     }
 
-    /// Goal: Apple Silicon, whose cpuinfo names no model, is one package named by the board
-    /// model. Method: an M1 Max cpuinfo parsed without a board model, then with one.
     #[test]
     fn apple_silicon_is_named_by_its_device_tree_model() {
         let model = "Apple MacBook Pro (16-inch, M1 Max, 2021)";
@@ -996,9 +890,7 @@ mod tests {
         assert_eq!(topology.model_name(Some(0)).as_deref(), Some(model));
         assert!(parse_freqs(fixtures::APPLE_M1_MAX).is_empty());
     }
-    /// Goal: one pass gives every processor its own rounded frequency by processor id, leaves
-    /// slots cpuinfo does not fill empty, and reports the same package values as without
-    /// threads. Method: the AMD dump into a buffer with room past its 16 processors.
+    /// The buffer has room past the AMD dump's 16 processors.
     #[test]
     fn thread_frequencies_are_parsed_by_processor_id() {
         let mut freqs = HashMap::new();
@@ -1015,9 +907,6 @@ mod tests {
         assert_eq!(freqs, parse_freqs(fixtures::AMD_SINGLE_CPU));
     }
 
-    /// Goal: processors past the buffer are skipped without touching the package values, and a
-    /// malformed frequency leaves no thread value at all. Method: a buffer of 4 for 16
-    /// processors, then a dump whose second frequency does not parse.
     #[test]
     fn thread_frequencies_stay_within_the_buffer_and_fail_empty() {
         let mut freqs = HashMap::new();
@@ -1040,10 +929,8 @@ mod tests {
         assert!(freqs.is_empty());
     }
 
-    /// Goal: a package lists its own processors in order, siblings of a core share its core id,
-    /// and a processor with no `core id` has none. Method: the two-package Intel dump, whose
-    /// packages interleave processor ids, the AMD dump's siblings 0 and 8, and a dump without
-    /// core ids.
+    /// The Intel dump's packages interleave processor ids. Processors 0 and 8 of the AMD dump are
+    /// siblings of one core.
     #[test]
     fn package_threads_list_each_package_with_its_core_ids() {
         let topology = CpuTopology::parse(fixtures::INTEL_DOUBLE_CPU).unwrap();
@@ -1074,8 +961,6 @@ mod tests {
         );
     }
 
-    /// Goal: filling thread frequencies adds no allocation to the per-poll parse. Method: parse
-    /// the two-package dump once, then count a second parse with a thread buffer.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn parsing_thread_frequencies_allocates_nothing() {

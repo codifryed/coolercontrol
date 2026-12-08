@@ -1,4 +1,3 @@
-# CoolerControl Makefile
 .DEFAULT_GOAL := build
 
 .PHONY: build test ci-test clean install uninstall
@@ -25,9 +24,7 @@ clean:
 install:
 	@$(MAKE) -C $(CC_QT_BUILD_DIR) $@
 
-# CMake generates no uninstall target, so delegating to the build dir fails even
-# when it exists, and taking the whole recipe down with it. Remove the installed
-# binary directly, the way the daemon does.
+# CMake generates no uninstall target, so delegating to the build dir fails.
 uninstall:
 	@-$(RM) -f $(DESTDIR)$(prefix)/bin/$(executable)
 

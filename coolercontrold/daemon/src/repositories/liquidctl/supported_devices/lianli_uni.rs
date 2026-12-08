@@ -16,7 +16,6 @@ const MAX_CHANNEL: u8 = 4;
 
 #[derive(Debug)]
 pub struct LianLiUniSupport;
-// lianli_uni.py
 
 impl LianLiUniSupport {
     pub fn new() -> Self {

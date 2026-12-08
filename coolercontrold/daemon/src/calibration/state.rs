@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Per-channel runtime state for the calibrated dispatch layer.
-//!
-//! The state is intentionally small. Transition logic lives in
-//! `dispatch.rs`; this file only owns the data structures and the
-//! protected read/write primitives.
+//! Per-channel runtime state for the calibrated dispatch layer. Transition
+//! logic lives in `dispatch.rs`.
 
 use super::{ChannelKey, ChannelRef};
 use crate::device::Duty;
@@ -13,14 +10,10 @@ use indexmap::{Equivalent, IndexMap};
 use std::cell::RefCell;
 use std::hash::Hash;
 
-/// Snapshot of a channel's relationship to the calibrated dispatcher.
-///
-/// Carries the fan state, the `under_diagnosis` flag, and the last
-/// true-duty the dispatcher commanded for this channel. The commanded
-/// value lets the status augmenter recover the user-facing duty exactly
-/// when the hardware-reported device duty's preimage still contains it,
-/// closing the residual cross-fan drift the stateless reverse map can
-/// not eliminate.
+/// `commanded_true_duty` lets the status augmenter recover the user-facing
+/// duty exactly when the hardware-reported device duty's preimage still
+/// contains it, closing the residual cross-fan drift the stateless reverse
+/// map can not eliminate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChannelEntry {
     pub state: FanState,
@@ -29,8 +22,6 @@ pub struct ChannelEntry {
 }
 
 impl ChannelEntry {
-    /// The default for any channel never observed by the dispatcher:
-    /// idle, not under diagnosis, no commanded value yet.
     pub fn default_off() -> Self {
         Self {
             state: FanState::Off,
@@ -40,12 +31,9 @@ impl ChannelEntry {
     }
 }
 
-/// What the dispatcher believes the fan is doing right now.
-///
-/// `Kicking` carries the target sustain duty the deferred task will
-/// write when the kick window elapses. The dispatcher updates this in
-/// place when subsequent ticks pick a new target while the fan is still
-/// kicking, so re-kicking is avoided.
+/// `Kicking` carries the sustain duty the deferred task writes when the kick
+/// window elapses. Later ticks update it in place, so a new target mid-kick
+/// does not re-kick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FanState {
     Off,
@@ -93,8 +81,6 @@ impl FanStateMap {
         }
     }
 
-    /// Read a channel's entry. Returns the default (`Off`, not under
-    /// diagnosis) for channels never touched before.
     pub fn entry<Q>(&self, key: &Q) -> ChannelEntry
     where
         Q: Hash + Equivalent<ChannelKey> + ?Sized,
@@ -106,9 +92,7 @@ impl FanStateMap {
             .unwrap_or_else(ChannelEntry::default_off)
     }
 
-    /// Write a channel's entry. Always replaces; the dispatcher decides
-    /// the new value before calling. Only a channel's first entry builds an
-    /// owned key.
+    /// Only a channel's first entry builds an owned key.
     pub fn replace(&self, key: ChannelRef<'_>, entry: ChannelEntry) {
         let mut inner = self.inner.borrow_mut();
         if let Some(stored) = inner.get_mut(&key) {
@@ -119,7 +103,6 @@ impl FanStateMap {
         debug_assert_eq!(inner.get(&key), Some(&entry));
     }
 
-    /// Whether a channel is currently under a diagnosis sweep.
     pub fn is_under_diagnosis<Q>(&self, key: &Q) -> bool
     where
         Q: Hash + Equivalent<ChannelKey> + ?Sized,
@@ -130,23 +113,19 @@ impl FanStateMap {
             .is_some_and(|entry| entry.under_diagnosis)
     }
 
-    /// Toggle a channel's `under_diagnosis` flag, preserving its state.
-    /// The diagnoser calls this with `false` at completion (success or
-    /// failure alike); for `true`, it should use `begin_diagnosis`
-    /// which also forces the `FanState` to `Off`.
+    /// Sweep start must use `begin_diagnosis` instead, which also resets the
+    /// `FanState` to `Off`.
     pub fn set_under_diagnosis(&self, key: ChannelKey, value: bool) {
         let mut inner = self.inner.borrow_mut();
         let entry = inner.entry(key).or_insert_with(ChannelEntry::default_off);
         entry.under_diagnosis = value;
     }
 
-    /// Mark a channel `under_diagnosis` AND reset its `FanState` to `Off`.
-    /// Resetting to `Off` prevents a stale pre-diagnosis `Kicking` from
-    /// firing its deferred sustain-write over the sweep's raw writes,
-    /// and leaves the post-sweep restore in a clean state to do a fresh
-    /// `Off -> Kicking` under the new calibration. Clears the commanded
-    /// cache so the post-sweep augmenter does not match stale values
-    /// against the new calibration's curves.
+    /// Resetting to `Off` prevents a stale pre-diagnosis `Kicking` from firing
+    /// its deferred sustain-write over the sweep's raw writes, and lets the
+    /// post-sweep restore do a fresh `Off -> Kicking` under the new calibration.
+    /// The commanded cache is cleared so the post-sweep augmenter does not match
+    /// stale values against the new calibration's curves.
     pub fn begin_diagnosis(&self, key: ChannelKey) {
         self.inner.borrow_mut().insert(
             key,
@@ -158,9 +137,8 @@ impl FanStateMap {
         );
     }
 
-    /// Last true-duty the dispatcher commanded for this channel.
     /// `None` for channels never written by us (uncalibrated pass-through,
-    /// post-diagnosis, fresh startup) or written externally.
+    /// post-diagnosis, fresh startup) or reset to device control.
     pub fn commanded_true_duty<Q>(&self, key: &Q) -> Option<Duty>
     where
         Q: Hash + Equivalent<ChannelKey> + ?Sized,
@@ -190,7 +168,6 @@ impl FanStateMap {
         }
     }
 
-    /// Drop the entry. Used when calibration is cleared.
     pub fn forget(&self, key: &ChannelKey) {
         self.inner.borrow_mut().swap_remove(key);
     }
@@ -217,9 +194,6 @@ mod tests {
 
     #[test]
     fn fresh_map_is_empty() {
-        // Goal: a brand new map reports zero entries and returns the
-        // Off default for any key the dispatcher asks about. This is
-        // the entry path for any channel on first observation.
         let map = FanStateMap::new();
         assert_eq!(map.len(), 0);
         assert!(map.is_empty());
@@ -230,9 +204,6 @@ mod tests {
 
     #[test]
     fn replace_then_entry_returns_value() {
-        // Goal: replace stores the value verbatim; subsequent entry()
-        // returns the same observed state. The dispatcher relies on
-        // round-trip identity to maintain its state machine.
         let map = FanStateMap::new();
         let key = k("dev-a", "fan1");
         let target = ChannelEntry {
@@ -247,9 +218,6 @@ mod tests {
 
     #[test]
     fn replace_overwrites_previous_state() {
-        // Goal: a second replace on the same key must drop the prior
-        // value, not append. The state machine writes each transition
-        // as a full ChannelEntry replacement.
         let map = FanStateMap::new();
         let key = k("dev-a", "fan1");
         map.replace(
@@ -274,9 +242,6 @@ mod tests {
 
     #[test]
     fn a_borrowed_key_reaches_the_entry_an_owned_key_stored() {
-        // Goal: `ChannelRef` hashes and compares as the `ChannelKey` it names, so either form
-        // reaches the same entry. Method: write under one form and read under the other, both
-        // ways, then look up a sibling channel that was never stored.
         let map = FanStateMap::new();
         let key = k("dev-a", "fan1");
         let on = ChannelEntry {
@@ -300,8 +265,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn replacing_a_known_channels_entry_allocates_nothing() {
-        // Goal: only a channel's first entry builds an owned key, so the per-write state update
-        // allocates nothing. Method: insert once, then count a second replace and its reads.
         let map = FanStateMap::new();
         let device_uid = "dev-a".to_string();
         let channel = ChannelRef::new(&device_uid, "fan1");
@@ -324,8 +287,6 @@ mod tests {
 
     #[test]
     fn set_under_diagnosis_round_trips() {
-        // Goal: setting under_diagnosis to true is observable via the
-        // is_under_diagnosis getter; setting back to false is too.
         let map = FanStateMap::new();
         let key = k("dev-a", "fan1");
         assert!(map.is_under_diagnosis(&key).not());
@@ -337,9 +298,6 @@ mod tests {
 
     #[test]
     fn set_under_diagnosis_preserves_fan_state() {
-        // Goal: toggling the diagnosis flag must not stomp the fan
-        // state field. The dispatcher needs to remember the fan's
-        // last-known state for after the diagnosis completes.
         let map = FanStateMap::new();
         let key = k("dev-a", "fan1");
         map.replace(
@@ -358,9 +316,6 @@ mod tests {
 
     #[test]
     fn forget_drops_entry() {
-        // Goal: forget() removes the entry entirely so the next
-        // entry() lookup yields the Off default. Used when a channel's
-        // calibration is cleared by the user.
         let map = FanStateMap::new();
         let key = k("dev-a", "fan1");
         map.replace(
@@ -379,8 +334,6 @@ mod tests {
 
     #[test]
     fn stop_driving_drops_a_channel_not_under_diagnosis() {
-        // Goal: a channel the daemon stops driving reads as never touched, whichever key form
-        // names it. Method: seed a kick in flight, stop by borrowed key, and check the map.
         let map = FanStateMap::new();
         let key = k("dev-a", "fan1");
         map.replace(
@@ -401,9 +354,8 @@ mod tests {
 
     #[test]
     fn stop_driving_keeps_the_diagnosis_flag() {
-        // Goal: only the sweep clears its own flag, or a later apply would write over the
-        // sweep's raw duties. Method: stop a channel under diagnosis and check that the flag
-        // survives while the dispatcher state is cleared.
+        // Only the sweep clears its own flag, or a later apply would write over the
+        // sweep's raw duties.
         let map = FanStateMap::new();
         let key = k("dev-a", "fan1");
         map.replace(
@@ -425,7 +377,6 @@ mod tests {
 
     #[test]
     fn stop_driving_an_unknown_channel_adds_no_entry() {
-        // Goal: stopping a channel the dispatcher never saw must not grow the map.
         let map = FanStateMap::new();
         map.stop_driving(&ChannelRef::from(&k("dev-a", "fan1")));
         assert!(map.is_empty());
@@ -433,10 +384,6 @@ mod tests {
 
     #[test]
     fn begin_diagnosis_resets_kicking_state_to_off() {
-        // Goal: when a sweep starts on a channel that was mid-kick, the
-        // dispatcher must reset FanState to Off so the pending complete_kick
-        // task observes non-Kicking and skips its write. Otherwise the
-        // stale sustain duty lands on hardware mid-sweep.
         let map = FanStateMap::new();
         let key = k("dev-a", "fan1");
         map.replace(
@@ -455,10 +402,6 @@ mod tests {
 
     #[test]
     fn begin_diagnosis_resets_on_state_to_off() {
-        // Goal: a channel running steady (FanState=On) must also be
-        // reset to Off at sweep start so the post-sweep restore (which
-        // dispatches a non-zero duty) goes through Off -> Kicking and
-        // properly re-spins the fan from the 0% it ended the sweep at.
         let map = FanStateMap::new();
         let key = k("dev-a", "fan1");
         map.replace(
@@ -477,9 +420,6 @@ mod tests {
 
     #[test]
     fn fan_state_predicates_are_consistent() {
-        // Goal: exactly one of is_off / is_kicking / is_on returns
-        // true for any FanState value. This is what the dispatcher
-        // pattern-matches on for transitions.
         let off = FanState::Off;
         let kicking = FanState::Kicking { sustain_target: 20 };
         let on = FanState::On;

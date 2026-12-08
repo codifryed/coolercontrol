@@ -19,14 +19,12 @@ const CHAIN_STEPS_MAX: usize = 2;
 #[derive(Debug, Clone, PartialEq)]
 pub struct AttributeForward {
     pub source_device_uid: DeviceUID,
-    /// The temp or channel on that device whose attributes are read.
     pub source_name: String,
     pub metric: CustomSensorMetric,
     pub scale: f64,
     pub offset: f64,
 }
 
-/// How one attribute follows the sensor's values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Forwarding {
     /// A value in the sensor's unit: scaled and offset like a reading.
@@ -37,9 +35,6 @@ enum Forwarding {
     Dropped,
 }
 
-/// Follows `sensor_id` down to the hardware source whose limits it carries. `None` for a
-/// sensor without a single source, an unknown sensor, or a chain deeper than the hierarchy
-/// allows.
 pub fn attribute_forward(
     sensors: &[CustomSensor],
     custom_sensors_device_uid: &str,
@@ -82,9 +77,7 @@ pub fn attribute_forward(
     None
 }
 
-/// The source's attributes as the sensor's limits: only values in the sensor's unit, each
-/// passed through the sensor's scale and offset. Names and kinds are the source's, so a
-/// negative scale leaves a `_min` above its `_max`.
+/// Names and kinds are the source's, so a negative scale leaves a `_min` above its `_max`.
 pub fn forward_attributes(
     forward: &AttributeForward,
     attributes: Vec<ChannelAttribute>,
@@ -232,9 +225,7 @@ mod tests {
         }
     }
 
-    // The ticket's example: a pressure in microbar on a fan input, scaled by 0.001, carries
-    // the driver's limits in millibar under their own names. The pulse count describes the
-    // fan input and is not a pressure, so it is dropped.
+    // The pulse count describes the fan input, not a pressure, so it is dropped.
     #[test]
     fn scaled_pressure_carries_its_limits_in_the_new_unit() {
         let sensors = vec![scaled(
@@ -261,7 +252,6 @@ mod tests {
         assert_eq!(limits[0].kind, ChannelAttributeKind::FanMin);
     }
 
-    // A smoothing sensor reports its source's values, so its limits pass through unchanged.
     #[test]
     fn smoothing_sensors_carry_limits_unchanged() {
         let ema = sensor(
@@ -289,8 +279,7 @@ mod tests {
         }
     }
 
-    // A parent follows its child to the hardware source, and the steps compose: the child
-    // halves and adds 10, the parent doubles and adds 1, so the parent is source + 21.
+    // The child halves and adds 10, the parent doubles and adds 1, so the parent is source + 21.
     #[test]
     fn a_chain_composes_its_steps() {
         let sensors = vec![
@@ -320,8 +309,6 @@ mod tests {
         assert_eq!((smooth.scale, smooth.offset), (0.5, 10.));
     }
 
-    // Mix and File sensors have no single source, an unknown id is no sensor, and a chain
-    // deeper than the hierarchy allows is not followed.
     #[test]
     fn sensors_without_a_single_source_carry_no_limits() {
         let mix = sensor(
@@ -353,9 +340,6 @@ mod tests {
         assert!(attribute_forward(&sensors, CS_UID, "b").is_some());
     }
 
-    // Only attributes of the sensor's own metric follow it: a duty sensor on a fan channel
-    // takes none of the fan's rpm limits, and a temperature sensor none of its source's
-    // descriptive attributes.
     #[test]
     fn only_limits_of_the_sensor_metric_are_forwarded() {
         let fan_attributes = || {
@@ -393,8 +377,6 @@ mod tests {
         assert_values(&as_temp, &[("temp1_min", 5.)]);
     }
 
-    // A negative scale inverts the limits and keeps their names. A hysteresis margin is a
-    // width, so it scales by magnitude and takes no offset.
     #[test]
     fn a_negative_scale_inverts_limits_and_keeps_margins_positive() {
         let forward = AttributeForward {

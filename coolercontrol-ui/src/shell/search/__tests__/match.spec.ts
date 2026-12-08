@@ -1,9 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The ranking rules that make the palette usable, pinned so a later tweak to
-// the scoring cannot quietly reorder them.
-
 import { describe, expect, it } from 'vitest'
 import { boundedDamerau, groupResults, normalise, scoreEntry, searchEntries } from '../match.ts'
 import type { SearchEntry, SearchKind } from '../types.ts'

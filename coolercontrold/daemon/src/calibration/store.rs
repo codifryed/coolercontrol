@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Persistence + in-memory cache for per-channel calibrations.
-//! `RefCell<IndexMap>` populated from JSON; CRUD methods save after
-//! each change. Wire format is `Vec<CalibrationEntry>` since JSON
-//! object keys can't be tuples.
+//! The wire format is `Vec<CalibrationEntry>` because JSON object keys cannot be tuples.
 
 use super::curve::{Calibration, DispatchPlan};
 use super::ChannelKey;
@@ -38,7 +35,6 @@ pub struct CalibrationEntry {
     pub calibration: Calibration,
 }
 
-/// Validates that `contents` parse as a calibrations config file.
 pub fn validate(contents: &str) -> Result<()> {
     serde_json::from_str::<CalibrationConfigFile>(contents)
         .map_err(|err| anyhow!("Parsing calibrations configuration: {err}"))
@@ -53,7 +49,6 @@ struct LoadableConfigFile {
     calibrations: Vec<serde_json::Value>,
 }
 
-/// The raw entries of a calibrations config file the loader accepts.
 fn loadable_entries(contents: &str) -> Result<Vec<serde_json::Value>> {
     serde_json::from_str::<LoadableConfigFile>(contents)
         .map(|file| file.calibrations)
@@ -65,15 +60,14 @@ pub fn validate_loadable(contents: &str) -> Result<()> {
     loadable_entries(contents).map(|_| ())
 }
 
-/// Marks a field the failed entry did not carry at all.
 const UNKNOWN_JSON_FIELD: &str = "<unknown>";
 
 /// Upper bound on a raw field copied into a log line. A real UID is 64 hex characters, so
 /// nothing legitimate is cut; this only caps a corrupt or hand-edited file.
 const JSON_FIELD_LOG_CHARS_MAX: usize = 64;
 
-/// One string field of an entry that failed to parse. Untrusted: the file is hand-editable and
-/// can arrive from a restored backup, so the value is bounded before it reaches a log line.
+/// Untrusted: the file is hand-editable and can arrive from a restored backup, so the value is
+/// bounded before it reaches a log line.
 fn json_str_field(entry_json: &serde_json::Value, field: &str) -> String {
     let raw = entry_json
         .get(field)
@@ -95,8 +89,6 @@ pub struct CalibrationStore {
 }
 
 impl CalibrationStore {
-    /// Load from disk, creating an empty file on first run. A save is backed up first
-    /// by `backups`, when a backup is due.
     pub async fn init(
         overrides: Rc<OverridesController>,
         health: &ConfigHealth,
@@ -122,13 +114,11 @@ impl CalibrationStore {
         Ok(store)
     }
 
-    /// In-memory only; no disk I/O. Names resolve to their raw form.
     #[cfg(test)]
     pub fn empty() -> Self {
         Self::with_overrides(Rc::new(OverridesController::empty()))
     }
 
-    /// In-memory only, resolving names against `overrides`.
     pub fn with_overrides(overrides: Rc<OverridesController>) -> Self {
         Self {
             calibrations: RefCell::new(IndexMap::new()),
@@ -137,7 +127,6 @@ impl CalibrationStore {
         }
     }
 
-    /// Log display form of a channel this store holds a calibration for.
     pub fn log_device_channel(&self, device_uid: &DeviceUID, channel_name: &str) -> String {
         self.overrides.log_device_channel(device_uid, channel_name)
     }
@@ -164,10 +153,9 @@ impl CalibrationStore {
         out
     }
 
-    /// What one duty write needs from this channel's calibration. `None`
-    /// for uncalibrated or stepped channels, so the caller writes the duty
-    /// unchanged. This runs on every duty write, so it reads in place:
-    /// `get` would clone the calibration with both of its curves.
+    /// `None` for uncalibrated or stepped channels, so the caller writes the duty unchanged.
+    /// Reads in place: this runs on every duty write, and `get` would clone the calibration with
+    /// both of its curves.
     pub fn dispatch_plan<Q>(&self, key: &Q, true_duty: Duty) -> Option<DispatchPlan>
     where
         Q: Hash + Equivalent<ChannelKey> + ?Sized,
@@ -184,7 +172,8 @@ impl CalibrationStore {
         calibration.rpm_to_true_duty(rpm)
     }
 
-    /// Stable inverse via the down-curve. `None` semantics as
+    /// Inverse via the down-curve, which `true_to_device` picks the
+    /// sustain duty from, so the round trip is stable. `None` semantics as
     /// `rpm_to_true_duty`.
     pub fn device_to_true_duty(&self, key: &ChannelKey, device_duty: Duty) -> Option<Duty> {
         let map = self.calibrations.borrow();
@@ -212,9 +201,7 @@ impl CalibrationStore {
         Some(mapped)
     }
 
-    /// Whether the forward map of `true_duty` would land on `device_duty`
-    /// for this channel's calibration. False when the channel is
-    /// uncalibrated or stepped.
+    /// False when the channel is uncalibrated or stepped.
     pub fn preimage_contains_true_duty(
         &self,
         key: &ChannelKey,
@@ -226,13 +213,11 @@ impl CalibrationStore {
             .is_some_and(|cal| cal.preimage_contains_true_duty(device_duty, true_duty))
     }
 
-    /// Insert without persisting. Used by the diagnoser to build a batch
-    /// of changes and save once at the end.
+    /// The diagnoser builds a batch of changes and saves once at the end.
     pub fn insert_unsaved(&self, key: ChannelKey, calibration: Calibration) {
         self.calibrations.borrow_mut().insert(key, calibration);
     }
 
-    /// Removes the calibration; persists only when the key existed.
     pub async fn remove(&self, key: &ChannelKey) -> Result<()> {
         let existed = self.calibrations.borrow_mut().shift_remove(key).is_some();
         if existed {
@@ -251,19 +236,14 @@ impl CalibrationStore {
         self.config_file.write(json).await
     }
 
-    /// Reads the JSON file at the configured path and fills the cache.
-    ///
-    /// On a fresh install the file does not exist; we write a default
-    /// empty file and read it back so subsequent saves overwrite atomic
-    /// well-formed JSON. An unreadable file fails the load untouched.
+    /// An unreadable file fails the load untouched.
     async fn load_from_disk(&self) -> Result<()> {
         let path = self.config_file.path();
         let contents = read_or_init_calibration_config(path).await?;
         self.config_file.record_read(&contents);
-        // Parse entries one at a time so a single corrupted/legacy
-        // entry (e.g. pre-variable-resolution schema) does not torch
-        // the whole store. Failures are logged and skipped; the user
-        // re-calibrates the affected channel.
+        // Entries parse one at a time so a single corrupted or legacy entry (e.g.
+        // pre-variable-resolution schema) does not drop the whole store. The user re-calibrates
+        // the affected channel.
         let entries_json = loadable_entries(&contents).with_context(|| {
             format!("Loading Calibration configuration file {}", path.display())
         })?;
@@ -293,16 +273,15 @@ impl CalibrationStore {
         Ok(())
     }
 
-    /// Names an entry that failed to deserialize. Its fields never passed validation, so they
-    /// are bounded here and sanitized on the way to the log by the resolver.
+    /// The fields never passed validation, so they are bounded here and sanitized on the way to
+    /// the log by the resolver.
     fn dropped_entry_label(&self, entry_json: &serde_json::Value) -> String {
         let device_uid = json_str_field(entry_json, "device_uid");
         let channel_name = json_str_field(entry_json, "channel_name");
         self.log_device_channel(&device_uid, &channel_name)
     }
 
-    /// Build a sorted entries list for serialization. Sorting by key keeps
-    /// the on-disk format stable across saves so diffs are reviewable.
+    /// Sorted by key so the on-disk format is stable across saves and diffs are reviewable.
     fn snapshot_entries(&self) -> Vec<CalibrationEntry> {
         let map = self.calibrations.borrow();
         let mut entries: Vec<CalibrationEntry> = Vec::with_capacity(map.len());
@@ -330,8 +309,6 @@ impl CalibrationStore {
     }
 }
 
-/// Returns the contents of the calibrations config file, writing the default file when there
-/// is none or it is empty.
 async fn read_or_init_calibration_config(path: &Path) -> Result<String> {
     let default_json = serde_json::to_string(&CalibrationConfigFile {
         calibrations: Vec::new(),
@@ -339,7 +316,6 @@ async fn read_or_init_calibration_config(path: &Path) -> Result<String> {
     crate::config_health::read_or_init(path, default_json.as_bytes()).await
 }
 
-/// Ensures the config directory exists, creating it if necessary.
 async fn ensure_config_dir() -> Result<()> {
     let dir = paths::config_dir();
     if dir.exists().not() {
@@ -358,9 +334,6 @@ mod tests {
     use super::*;
     use chrono::Local;
 
-    /// Goal: an invalid calibrations.json leaves the store empty and read-only, and the
-    /// file untouched. Method: start on a junk file with the health the startup check
-    /// reports for it, attempt a save and a removal, and compare the file bytes.
     #[test]
     fn invalid_calibration_config_starts_empty_and_is_never_saved_over() {
         cc_fs::test_runtime(async {
@@ -384,8 +357,6 @@ mod tests {
         });
     }
 
-    /// Goal: a healthy calibrations.json still loads and saves at the injected path.
-    /// Method: start on a missing file, save, and check the file validates.
     #[test]
     fn healthy_calibration_config_loads_and_saves() {
         cc_fs::test_runtime(async {
@@ -400,8 +371,6 @@ mod tests {
         });
     }
 
-    /// Goal: a missing or empty calibrations.json gets a default that validates. Method: load a
-    /// path that does not exist, then a 0-byte file, and validate what each load returns.
     #[test]
     fn missing_or_empty_calibration_config_gets_the_default() {
         let dir = tempfile::tempdir().unwrap();
@@ -414,9 +383,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
     }
 
-    /// Goal: a calibrations.json that cannot be read or parsed is never overwritten. Method: load
-    /// invalid UTF-8 and check the load fails; load junk text and check it comes back as it
-    /// is and fails validation. Both files must be byte-identical afterwards.
     #[test]
     fn invalid_calibration_config_is_kept() {
         let dir = tempfile::tempdir().unwrap();
@@ -433,8 +399,7 @@ mod tests {
 
     #[test]
     fn dropped_entry_label_marks_fields_the_entry_lacks() {
-        // Goal: an entry too broken to parse still names something, so the warning says which
-        // channel to re-calibrate instead of printing nothing.
+        // The warning must still say which channel to re-calibrate.
         let store = CalibrationStore::empty();
         let label = store.dropped_entry_label(&serde_json::json!({}));
         assert_eq!(label, "unknown device (<unknown>) | <unknown>");
@@ -448,8 +413,6 @@ mod tests {
 
     #[test]
     fn dropped_entry_label_bounds_an_untrusted_field() {
-        // Goal: the file is hand-editable and restorable from backup, so a field of any size
-        // cannot turn one dropped entry into an unbounded log line.
         let store = CalibrationStore::empty();
         let huge = "z".repeat(10_000);
         let label = store.dropped_entry_label(&serde_json::json!({
@@ -457,13 +420,12 @@ mod tests {
             "channel_name": huge,
         }));
         assert!(label.contains(&huge).not());
+        // Two bounded fields plus the `unknown device (`, `) | ` decoration.
         assert!(label.chars().count() <= JSON_FIELD_LOG_CHARS_MAX * 2 + 32);
     }
 
     #[test]
     fn loaded_entry_label_resolves_through_the_name_chain() {
-        // Goal: the startup line names the device and channel the way the rest of the daemon
-        // does, rather than the UID hash the calibration is keyed by.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let device = Rc::new(RefCell::new(crate::device::Device::new(
@@ -499,15 +461,13 @@ mod tests {
                 store.log_device_channel(&uid, "fan3"),
                 "nct6687 | Rear Exhaust (fan3)"
             );
-            // Negative space: the UID the calibration is keyed by never reaches the line.
             assert!(store.log_device_channel(&uid, "fan3").contains(&uid).not());
         });
     }
 
     fn sample_calibration() -> Calibration {
-        // Build a deterministic Calibration suitable for serde round-trips
-        // and CRUD assertions. Uniform 5%-step samples are sufficient for
-        // store-level tests; the diagnoser tests cover variable spacing.
+        // Uniform 5%-step samples are sufficient for store-level tests; the diagnoser tests cover
+        // variable spacing.
         let up: Vec<DutySample> = (0..21usize)
             .map(|i| DutySample {
                 duty: u8::try_from(i).expect("fits in u8") * 5,
@@ -536,9 +496,6 @@ mod tests {
 
     #[test]
     fn calibration_round_trips_through_json() {
-        // Goal: serde must round-trip Calibration losslessly, since the
-        // on-disk JSON is the canonical persisted form of every store
-        // record. Any drift would corrupt user data on first save.
         let original = sample_calibration();
         let json = serde_json::to_string(&original).expect("serializes");
         let recovered: Calibration = serde_json::from_str(&json).expect("deserializes");
@@ -547,10 +504,8 @@ mod tests {
 
     #[test]
     fn calibration_deserializes_without_walk_after_kick_override() {
-        // Goal: loading a JSON blob saved before `walk_after_kick_override`
-        // existed must succeed and default the field to None. Guards
-        // against `#[serde(default)]` getting dropped during a refactor,
-        // which would silently break upgrades for every existing user.
+        // Guards `#[serde(default)]` on the field: files saved without
+        // `walk_after_kick_override` must still load.
         let mut value = serde_json::to_value(sample_calibration()).expect("serializes");
         let map = value.as_object_mut().expect("object");
         assert!(
@@ -564,9 +519,6 @@ mod tests {
 
     #[test]
     fn config_file_round_trips_with_multiple_entries() {
-        // Goal: a config file holding several entries must round-trip with
-        // exact ordering and content. Tests the wrapper layer plus the
-        // entry struct in combination.
         let entries = vec![
             CalibrationEntry {
                 device_uid: "dev-a".to_string(),
@@ -589,8 +541,6 @@ mod tests {
 
     #[test]
     fn empty_store_is_empty() {
-        // Goal: a freshly constructed store has no records and reports
-        // accurate len/has/get for an unseen channel.
         let store = CalibrationStore::empty();
         assert_eq!(store.len(), 0);
         assert!(store.all().is_empty());
@@ -601,12 +551,9 @@ mod tests {
 
     #[test]
     fn map_curve_points_lifts_true_duty_into_device_duty() {
-        // Goal: a firmware curve is written in device-duty, so the
-        // mapping must lift each true-duty point. Expected values follow
-        // from the fixture's linear curve (rpm = duty * 20, floor 100 rpm
-        // at duty 5): true 10 -> 14, true 50 -> 52. Endpoints stay exact
-        // so an off-point stays off (AMD zero-RPM detection reads it) and
-        // full duty stays full. Temps are untouched.
+        // Expected values follow from the fixture's linear curve (rpm = duty * 20, floor 100 rpm
+        // at duty 5): true 10 -> 14, true 50 -> 52. Endpoints stay exact so an off-point stays
+        // off (AMD zero-RPM detection reads it) and full duty stays full.
         let store = CalibrationStore::empty();
         let key: ChannelKey = ("dev-a".to_string(), "fan1".to_string());
         store.insert_unsaved(key.clone(), sample_calibration());
@@ -619,9 +566,8 @@ mod tests {
 
     #[test]
     fn map_curve_points_stays_monotonic() {
-        // Goal: the firmware interpolates linearly between the points it
-        // is given, so a non-monotonic mapping would make the curve dip
-        // as temperature rises.
+        // The firmware interpolates linearly between its points, so a non-monotonic mapping would
+        // make the curve dip as temperature rises.
         let store = CalibrationStore::empty();
         let key: ChannelKey = ("dev-a".to_string(), "fan1".to_string());
         store.insert_unsaved(key.clone(), sample_calibration());
@@ -641,8 +587,6 @@ mod tests {
 
     #[test]
     fn map_curve_points_none_for_uncalibrated_and_stepped() {
-        // Goal: both cases must return None so the caller writes the
-        // user's own points. Stepped channels have no forward map at all.
         let store = CalibrationStore::empty();
         let key: ChannelKey = ("dev-a".to_string(), "fan1".to_string());
         let points = vec![(30.0, 20), (70.0, 100)];
@@ -656,10 +600,6 @@ mod tests {
 
     #[test]
     fn dispatch_plan_carries_the_map_and_the_resolved_kick_settings() {
-        // Goal: the dispatcher reads everything for one write from this
-        // single call, so it must agree with the calibration's own forward
-        // map and honour the user's kick overrides. Checked against the
-        // same fixture, first without overrides and then with both set.
         let store = CalibrationStore::empty();
         let key: ChannelKey = ("dev-a".to_string(), "fan1".to_string());
         let calibration = sample_calibration();
@@ -684,8 +624,6 @@ mod tests {
 
     #[test]
     fn dispatch_plan_none_for_uncalibrated_and_stepped() {
-        // Goal: both cases must return None so the dispatcher passes the
-        // duty through unchanged. Stepped channels have no forward map.
         let store = CalibrationStore::empty();
         let key: ChannelKey = ("dev-a".to_string(), "fan1".to_string());
         assert!(store.dispatch_plan(&key, 50).is_none());
@@ -698,9 +636,6 @@ mod tests {
 
     #[test]
     fn insert_unsaved_then_get_returns_clone() {
-        // Goal: the unsaved insertion path puts the value in the cache so
-        // subsequent get/has/len observe it. The diagnoser relies on this
-        // for the build-batch-then-save flow.
         let store = CalibrationStore::empty();
         let key: ChannelKey = ("dev-a".to_string(), "fan1".to_string());
         let cal = sample_calibration();
@@ -713,10 +648,6 @@ mod tests {
 
     #[test]
     fn all_returns_inserted_entries_in_insertion_order() {
-        // Goal: the bulk `/calibrations` route depends on `all()` returning
-        // every inserted (key, calibration) pair. Verify both that the
-        // entries are present and that the values are cloned (mutating
-        // the recovered value must not mutate the cache).
         let store = CalibrationStore::empty();
         let key_a: ChannelKey = ("dev-a".to_string(), "fan1".to_string());
         let key_b: ChannelKey = ("dev-b".to_string(), "pump".to_string());
@@ -727,12 +658,10 @@ mod tests {
         store.insert_unsaved(key_b.clone(), cal_b.clone());
         let all = store.all();
         assert_eq!(all.len(), 2);
-        // IndexMap preserves insertion order.
         assert_eq!(all[0].0, key_a);
         assert_eq!(all[0].1, cal_a);
         assert_eq!(all[1].0, key_b);
         assert_eq!(all[1].1, cal_b);
-        // Mutating the returned value must not leak back into the store.
         let mut leaked = all;
         leaked[0].1.kick_duration_ms = 9999;
         assert_eq!(
@@ -743,8 +672,6 @@ mod tests {
 
     #[test]
     fn insert_unsaved_replaces_existing_for_same_key() {
-        // Goal: re-inserting the same channel key must replace the prior
-        // entry, not append a duplicate. Re-calibration depends on this.
         let store = CalibrationStore::empty();
         let key: ChannelKey = ("dev-a".to_string(), "fan1".to_string());
         let mut first = sample_calibration();
@@ -759,9 +686,6 @@ mod tests {
 
     #[test]
     fn snapshot_entries_is_sorted_by_key() {
-        // Goal: serialization must produce a key-sorted list so diffs of
-        // calibrations.json stay reviewable across saves regardless of
-        // insertion order.
         let store = CalibrationStore::empty();
         store.insert_unsaved(
             ("dev-z".to_string(), "fan2".to_string()),
@@ -786,10 +710,6 @@ mod tests {
 
     #[test]
     fn replace_cache_clears_prior_entries() {
-        // Goal: load_from_disk uses replace_cache; the parsed file must
-        // become the new source of truth and any prior in-memory state
-        // must be dropped. Without this, re-reading a shrunk file would
-        // leave stale entries in memory.
         let store = CalibrationStore::empty();
         store.insert_unsaved(
             ("dev-old".to_string(), "fan-old".to_string()),
@@ -813,8 +733,6 @@ mod tests {
 
     #[test]
     fn rpm_to_true_duty_on_uncalibrated_channel_returns_none() {
-        // Goal: an unknown channel produces None, signalling the
-        // ingestion pipeline to leave the device-duty alone.
         let store = CalibrationStore::empty();
         let key: ChannelKey = ("dev-a".to_string(), "fan1".to_string());
         assert!(store.rpm_to_true_duty(&key, 1234).is_none());
@@ -822,10 +740,8 @@ mod tests {
 
     #[test]
     fn rpm_to_true_duty_on_smooth_channel_returns_some() {
-        // Goal: a calibrated smooth channel returns a mapped value
-        // bounded by 0..=100. The exact value comes from the curve
-        // math in curve.rs (covered by its own tests); here we just
-        // confirm the store-level routing is correct.
+        // The exact value is covered by the curve tests in curve.rs; this checks only the
+        // store-level routing.
         let store = CalibrationStore::empty();
         let key: ChannelKey = ("dev-a".to_string(), "fan1".to_string());
         store.insert_unsaved(key.clone(), sample_calibration());
@@ -837,9 +753,6 @@ mod tests {
 
     #[test]
     fn rpm_to_true_duty_on_stepped_channel_returns_none() {
-        // Goal: a calibrated channel whose curve was classified as
-        // stepped must signal passthrough via None. The ingestion
-        // pipeline then leaves the device-duty unchanged.
         let store = CalibrationStore::empty();
         let mut cal = sample_calibration();
         cal.curve_kind = CurveKind::Stepped;
@@ -851,9 +764,8 @@ mod tests {
 
     #[test]
     fn was_rpm_only_round_trips_through_json() {
-        // Goal: the `was_rpm_only` flag must survive a JSON round-trip
-        // so the daemon can read it back at startup and decide on later
-        // deletes whether to clear `status_history` duty values.
+        // The daemon reads the flag back at startup to decide on later deletes whether to clear
+        // `status_history` duty values.
         let mut original = sample_calibration();
         original.was_rpm_only = true;
         let json = serde_json::to_string(&original).expect("serializes");
@@ -862,10 +774,6 @@ mod tests {
         assert_eq!(recovered, original);
     }
 
-    /// Goal: only an object with a `calibrations` array loads. Any other shape would
-    /// load as no entries and be erased by the next save, so it must fail the load and
-    /// stay as it is, while a file with an unreadable entry still loads the rest.
-    /// Method: judge and load each shape from a temp file and compare the file after.
     #[test]
     fn wrong_shaped_file_fails_the_load_untouched() {
         const WRONG_SHAPES: [&str; 5] = [
@@ -904,9 +812,7 @@ mod tests {
 
     #[test]
     fn empty_config_file_serializes_as_empty_array() {
-        // Goal: the default-on-first-run file written by load_from_disk
-        // must contain an empty calibrations array, not null or absent.
-        // A malformed default would block the daemon at startup.
+        // The loader refuses a null or absent array, so a malformed default would block startup.
         let file = CalibrationConfigFile {
             calibrations: Vec::new(),
         };

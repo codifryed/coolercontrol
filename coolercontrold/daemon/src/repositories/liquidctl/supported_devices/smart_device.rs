@@ -18,7 +18,6 @@ use crate::repositories::liquidctl::supported_devices::device_support::{
 pub struct SmartDeviceSupport {
     init_speed_channel_map: RefCell<HashMap<u8, Vec<String>>>,
 }
-// smart_device.py
 
 impl SmartDeviceSupport {
     pub fn new() -> Self {
@@ -34,10 +33,8 @@ impl DeviceSupport for SmartDeviceSupport {
     }
 
     fn extract_info(&self, device_response: &DeviceResponse) -> DeviceInfo {
-        // We need to keep track of each device's speed channel names when mapping the status
-        //  as for ex. when the fan duty is set to 0, it no longer comes in the status response.
-        //  This is a workaround for that so that we always have a status for each fan.
-        //  caveat: this doesn't occur anymore if the hwmon driver is present
+        // The speed channel names are kept because a fan set to duty 0 drops out of the status
+        // response, unless the hwmon driver is present.
         let mut init_speed_channel_names = vec![];
         let mut channels = HashMap::new();
         for name in &device_response.properties.speed_channels {
@@ -123,9 +120,8 @@ impl DeviceSupport for SmartDeviceSupport {
         refill: &mut StatusRefill<'_>,
     ) {
         self.add_multiple_fans_status(status_map, refill);
-        // fan speeds set to 0 will make it disappear from liquidctl status for this driver,
-        // (non-0 check) unfortunately that also happens when no fan is attached.
-        // caveat: not an issue if hwmon driver is present
+        // A fan set to 0 disappears from this driver's liquidctl status, as does one with no fan
+        // attached. Not an issue if the hwmon driver is present.
         if let Some(speed_channel_names) = self.init_speed_channel_map.borrow().get(&device_index) {
             self.add_missing_speed_channels(speed_channel_names, refill);
         }

@@ -28,8 +28,6 @@ use tokio::sync::{mpsc, oneshot};
 
 const REQUEST_CHANNEL_CAP: usize = 16;
 
-/// One request to a service plugin's gRPC client. Each carries owned (`Send`) args and a `oneshot`
-/// for the reply, so it crosses the channel to the sidecar dispatcher.
 pub enum DeviceServiceRequest {
     Health {
         respond_to: oneshot::Sender<Result<HealthResponse>>,
@@ -91,8 +89,6 @@ pub enum DeviceServiceRequest {
     },
 }
 
-/// Main-side handle that mirrors `DeviceServiceClient`. Routes each call to the sidecar dispatcher
-/// that owns the real tonic client.
 #[derive(Debug)]
 pub struct DeviceServiceClientHandle {
     request_tx: mpsc::Sender<DeviceServiceRequest>,
@@ -102,8 +98,7 @@ pub struct DeviceServiceClientHandle {
 }
 
 impl DeviceServiceClientHandle {
-    /// Connects on the sidecar (tonic needs a Tokio reactor), starts the dispatcher there, and
-    /// returns the main-side handle. Errors if the connection fails or the sidecar is gone.
+    /// Connects on the sidecar: tonic needs a Tokio reactor.
     pub async fn connect(
         service_manifest: &ServiceManifest,
         poll_rate: f64,
@@ -142,7 +137,6 @@ impl DeviceServiceClientHandle {
         self.send(DeviceServiceRequest::ListDevices { respond_to: tx })
             .await?;
         let response = rx.await??;
-        // `Device` is !Send, so map the raw response here on the main thread.
         Ok(DeviceServiceClient::map_devices(
             &self.client_address,
             self.poll_rate,
@@ -314,9 +308,6 @@ impl DeviceServiceClientHandle {
     }
 }
 
-/// Runs on the sidecar: owns the tonic client and spawns each request so different devices run
-/// concurrently (the client's per-device `Mutex` serializes same-device calls). Exits when the
-/// handle is dropped and the request channel closes.
 async fn run_dispatcher(
     client: Rc<DeviceServiceClient>,
     mut request_rx: mpsc::Receiver<DeviceServiceRequest>,
@@ -415,10 +406,8 @@ async fn handle_request(client: Rc<DeviceServiceClient>, request: DeviceServiceR
 
 #[cfg(test)]
 mod tests {
-    // These cover the main-side handle: request routing, argument fidelity, reply plumbing, the
-    // dispatcher-gone error, and the !Send `list_devices` mapping. The sidecar halves
-    // (`run_dispatcher`/`handle_request`) own a real tonic client and need a live server, so they
-    // are left to integration coverage; a test stands in as the dispatcher instead.
+    // The sidecar halves (`run_dispatcher`/`handle_request`) own a real tonic client and need a
+    // live server, so a test stands in as the dispatcher instead.
     use super::*;
     use crate::grpc_api::device_service::v1::{HealthResponse, ListDevicesResponse};
     use crate::setting::{LcdModeKind, LcdSettings, LightingSettings, TempSource};
@@ -448,8 +437,6 @@ mod tests {
         }
     }
 
-    /// Stands in for the sidecar dispatcher: answers every request variant with a canned success
-    /// and records the variant name. Returns once the handle is dropped and the channel closes.
     async fn stub_dispatch(
         request_rx: &mut mpsc::Receiver<DeviceServiceRequest>,
         seen: &mut Vec<&'static str>,
@@ -511,9 +498,6 @@ mod tests {
     #[test]
     fn handle_routes_every_method_to_its_request() {
         crate::rt::test_runtime(async {
-            // Goal: each public method must build its matching request variant and surface the
-            // dispatcher's reply. Method: drive every method against a canned-success stub and
-            // assert all variants were routed, in call order.
             let (handle, mut request_rx) = DeviceServiceClientHandle::for_test();
             let mut seen: Vec<&'static str> = Vec::new();
             let uid: DeviceUID = "dev-1".to_owned();
@@ -563,9 +547,6 @@ mod tests {
     #[test]
     fn requests_carry_their_arguments_intact() {
         crate::rt::test_runtime(async {
-            // Goal: arguments must reach the dispatcher unaltered (no field swap or loss). Method:
-            // capture FixedDuty then SpeedProfile on the stub side and assert their fields equal
-            // the values passed in.
             let (handle, mut request_rx) = DeviceServiceClientHandle::for_test();
             let uid: DeviceUID = "dev-9".to_owned();
             let profile = vec![(30.0_f64, 40_u8), (60.0, 80)];
@@ -616,9 +597,7 @@ mod tests {
     #[test]
     fn methods_error_when_dispatcher_is_gone() {
         crate::rt::test_runtime(async {
-            // Goal: if the sidecar dispatcher has exited (receiver dropped), fallible methods must
-            // surface the "dispatcher is gone" error instead of hanging; with_device_ids, which is
-            // infallible by contract, must still return. Method: drop the receiver, then call each.
+            // `with_device_ids` is infallible by contract, so it must still return.
             let (handle, request_rx) = DeviceServiceClientHandle::for_test();
             drop(request_rx);
             let uid: DeviceUID = "dev-x".to_owned();
@@ -647,9 +626,6 @@ mod tests {
     #[test]
     fn list_devices_maps_empty_response_to_no_devices() {
         crate::rt::test_runtime(async {
-            // Goal: list_devices runs the !Send response mapping on the main thread; an empty
-            // response must yield no devices. Method: answer with an empty ListDevicesResponse and
-            // assert the mapped Vec is empty.
             let (handle, mut request_rx) = DeviceServiceClientHandle::for_test();
             let call = async { handle.list_devices().await.unwrap() };
             let serve = async {

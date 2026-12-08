@@ -25,8 +25,8 @@ pub const FAN_CONTROL_PARAM_PATH: &str = "/sys/module/thinkpad_acpi/parameters/f
 
 macro_rules! format_pwm_enable { ($($arg:tt)*) => {{ format!("pwm{}_enable", $($arg)*) }}; }
 
-/// Whether the module allows fan control. Read from its option rather than tried on `pwm_enable`,
-/// since a write would overwrite the mode another tool set. Unreadable counts as not allowed.
+/// Read from the module's option rather than tried on `pwm_enable`, since a write would overwrite
+/// the mode another tool set. Unreadable counts as not allowed.
 pub async fn fan_control_is_allowed(param_path: &Path, io: &DeviceIo) -> bool {
     io.read_text(param_path)
         .await
@@ -75,8 +75,7 @@ async fn set_manual_duty(
     })
 }
 
-/// This sets `pwm_enable` to 0. The effect of this is dependent on the device, but is primarily used
-/// for `ThinkPads` where this means "full-speed". See:
+/// `pwm_enable` 0 means "full-speed" on `ThinkPads`; on other devices the effect differs. See:
 /// [Kernel Doc](https://www.kernel.org/doc/html/latest/admin-guide/laptops/thinkpad-acpi.html#fan-control-and-monitoring-fan-speed-fan-enable-disable)
 pub async fn set_to_full_speed(
     base_path: &Path,
@@ -110,7 +109,6 @@ pub async fn set_to_full_speed(
     Ok(())
 }
 
-/// Tests
 #[cfg(test)]
 #[allow(clippy::float_cmp)]
 mod tests {
@@ -146,7 +144,6 @@ mod tests {
     fn thinkpad_apply_speed() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(
                 test_base_path.join("pwm1_enable"),
@@ -171,7 +168,6 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
             let config = Rc::new(Config::init_default_config().unwrap());
-            // set full_speed setting
             let cc_settings = CoolerControlSettings {
                 thinkpad_full_speed: true,
                 ..Default::default()
@@ -182,10 +178,8 @@ mod tests {
                 ..Default::default()
             });
 
-            // when:
             let result = apply_speed_fixed(&config, &hwmon_info, &channel_info, 50).await;
 
-            // then:
             let current_pwm_enable = cc_fs::read_sysfs(&test_base_path.join("pwm1_enable"))
                 .await
                 .unwrap();
@@ -200,13 +194,12 @@ mod tests {
         });
     }
 
-    // A failed write says what to do about it: fan control may be off.
     #[test]
     #[serial]
     fn thinkpad_apply_speed_error_carries_hint() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: no pwm files, so every write fails like a locked ThinkPad
+            // No pwm files, so every write fails like a locked ThinkPad.
             let channel_info = HwmonChannelInfo {
                 hwmon_type: HwmonChannelType::Fan,
                 number: 1,
@@ -226,10 +219,8 @@ mod tests {
                 ..Default::default()
             });
 
-            // when:
             let result = apply_speed_fixed(&config, &hwmon_info, &channel_info, 50).await;
 
-            // then:
             let err = result.unwrap_err().to_string();
             assert!(err.contains(FAN_CONTROL_HINT), "error: {err}");
         });
@@ -240,7 +231,6 @@ mod tests {
     fn thinkpad_apply_speed_full_speed() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(
                 test_base_path.join("pwm1_enable"),
@@ -265,7 +255,6 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
             let config = Rc::new(Config::init_default_config().unwrap());
-            // set full_speed setting
             let cc_settings = CoolerControlSettings {
                 thinkpad_full_speed: true,
                 ..Default::default()
@@ -276,10 +265,8 @@ mod tests {
                 ..Default::default()
             });
 
-            // when:
             let result = apply_speed_fixed(&config, &hwmon_info, &channel_info, 100).await;
 
-            // then:
             let current_pwm_enable = cc_fs::read_sysfs(&test_base_path.join("pwm1_enable"))
                 .await
                 .unwrap();
@@ -302,7 +289,6 @@ mod tests {
     fn thinkpad_apply_speed_after_full_speed() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(
                 test_base_path.join("pwm1_enable"),
@@ -327,7 +313,6 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
             let config = Rc::new(Config::init_default_config().unwrap());
-            // set full_speed setting
             let cc_settings = CoolerControlSettings {
                 thinkpad_full_speed: true,
                 ..Default::default()
@@ -338,10 +323,8 @@ mod tests {
                 ..Default::default()
             });
 
-            // when:
             let result = apply_speed_fixed(&config, &hwmon_info, &channel_info, 50).await;
 
-            // then:
             let current_pwm_enable = cc_fs::read_sysfs(&test_base_path.join("pwm1_enable"))
                 .await
                 .unwrap();
@@ -361,7 +344,6 @@ mod tests {
     fn thinkpad_set_full_speed() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(
                 test_base_path.join("pwm1_enable"),
@@ -386,11 +368,9 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
 
-            // when:
             let result =
                 set_to_full_speed(test_base_path, &channel_info, &DeviceIo::default()).await;
 
-            // then:
             let current_pwm_enable = cc_fs::read_sysfs(&test_base_path.join("pwm1_enable"))
                 .await
                 .unwrap();

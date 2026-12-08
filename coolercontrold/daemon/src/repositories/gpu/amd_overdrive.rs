@@ -1,12 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! AMD GPU overdrive setup: sets the overdrive bit of `amdgpu.ppfeaturemask` for the next boot.
-//!
-//! The flow: detect how this system builds its boot image (`boot_image`), write the module
-//! option, then rebuild the image, or set a kernel argument on rpm-ostree. The rebuild runs
-//! detached from the daemon, so a daemon restart cannot cut it short. The run's state is kept in
-//! memory only; after a restart, the state comes from the disk and the loaded module.
+//! The rebuild runs detached from the daemon, so a daemon restart cannot cut it short. The run's
+//! state is kept in memory only; after a restart, the state comes from the disk and the loaded
+//! module.
 
 use std::cell::RefCell;
 use std::ops::Not;
@@ -35,11 +32,10 @@ const MODPROBE_CONF_PATH: &str = "/etc/modprobe.d";
 const AMDGPU_OVERDRIVE_CONF_FILE: &str = "99-amdgpu-overdrive.conf";
 const DRACUT_CONF_PATH: &str = "/etc/dracut.conf.d";
 const DRACUT_OVERDRIVE_CONF_FILE: &str = "99-coolercontrol-amdgpu.conf";
-/// Holds the rebuild's output. `/run` is cleared on boot.
+/// `/run` is cleared on boot.
 const RUN_DIR_PATH: &str = "/run/coolercontrold-amd-overdrive";
 const OUTPUT_FILE: &str = "rebuild.log";
 const RPM_OSTREE_PATH: &str = "/usr/bin/rpm-ostree";
-/// The tool id clients see for the kernel argument route.
 const RPM_OSTREE_TOOL_ID: &str = "rpm-ostree";
 /// systemd creates this when it is the init system.
 const SYSTEMD_BOOTED_PATH: &str = "/run/systemd/system";
@@ -67,25 +63,23 @@ const _: () = assert!(ERROR_EXCERPT_LINES > 0);
 /// rpm-ostree's exit code for "No changes", with `--unchanged-exit-77`.
 const RPM_OSTREE_UNCHANGED_EXIT_CODE: i32 = 77;
 
-/// Computes the new ppfeaturemask with the overdrive bit enabled.
 pub fn compute_overdrive_mask(current_mask: u64) -> u64 {
     let new_mask = current_mask | PP_OVERDRIVE_MASK;
     assert_eq!(new_mask & current_mask, current_mask);
     new_mask
 }
 
-/// Checks whether the overdrive bit is set in the current ppfeaturemask.
 pub async fn is_overdrive_enabled() -> bool {
     OverdrivePaths::under(Path::new("/"))
         .overdrive_enabled()
         .await
 }
 
-/// Returns the kernel boot parameter string to enable overdrive.
 pub async fn get_fan_control_boot_option() -> String {
     if let Ok(current_mask) = get_pp_feature_mask().await {
         overdrive_karg(compute_overdrive_mask(current_mask))
     } else {
+        // The all-features mask LACT's docs give for enabling overdrive.
         format!("{PP_FEATURE_MASK_KARG_KEY}=0xffffffff")
     }
 }
@@ -94,8 +88,7 @@ fn overdrive_karg(mask: u64) -> String {
     format!("{PP_FEATURE_MASK_KARG_KEY}=0x{mask:X}")
 }
 
-/// Reads and parses the current ppfeaturemask from sysfs, on the blocking pool so no sysfs read
-/// runs on the runtime thread.
+/// On the blocking pool, so no sysfs read runs on the runtime thread.
 pub async fn get_pp_feature_mask() -> Result<u64> {
     read_pp_feature_mask(PathBuf::from(PP_FEATURE_MASK_PATH)).await
 }
@@ -113,7 +106,7 @@ fn parse_pp_feature_mask(ppfeaturemask: &str) -> Result<u64> {
     u64::from_str_radix(ppfeaturemask, 16).context("Invalid ppfeaturemask")
 }
 
-/// Where setup reads and writes. Rooted, so tests can run it against a scratch tree.
+/// Rooted, so tests can run it against a scratch tree.
 #[derive(Debug, Clone)]
 struct OverdrivePaths {
     root: PathBuf,
@@ -159,7 +152,6 @@ impl OverdrivePaths {
             .unwrap_or_default()
     }
 
-    /// The conf and the dracut drop-in, those that exist.
     async fn existing_files(&self) -> Vec<PathBuf> {
         let files = [self.conf(), self.drop_in()];
         rt::spawn_blocking(move || {
@@ -181,8 +173,6 @@ enum JobPhase {
     Failed,
 }
 
-/// The last setup run since the daemon started. Memory only: after a restart, the state comes
-/// from the disk and the loaded module.
 #[derive(Debug, Clone, Default)]
 struct Job {
     phase: JobPhase,
@@ -218,8 +208,7 @@ enum Work {
     RpmOstree(u64),
 }
 
-/// Runs AMD GPU overdrive setup in the background and reports its state. One per daemon,
-/// owned by the device actor, so runs never overlap.
+/// One per daemon, owned by the device actor, so runs never overlap.
 pub struct OverdriveSetup {
     job: Rc<RefCell<Job>>,
     overdrive_handle: AmdGpuOverdriveHandle,
@@ -253,7 +242,6 @@ impl OverdriveSetup {
         status_of(&job, &self.paths).await
     }
 
-    /// What `enable` or `disable` would do, for the user to confirm first.
     pub async fn plan(&self, action: OverdriveAction) -> Result<AmdGpuOverdrivePlan> {
         match action {
             OverdriveAction::Enable => enable_plan(&self.paths).await,
@@ -261,9 +249,8 @@ impl OverdriveSetup {
         }
     }
 
-    /// Removes the conf, then rebuilds the boot image where a known tool does, and returns at
-    /// once. Completion arrives as an `amd-gpu-overdrive` event. A kernel argument is left to
-    /// the user: nothing records which one the daemon set.
+    /// Returns at once; completion arrives as an `amd-gpu-overdrive` event. A kernel argument is
+    /// left to the user: nothing records which one the daemon set.
     pub async fn disable(&self) -> Result<AmdGpuOverdriveStatus> {
         let status = self.status().await;
         if disable_needed(&status).not() {
@@ -298,8 +285,7 @@ impl OverdriveSetup {
         Ok(status)
     }
 
-    /// Starts setup by whichever route the system's boot image tooling supports, and returns
-    /// at once. Completion arrives as an `amd-gpu-overdrive` event. Without `rebuild`, the
+    /// Returns at once; completion arrives as an `amd-gpu-overdrive` event. Without `rebuild`, the
     /// rebuild route only writes the module option and leaves the rebuild to the user.
     pub async fn enable(&self, rebuild: bool) -> Result<AmdGpuOverdriveStatus> {
         let current_mask = read_pp_feature_mask(self.paths.at(PP_FEATURE_MASK_PATH)).await?;
@@ -357,7 +343,6 @@ impl OverdriveSetup {
         Ok(status)
     }
 
-    /// Marks the job as running and runs `work` in the background.
     fn start(&self, action: OverdriveAction, tool: &'static str, work: Work) {
         let previous = self.job.replace(Job {
             phase: JobPhase::Applying,
@@ -389,8 +374,6 @@ impl OverdriveSetup {
     }
 }
 
-/// An enable that wrote the conf and left the rebuild to the user, with `command` when the
-/// tool is known.
 fn config_only_job(tool: Option<&'static str>, command: Option<String>) -> Job {
     Job {
         action: Some(OverdriveAction::Enable),
@@ -402,8 +385,6 @@ fn config_only_job(tool: Option<&'static str>, command: Option<String>) -> Job {
     }
 }
 
-/// What enabling would do: the route, its exact command, the files written, and any refusal or
-/// failed check that would stop it.
 async fn enable_plan(paths: &OverdrivePaths) -> Result<AmdGpuOverdrivePlan> {
     let mask = read_pp_feature_mask(paths.at(PP_FEATURE_MASK_PATH)).await?;
     let new_mask = compute_overdrive_mask(mask);
@@ -444,7 +425,6 @@ async fn enable_plan(paths: &OverdrivePaths) -> Result<AmdGpuOverdrivePlan> {
     Ok(plan)
 }
 
-/// The files the rebuild and config-only routes write.
 fn overdrive_files(paths: &OverdrivePaths, dracut: bool) -> Vec<String> {
     let mut files = Vec::with_capacity(2);
     files.push(paths.conf().display().to_string());
@@ -454,7 +434,6 @@ fn overdrive_files(paths: &OverdrivePaths, dracut: bool) -> Vec<String> {
     files
 }
 
-/// What disabling would do. Only files that exist are listed.
 async fn disable_plan(paths: &OverdrivePaths) -> Result<AmdGpuOverdrivePlan> {
     let files = paths
         .existing_files()
@@ -495,7 +474,6 @@ fn disable_needed(status: &AmdGpuOverdriveStatus) -> bool {
     status.removable || failed_disable
 }
 
-/// Removes the conf and the dracut drop-in. One already gone is fine.
 async fn remove_overdrive_conf(paths: &OverdrivePaths) -> Result<()> {
     for path in paths.existing_files().await {
         cc_fs::remove_file(&path).await?;
@@ -504,7 +482,6 @@ async fn remove_overdrive_conf(paths: &OverdrivePaths) -> Result<()> {
     Ok(())
 }
 
-/// A finished or running setup starts no new run. A failure can be retried.
 fn run_needed(state: OverdriveState) -> bool {
     matches!(
         state,
@@ -512,8 +489,8 @@ fn run_needed(state: OverdriveState) -> bool {
     )
 }
 
-/// Records how a run ended. A failure keeps the command that finishes it by hand. A rebuild
-/// still running keeps the job `Applying`, with no command: running it now would overlap.
+/// A rebuild still running keeps the job `Applying`, with no command: running it now would
+/// overlap.
 fn finish_run(job: &mut Job, result: &Result<()>, manual_command: Option<String>) {
     assert_eq!(job.phase, JobPhase::Applying);
     let still_running = matches!(result, Err(err) if err.is::<RebuildStillRunning>());
@@ -619,7 +596,6 @@ fn derive_state(job: &Job, active: bool, conf_present: bool) -> OverdriveState {
     }
 }
 
-/// Why a rebuild should not start now, from checks made before anything is written.
 async fn preflight_problem(paths: &OverdrivePaths) -> Result<Option<String>> {
     let root = paths.root.clone();
     let problem = rt::spawn_blocking(move || rebuild_preflight::check_blocking(&root)).await?;
@@ -635,7 +611,6 @@ async fn refuse_on_preflight(paths: &OverdrivePaths) -> Result<()> {
     Err(CCError::UserError { msg }.into())
 }
 
-/// Reads the boot image facts of this system off the runtime thread.
 async fn detect_boot_facts(paths: &OverdrivePaths) -> Result<BootFacts> {
     let root = paths.root.clone();
     let mut facts =
@@ -692,8 +667,8 @@ fn overdrive_conf(mask: u64) -> String {
     format!("options amdgpu ppfeaturemask=0x{mask:X}\n")
 }
 
-/// Writes the modprobe option, and for dracut a drop-in that copies it into the image: dracut
-/// only copies `/etc/modprobe.d` in host-only mode, which Debian 13 and generic images lack.
+/// The dracut drop-in copies the option into the image: dracut only copies `/etc/modprobe.d` in
+/// host-only mode, which Debian 13 and generic images lack.
 async fn write_overdrive_conf(paths: &OverdrivePaths, new_mask: u64, dracut: bool) -> Result<()> {
     assert!(new_mask & PP_OVERDRIVE_MASK > 0);
     let conf = overdrive_conf(new_mask);
@@ -751,8 +726,8 @@ async fn rebuild_boot_image(tool: RebuildTool, paths: &OverdrivePaths) -> Result
     launch_outcome(tool, result, &output_text)
 }
 
-/// Maps the launcher's result. Only a timeout leaves the rebuild running; any other launcher
-/// error means the tool never started.
+/// Only a timeout leaves the rebuild running; any other launcher error means the tool never
+/// started.
 fn launch_outcome(
     tool: RebuildTool,
     result: Result<(i32, String, String)>,
@@ -768,8 +743,8 @@ fn launch_outcome(
     }
 }
 
-/// The launcher, then systemd-inhibit to hold off shutdown while the image is written, then the
-/// shell that sends the tool's output to `output`.
+/// systemd-inhibit holds off shutdown while the image is written; the shell sends the tool's
+/// output to `output`.
 fn rebuild_argv(command: &str, output: &Path, systemd: bool, inhibit: bool) -> Vec<String> {
     let output = output.display().to_string();
     assert!(output.contains('\'').not(), "the path is single-quoted");
@@ -832,8 +807,8 @@ async fn read_output(output: &Path) -> String {
     }
 }
 
-/// Reads at most the last `limit_bytes` of `path`. A still running rebuild may grow the file
-/// meanwhile, so the read is capped, not sized from the length alone.
+/// A still running rebuild may grow the file meanwhile, so the read is capped, not sized from the
+/// length alone.
 fn read_tail_blocking(path: &Path, limit_bytes: usize) -> Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path)?;
@@ -867,7 +842,6 @@ fn rebuild_outcome(tool: RebuildTool, exit_code: i32, output: &str, stderr: &str
     ))
 }
 
-/// The edit that sets `karg`, from the kernel arguments as they are now.
 async fn rpm_ostree_karg_edit_now(karg: &str) -> Result<String> {
     match DirectCommand::new(RPM_OSTREE_PATH, PROBE_TIMEOUT)
         .arg("kargs")
@@ -927,7 +901,6 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     use tokio_util::sync::CancellationToken;
 
-    // Verify the module parameter parses as the kernel prints it, and only with its hex prefix.
     #[test]
     fn the_pp_feature_mask_parses_as_the_kernel_prints_it() {
         assert_eq!(parse_pp_feature_mask("0xfff7bfff\n").unwrap(), 0xfff7_bfff);
@@ -935,27 +908,22 @@ mod tests {
         assert!(parse_pp_feature_mask("0xzz\n").is_err());
     }
 
-    // Verify OR'ing a zero mask produces exactly the overdrive bit.
     #[test]
     fn compute_overdrive_mask_sets_bit() {
         assert_eq!(compute_overdrive_mask(0x0), 0x4000);
     }
 
-    // Verify existing bits are preserved when overdrive bit is added.
     #[test]
     fn compute_overdrive_mask_preserves_existing_bits() {
         assert_eq!(compute_overdrive_mask(0xffff_bfff), 0xffff_ffff);
     }
 
-    // Verify the mask is idempotent when the overdrive bit is already set.
     #[test]
     fn compute_overdrive_mask_idempotent_when_already_set() {
         assert_eq!(compute_overdrive_mask(0xffff_ffff), 0xffff_ffff);
         assert_eq!(compute_overdrive_mask(0x4000), 0x4000);
     }
 
-    // Verify an existing mask key is replaced, as on Bazzite, and a missing one appended. A
-    // similar but different key must not count as present.
     #[test]
     fn rpm_ostree_replaces_an_existing_mask() {
         let karg = "amdgpu.ppfeaturemask=0xFFFFFFFF";
@@ -971,7 +939,6 @@ mod tests {
         );
     }
 
-    // Verify each refusal names the route the user should take instead.
     #[test]
     fn refusals_name_the_route_to_take() {
         assert!(refusal_message(Refusal::Container, 0x4000)
@@ -989,7 +956,6 @@ mod tests {
         assert!(competing.contains("options amdgpu ppfeaturemask=0x4000 to /etc/modprobe.d/"));
     }
 
-    // Verify the error excerpt keeps the last lines, where build tools put the failure.
     #[test]
     fn error_excerpt_keeps_the_last_lines() {
         assert_eq!(tail_lines("a\nb\nc\nd", 2), "c\nd");
@@ -997,8 +963,6 @@ mod tests {
         assert_eq!(tail_lines("", 5), "");
     }
 
-    // Verify the state table: a run or failure outranks the disk, the loaded module decides
-    // active, and a conf it does not reflect yet means a reboot is pending, also after a restart.
     #[test]
     fn the_state_comes_from_the_job_then_the_disk() {
         let idle = Job::default();
@@ -1046,8 +1010,6 @@ mod tests {
         );
     }
 
-    // Verify a disable runs while the conf is there or after a failed disable, never over a
-    // running setup, and not after a failed enable whose conf is gone.
     #[test]
     fn a_disable_needs_the_conf_or_a_failed_disable() {
         let status = |state, action, removable| AmdGpuOverdriveStatus {
@@ -1072,7 +1034,6 @@ mod tests {
         assert!(disable_needed(&status(OverdriveState::NotConfigured, None, false)).not());
     }
 
-    // Verify only a state with nothing applied, or a failure, starts a run.
     #[test]
     fn only_unconfigured_or_failed_setups_run() {
         assert!(run_needed(OverdriveState::NotConfigured));
@@ -1082,8 +1043,6 @@ mod tests {
         assert!(run_needed(OverdriveState::Active).not());
     }
 
-    // Verify a failure keeps its error and the command to finish by hand, and a success
-    // leaves neither.
     #[test]
     fn a_finished_run_records_its_end() {
         let running = Job {
@@ -1110,8 +1069,6 @@ mod tests {
         );
     }
 
-    // Verify a rebuild the daemon stopped waiting for keeps the job running, with no command
-    // to run by hand, so neither a retry nor a disable can start a second rebuild over it.
     #[test]
     fn a_rebuild_still_running_blocks_a_second_run() {
         let mut job = Job {
@@ -1132,8 +1089,6 @@ mod tests {
         assert!(run_needed(derive_state(&job, false, true)).not());
     }
 
-    // Verify a launcher that failed to start reports that nothing ran, as a plain failure
-    // with the command to run by hand.
     #[test]
     fn a_launcher_error_is_a_plain_failure() {
         let mut job = Job {
@@ -1153,8 +1108,6 @@ mod tests {
         );
     }
 
-    // Verify the rebuild is launched detached, in its own unit or session, with shutdown held
-    // off only where logind can do it, and with the tool's output sent to the file.
     #[test]
     fn the_rebuild_runs_detached() {
         let output = Path::new("/run/coolercontrold-amd-overdrive/rebuild.log");
@@ -1174,8 +1127,6 @@ mod tests {
         assert_eq!(session[3..5], ["/bin/sh", "-c"]);
     }
 
-    // Verify a failure line beats exit 0, a non-zero exit reports the output's tail, and a
-    // launcher that failed before the tool ran reports its own stderr.
     #[test]
     fn a_rebuild_outcome_reads_the_output() {
         let tool = RebuildTool::LimineMkinitcpio;
@@ -1196,7 +1147,6 @@ mod tests {
             .contains("Unit already loaded"));
     }
 
-    // Verify the conf names the mask, and the dracut drop-in copies the conf at its real path.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn the_conf_and_drop_in_are_written_under_the_root() {
@@ -1217,8 +1167,7 @@ mod tests {
         });
     }
 
-    // Verify a real detached run reports the tool's exit status and output, through setsid
-    // as on a system without systemd. The tool's output reaches the file, not the daemon.
+    // Through setsid, as on a system without systemd.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_detached_run_reports_its_exit_status() {
@@ -1234,7 +1183,6 @@ mod tests {
         });
     }
 
-    // Verify a log past the limit reads as its last bytes only, and a short one in full.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn the_output_read_keeps_only_the_tail() {
@@ -1254,8 +1202,7 @@ mod tests {
         });
     }
 
-    /// A scratch Arch tree with mkinitcpio in effect and overdrive off, and a setup over it.
-    /// Never start a rebuild over it: the tool commands are absolute, so it would run the
+    /// Never start a rebuild over this tree: the tool commands are absolute, so it would run the
     /// host's own.
     #[cfg(feature = "gated-tests")]
     fn arch_tree() -> (tempfile::TempDir, OverdriveSetup) {
@@ -1277,7 +1224,6 @@ mod tests {
         (root, setup)
     }
 
-    // Verify the plan names the tool's exact command and the conf it writes, and runs nothing.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_plan_names_the_command_and_files() {
@@ -1293,8 +1239,6 @@ mod tests {
         });
     }
 
-    // Verify a config-only enable writes the conf, starts no rebuild, and hands the user the
-    // command, so the state waits for the rebuild and a reboot.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_config_only_enable_leaves_the_rebuild_to_the_user() {
@@ -1310,15 +1254,13 @@ mod tests {
             );
             let conf = root.path().join("etc/modprobe.d/99-amdgpu-overdrive.conf");
             assert!(conf.exists());
-            // A second enable finds the setting staged and starts nothing. Config-only, so a
-            // regression cannot run the host's tool.
+            // Config-only, so a regression cannot run the host's tool.
             let again = setup.enable(false).await.unwrap();
             assert_eq!(again.state, OverdriveState::RebootRequired);
             assert!(again.rebuild_skipped);
         });
     }
 
-    // Verify a disable plan lists only the files that exist, with the rebuild that follows.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_disable_plan_lists_the_files_it_removes() {
@@ -1335,8 +1277,6 @@ mod tests {
         });
     }
 
-    // Verify a disable where no known tool rebuilds the image removes the conf and drop-in,
-    // and that with nothing left a second disable does nothing.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_disable_without_a_tool_removes_the_conf() {
@@ -1365,7 +1305,6 @@ mod tests {
         });
     }
 
-    // Verify enabling with the module already in overdrive changes nothing on disk.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn an_active_overdrive_starts_no_run() {

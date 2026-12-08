@@ -83,7 +83,7 @@ impl ApiActor<HealthMessage> for HealthActor {
                         },
                     );
                     let memory_mb = daemon_process.map_or(0., |p| {
-                        // bytes to MB rounded to double precision.
+                        // bytes to MB, rounded to two decimals.
                         ((p.memory() as f64 / 1024. / 1024.) * 100.).round() / 100.
                     });
                     let version = VERSION.to_string();
@@ -192,9 +192,6 @@ pub fn own_process(
 mod tests {
     use super::*;
 
-    /// Goal: a health check reads one process, not the whole host, and it is the PID the check
-    /// reports. Method: the refreshed process table holds only the daemon, with its memory
-    /// filled in.
     #[test]
     fn own_process_refreshes_only_this_process() {
         let (pid, system) =

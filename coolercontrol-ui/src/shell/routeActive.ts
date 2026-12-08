@@ -2,12 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Is a row's target the page currently open?
- *
- * `exact-active-class` answers this on a RouterLink, but an entity row's link
- * is only its left half: the live value and the hover actions are siblings
- * inside the row wrapper. Styling the row therefore has to ask the question
- * from the wrapper instead.
+ * `exact-active-class` cannot style a whole entity row: its RouterLink is only
+ * the left half, and the live value and hover actions are siblings inside the
+ * row wrapper.
  */
 
 import {
@@ -28,10 +25,7 @@ const sameParam = (a: RouteParams[string], b: RouteParams[string]): boolean =>
         ? JSON.stringify(a) === JSON.stringify(b)
         : String(a) === String(b)
 
-/**
- * Same route record and same params, which is what vue-router calls exactly
- * active. Query is ignored, as it is there.
- */
+/** Mirrors vue-router's exact-active match: query is ignored, as it is there. */
 export function isSameTarget(current: Target, target: Target): boolean {
     if (target.name == null || current.name !== target.name) return false
     for (const key of Object.keys(target.params)) {

@@ -45,7 +45,6 @@ const HEARTBEAT_SLEEP_MAX: Duration = Duration::from_secs(STARTUP_DELAY_SECONDS_
 /// cut short. `setting.rs` owns the bound; this fails the build if it grows.
 const _: () = assert!(HEARTBEAT_SLEEP_MAX.as_secs() >= STARTUP_DELAY_SECONDS_MAX as u64);
 
-/// Where the service manager listens, as systemd names it.
 const NOTIFY_SOCKET: &str = "NOTIFY_SOCKET";
 
 const HEARTBEAT: &[u8] = b"WATCHDOG=1\n";
@@ -70,14 +69,13 @@ const _: () = assert!(SLEEP_BUDGET.as_secs() > KERNEL_FREEZE_TIMEOUT.as_secs());
 const NOTIFY_WAIT: Duration = Duration::from_secs(2);
 const _: () = assert!(NOTIFY_WAIT.as_millis() > 0);
 
-/// The sleep budget in force, and how long the sleep arm has run since it was handed over.
+/// `running` is how long the sleep arm has run since the budget was handed over.
 #[derive(Clone, Copy)]
 struct SleepWatch {
     last_tick: Instant,
     running: Duration,
 }
 
-/// How a send to the service manager went.
 enum Sent {
     Yes,
     /// Its queue is full: retry on the next tick.
@@ -93,7 +91,7 @@ pub struct Watchdog {
     /// The ping interval is derived from it rather than stored beside it, so
     /// the two cannot drift apart.
     supervisor_interval: Option<Duration>,
-    /// Read once at init. `None` outside a service manager, where a heartbeat goes nowhere.
+    /// `None` outside a service manager, where a heartbeat goes nowhere.
     notify_socket: Option<OsString>,
     /// `None` until the first ping, so the first one is always due.
     last_ping: Cell<Option<Instant>>,
@@ -108,7 +106,6 @@ pub struct Watchdog {
 }
 
 impl Watchdog {
-    /// Reads the supervisor's watchdog interval from the environment.
     pub fn init() -> Self {
         let watchdog = Self::with_supervisor_interval(sd_notify::watchdog_enabled())
             .with_notify_socket(std::env::var_os(NOTIFY_SOCKET));
@@ -139,26 +136,22 @@ impl Watchdog {
         self
     }
 
-    /// A watchdog that never pings, matching a run with no supervisor.
     #[cfg(test)]
     pub fn disabled() -> Self {
         Self::with_supervisor_interval(None)
     }
 
-    /// A watchdog under a `WatchdogSec=` unit, with no service manager to send to.
     #[cfg(test)]
     pub fn supervised(supervisor_interval: Duration) -> Self {
         Self::with_supervisor_interval(Some(supervisor_interval))
     }
 
-    /// A watchdog under a `WatchdogSec=` unit, sending to `notify_socket`.
     #[cfg(all(test, feature = "gated-tests"))]
     pub fn supervised_at(supervisor_interval: Duration, notify_socket: OsString) -> Self {
         Self::with_supervisor_interval(Some(supervisor_interval))
             .with_notify_socket(Some(notify_socket))
     }
 
-    /// How often a heartbeat goes out. `None` outside a `WatchdogSec=` unit.
     pub fn ping_interval(&self) -> Option<Duration> {
         self.supervisor_interval.map(ping_interval_for)
     }
@@ -188,8 +181,6 @@ impl Watchdog {
             return;
         };
         debug_assert!(supervisor_interval.is_zero().not());
-        // A heartbeat can land just before a tick begins, so the longest gap
-        // the supervisor sees is the ping interval plus one whole poll.
         let worst_case_gap = ping_interval_for(supervisor_interval) + poll_rate;
         if worst_case_gap < supervisor_interval {
             return;
@@ -204,9 +195,8 @@ impl Watchdog {
         );
     }
 
-    /// Sends a heartbeat if one is due. Cheap to call on every tick, and never waits: a
-    /// heartbeat the service manager has no room for stays due, so the next tick sends it.
-    /// After sleep, the first heartbeat also restores the unit's own deadline.
+    /// Never waits: a heartbeat the service manager has no room for stays due, so the next tick
+    /// sends it. After sleep, the first heartbeat also restores the unit's own deadline.
     pub fn ping(&self) {
         let Some(supervisor_interval) = self.supervisor_interval else {
             return;
@@ -289,7 +279,6 @@ impl Watchdog {
         true
     }
 
-    /// Records a heartbeat the service manager got.
     fn stamp(&self, now: Instant) {
         self.last_ping.set(Some(now));
         #[cfg(test)]
@@ -297,9 +286,9 @@ impl Watchdog {
         debug_assert_eq!(self.last_ping.get(), Some(now));
     }
 
-    /// Replaces the service manager's deadline. True once it has the message. Unlike a lost
-    /// heartbeat, a lost deadline stays wrong for the rest of the run, so a failed send stays
-    /// due, retried at most once a ping interval so a missing manager is not warned of each tick.
+    /// True once the service manager has the message. Unlike a lost heartbeat, a lost deadline
+    /// stays wrong for the rest of the run, so a failed send stays due, retried at most once a
+    /// ping interval so a missing manager is not warned of each tick.
     fn send_deadline(&self, deadline: Duration, now: Instant) -> bool {
         let Some(supervisor_interval) = self.supervisor_interval else {
             return false;
@@ -326,8 +315,7 @@ impl Watchdog {
         }
     }
 
-    /// Sends `message` if a service manager is listening; without one there is nobody to miss
-    /// it, so it counts as sent.
+    /// Without a service manager there is nobody to miss it, so it counts as sent.
     fn send(&self, message: &[u8], description: &str) -> Sent {
         debug_assert!(message.starts_with(HEARTBEAT));
         debug_assert!(description.is_empty().not());
@@ -347,9 +335,8 @@ impl Watchdog {
         }
     }
 
-    /// Sleeps for `total`, pinging throughout. For waits the daemon takes on
-    /// purpose that outlast the watchdog interval, the resume pause above all:
-    /// a deliberate wait must not read as a hang.
+    /// For deliberate waits that outlast the watchdog interval, the resume pause above all:
+    /// they must not read as a hang.
     pub async fn sleep_with_heartbeat(&self, total: Duration) {
         debug_assert!(total <= HEARTBEAT_SLEEP_MAX);
         // Clamp before the branch, so the caller gets the same duration whether
@@ -368,14 +355,12 @@ impl Watchdog {
     }
 }
 
-/// Tells the service manager initialization is complete. Free-standing rather
-/// than a method: readiness is a one-shot signal that carries no state, so it
-/// must not look like it needs the heartbeat's instance.
+/// Free-standing rather than a method: readiness is a one-shot signal that carries no state,
+/// so it must not look like it needs the heartbeat's instance.
 pub async fn notify_ready() {
     notify_from_pool(NotifyState::Ready, "ready").await;
 }
 
-/// Tells the service manager a clean shutdown has begun.
 pub async fn notify_stopping() {
     notify_from_pool(NotifyState::Stopping, "stopping").await;
 }
@@ -392,7 +377,6 @@ async fn notify_from_pool(state: NotifyState<'static>, description: &'static str
     .await;
 }
 
-/// Runs the blocking `send` on the blocking pool, and waits on it for at most `wait`.
 async fn send_from_pool_within(
     send: impl FnOnce() -> io::Result<()> + Send + 'static,
     description: &'static str,
@@ -506,12 +490,9 @@ mod tests {
     /// The default `poll_rate`, as a period.
     const POLL_PERIOD: Duration = Duration::from_secs(1);
 
-    /// The interval systemd hands us is halved. Getting this wrong in either
-    /// direction is invisible until production: too long and the daemon is
-    /// killed while healthy, too short and it is only wasted datagrams.
-    /// `init` reads `WATCHDOG_USEC` through `sd_notify` and passes the result
-    /// straight here, so the interval is supplied directly rather than through
-    /// the process environment, which the rest of the suite reads concurrently.
+    /// Wrong in either direction is invisible until production: too long kills a healthy
+    /// daemon, too short only wastes datagrams. The interval is supplied directly rather than
+    /// through the process environment, which the rest of the suite reads concurrently.
     #[test]
     fn a_supervisor_interval_is_halved() {
         assert_eq!(
@@ -520,10 +501,8 @@ mod tests {
         );
     }
 
-    /// The shipped unit is the only configuration most users will ever run, so
-    /// pin the pairing it produces against the worst-case poll rate. The gap
-    /// that matters is the ping interval plus one whole poll, not the ping
-    /// interval alone.
+    /// The shipped unit is the only configuration most users will ever run. The gap that
+    /// matters is the ping interval plus one whole poll, not the ping interval alone.
     #[test]
     fn shipped_unit_sustains_the_slowest_poll_rate() {
         let ping_interval = Watchdog::with_supervisor_interval(Some(SHIPPED_UNIT_INTERVAL))
@@ -534,29 +513,24 @@ mod tests {
         assert!(worst_case_gap < SHIPPED_UNIT_INTERVAL);
     }
 
-    /// A disabled watchdog is the common case: no unit, `OpenRC`, a container, or
-    /// a developer running the binary by hand. Nothing it exposes may claim
-    /// otherwise.
+    /// The common case: no unit, `OpenRC`, a container, or a binary run by hand.
     #[test]
     fn disabled_watchdog_reports_no_interval() {
         let watchdog = Watchdog::disabled();
         assert_eq!(watchdog.ping_interval(), None);
-        // Pinging must stay a no-op rather than panic or notify.
         watchdog.ping();
         watchdog.ping();
         assert_eq!(watchdog.last_ping(), None);
     }
 
-    /// The first ping has to go out immediately. systemd starts counting at
-    /// READY, so waiting a full interval before the first heartbeat spends
-    /// half the budget before the loop has proven anything.
+    /// systemd starts counting at READY, so waiting a full interval before the first
+    /// heartbeat spends half the budget before the loop has proven anything.
     #[test]
     fn first_ping_is_always_due() {
         assert!(ping_is_due(None, Duration::from_secs(15), Instant::now()));
     }
 
-    /// The rate limit is what keeps a 0.5s poll rate from sending a datagram
-    /// every tick. It must hold until the interval has fully elapsed.
+    /// The rate limit keeps a 0.5s poll rate from sending a datagram every tick.
     #[test]
     fn ping_is_withheld_until_the_interval_elapses() {
         let interval = Duration::from_secs(15);
@@ -577,8 +551,7 @@ mod tests {
         ));
     }
 
-    /// The rate limit has to hold through `ping` itself, not only through the
-    /// free function: a second immediate call must not re-stamp `last_ping`.
+    /// The rate limit has to hold through `ping` itself, not only through the free function.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn ping_records_the_first_heartbeat_and_then_rate_limits() {
@@ -591,8 +564,7 @@ mod tests {
     }
 
     /// A busy service manager's queue fills, and the heartbeat must neither wait on it nor be
-    /// given up for a whole interval, which would land past the deadline. Fill a stand-in
-    /// socket's queue, ping, then empty the queue and ping again.
+    /// given up for a whole interval, which would land past the deadline.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_full_service_manager_queue_leaves_the_heartbeat_due() {
@@ -628,8 +600,7 @@ mod tests {
         assert_eq!(&datagram[..len], HEARTBEAT);
     }
 
-    /// Sends from fresh sockets, as `ping` does, until the stand-in has no room. Returns how
-    /// many it took.
+    /// Sends from fresh sockets, as `ping` does.
     #[cfg(feature = "gated-tests")]
     fn fill_queue(socket: &OsStr) -> usize {
         for sent in 0..100_000 {
@@ -643,8 +614,7 @@ mod tests {
     }
 
     /// READY or STOPPING to a service manager that has stopped reading must not hold up startup
-    /// or shutdown past the wait. Fill a stand-in socket's queue, send to it blocking, as
-    /// `sd_notify` does, from the pool, and time the wait.
+    /// or shutdown past the wait. The send blocks, as `sd_notify`'s does.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_stalled_service_manager_holds_up_ready_only_briefly() {
@@ -677,7 +647,7 @@ mod tests {
     }
 
     /// A socket that is not there is not a full queue: retrying it every tick would only warn
-    /// every tick. Point the heartbeat at a missing socket and check it counts as sent.
+    /// every tick.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_missing_service_manager_waits_a_whole_interval() {
@@ -690,8 +660,7 @@ mod tests {
         assert!(watchdog.last_ping().is_some());
     }
 
-    /// A clock that appears to move backwards must not wedge the heartbeat
-    /// into never firing again; saturating arithmetic makes it merely not-due.
+    /// Saturating arithmetic makes a backwards clock merely not-due, never a wedged heartbeat.
     #[test]
     fn a_backwards_clock_does_not_panic() {
         let interval = Duration::from_secs(15);
@@ -699,11 +668,9 @@ mod tests {
         assert!(ping_is_due(Some(last_ping), interval, Instant::now()).not());
     }
 
-    /// The poll-rate warning exists to catch a hand-edited `WatchdogSec=` that
-    /// the main loop cannot keep up with. Assert the arithmetic the check turns
-    /// on rather than the log line itself. At a divisor of 2 this is equivalent
-    /// to comparing the poll rate against the ping interval; it is written as
-    /// the worst-case gap so it stays correct if the divisor ever changes.
+    /// Asserts the arithmetic the check turns on rather than the log line. At a divisor of 2
+    /// this equals comparing the poll rate against the ping interval; it is written as the
+    /// worst-case gap so it stays correct if the divisor ever changes.
     #[test]
     fn poll_rate_warning_only_applies_to_an_unsustainable_pairing() {
         let poll_rate = Duration::from_secs(5);
@@ -722,8 +689,7 @@ mod tests {
         Watchdog::disabled().warn_if_poll_rate_too_slow(poll_rate);
     }
 
-    /// A disabled watchdog still has to honour the sleep it was asked for,
-    /// since the resume pause routes through it either way.
+    /// The resume pause routes through it whether or not a supervisor is present.
     #[test]
     fn disabled_heartbeat_sleep_still_sleeps() {
         rt::test_runtime(async {
@@ -736,9 +702,7 @@ mod tests {
         });
     }
 
-    /// The slicing loop must terminate on an interval far shorter than the
-    /// total, which is the resume case: a 15s ping interval inside a wait of
-    /// up to 120s.
+    /// The resume case: a 15s ping interval inside a wait of up to 120s.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn heartbeat_sleep_slices_and_terminates() {
@@ -752,9 +716,6 @@ mod tests {
         });
     }
 
-    /// The slicing itself, on a clock that does not have to advance: a wait
-    /// many intervals long must be cut into interval-sized sleeps rather than
-    /// taken in one, which is what leaves room for a heartbeat between them.
     #[test]
     fn heartbeat_slices_are_capped_at_the_ping_interval() {
         let now = Instant::now();
@@ -767,15 +728,12 @@ mod tests {
             Some(ping_interval)
         );
 
-        // A remainder shorter than the interval is not stretched to fill one.
         let short_wait = now + Duration::from_secs(4);
         assert_eq!(
             heartbeat_slice(short_wait, ping_interval, now),
             Some(Duration::from_secs(4))
         );
 
-        // Reaching the deadline ends the loop, and overshooting it must not
-        // wrap into another slice.
         assert_eq!(heartbeat_slice(now, ping_interval, now), None);
         assert_eq!(
             heartbeat_slice(now, ping_interval, now + Duration::from_secs(1)),
@@ -783,11 +741,9 @@ mod tests {
         );
     }
 
-    /// The whole point of the function: it must ping *throughout* the wait, not
-    /// once at either end. The count is real wall-clock work, and a loaded CI
-    /// runner oversleeps every timer, so the wait is 30 intervals long and the
-    /// floor is a small fraction of that. The slicing above pins the arithmetic;
-    /// this only has to catch a heartbeat that stops mid-wait.
+    /// The count is real wall-clock work, and a loaded CI runner oversleeps every timer, so the
+    /// wait is 30 intervals long and the floor is a small fraction of that. This only has to
+    /// catch a heartbeat that stops mid-wait.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn heartbeat_sleep_pings_throughout_the_wait() {
@@ -806,8 +762,7 @@ mod tests {
         });
     }
 
-    /// The sleep budget replaces the unit's deadline, so it must never be the shorter of the
-    /// two. Check the shipped unit and a hand-edited one longer than the budget.
+    /// The sleep budget replaces the unit's deadline, so it must never be the shorter of the two.
     #[test]
     fn a_sleep_budget_never_undercuts_the_unit_deadline() {
         assert_eq!(sleep_budget_for(SHIPPED_UNIT_INTERVAL), SLEEP_BUDGET);
@@ -816,7 +771,7 @@ mod tests {
     }
 
     /// systemd reads `WATCHDOG_USEC` in microseconds, and the message must still count as a
-    /// heartbeat. Format the shipped deadline and the sleep budget.
+    /// heartbeat.
     #[test]
     fn a_deadline_message_is_a_heartbeat_with_microseconds() {
         assert_eq!(
@@ -829,8 +784,6 @@ mod tests {
         );
     }
 
-    /// Outside a `WatchdogSec=` unit there is no deadline to widen. Widen a disabled watchdog
-    /// and check nothing changed.
     #[test]
     fn a_disabled_watchdog_never_widens() {
         let watchdog = Watchdog::disabled();
@@ -839,8 +792,7 @@ mod tests {
         assert_eq!(watchdog.last_ping(), None);
     }
 
-    /// Resume must restore the unit's deadline at once, not after the rate limit. Ping, widen,
-    /// then ping straight away: each counts as a send, and a fourth ping is rate limited again.
+    /// Resume must restore the unit's deadline at once, not after the rate limit.
     #[test]
     fn the_first_ping_after_sleep_restores_the_deadline() {
         let watchdog = Watchdog::with_supervisor_interval(Some(SHIPPED_UNIT_INTERVAL));
@@ -860,8 +812,7 @@ mod tests {
     }
 
     /// The service manager must see exactly one widening per sleep and one restore, though the
-    /// sleep arm widens on every tick. Widen twice and ping against a stand-in socket, then
-    /// read back every datagram it got.
+    /// sleep arm widens on every tick.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_sleep_sends_one_widening_and_one_restore() {
@@ -886,7 +837,7 @@ mod tests {
     }
 
     /// A widening the service manager has no room for must stay due, or the daemon sleeps on
-    /// the short deadline. Fill a stand-in socket's queue, widen, then empty it and widen again.
+    /// the short deadline.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_full_service_manager_queue_leaves_the_widening_due() {
@@ -913,8 +864,7 @@ mod tests {
     }
 
     /// Suspend-then-hibernate thaws and refreezes without a resume signal, so the budget must
-    /// be kept fresh while the sleep arm runs. Tick once to hand over the budget, then again
-    /// after a ping interval: the second tick is a heartbeat too.
+    /// be kept fresh while the sleep arm runs.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_running_sleep_arm_keeps_the_budget_fresh() {
@@ -932,8 +882,7 @@ mod tests {
     }
 
     /// An arm that has run for `SLEEP_REFRESH_MAX` is waiting on a resume signal that was
-    /// lost, and must let the budget run out. Start the watch at the cap, wait out the rate
-    /// limit, and check the tick sends nothing.
+    /// lost, and must let the budget run out.
     #[test]
     fn the_budget_lapses_once_the_arm_has_run_too_long() {
         let interval = Duration::from_millis(40);
@@ -955,8 +904,7 @@ mod tests {
     }
 
     /// Frozen and suspended time must not count as running, or a night of
-    /// suspend-then-hibernate would use up `SLEEP_REFRESH_MAX`. Check a tick-sized gap counts
-    /// whole and a long one counts as two polls.
+    /// suspend-then-hibernate would use up `SLEEP_REFRESH_MAX`.
     #[test]
     fn only_tick_sized_gaps_count_as_running() {
         let last_tick = Instant::now();
@@ -975,8 +923,7 @@ mod tests {
     }
 
     /// A deadline change the service manager never got would stay wrong for the rest of the
-    /// run, so it must stay due, but be retried only once a ping interval. Widen against a
-    /// missing socket, bind it, widen again at once, then again after the interval.
+    /// run, so it must stay due, but be retried only once a ping interval.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_failed_widening_is_retried_after_a_ping_interval() {
@@ -1004,9 +951,6 @@ mod tests {
         assert!(datagram[..len].starts_with(b"WATCHDOG=1\nWATCHDOG_USEC="));
     }
 
-    /// A caller that overruns the cap must get the same (clamped) duration
-    /// whether or not a supervisor is present. The debug assertion catches it
-    /// in development; release must not silently diverge between the branches.
     #[test]
     fn the_sleep_cap_covers_the_longest_real_wait() {
         assert!(HEARTBEAT_SLEEP_MAX >= Duration::from_secs(u64::from(STARTUP_DELAY_SECONDS_MAX)));

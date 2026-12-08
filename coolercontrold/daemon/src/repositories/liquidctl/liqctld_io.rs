@@ -38,11 +38,10 @@ use crate::repositories::liquidctl::liqctld_schema::{
 use crate::rt;
 use crate::rt::reply::{ReplyPool, ReplySender};
 
-/// Budget for every device call but status. Matches the socket timeout, which covers
-/// liquidctl's own 9.5 s job timeout.
+/// Matches the socket timeout, which covers liquidctl's own 9.5 s job timeout.
 const COMMAND_TIMEOUT: Duration = LIQCTLD_RESPONSE_TIMEOUT;
-/// Stack for a worker thread. It runs one blocking loop, and liqctld's replies nest a few levels
-/// deep at most, so the default 8 MiB is wasted address space once there is one per device.
+/// A worker runs one blocking loop, and liqctld's replies nest a few levels deep at most, so the
+/// default 8 MiB is wasted address space once there is one per device.
 const WORKER_STACK_BYTES: usize = 256 * 1024;
 const THREAD_NAME_PREFIX: &str = "ccliq-";
 const CONTROL_THREAD_NAME: &str = "ccliq-ctl";
@@ -55,9 +54,7 @@ const CHANNEL_NAMES_MAX: usize = 32;
 
 type Reply<T> = oneshot::Sender<Result<T>>;
 
-/// Where a worker hands its result: a oneshot, or the recycled channel the per-tick status uses.
 trait ReplyTo<T> {
-    /// Whether the caller stopped waiting.
     fn is_closed(&self) -> bool;
     /// A caller that already timed out never reads it. Expected, not an error.
     fn send(self, result: Result<T>);
@@ -83,8 +80,7 @@ impl<T> ReplyTo<T> for ReplySender<Result<T>> {
     }
 }
 
-/// Work for a device's worker. Every payload is plain data, so the thread boundary needs no
-/// shared ownership and no lock.
+/// Every payload is plain data, so the thread boundary needs no shared ownership and no lock.
 #[derive(Debug)]
 pub enum Request {
     /// `recycled` is last tick's lines, which the reply is parsed into.
@@ -129,7 +125,6 @@ pub enum Request {
     Disconnect,
 }
 
-/// Work for the control thread: the calls that belong to no device.
 #[derive(Debug)]
 pub enum ControlRequest {
     Handshake { reply: Reply<()> },
@@ -139,9 +134,8 @@ pub enum ControlRequest {
     Disconnect,
 }
 
-/// What a worker loop needs to know about a request before serving it.
 trait Job {
-    /// Whether the caller stopped waiting. Such a request is not sent at all.
+    /// A request whose caller stopped waiting is not sent at all.
     fn is_abandoned(&self) -> bool;
 }
 
@@ -173,24 +167,20 @@ impl Job for ControlRequest {
     }
 }
 
-/// The main-thread half of one liquidctl device's worker.
 pub struct LiqctldIo {
     tx: mpsc::Sender<Request>,
     status_timeout: Duration,
     state: HealthState,
-    /// Reply channels for the per-tick status, kept so a warm one allocates nothing.
+    /// Kept so a warm status allocates nothing.
     status_replies: ReplyPool<Result<StatusResponse>>,
-    /// Reply channels for duty writes, kept so a warm one allocates nothing.
+    /// Kept so a warm duty write allocates nothing.
     fixed_speed_replies: ReplyPool<Result<()>>,
     /// The device's channel names, each copied once, on its first duty write.
     channel_names: RefCell<Vec<Arc<str>>>,
-    /// How long duty writes take.
     write_time: Rc<TimeStats>,
 }
 
 impl LiqctldIo {
-    /// Start the worker for the liqctld device `device_index`. `device_name` names it in logs.
-    ///
     /// # Errors
     ///
     /// When the OS refuses the thread.
@@ -217,7 +207,6 @@ impl LiqctldIo {
         })
     }
 
-    /// The device's current status, within the poll-rate budget, parsed into `recycled`.
     pub async fn status(&self, recycled: LCStatus) -> Result<StatusResponse> {
         self.dispatch(
             "status",
@@ -246,9 +235,9 @@ impl LiqctldIo {
 
     /// Releases and re-opens the device's USB handle, leaving the others alone.
     ///
-    /// The lighter half of recovery: it does to a single device what restarting liqctld does to
-    /// every device, and keeps the driver object, so a legacy690 flip and a forced direct access
-    /// survive it. The device still has to be re-initialized afterwards.
+    /// Does to a single device what restarting liqctld does to every device, and keeps the driver
+    /// object, so a legacy690 flip and a forced direct access survive it. The device still has to
+    /// be re-initialized afterwards.
     pub async fn put_reconnect(&self) -> Result<()> {
         self.dispatch("reconnect", COMMAND_TIMEOUT, oneshot::channel, |reply| {
             Request::Reconnect { reply }
@@ -267,8 +256,8 @@ impl LiqctldIo {
         .await
     }
 
-    /// A duty write. Once warm it allocates nothing: the channel name is shared, and the reply
-    /// channel is a recycled one.
+    /// Once warm it allocates nothing: the channel name is shared, and the reply channel is a
+    /// recycled one.
     pub async fn put_fixed_speed(&self, channel_name: &str, duty: u8) -> Result<()> {
         debug_assert!(duty <= 100);
         let body = FixedSpeedRequest {
@@ -284,7 +273,7 @@ impl LiqctldIo {
         .await
     }
 
-    /// Times a write that went through. A failed one only says how long the daemon waited.
+    /// A failed write is not timed: it only says how long the daemon waited.
     async fn timed_write(&self, write: impl Future<Output = Result<()>>) -> Result<()> {
         let write_started = Instant::now();
         let result = write.await;
@@ -294,12 +283,10 @@ impl LiqctldIo {
         result
     }
 
-    /// Where this device's writes are timed, for its `Device` to share.
     pub fn write_time(&self) -> Rc<TimeStats> {
         Rc::clone(&self.write_time)
     }
 
-    /// `channel_name`, copied only the first time this device writes to it.
     fn shared_channel_name(&self, channel_name: &str) -> Arc<str> {
         let mut channel_names = self.channel_names.borrow_mut();
         if let Some(shared) = channel_names
@@ -391,7 +378,6 @@ impl LiqctldIo {
         }
     }
 
-    /// Whether this device is answering.
     #[cfg(test)]
     #[must_use]
     pub fn health(&self) -> DeviceHealth {
@@ -419,13 +405,10 @@ impl LiqctldIo {
         self.state.record_timeout(&"test");
     }
 
-    /// Names the device in later logs.
     pub fn rename(&mut self, device_name: String) {
         self.state.rename(device_name);
     }
 
-    /// Send one request and wait for its reply, within `budget`.
-    ///
     /// Only a timeout counts against the device's health. An error coming back means liqctld
     /// answered, which says nothing about whether the device is wedged.
     ///
@@ -459,8 +442,6 @@ impl LiqctldIo {
     }
 }
 
-/// The main-thread half of the control thread.
-///
 /// Not health-gated: startup, recovery and shutdown depend on these calls going through, and
 /// they are rare.
 pub struct LiqctldControl {
@@ -469,8 +450,7 @@ pub struct LiqctldControl {
 }
 
 impl LiqctldControl {
-    /// Start the control thread. Each call may take every connect try of `endpoint`, for
-    /// liqctld's startup scan.
+    /// Each call may take every connect try of `endpoint`, for liqctld's startup scan.
     ///
     /// # Errors
     ///
@@ -485,7 +465,6 @@ impl LiqctldControl {
         Ok(Self { tx, budget })
     }
 
-    /// Verifies liqctld is answering requests.
     pub async fn handshake(&self) -> Result<()> {
         self.dispatch("handshake", |reply| ControlRequest::Handshake { reply })
             .await
@@ -503,13 +482,11 @@ impl LiqctldControl {
             .await
     }
 
-    /// Shuts the liqctld service down.
     pub async fn post_quit(&self) -> Result<()> {
         self.dispatch("quit", |reply| ControlRequest::Quit { reply })
             .await
     }
 
-    /// Closes the control connection, so it reconnects on its next request.
     pub fn disconnect(&self) {
         if self.tx.try_send(ControlRequest::Disconnect).is_err() {
             debug!("could not disconnect the liqctld control connection: busy or gone");
@@ -536,7 +513,7 @@ impl LiqctldControl {
     }
 }
 
-/// Queues `request` and waits for its reply. `None` when `budget` ran out first.
+/// `None` when `budget` ran out first.
 async fn round_trip<R, T, E>(
     tx: &mpsc::Sender<R>,
     request: R,
@@ -563,8 +540,7 @@ fn start_worker_thread(thread_name: String, body: impl FnOnce() + Send + 'static
     Ok(())
 }
 
-/// The worker thread body: one blocking request at a time, until the last handle is dropped
-/// and the queue closes.
+/// Runs until the last handle is dropped and the queue closes.
 fn run_loop<J: Job>(mut rx: mpsc::Receiver<J>, mut serve: impl FnMut(J)) {
     while let Some(job) = rx.blocking_recv() {
         if job.is_abandoned() {
@@ -630,13 +606,12 @@ fn serve_control(http: &mut LiqctldHttp, request: ControlRequest) {
     }
 }
 
-/// Runs `work` while its caller waits, then hands the caller the result.
 fn answer<T>(reply: impl ReplyTo<T>, work: impl FnOnce(&dyn Fn() -> bool) -> Result<T>) {
     let result = work(&|| reply.is_closed());
     reply.send(result);
 }
 
-/// One exchange on a device's path, with its reply parsed here rather than on the main thread.
+/// The reply is parsed here rather than on the main thread.
 fn call<T, B>(
     http: &mut LiqctldHttp,
     id: u8,
@@ -660,7 +635,6 @@ where
     Ok(serde_json::from_slice(reply_body)?)
 }
 
-/// The status exchange, parsed into `lines`, last tick's, rather than into new ones.
 fn status_call(
     http: &mut LiqctldHttp,
     id: u8,
@@ -677,8 +651,7 @@ fn status_call(
     Ok(StatusResponse { status: lines })
 }
 
-/// A device command whose reply carries nothing but success. Still parsed, so a reply that is
-/// not JSON fails loudly.
+/// The reply carries nothing but success. Still parsed, so a reply that is not JSON fails loudly.
 fn put<B: Serialize>(
     http: &mut LiqctldHttp,
     id: u8,
@@ -742,7 +715,6 @@ mod tests {
     const LONG: Duration = Duration::from_secs(5);
     const EVENT_WAIT: Duration = Duration::from_secs(5);
 
-    /// What the stand-in does with one request.
     enum Action {
         Reply,
         ReplyAndClose,
@@ -768,8 +740,7 @@ mod tests {
 
     type Handler = dyn Fn(usize) -> Action + Send + Sync;
 
-    /// A liqctld stand-in on a socket in a temporary directory. Every connection is served on a
-    /// thread of its own, and `handler` picks the action by request number.
+    /// `handler` picks the action by request number.
     struct FakeLiqctld {
         _dir: tempfile::TempDir,
         socket_path: PathBuf,
@@ -796,7 +767,6 @@ mod tests {
             self.events.recv_timeout(EVENT_WAIT).unwrap()
         }
 
-        /// Every request so far, without waiting for more.
         fn requests(&self) -> Vec<Event> {
             self.events
                 .try_iter()
@@ -818,7 +788,7 @@ mod tests {
         }
     }
 
-    /// Binds `socket_path` and serves it until the test process exits.
+    /// Serves until the test process exits.
     fn listen(socket_path: &Path, handler: Arc<Handler>) -> std_mpsc::Receiver<Event> {
         let listener = UnixListener::bind(socket_path).unwrap();
         let (events_tx, events) = std_mpsc::channel();
@@ -857,7 +827,6 @@ mod tests {
         let _ = events.send(Event::Closed);
     }
 
-    /// The request line and body. `None` at EOF.
     fn read_request(reader: &mut BufReader<UnixStream>) -> Option<(String, String)> {
         let mut request_line = String::new();
         if reader.read_line(&mut request_line).ok()? == 0 {
@@ -906,8 +875,6 @@ mod tests {
         err.downcast_ref::<Error>().unwrap().kind()
     }
 
-    /// Goal: a status request reaches liqctld on the device's own path and comes back parsed.
-    /// Method: one call against a stand-in that answers, then check what it saw.
     #[test]
     fn a_status_round_trip_reaches_the_device_path() {
         rt::test_runtime(async {
@@ -927,9 +894,6 @@ mod tests {
         });
     }
 
-    /// Goal: the lines a status request carries come back holding the reply, in their own
-    /// buffers, so the worker parses into them rather than into new ones. Method: send one
-    /// recycled line and compare its buffers before and after the round trip.
     #[test]
     fn a_status_comes_back_in_the_lines_it_was_sent() {
         rt::test_runtime(async {
@@ -959,9 +923,8 @@ mod tests {
         });
     }
 
-    /// Goal: liqctld reads a command's arguments from its JSON body by `Content-Length`, so the
-    /// body must arrive whole and as liqctld names the fields. Method: a fixed speed and an
-    /// initialize, then compare what the stand-in read.
+    /// liqctld reads a command's arguments from its JSON body by `Content-Length`, so the body
+    /// must arrive whole and as liqctld names the fields.
     #[test]
     fn a_command_carries_its_json_body() {
         rt::test_runtime(async {
@@ -987,9 +950,6 @@ mod tests {
         });
     }
 
-    /// Goal: a channel's duty writes share one copy of its name and one reply channel, and
-    /// another channel gets a name of its own. Method: write twice to one channel and once to
-    /// another, then inspect what the device kept.
     #[test]
     fn duty_writes_share_their_channel_name_and_reply_channel() {
         rt::test_runtime(async {
@@ -1007,8 +967,7 @@ mod tests {
         });
     }
 
-    /// Goal: a warm duty write costs the main thread no allocation. Method: write twice to warm
-    /// the name and the reply channel, then count a third write's round trip.
+    /// Two writes warm the name and the reply channel.
     #[test]
     fn a_warm_duty_write_allocates_nothing_on_the_main_thread() {
         rt::test_runtime(async {
@@ -1025,9 +984,7 @@ mod tests {
         });
     }
 
-    /// Goal: liqctld may drop an idle connection, and the next request must reconnect and be
-    /// answered rather than fail. Method: a stand-in that closes after every reply, then two
-    /// calls, each of which must land on a connection of its own.
+    /// liqctld may drop an idle connection, and the next request must reconnect rather than fail.
     #[test]
     fn a_connection_closed_between_requests_is_reopened() {
         rt::test_runtime(async {
@@ -1046,9 +1003,6 @@ mod tests {
         });
     }
 
-    /// Goal: a write liqctld answered is timed, and one that failed is not, since that only
-    /// says how long the daemon waited. Method: one duty write against a stand-in that
-    /// answers, and one against a stand-in that never does.
     #[test]
     fn an_answered_write_is_timed_and_a_failed_one_is_not() {
         rt::test_runtime(async {
@@ -1069,8 +1023,7 @@ mod tests {
         });
     }
 
-    /// Goal: a device that stops answering must cost the caller its budget, not the socket
-    /// timeout, and must count against its health. Method: a stand-in that never answers.
+    /// A device that stops answering must cost the caller its budget, not the socket timeout.
     #[test]
     fn a_stalled_reply_times_out_within_the_budget() {
         rt::test_runtime(async {
@@ -1098,9 +1051,6 @@ mod tests {
         });
     }
 
-    /// Goal: once a device has timed out enough times in a row, requests stop being queued for
-    /// it until its probe is due. Method: time out the threshold's worth of calls against a
-    /// stand-in that never answers, then check the next call is refused without waiting.
     #[test]
     fn enough_timeouts_stop_dispatch_until_the_probe() {
         rt::test_runtime(async {
@@ -1123,10 +1073,8 @@ mod tests {
         });
     }
 
-    /// Goal: a request whose caller gave up must not be sent, or a stalled device works through
-    /// a backlog of stale reads before the request that is still wanted. Method: hold the first
-    /// request, abandon a second behind it, release the first, then make a third. The stand-in
-    /// must see only the first and the third.
+    /// Sending a request whose caller gave up would make a stalled device work through a backlog
+    /// of stale reads before the request that is still wanted.
     #[test]
     fn an_abandoned_request_is_skipped() {
         rt::test_runtime(async {
@@ -1160,9 +1108,6 @@ mod tests {
         });
     }
 
-    /// Goal: after liqctld is told to quit, the worker must let go of its connection rather
-    /// than hold a socket to a dead service. Method: a round trip, then `disconnect`, and wait
-    /// for the stand-in to see the connection close.
     #[test]
     fn disconnect_closes_the_connection() {
         rt::test_runtime(async {
@@ -1178,8 +1123,6 @@ mod tests {
         });
     }
 
-    /// Goal: the control thread serves the calls that belong to no device, on liqctld's own
-    /// routes. Method: a handshake and a quit against a stand-in, then compare what it saw.
     #[test]
     fn control_calls_use_the_service_routes() {
         rt::test_runtime(async {
@@ -1199,9 +1142,8 @@ mod tests {
         });
     }
 
-    /// Goal: liqctld's startup scan can keep it from listening for a while, and the first call
-    /// must ride that out on its connect tries rather than fail. Method: start the control
-    /// thread before the socket exists, bind it a moment later, then handshake.
+    /// liqctld's startup scan can keep it from listening for a while, and the first call must
+    /// ride that out on its connect tries rather than fail.
     #[test]
     fn a_control_call_waits_for_liqctld_to_listen() {
         rt::test_runtime(async {
@@ -1221,9 +1163,7 @@ mod tests {
         });
     }
 
-    /// Goal: a call abandoned while the worker waits to connect must not be sent once it does.
-    /// A late `/quit` would stop the liqctld that a restart has just started. Method: give up on
-    /// a quit before the socket exists, bind it, then handshake. Only the handshake may arrive.
+    /// A late `/quit` would stop the liqctld that a restart has just started.
     #[test]
     fn a_call_abandoned_while_connecting_is_never_sent() {
         rt::test_runtime(async {

@@ -10,17 +10,14 @@ variables:
   # Zstandard in parallel: 12% smaller than zip for the Rust build caches, and as fast to restore.
   # A cache saved in either format restores in the other. The level makes no difference with it.
   CACHE_COMPRESSION_FORMAT: zipzstd
-  # error on any rustc or clippy warning:
   RUSTFLAGS: -Dwarnings
   # handles issues when running the same appimagetool in parallel:
   NO_CLEANUP: 1
   # handle running the appimage in a docker environment without fuse:
   APPIMAGE_EXTRACT_AND_RUN: 1
-  # https://gitlab.com/api/v4/projects/30707566/packages/generic/coolercontrol/branch-or-tag/filename
   # Only correct for refs without a slash (tags, plain branches). Jobs that can run on a
   # grouped branch must pull in .safe_registry_url instead.
   PACKAGE_REGISTRY_URL: '${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/coolercontrol/${CI_COMMIT_REF_NAME}'
-  #ARTIFACT_NAME_APPIMAGE: CoolerControl-x86_64.AppImage
   ARTIFACT_NAME_APPIMAGE_DAEMON: CoolerControlD-x86_64.AppImage
   ARTIFACT_NAME_DEB: 'coolercontrol_${CI_COMMIT_TAG}_amd64.deb'
   ARTIFACT_NAME_DEB_D: 'coolercontrold_${CI_COMMIT_TAG}_amd64.deb'
@@ -163,10 +160,6 @@ image: registry.gitlab.com/coolercontrol/coolercontrol/pipeline:${IMAGE_VERSION}
       SAFE_REF=$(printf '%s' "${CI_COMMIT_REF_NAME}" | tr '/' '-')
       PACKAGE_REGISTRY_URL="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/coolercontrol/${SAFE_REF}"
 
-############################################################################################
-# development pipeline tests
-############################################################################################
-
 include:
 - template: Security/SAST.gitlab-ci.yml
 - template: Security/Secret-Detection.gitlab-ci.yml
@@ -180,14 +173,10 @@ include:
 
 semgrep-sast:
   variables:
-    # The BiDiTrojanSource rule reports the Arabic locale on the strength of its
-    # right-to-left script alone, and would report it again for the directional
-    # mark that locale needs to set an embedded Latin word off from the text
-    # around it. These are translation string tables, not logic, so scanning
-    # them buys nothing. `has no bidi formatting characters in locales` in the
-    # UI test suite enforces the invariant the rule was reaching for, precisely.
-    # The first four entries are the template defaults, repeated because setting
-    # this replaces them rather than adding to them.
+    # The BiDiTrojanSource rule flags the Arabic locale for its right-to-left script and the
+    # directional marks it needs. These are string tables, not logic; the UI test `has no bidi
+    # formatting characters in locales` enforces the real invariant. The first four entries
+    # repeat the template defaults, since setting this replaces them.
     SAST_EXCLUDED_PATHS: 'spec, test, tests, tmp, coolercontrol-ui/src/i18n/locales'
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
@@ -204,7 +193,6 @@ secret_detection:
       when: never
     - if: $CI_COMMIT_TAG == null
 
-############################################## Copyright / licensing (REUSE)
 # Every file must declare copyright and license. Source files carry SPDX headers;
 # everything else is covered by REUSE.toml. Fix a failure with `make copyright-fix`.
 test_copyright:
@@ -233,7 +221,6 @@ test_copyright:
   script:
     - make copyright-check
 
-############################################## OpenAPI
 # The checked-in spec must be valid OpenAPI 3.1, since generated API clients read it.
 test_openapi:
   stage: test
@@ -256,7 +243,6 @@ test_openapi:
   script:
     - make openapi-check
 
-############################################## Tests
 # The development gate: lint, the gated suite, UI and Qt tests. A release rehearsal needs it.
 test_all:
   stage: test
@@ -291,8 +277,6 @@ test_all:
     - node --version
     - cmake --version
   script:
-    # For Trunk to detect changes, it needs to compare to main and gitlab does a shallow clone by default:
-    #- git fetch origin main
     - make ci-check
     - make ci-test -j1
   artifacts:
@@ -302,7 +286,6 @@ test_all:
       codequality: coolercontrold/gl-code-quality-report.json
     expire_in: 3 days
 
-####################################### MSRV floor
 # Every build image ships a newer toolchain than the daemon's declared MSRV, so no other job
 # notices when a dependency bump or a stdlib call quietly needs more than we promise. Reads the
 # floor out of Cargo.toml so the gate and the manifest cannot drift apart. Merge requests and
@@ -331,7 +314,6 @@ test_msrv:
     - rustup run "$MSRV" cargo check --locked --manifest-path coolercontrold/Cargo.toml --workspace
       --all-targets
 
-####################################### musl
 # Tests the daemon on musl, as built for the Alpine image.
 test_daemon_musl:
   stage: test
@@ -353,7 +335,6 @@ test_daemon_musl:
     - timeout -k 30s 15m cargo test --locked --no-fail-fast
       --manifest-path coolercontrold/Cargo.toml --workspace --features gated-tests
 
-####################################### Newest Rust toolchain
 # Arch and AUR users build with the newest stable Rust as soon as it ships, so its new warnings
 # reach them first. Daily, so a Rust release shows up within a day; the latest prerelease jobs
 # run the same check, so a release rehearsal fails on it too.
@@ -372,7 +353,6 @@ test_rust_latest:
     - cargo check --locked --all-targets --manifest-path coolercontrold/Cargo.toml
     - cargo check --locked --all-targets --manifest-path coolercontrold/Cargo.toml --features gated-tests
 
-####################################### Dependency audit
 # Daily schedule only, so a contributor's MR never has to fix unrelated crates. RustSec
 # findings fail the job and open a lockfile-only fix MR, since dependabot's GitHub advisory
 # source can lag RustSec by weeks.
@@ -416,11 +396,6 @@ npm:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
 
-############################################################################################
-# prerelease: the shipped sources, tested and packaged the way distros build them
-############################################################################################
-
-####################################### source tarball
 prerelease_source:
   stage: prerelease
   # no caching here due to vendoring and for a clean solid build
@@ -451,7 +426,6 @@ prerelease_source:
       SOURCE_REF="${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:-$CI_COMMIT_REF_NAME}"
       packaging/release-source.sh "$SOURCE_URL" "$SOURCE_REF"
     - make vendor
-    # SAFE_REF is also used for the tarball filenames:
     - !reference [.safe_registry_url, script]
     - |
       cp coolercontrold-vendor.tar.gz "coolercontrold-vendor-${SAFE_REF}.tar.gz"
@@ -515,7 +489,6 @@ prerelease_verify:
     reports:
       dotenv: rehearsal.env
 
-####################################### Test suite on old and new distros
 # The source tarball and vendored crates, built offline in release mode: the default suite as
 # distros run it, then the gated tests. The oldest supported userland (the jammy image the release
 # packages are built in, with its pinned Rust) and the newest (ubuntu:rolling with the newest
@@ -563,7 +536,6 @@ prerelease_ubuntu_latest_aarch64:
     RUST_VERSION: stable
     PRERELEASE_DENY_WARNINGS: '1'
 
-####################################### Fedora RPM specs
 # Both specs built in mock from the source tarballs, offline in a fresh chroot as Copr builds
 # them, so %check runs the default suite under Fedora's Rust. Branches and MRs build the rc1 specs
 # against their own ref; a release rehearsal builds the release specs of its version. mock needs
@@ -600,11 +572,8 @@ prerelease_fedora_latest_aarch64:
   tags:
     - saas-linux-large-arm64
 
-############################################################################################
-# compile all release artifacts
 # A tag's package builds run on_success, not always: a tag builds nothing the gate in
 # build_start has not passed.
-############################################################################################
 
 # manual and automatic trigger for all artifacts & packages. Every build hangs off this job. A
 # release rehearsal builds everything, in parallel with its checks. A tag builds nothing until
@@ -625,7 +594,6 @@ build_start:
       allow_failure: true
   needs: []
   script:
-    #- make ci-check
     - echo "All release compilation jobs triggered."
 
 # A tag pipeline fetches the artifacts of the same job in its commit's rehearsal instead of
@@ -640,7 +608,7 @@ build_start:
         exit 0
       fi
 
-####################################### AppImages (Ubuntu 22.04)
+# AppImages (Ubuntu 22.04)
 build_appimage_x86_64:
   image: registry.gitlab.com/coolercontrol/coolercontrol/appimage:${IMAGE_VERSION}
   <<: [*rust_release_cache, *main_image_template]
@@ -657,7 +625,7 @@ build_appimage_x86_64:
     - if: $CI_PIPELINE_SOURCE
   before_script:
     - cat $GPG_KEY | gpg --batch --import
-    # makes it non-interactive
+    # Caches the passphrase in gpg-agent, so `appimagetool --sign` later needs no prompt.
     - echo $GPG_PHRASE | gpg --batch --always-trust --yes --passphrase-fd 0 --pinentry-mode=loopback -s $(mktemp)
     - python3 --version
     - cargo --version
@@ -679,7 +647,7 @@ build_appimage_x86_64:
       - assets-built/coolercontrol-ui-vendor.tar.gz
     expire_in: 5 days
 
-####################################### aarch64 build assets (Ubuntu 22.04)
+# aarch64 build assets (Ubuntu 22.04)
 build_binary_aarch64:
   image: registry.gitlab.com/coolercontrol/coolercontrol/ubuntu:${IMAGE_VERSION}
   <<: [*rust_release_cache, *main_image_template]
@@ -712,7 +680,7 @@ build_binary_aarch64:
       - assets-built/coolercontrol-ui-vendor.tar.gz
     expire_in: 5 days
 
-####################################### Debian >=BookWorm Base Package
+# Debian >= Bookworm
 build_debian_old_x86_64:
   image: registry.gitlab.com/coolercontrol/coolercontrol/deb-bookworm:${IMAGE_VERSION}
   <<: [*rust_release_cache, *main_image_template]
@@ -736,28 +704,7 @@ build_debian_old_x86_64:
     - if: $CI_COMMIT_TAG
   script:
     - !reference [.release_artifacts, fetch]
-    # cleanup old build files (somehow stays between runs)
     - rm -f ../coolercontrol*.deb
-    # build dependencies:
-    #- >
-      #apt-get -y install liquidctl
-      #dh-python
-      #pybuild-plugin-pyproject
-      #python3-all
-      #python3-setuptools
-      #python3-build
-      #python3-setproctitle
-      #python3-fastapi
-      #python3-uvicorn
-      #nodejs
-      #npm
-      #build-essential
-      #cmake
-      #qt6-base-dev
-      #qt6-webengine-dev
-      #qt6-webengine-dev-tools
-      #libdrm-dev
-      #cargo-web
     - |
       python3 --version
       cargo --version
@@ -787,7 +734,6 @@ build_debian_old_aarch64:
     - build_start
     - job: prerelease_verify
       optional: true
-    # For some reason (emulation?), if the amd64 build is running at the same time, there are problems
     - build_debian_old_x86_64
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
@@ -802,28 +748,7 @@ build_debian_old_aarch64:
     - if: $CI_COMMIT_TAG
   script:
     - !reference [.release_artifacts, fetch]
-    # cleanup old build files (somehow stays between runs)
     - rm -f ../coolercontrol*.deb
-    # build dependencies:
-    #- >
-      #apt-get -y install liquidctl
-      #dh-python
-      #pybuild-plugin-pyproject
-      #python3-all
-      #python3-setuptools
-      #python3-build
-      #python3-setproctitle
-      #python3-fastapi
-      #python3-uvicorn
-      #nodejs
-      #npm
-      #build-essential
-      #cmake
-      #qt6-base-dev
-      #qt6-webengine-dev
-      #qt6-webengine-dev-tools
-      #libdrm-dev
-      #cargo-web
     - |
       python3 --version
       cargo --version
@@ -844,7 +769,7 @@ build_debian_old_aarch64:
       - coolercontrol*.deb
     expire_in: 5 days
 
-####################################### Ubuntu: >= 22.04 (jammy) Base Package
+# Ubuntu >= 22.04 (jammy)
 build_ubuntu_old_x86_64:
   image: registry.gitlab.com/coolercontrol/coolercontrol/ubuntu:${IMAGE_VERSION}
   <<: [*rust_release_cache, *main_image_template]
@@ -868,28 +793,8 @@ build_ubuntu_old_x86_64:
     - if: $CI_COMMIT_TAG
   script:
     - !reference [.release_artifacts, fetch]
-    # cleanup old build files (somehow stays between runs)
     - rm -f ../coolercontrol*.deb
     - apt-get update
-    # update the build dependencies
-    #- >
-      #apt-get -y install liquidctl
-      #dh-python
-      ##pybuild-plugin-pyproject
-      #python3-all
-      #python3-setuptools
-      #python3-build
-      #python3-setproctitle
-      #python3-fastapi
-      #python3-uvicorn
-      #nodejs
-      #build-essential
-      #cmake
-      #qt6-base-dev
-      #qt6-webengine-dev
-      #qt6-webengine-dev-tools
-      #libdrm-dev
-      #cargo-1.88
     - |
       python3 --version
       cargo --version
@@ -909,10 +814,6 @@ build_ubuntu_old_x86_64:
       - coolercontrol*.deb
     expire_in: 5 days
 
-####################################### Ubuntu aarch64 packages
-# These used to be built by hand and uploaded to Cloudsmith after the fact (RELEASING.md). Both
-# package trees serve amd64 and arm64, so they are built here instead.
-#
 # Same multi-arch image as build_ubuntu_old_x86_64, so both architectures of a release are built
 # with the same toolchain.
 build_ubuntu_old_aarch64:
@@ -925,7 +826,6 @@ build_ubuntu_old_aarch64:
     - build_start
     - job: prerelease_verify
       optional: true
-    # Same reason as build_debian_old_aarch64: running both architectures at once causes trouble.
     - build_ubuntu_old_x86_64
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
@@ -940,7 +840,6 @@ build_ubuntu_old_aarch64:
     - if: $CI_COMMIT_TAG
   script:
     - !reference [.release_artifacts, fetch]
-    # cleanup old build files (somehow stays between runs)
     - rm -f ../coolercontrol*.deb
     - apt-get update
     - |
@@ -963,14 +862,9 @@ build_ubuntu_old_aarch64:
       - coolercontrol*.deb
     expire_in: 5 days
 
-############################################################################################
-# Docker
 # build_docker_debian and build_docker_alpine use the Docker Hub cloud builder (limited build
 # minutes), whose two builds fail when they run at the same time, hence the shared
 # resource_group. A release rehearsal skips the build_beta_docker jobs: it publishes nothing.
-############################################################################################
-
-####################################### debian Docker Images
 
 build_docker_debian:
   image: docker:dind
@@ -1045,64 +939,7 @@ build_beta_docker_debian_x86_64:
         -f .gitlab/images/dockerhub/debian/Dockerfile \
         --push \
         .
-    #- docker build $TAG_LINE -f .gitlab/images/dockerhub/debian/Dockerfile ./
-    #- docker run --name cc-dh-debian-amd64-test --rm -i $DH_REGISTRY_IMAGE:$IMAGE_TAG --version
-    #- docker push $DH_REGISTRY_IMAGE:$IMAGE_TAG
-    #- if [ "$CI_COMMIT_TAG" ]; then docker push $DH_REGISTRY_IMAGE:latest; fi;
     - echo "Successful. amd64 Image pushed as $DH_REGISTRY_IMAGE:$IMAGE_TAG"
-
-#build_beta_docker_debian_aarch64:
-#  image: docker:dind
-#  <<: [*main_image_template]
-#  stage: build
-#  tags:
-#    - saas-linux-large-arm64
-#  services:
-#    - docker:dind
-#  variables:
-#    DOCKER_DRIVER: overlay2
-#  needs:
-#    - build_start
-#  rules:
-#    - if: $CI_PIPELINE_SOURCE
-#  script:
-#    - |
-#      if [ "$CI_COMMIT_TAG" ]; then 
-#        IMAGE_TAG=$CI_COMMIT_TAG
-#      else 
-#        IMAGE_TAG="beta-$CI_MERGE_REQUEST_IID"
-#      fi
-#      export IMAGE_TAG
-#    - echo "$DH_REGISTRY_PASSWORD" | docker login -u "$DH_REGISTRY_USER" --password-stdin "$DH_URI"
-#    - |
-#      if [ "$CI_COMMIT_TAG" ]; then
-#        TAG_LINE="--tag $DH_REGISTRY_IMAGE:$IMAGE_TAG --tag $DH_REGISTRY_IMAGE:latest"
-#      else 
-#        TAG_LINE="--tag $DH_REGISTRY_IMAGE:$IMAGE_TAG"
-#      fi
-#      export TAG_LINE
-#    - |
-#      apk add curl jq
-#      ARCH=${CI_RUNNER_EXECUTABLE_ARCH#*/}
-#      BUILDX_URL=$(curl -s https://raw.githubusercontent.com/docker/actions-toolkit/main/.github/buildx-lab-releases.json | jq -r ".latest.assets[] | select(endswith(\"linux-$ARCH\"))")
-#      mkdir -vp ~/.docker/cli-plugins/
-#      curl --silent -L --output ~/.docker/cli-plugins/docker-buildx $BUILDX_URL
-#      chmod a+x ~/.docker/cli-plugins/docker-buildx
-#    - |
-#      docker buildx build \
-#        --platform linux/arm64 \
-#        $TAG_LINE \
-#        -f .gitlab/images/dockerhub/debian/Dockerfile \
-#        --push \
-#        .
-#    #- docker build $TAG_LINE -f .gitlab/images/dockerhub/debian/Dockerfile ./
-#    #- docker run --name cc-dh-debian-arm64-test --rm -i $DH_REGISTRY_IMAGE:$IMAGE_TAG --version
-#    #- docker push $DH_REGISTRY_IMAGE:$IMAGE_TAG
-#    #- if [ "$CI_COMMIT_TAG" ]; then docker push $DH_REGISTRY_IMAGE:latest; fi;
-#    - echo "Successful. aarch64 Image pushed as $DH_REGISTRY_IMAGE:$IMAGE_TAG"
-
-
-####################################### alpine Docker Images
 
 build_docker_alpine:
   image: docker:dind
@@ -1126,57 +963,6 @@ build_docker_alpine:
     paths:
       - dockerhub-alpine.digest
     expire_in: 5 days
-
-#build_beta_docker_alpine_x86_64:
-#  image: docker:dind
-#  <<: [*main_image_template]
-#  stage: build
-#  tags:
-#    - saas-linux-large-amd64
-#  services:
-#    - docker:dind
-#  variables:
-#    DOCKER_DRIVER: overlay2
-#  needs:
-#    - build_start
-#  rules:
-#    - if: $CI_PIPELINE_SOURCE
-#  script:
-#    - |
-#      if [ "$CI_COMMIT_TAG" ]; then 
-#        IMAGE_TAG="alpine-$CI_COMMIT_TAG"
-#      else 
-#        IMAGE_TAG="alpine-beta-$CI_MERGE_REQUEST_IID"
-#      fi
-#      export IMAGE_TAG
-#    - echo "$DH_REGISTRY_PASSWORD" | docker login -u "$DH_REGISTRY_USER" --password-stdin "$DH_URI"
-#    - |
-#      if [ "$CI_COMMIT_TAG" ]; then
-#        TAG_LINE="--tag $DH_REGISTRY_IMAGE:$IMAGE_TAG --tag $DH_REGISTRY_IMAGE:alpine-latest --tag $DH_REGISTRY_IMAGE:alpine"
-#      else 
-#        TAG_LINE="--tag $DH_REGISTRY_IMAGE:$IMAGE_TAG"
-#      fi
-#      export TAG_LINE
-#    - |
-#      apk add curl jq
-#      ARCH=${CI_RUNNER_EXECUTABLE_ARCH#*/}
-#      BUILDX_URL=$(curl -s https://raw.githubusercontent.com/docker/actions-toolkit/main/.github/buildx-lab-releases.json | jq -r ".latest.assets[] | select(endswith(\"linux-$ARCH\"))")
-#      mkdir -vp ~/.docker/cli-plugins/
-#      curl --silent -L --output ~/.docker/cli-plugins/docker-buildx $BUILDX_URL
-#      chmod a+x ~/.docker/cli-plugins/docker-buildx
-#    - |
-#      docker buildx build \
-#        --platform linux/amd64 \
-#        $TAG_LINE \
-#        -f .gitlab/images/dockerhub/alpine/Dockerfile \
-#        --push \
-#        .
-#    #- docker build $TAG_LINE -f .gitlab/images/dockerhub/alpine/Dockerfile ./
-#    #- docker run --name cc-dh-alpine-amd64-test --rm -i $DH_REGISTRY_IMAGE:$IMAGE_TAG --version
-#    #- docker push $DH_REGISTRY_IMAGE:$IMAGE_TAG
-#    #- if [ "$CI_COMMIT_TAG" ]; then docker push $DH_REGISTRY_IMAGE:alpine-latest; fi;
-#    #- if [ "$CI_COMMIT_TAG" ]; then docker push $DH_REGISTRY_IMAGE:alpine; fi;
-#    - echo "Successful. amd64 Image pushed as $DH_REGISTRY_IMAGE:$IMAGE_TAG"
 
 build_beta_docker_alpine_aarch64:
   image: docker:dind
@@ -1228,20 +1014,11 @@ build_beta_docker_alpine_aarch64:
         -f .gitlab/images/dockerhub/alpine/Dockerfile \
         --push \
         .
-    #- docker build $TAG_LINE -f .gitlab/images/dockerhub/alpine/Dockerfile ./
-    #- docker run --name cc-dh-alpine-arm64-test --rm -i $DH_REGISTRY_IMAGE:$IMAGE_TAG --version
-    #- docker push $DH_REGISTRY_IMAGE:$IMAGE_TAG
-    #- if [ "$CI_COMMIT_TAG" ]; then docker push $DH_REGISTRY_IMAGE:alpine-latest; fi;
-    #- if [ "$CI_COMMIT_TAG" ]; then docker push $DH_REGISTRY_IMAGE:alpine; fi;
     - echo "Successful. aarch64 Image pushed as $DH_REGISTRY_IMAGE:$IMAGE_TAG"
 
-
-
-############################################################################################
 # Smoke test packages: install each built package on its target distro and run it once.
 # The test suite itself runs in the prerelease stage and in each package build's %check or
 # dh_auto_test.
-############################################################################################
 
 smoke_appimage_x86_64:
   stage: smoke
@@ -1258,7 +1035,6 @@ smoke_appimage_x86_64:
     - ls -lah ./
     - chmod +x CoolerControlD-x86_64.AppImage
     - ./CoolerControlD-x86_64.AppImage --version
-    #- ./CoolerControl-x86_64.AppImage --version
 
 smoke_binary_aarch64:
   stage: smoke
@@ -1377,11 +1153,8 @@ smoke_ubuntu_latest_x86_64:
     - coolercontrold --version
     - apt remove -y coolercontrold coolercontrol
 
-############################################################################################
-# Upload Packages
 # The beta uploads skip a release rehearsal: it publishes nothing, and its builds are staged for
 # the tag instead.
-############################################################################################
 
 upload_appimage_x86_64:
   stage: upload
@@ -1620,7 +1393,7 @@ upload_beta_ubuntu_old_x86_64:
       curl --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file ${ARTIFACT_NAME_UBUNTU_BETA_D} "${PACKAGE_REGISTRY_URL}/${ARTIFACT_NAME_UBUNTU_BETA_D}"
       curl --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file ${ARTIFACT_NAME_UBUNTU_BETA} "${PACKAGE_REGISTRY_URL}/${ARTIFACT_NAME_UBUNTU_BETA}"
 
-####################################### apt.coolercontrol.org (Cloudflare R2)
+# apt.coolercontrol.org (Cloudflare R2)
 # Two jobs rather than one because the bookworm and jammy builds share deb file names and would
 # collide in a single workspace. They also target different trees. The publish lock in
 # apt-repo-publish serializes them, so running them in parallel is safe.
@@ -1669,10 +1442,6 @@ upload_apt_ubuntu_old:
   script:
     - ls -lah ./*.deb
     - apt-repo-publish --repo ubuntu --refresh-root ./*.deb
-
-############################################################################################
-# Create Release
-############################################################################################
 
 # The end of a release rehearsal. It runs only once every check, build and smoke test has
 # passed, and prerelease_verify looks for it, so its success is what lets the tag publish. Each
@@ -1758,11 +1527,7 @@ release_create:
     - upload_apt_debian_old
     - upload_apt_ubuntu_old
     - build_docker_debian
-    #- build_beta_docker_debian_x86_64
-    #- build_beta_docker_debian_aarch64
     - build_docker_alpine
-    #- build_beta_docker_alpine_x86_64
-    #- build_beta_docker_alpine_aarch64
     - prerelease_source
   before_script:
     - echo 'Starting release job'
@@ -1792,7 +1557,6 @@ release_create:
       - $CI_COMMIT_TAG
     assets:
       links:
-        # Debian Packages:
         - name: Debian Bookworm - Daemon x86_64 
           filepath: '/packages/${ARTIFACT_NAME_DEB_BOOKWORM_D}'
           url: '${PACKAGE_REGISTRY_URL}/${ARTIFACT_NAME_DEB_BOOKWORM_D}'
@@ -1825,12 +1589,10 @@ release_create:
           filepath: '/packages/${ARTIFACT_NAME_UBUNTU_ARM64}'
           url: '${PACKAGE_REGISTRY_URL}/${ARTIFACT_NAME_UBUNTU_ARM64}'
           link_type: package
-        # AppImages:
         - name: AppImage Daemon
           filepath: '/packages/${ARTIFACT_NAME_APPIMAGE_DAEMON}'
           url: '${PACKAGE_REGISTRY_URL}/${ARTIFACT_NAME_APPIMAGE_DAEMON}'
           link_type: other
-        # Assets:
         - name: Official Source Tarball
           filepath: '/packages/coolercontrol-${CI_COMMIT_TAG}.tar.gz'
           url: '${PACKAGE_REGISTRY_URL}/coolercontrol-${CI_COMMIT_TAG}.tar.gz'

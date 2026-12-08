@@ -4,10 +4,9 @@
 import { describe, expect, it } from 'vitest'
 import { lineDataIndex, lineSetMatches } from '@/components/chartSeriesMapping.ts'
 
-// TimeChart builds its uPlot series once, from the line set it finds at mount, and then only
-// replaces the data. Series and data are paired by position, so any drift between the two
-// draws one channel's values as another: a 372 rpm reading appeared as "PSU Fan 0.372 %",
-// an rpm series (stored as rpm / 1000 in krpm mode) landing on a duty's label and scale.
+// Series and data are paired by position, so any drift draws one channel's values as another:
+// a 372 rpm reading appeared as "PSU Fan 0.372 %", an rpm series (stored as rpm / 1000 in
+// krpm mode) landing on a duty's label and scale.
 describe('chart line to data mapping', () => {
     const lineNames = ['CPU_1_CPU Load_load', 'CPU_1_CPU Freq_freq', 'Hwmon_1_PSU Fan_rpm']
 
@@ -17,8 +16,8 @@ describe('chart line to data mapping', () => {
     })
 
     it('reports a line the chart does not have rather than pointing at the timestamps', () => {
-        // The trap this replaces: indexOf returns -1 for an unknown line, and -1 + 1 is the
-        // timestamp row, so a channel that started reporting overwrote the whole x axis.
+        // indexOf returns -1 for an unknown line, and -1 + 1 is the timestamp row, so a
+        // channel that started reporting overwrote the whole x axis.
         expect(lineDataIndex(lineNames, 'Hwmon_1_New Fan_rpm')).toBeNull()
         expect(lineDataIndex([], 'CPU_1_CPU Load_load')).toBeNull()
     })
@@ -41,10 +40,8 @@ describe('chart line to data mapping', () => {
     })
 })
 
-// Source-level, in the style of chartTeardown.spec.ts: TimeChart cannot be mounted in a test
-// (it needs the stores, i18n and a real canvas), and these two rules are what keep the fix
-// connected. Per-file presence checks, so they catch the gross case rather than proving
-// every call site.
+// Source-level: TimeChart cannot be mounted in a test (it needs the stores, i18n and a real
+// canvas). Per-file presence checks catch the gross case rather than proving every call site.
 const sourceFiles = import.meta.glob('../../**/*.{ts,vue}', {
     query: '?raw',
     import: 'default',

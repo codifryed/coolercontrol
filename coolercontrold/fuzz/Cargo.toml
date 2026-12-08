@@ -8,7 +8,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
-# The libFuzzer harness cargo-fuzz drives; 0.4 is the line cargo-fuzz targets.
+# 0.4 is the line cargo-fuzz targets.
 libfuzzer-sys = "0.4"
 # process_image takes a mime::Mime; matches cc-image.
 mime = "0.3"

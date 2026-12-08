@@ -5,14 +5,9 @@ import { Transform, Type } from 'class-transformer'
 import type { UID } from '@/models/Device'
 
 export class TempSource {
-    /**
-     * The internal name for this Temperature Source. Not the frontend_name or external_name
-     */
+    /** The internal name, not the frontend_name or external_name. */
     temp_name: string
 
-    /**
-     * The associated device uid containing current temp values
-     */
     device_uid: UID
 
     constructor(deviceUid: UID, tempName: string) {
@@ -22,24 +17,12 @@ export class TempSource {
 }
 
 export class LightingSettings {
-    /**
-     * The lighting mode name
-     */
     mode: string
 
-    /**
-     * The speed to set
-     */
     speed?: string
 
-    /**
-     * run backwards or not
-     */
     backward?: boolean
 
-    /**
-     * a list of RGB tuple values, eg [(20,20,120), (0,0,255)]
-     */
     colors: Array<[number, number, number]> = []
 
     constructor(mode: string) {
@@ -47,27 +30,13 @@ export class LightingSettings {
     }
 }
 
-/**
- * This DTO is used to write the specific configuration to the daemon.
- */
 export class DeviceSettingWriteLightingDTO extends LightingSettings {}
 
-/**
- * Settings for the LCD Carousel.
- *
- * This can be used to have a carousel of images (static or gif), of sensor data,
- * or a combination of both.
- */
 export class LcdCarouselSettings {
-    /**
-     * The interval in seconds (2-900) in which to change images in the carousel.
-     */
+    /** Seconds, 2-900. */
     interval: number
 
-    /**
-     * The absolute path directory location for images for the carousel. All applicable images
-     * present are processed when the setting is applied.
-     */
+    /** Absolute directory path. Its images are read only when the setting is applied. */
     images_path?: string
 
     constructor(interval: number, images_path?: string) {
@@ -77,45 +46,23 @@ export class LcdCarouselSettings {
 }
 
 export class LcdSettings {
-    /**
-     * The Lcd mode name
-     */
     mode: string
 
-    /**
-     * The LCD brightness (0-100%)
-     */
+    /** 0-100. */
     brightness?: number
 
-    /**
-     * The LCD Image orientation (0,90,180,270)
-     */
+    /** 0, 90, 180 or 270. */
     orientation?: number
 
-    /**
-     * The LCD Source Image file path location
-     */
     image_file_src?: string
 
-    /**
-     * The LCD Image tmp file path location, where the preprocessed image is located
-     */
     image_file_processed?: string
 
-    /**
-     * Settings for the Carousel LCD Mode.
-     */
     @Type(() => LcdCarouselSettings)
     carousel?: LcdCarouselSettings
 
-    /**
-     * a list of RGB tuple values, eg [(20,20,120), (0,0,255)]
-     */
     colors: Array<[number, number, number]> = []
 
-    /**
-     * A temp source for displaying a temperature.
-     */
     @Type(() => TempSource)
     temp_source?: TempSource
 
@@ -124,14 +71,8 @@ export class LcdSettings {
     }
 }
 
-/**
- * This DTO is used to write the specific configuration to the daemon.
- */
 export class DeviceSettingWriteLcdDTO extends LcdSettings {}
 
-/**
- * Our internal representation of the DeviceSettingsDTO data
- */
 export class DaemonDeviceSettings {
     settings: Map<string, DeviceSettingReadDTO> = new Map()
 }
@@ -143,45 +84,23 @@ export class DeviceSettingsReadDTO {
     settings: Array<DeviceSettingReadDTO> = []
 }
 
-/**
- * Setting is a passed struct used to apply various settings to a specific device.
- * Usually only one specific lighting or speed setting is applied at a time.
- * This model is for Read only purposes and all possibilities come. To Write settings, use {DeviceSettingWriteDTO}.
- */
 export class DeviceSettingReadDTO {
     channel_name: string
 
-    /**
-     * The fixed duty speed to set. eg: 20 (%)
-     */
     @Transform(({ value }) => (value != null ? Math.round(value) : value))
     speed_fixed?: number
 
-    /**
-     * The Profile UID applied to this device channel.
-     */
     profile_uid?: UID
 
-    /**
-     * Settings for lighting
-     */
     @Type(() => LightingSettings)
     lighting?: LightingSettings
 
-    /**
-     * Settings for LCD screens
-     */
     @Type(() => LcdSettings)
     lcd?: LcdSettings
 
-    /**
-     * the current pwm_mode to set for hwmon devices, eg: 1
-     */
     pwm_mode?: number
 
-    /**
-     * Used to set hwmon & nvidia channels back to their default 'automatic' values.
-     */
+    /** Hands the channel back to the device's own automatic control. */
     reset_to_default?: boolean
 
     constructor(channelName: string) {
@@ -189,9 +108,6 @@ export class DeviceSettingReadDTO {
     }
 }
 
-/**
- * This DTO is used to write the specific configuration to the daemon.
- */
 export class DeviceSettingWriteManualDTO {
     speed_fixed: number
 
@@ -200,9 +116,6 @@ export class DeviceSettingWriteManualDTO {
     }
 }
 
-/**
- * This DTO is used to write the specific configuration to the daemon.
- */
 export class DeviceSettingWriteProfileDTO {
     profile_uid: UID
 
@@ -211,9 +124,6 @@ export class DeviceSettingWriteProfileDTO {
     }
 }
 
-/**
- * This DTO is used to write the specific configuration to the daemon.
- */
 export class DeviceSettingWritePWMModeDTO {
     pwm_mode: number
 

@@ -134,8 +134,7 @@ const inputClasses =
 
 <template>
     <PopoverRoot v-model:open="open">
-        <!-- Custom trigger (e.g. the assigned-tag chips). Rendered as a span so
-             it can nest inside a row's RouterLink; stop+prevent avoids navigating. -->
+        <!-- A span so it can nest inside a row's RouterLink; stop+prevent avoids navigating. -->
         <PopoverTrigger
             v-if="$slots.trigger"
             as="span"

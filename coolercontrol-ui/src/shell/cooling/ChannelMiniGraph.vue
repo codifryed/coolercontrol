@@ -17,24 +17,18 @@ import {
     sparklineRange,
 } from '@/shell/cooling/profileCurve.ts'
 
-// The cooling landing mini graph. Channels driven by a curve-based profile
-// (Graph/Mix/Overlay) draw the assigned duty-vs-temp curve with a live
-// operating dot; everything else (unmanaged, manual, Fixed profile) draws a
-// live duty sparkline over the last half hour, auto-scaled so small real
-// movement stays visible.
-
 const props = defineProps<{
     deviceUID: UID
     channelName: string
     color?: string
 }>()
 
-// Plot area inside the viewBox, with headroom so dots and strokes at the
-// extremes are not clipped.
 const VIEW_W = 100
 const VIEW_H = 32
+// Headroom so dots and strokes at the extremes are not clipped.
 const PLOT_TOP = 2
 const PLOT_BOTTOM = VIEW_H - 2
+// Polls, not seconds: half an hour at the default 1 s poll rate.
 const SPARKLINE_WINDOW = 1800
 
 const { t } = useI18n()
@@ -45,8 +39,6 @@ const { currentDeviceStatus } = storeToRefs(deviceStore)
 
 const yFor = (duty: number, min = 0, max = 100): number =>
     PLOT_BOTTOM - ((duty - min) / (max - min)) * (PLOT_BOTTOM - PLOT_TOP)
-
-// ----- mode -----
 
 const assignedProfile = computed(() => {
     const setting = settingsStore.allDaemonDeviceSettings
@@ -63,8 +55,6 @@ const curveSet = computed<MiniCurveSet | null>(() => {
     if (profile == null || profile.p_type === ProfileType.Fixed) return null
     return resolveMiniCurves(profile, settingsStore.profiles)
 })
-
-// ----- curve mode -----
 
 interface DrawnCurve {
     key: string
@@ -118,8 +108,6 @@ const drawnCurves = computed<DrawnCurve[]>(() => {
         return { key: `curve-${index}`, points, color, isBase: curve.isBase, dot }
     })
 })
-
-// ----- sparkline mode (A + B) -----
 
 const sparklinePoints = computed<string>(() => {
     void currentDeviceStatus.value

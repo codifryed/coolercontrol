@@ -1,14 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The verbs the palette offers. Every one either navigates or opens the dialog
-// that already owns the change, with two exceptions carried over verbatim from
-// the rail's power menu (`restart-ui`, `open-in-browser`) and one from the
-// Monitoring panel (`new-dashboard`), which behave here exactly as they do
-// there, gates included or not.
+// Every action navigates or opens the dialog that already owns the change,
+// except `restart-ui`, `open-in-browser` (rail power menu) and `new-dashboard`
+// (Monitoring panel), which act at once, exactly as they do there.
 //
-// Labels reuse keys that already exist in all twelve locales; nothing here adds
-// a translation. `keywords` are untranslated by design, as in settingsCatalog.
+// Labels reuse keys that already exist in all twelve locales. `keywords` are
+// untranslated by design, as in settingsCatalog.
 
 export const ACTION_IDS = [
     'new-profile',
@@ -33,10 +31,10 @@ export type ActionId = (typeof ACTION_IDS)[number]
 export interface ActionEntry {
     id: ActionId
     labelKey: string
-    /** Outermost first. Rendered under the label. */
+    /** Outermost first. */
     breadcrumbKeys: readonly string[]
     keywords?: readonly string[]
-    /** Only offered in the desktop app, mirroring ShellPowerMenuItems. */
+    /** Mirrors ShellPowerMenuItems. */
     qtOnly?: boolean
 }
 

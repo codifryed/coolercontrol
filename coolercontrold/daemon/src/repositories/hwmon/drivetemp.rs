@@ -26,10 +26,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+/// Keeps fan curves at their minimum while the drive sleeps.
 static DEFAULT_TEMP_WHEN_DRIVE_IS_SUSPENDED: f64 = 0.;
 
-/// State for `drivetemp` hwmon entries: resolved block device path
-/// and a runtime-only dedup flag for the "ioctl unsupported" log.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DrivetempState {
     pub block_dev_path: Option<PathBuf>,
@@ -56,12 +55,12 @@ const IOCTL_DRIVE_CMD: libc::c_ulong = 0x031F;
 /// `#define WIN_CHECKPOWERMODE1 0xE5`
 const ATA_CHECKPOWERMODE: libc::c_uchar = 0xE5;
 
-/// Legacy ATA command to check the power state
+/// Legacy ATA command to check the power state, tried when `ATA_CHECKPOWERMODE` fails, as
+/// `hdparm -C` does.
 /// `/usr/include/linux/hdreg.h`
 /// `#define WIN_CHECKPOWERMODE2 0x98`
 const ATA_CHECKPOWERMODE_RETIRED: libc::c_uchar = 0x98;
 
-/// The power state of an ata device
 #[derive(Debug, PartialEq, Eq)]
 enum PowerState {
     /// The hdd is in the standby state (PM2, usually spun down)
@@ -70,11 +69,6 @@ enum PowerState {
     Idle,
     /// The hdd is in the active or idle state (PM0 or PM1)
     ActiveIdle,
-    /// Many drives use non-volatile cache to increase spin-down time.
-    /// Deprecated and not used since the ata-3 standard
-    // NVCacheSpinDown,
-    /// Deprecated and not used since the ata-3 standard
-    // NVCacheSpinUp,
     /// The state of the hdd is unknown (invalid ATA response)
     Unknown,
 }
@@ -91,12 +85,7 @@ pub fn get_verified_block_device_path(path: &Path) -> Result<PathBuf> {
     })
 }
 
-/// Streams the default suspended temp value for every temp channel
-/// on the driver to `sink`. Used when the drive is in standby; the
-/// real temp file is not read because reading wakes the drive.
-/// Production now calls `default_suspended_temp_for` per channel
-/// under the device permit (see `hwmon_repo::preload_device_statuses`),
-/// so this whole-driver streamer is kept for tests only.
+/// The real temp file is not read on standby because reading wakes the drive.
 #[cfg(test)]
 pub fn stream_default_suspended_temps<F>(driver: &Rc<HwmonDriverInfo>, mut sink: F)
 where
@@ -113,28 +102,19 @@ where
     }
 }
 
-/// Returns the default suspended temp value for a single channel.
-/// Per-channel callers (e.g. preload's per-channel permit loop)
-/// use this directly so they do not iterate the whole driver list.
 pub fn default_suspended_temp_for(channel: &HwmonChannelInfo) -> Temp {
     debug_assert_eq!(channel.hwmon_type, HwmonChannelType::Temp);
     DEFAULT_TEMP_WHEN_DRIVE_IS_SUSPENDED
 }
 
-/// Result of the bounded `drive_power_state` call, kept structured so
-/// callers can discriminate the three failure modes without
-/// string-matching the error message.
+/// Structured so callers can discriminate the failure modes without string-matching the error
+/// message.
 #[derive(Debug)]
 enum BlockingTimeoutError {
-    /// The ioctl exceeded its wall-clock budget; the blocking thread
-    /// is leaked until the kernel returns, but the caller is freed.
+    /// The blocking thread is leaked until the kernel returns, but the caller is freed.
     TimedOut(Duration),
-    /// The Tokio blocking task itself failed to join (typically a
-    /// panic inside the closure).
+    /// Typically a panic inside the closure.
     Join(crate::rt::JoinError),
-    /// The closure ran to completion but returned `Err`, e.g. the
-    /// device file could not be opened or both ATA power-state
-    /// commands returned non-zero.
     Inner(anyhow::Error),
 }
 
@@ -160,26 +140,19 @@ impl std::error::Error for BlockingTimeoutError {
     }
 }
 
-/// If `drivetemp` state checks are enabled, checks the drive's power state.
-///
-/// The power-state check performs an `ioctl(HDIO_DRIVE_CMD, …)` which is
-/// a synchronous kernel call that is **not** cancelled by `O_NONBLOCK`
-/// and can block for seconds on a wedged ATA / SATA controller. This
-/// wrapper bounds the blocking call with `timeout` so the caller never
-/// stalls longer than its budget even if the drive is hung.
+/// The power-state check performs an `ioctl(HDIO_DRIVE_CMD, …)` which is a synchronous kernel
+/// call that is **not** cancelled by `O_NONBLOCK` and can block for seconds on a wedged ATA /
+/// SATA controller, so it is bounded by `timeout`. The block path is unset unless
+/// `drivetemp_suspend` was on at detection.
 ///
 /// Fallback semantics on the error branches:
-/// - `TimedOut`: assume suspended (`true`). The timeout itself is
-///   evidence the drive can't answer right now; falling through to
-///   the sysfs temp read would only let the kernel block us harder
-///   during a spin-up / spin-down. Returns a 0 C placeholder for
-///   this tick; the in-flight coalesce guard sees a fresh mark and
-///   the failsafe wall stays clear.
-/// - `Inner`: legacy behaviour (`false`); a drive answering neither
-///   command may still have a working sysfs temp file. Logged once
-///   per drive via `state.ioctl_unsupported_logged`.
-/// - `Join`: rare panic in the blocking task. Fall through to sysfs
-///   like `Inner`, logged at `warn!`.
+/// - `TimedOut`: assume suspended (`true`). The timeout itself is evidence the drive can't answer
+///   right now; falling through to the sysfs temp read would only let the kernel block us harder
+///   during a spin-up / spin-down. Returns a 0 C placeholder for this tick; the in-flight
+///   coalesce guard sees a fresh mark and the failsafe wall stays clear.
+/// - `Inner`: not suspended (`false`); a drive answering neither command may still have a
+///   working sysfs temp file.
+/// - `Join`: rare panic in the blocking task. Fall through to sysfs like `Inner`.
 pub async fn is_suspended(state: &DrivetempState, timeout: Duration) -> bool {
     debug_assert!(timeout > Duration::ZERO);
     let Some(block_device_path) = state.block_dev_path.as_ref() else {
@@ -224,7 +197,7 @@ fn get_block_device_path(path: &Path) -> Result<PathBuf> {
     let mut block_device_name = None;
     for entry_result in cc_fs::read_dir(&block_hwmon_path)? {
         let entry = entry_result?;
-        // There is usually only a single bock directory with the name of the device
+        // There is usually only a single block directory with the name of the device
         if entry.file_type()?.is_dir() {
             block_device_name = entry.file_name().to_str().map(ToOwned::to_owned);
             break;
@@ -244,11 +217,9 @@ async fn drive_power_state(
     dev_path: &Path,
     timeout: Duration,
 ) -> std::result::Result<PowerState, BlockingTimeoutError> {
-    // The ioctl is blocking and cannot be cancelled; offload to the
-    // blocking pool and bound the await with a timeout. If the ioctl
-    // hangs, the blocking thread is leaked until the kernel returns,
-    // but the caller is released on time and the next poll tick can
-    // proceed without the single-threaded runtime being stalled.
+    // The ioctl is blocking and cannot be cancelled, so it runs on the blocking pool under a
+    // timeout. A hung ioctl leaks its thread until the kernel returns, but the single-threaded
+    // runtime is not stalled.
     let dev_path = dev_path.to_path_buf();
     run_blocking_with_timeout(timeout, move || {
         drive_power_state_blocking(&dev_path, timeout)
@@ -256,12 +227,7 @@ async fn drive_power_state(
     .await
 }
 
-/// Offloads a synchronous fallible closure to the Tokio blocking pool
-/// and bounds the await with `timeout`. Extracted so the timeout path
-/// is unit-testable without a real block device and so callers do not
-/// duplicate the select/match boilerplate. Returns the typed
-/// `BlockingTimeoutError` so callers can discriminate timeouts (an
-/// expected event during HDD spin-up) from genuine errors.
+/// Timeouts are typed apart from genuine errors: they are an expected event during HDD spin-up.
 async fn run_blocking_with_timeout<F, T>(
     timeout: Duration,
     blocking_fn: F,
@@ -350,8 +316,8 @@ fn power_state_from_ata_count(count: u8) -> PowerState {
     }
 }
 
-/// Split from the ioctl so the parsing is testable without a SAS HBA. `None` for sense that is
-/// not descriptor format, lacks an ATA Status Return descriptor, is truncated, or reports an error.
+/// `None` for sense that is not descriptor format, lacks an ATA Status Return descriptor, is
+/// truncated, or reports an error.
 fn ata_count_from_sense(sense: &[u8]) -> Option<u8> {
     let response_code = *sense.first()?;
     let is_current = response_code == SENSE_FORMAT_DESCRIPTOR_CURRENT;
@@ -458,8 +424,6 @@ fn drive_power_state_via_sat(fd: RawFd, timeout: Duration) -> Option<PowerState>
     ata_count_from_sense(&sense[..written]).map(power_state_from_ata_count)
 }
 
-/// Synchronous body of `drive_power_state`, run on the blocking pool. Prefers the legacy
-/// `HDIO_DRIVE_CMD` ioctl and falls back to SAT for transports without it.
 fn drive_power_state_blocking(dev_path: &Path, timeout: Duration) -> Result<PowerState> {
     use std::os::unix::fs::OpenOptionsExt;
     let block_dev_file = std::fs::OpenOptions::new()
@@ -481,7 +445,6 @@ fn drive_power_state_blocking(dev_path: &Path, timeout: Duration) -> Result<Powe
     ))
 }
 
-/// Tests
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,10 +473,8 @@ mod tests {
     fn find_dev_path_empty() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // when:
             let dev_result = get_block_device_path(&ctx.hwmon_path);
 
-            // then:
             assert!(
                 dev_result.is_err(),
                 "Block device path is not empty: {dev_result:?}"
@@ -526,15 +487,12 @@ mod tests {
     fn find_dev_path() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // given:
             cc_fs::create_dir_all(ctx.hwmon_path.join("device").join("block").join("sda"))
                 .await
                 .unwrap();
 
-            // when:
             let dev_result = get_block_device_path(&ctx.hwmon_path);
 
-            // then:
             assert!(
                 dev_result.is_ok(),
                 "Block device path is empty: {dev_result:?}"
@@ -547,8 +505,6 @@ mod tests {
             );
         });
     }
-
-    // --- stream_default_suspended_temps: sink contract ---
 
     fn make_temp_driver(channels: Vec<HwmonChannelInfo>) -> Rc<HwmonDriverInfo> {
         Rc::new(HwmonDriverInfo {
@@ -571,8 +527,6 @@ mod tests {
     #[test]
     #[serial]
     fn stream_default_suspended_temps_invokes_sink_for_each_temp() {
-        // Verifies the sink is called once per Temp channel, with the
-        // suspended default temp, in channel-definition order.
         let driver = make_temp_driver(vec![
             temp_channel(1, "temp1"),
             temp_channel(2, "temp2"),
@@ -596,8 +550,6 @@ mod tests {
     #[test]
     #[serial]
     fn stream_default_suspended_temps_skips_non_temp_channels() {
-        // Verifies non-Temp channels don't invoke the sink, preserving
-        // the invariant that only Temp entries are produced.
         let driver = make_temp_driver(vec![
             temp_channel(1, "temp1"),
             HwmonChannelInfo {
@@ -617,8 +569,6 @@ mod tests {
     #[test]
     #[serial]
     fn stream_default_suspended_temps_no_invocation_when_no_channels() {
-        // Verifies the sink is never called for a driver with no temp
-        // channels.
         let driver = make_temp_driver(vec![]);
 
         let mut invocations: u32 = 0;
@@ -632,13 +582,10 @@ mod tests {
     #[ignore = "requires a real block device & sudo privileges"]
     fn get_driver_power_state() {
         cc_fs::test_runtime(async {
-            // given:
             let local_dev_path = PathBuf::from("/dev/sda");
 
-            // when:
             let dev_result = drive_power_state(&local_dev_path, Duration::from_secs(1)).await;
 
-            // then:
             assert!(
                 dev_result.is_ok(),
                 "Error retrieving device power state: {dev_result:?}"
@@ -648,9 +595,6 @@ mod tests {
         });
     }
 
-    // Goal: both power-state paths decode the ATA count register identically, so a drive
-    // behind an HBA cannot be classified differently from the same drive on a SATA port.
-    // Covers every documented band plus the negative space between them.
     #[test]
     fn ata_count_maps_to_documented_power_states() {
         assert_eq!(power_state_from_ata_count(0x00), PowerState::Standby);
@@ -673,8 +617,6 @@ mod tests {
         sense
     }
 
-    // Goal: the SAT path's only untestable-on-this-machine step is the ioctl itself, so
-    // the sense parsing is verified directly. A standby drive must decode as Standby.
     #[test]
     fn ata_count_is_read_from_descriptor_sense() {
         assert_eq!(
@@ -689,8 +631,7 @@ mod tests {
         assert_eq!(power_state_from_ata_count(standby), PowerState::Standby);
     }
 
-    // Goal: the ATA descriptor is not required to come first, so the walk must skip
-    // preceding descriptors using their declared lengths rather than assuming offset 8.
+    // The ATA descriptor is not required to come first.
     #[test]
     fn ata_count_is_found_after_another_descriptor() {
         let mut sense = vec![0x72, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16];
@@ -702,9 +643,6 @@ mod tests {
         assert_eq!(ata_count_from_sense(&sense), Some(0x83));
     }
 
-    // Goal: negative space. Anything that is not descriptor-format sense carrying an ATA
-    // descriptor must yield None so the caller falls through rather than inventing a
-    // power state from unrelated bytes.
     #[test]
     fn ata_count_rejects_sense_without_an_ata_descriptor() {
         // Fixed-format sense (0x70) is not descriptor format.
@@ -715,7 +653,6 @@ mod tests {
         let mut other = vec![0x72, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06];
         other.extend_from_slice(&[0x00, 0x04, 0x00, 0x00, 0x00, 0x00]);
         assert_eq!(ata_count_from_sense(&other), None);
-        // Empty and truncated buffers must not panic.
         assert_eq!(ata_count_from_sense(&[]), None);
         assert_eq!(ata_count_from_sense(&[0x72, 0x00]), None);
         // Declares an ATA descriptor but is cut off before the count byte.
@@ -723,8 +660,8 @@ mod tests {
         assert_eq!(ata_count_from_sense(&truncated), None);
     }
 
-    // Goal: a short ATA descriptor means truncated registers, so +5 belongs to the next
-    // descriptor. Decoding it would read 0x00 as Standby and suppress the temp read.
+    // Decoding a short descriptor would read the next descriptor's 0x00 as Standby and suppress
+    // the temp read.
     #[test]
     fn ata_count_rejects_a_short_ata_descriptor() {
         // Declares length 0x06 rather than 0x0C, then a second descriptor behind it.
@@ -735,8 +672,8 @@ mod tests {
         assert_eq!(ata_count_from_sense(&sense), None);
     }
 
-    // Goal: ERR set means no power mode in the registers. A zero count must not decode as
-    // Standby, which would report 0 C for a drive that is awake and heating.
+    // A zero count decoded as Standby under ERR would report 0 C for a drive that is awake and
+    // heating.
     #[test]
     fn ata_count_rejects_a_descriptor_reporting_an_ata_error() {
         let mut errored = ata_sense_with_count(0x00);
@@ -745,28 +682,15 @@ mod tests {
 
         assert_eq!(ata_count_from_sense(&errored), None);
 
-        // Negative space: the same descriptor without ERR still decodes.
         let mut ok = ata_sense_with_count(0x00);
         ok[8 + 13] = 0x50; // DRDY | DSC, no ERR
         assert_eq!(ata_count_from_sense(&ok), Some(0x00));
     }
 
-    // --- run_blocking_with_timeout: timeout & success semantics ---
-    //
-    // The helper is what bounds the blocking ioctl so the
-    // single-threaded runtime isn't stalled on a wedged drive.
-    // Verify that a fast closure returns its value, that a slow
-    // closure produces a typed `TimedOut` within a bounded wall
-    // clock, and that an inner failure is surfaced as the typed
-    // `Inner` variant so callers can discriminate without
-    // string-matching.
-
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn run_blocking_with_timeout_returns_value_when_fast() {
-        // Verifies the happy path: a closure that returns promptly
-        // yields its value unchanged.
         cc_fs::test_runtime(async {
             let result: std::result::Result<u32, BlockingTimeoutError> =
                 run_blocking_with_timeout(Duration::from_secs(1), || Ok(42)).await;
@@ -779,10 +703,6 @@ mod tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn run_blocking_with_timeout_times_out_on_slow_closure() {
-        // Verifies the failure path: a closure that sleeps longer
-        // than the timeout produces the typed `TimedOut` variant
-        // within a bounded wall clock, so the caller is neither
-        // stalled on the blocking pool nor forced to string-match.
         cc_fs::test_runtime(async {
             let start = std::time::Instant::now();
             let result: std::result::Result<u32, BlockingTimeoutError> =
@@ -796,9 +716,8 @@ mod tests {
                 matches!(result, Err(BlockingTimeoutError::TimedOut(_))),
                 "expected TimedOut, got {result:?}"
             );
-            // Generous upper bound: we only require the caller to
-            // have returned well before the 5s sleep would have
-            // completed; avoid flakiness on slow CI.
+            // Generous bound against slow CI: the caller only has to return well before the 5s
+            // sleep would have completed.
             assert!(
                 elapsed < Duration::from_secs(2),
                 "caller was stalled: elapsed={elapsed:?}"
@@ -810,9 +729,6 @@ mod tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn run_blocking_with_timeout_propagates_inner_error() {
-        // Verifies that an Err returned by the blocking closure is
-        // surfaced verbatim as the typed `Inner` variant and is not
-        // masked by the timeout machinery or the `Join` variant.
         cc_fs::test_runtime(async {
             let result: std::result::Result<u32, BlockingTimeoutError> =
                 run_blocking_with_timeout(Duration::from_secs(1), || Err(anyhow!("inner failure")))
@@ -829,20 +745,9 @@ mod tests {
         });
     }
 
-    // --- is_suspended: fallback semantics ---
-    //
-    // Failsafes were tripping because a 400 ms ioctl timeout fell
-    // through to a sysfs read that itself blocked during HDD
-    // spin-up. With the typed-error split, `TimedOut` now returns
-    // `true` (skip sysfs) and only `Inner` keeps the legacy "try
-    // sysfs anyway" behaviour. The `Inner` log fires once per
-    // drive so systems with many drives aren't spammed.
-
     #[test]
     #[serial]
     fn is_suspended_returns_false_when_block_path_is_none() {
-        // Verifies that without a block device path, the suspension
-        // check short-circuits to `false` (try sysfs normally).
         cc_fs::test_runtime(async {
             let state = DrivetempState::default();
             let suspended = is_suspended(&state, Duration::from_secs(1)).await;
@@ -858,12 +763,7 @@ mod tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn is_suspended_returns_false_on_inner_error_and_logs_once_per_drive() {
-        // Verifies the `Inner` fallback: when the drive doesn't
-        // support the ioctl (here simulated by a path that cannot
-        // be opened), `is_suspended` returns `false` so the caller
-        // falls back to direct sysfs reads, and the dedup `Cell`
-        // flips to `true` after the first call so subsequent calls
-        // do not log again.
+        // A path that cannot be opened stands in for a drive without the ioctl.
         cc_fs::test_runtime(async {
             let state = DrivetempState {
                 block_dev_path: Some(PathBuf::from("/dev/__cc_test_nonexistent_block_device__")),

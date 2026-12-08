@@ -6,9 +6,8 @@ use crate::api::Json;
 use crate::device::health::DeviceHealthDto;
 use axum::extract::State;
 
-/// Retrieves the current device-health snapshot: failsafe channels and missing
-/// temp-source references. Clients fetch this once on startup, then track
-/// changes via the `failsafe` / `missing` events on the status SSE stream.
+/// Fetched once at startup; changes arrive as the `failsafe` and `missing` events on the
+/// status SSE stream.
 pub async fn get_all(
     State(AppState {
         device_health_handle,

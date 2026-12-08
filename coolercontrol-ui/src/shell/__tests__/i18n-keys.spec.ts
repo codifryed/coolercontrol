@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Every static translation key used by shell code must resolve in the
-// english locale. Template-literal (dynamic) keys are not covered.
+// The static sweep does not cover template-literal (dynamic) keys.
 
 // devices.ts pulls in Device.ts, whose class-transformer decorators need the polyfill.
 import 'reflect-metadata'
@@ -81,10 +80,8 @@ describe('shell i18n keys', () => {
         expect(missing).toEqual([])
     })
 
-    // The two checks below are the general form of the hand-listed ones above: any key english
-    // has and a locale does not falls back to english mid-screen, and any key a locale still has
-    // after english dropped it is dead weight a prune missed. A locale added 37 keys behind
-    // english before this existed, all of them invisible because nothing compared the sets.
+    // Any key english has and a locale does not falls back to english mid-screen, and any key a
+    // locale still has after english dropped it is dead weight a prune missed.
     it('has every english key in every locale', () => {
         const locales = Object.entries(localeFiles).filter(([path]) => !path.endsWith('.d.ts'))
         expect(locales).toHaveLength(LOCALE_COUNT)
@@ -114,8 +111,7 @@ describe('shell i18n keys', () => {
     })
 
     // ModesPage builds the profile label key as a template literal from whatever the daemon
-    // reports, so the static sweep cannot see these three. A locale missing one shows the
-    // english word beside translated ones, which reads as a bug rather than a gap.
+    // reports, so the static sweep cannot see these three.
     it('resolves every power profile name key in every locale', () => {
         const locales = Object.entries(localeFiles).filter(([path]) => !path.endsWith('.d.ts'))
         expect(locales).toHaveLength(LOCALE_COUNT)
@@ -132,8 +128,7 @@ describe('shell i18n keys', () => {
     })
 
     // The enum labels are picked in a model helper rather than a shell file, so
-    // the sweep above never sees them either. A locale missing one falls back to
-    // english mid-dropdown, which reads as a bug rather than a missing string.
+    // the sweep above never sees them either.
     it('resolves the interface font keys in every locale', () => {
         const locales = Object.entries(localeFiles).filter(([path]) => !path.endsWith('.d.ts'))
         expect(locales).toHaveLength(LOCALE_COUNT)
@@ -170,8 +165,7 @@ describe('shell i18n keys', () => {
     })
 
     // ChainStrip and DevicePage build these keys as template literals, so the static sweep
-    // above cannot see them and neither can an unused-key prune. Both sets are driven from
-    // the same exported arrays the components use, so the check cannot drift from the code.
+    // above cannot see them and neither can an unused-key prune.
     it('resolves every dynamic chain and sensor destination key in every locale', () => {
         const locales = Object.entries(localeFiles).filter(([path]) => !path.endsWith('.d.ts'))
         expect(locales).toHaveLength(LOCALE_COUNT)

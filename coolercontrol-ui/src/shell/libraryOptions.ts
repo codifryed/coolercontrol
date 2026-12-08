@@ -1,12 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The Library folders, as option groups for the pickers that choose a profile
-// or a function. The picker reads exactly like the panel: folders and loose
-// entities in the same interleaved order, each run of loose entities its own
-// unlabelled group. That takes a group id, since a label cannot key two of
-// them. Empty groups drop out, so a user with no folders sees exactly the flat
-// list they see today.
+// The picker reads exactly like the panel. Each run of loose entities is its own
+// unlabelled group, keyed by id since a label cannot key two of them.
 
 import { mdiFolderOutline } from '@mdi/js'
 import type { MenuOrderIds } from '@/models/UISettings.ts'
@@ -65,9 +61,8 @@ export function libraryOptionGroups(
     return groups
 }
 
-// The default function is never listed in the panel, so the folders know
-// nothing about it and it would sort to the bottom as an unfiled entity. The
-// pickers do offer it, and it belongs first, where it has always been.
+// The default function is never listed in the panel, so the folders know nothing
+// about it and it would sort to the bottom as an unfiled entity. Pickers offer it first.
 export function withLeadingOption(
     groups: UiOptionGroup[],
     option: UiGroupedOption | undefined,

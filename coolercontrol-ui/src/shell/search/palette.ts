@@ -1,15 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Open state for the palette, shared by the header trigger, the ctrl+k binding
-// in ShellLayout, and the palette itself.
-
 import { ref } from 'vue'
 
 export const paletteOpen = ref(false)
 
-// How it was opened, which decides where focus goes when it closes. See
-// shouldRestoreFocus.
 export const openedByKeyboard = ref(false)
 
 export function openPalette(fromKeyboard: boolean = false): void {
@@ -18,9 +13,7 @@ export function openPalette(fromKeyboard: boolean = false): void {
 }
 
 /**
- * Whether closing should hand focus back to the header trigger.
- *
- * Reka restores it by default, and a close driven by Escape counts as
+ * Reka restores focus by default, and a close driven by Escape counts as
  * keyboard-originated, so :focus-visible paints a ring on whatever receives it.
  *
  * - Took a result: no. The user is on a new page or in another dialog; there is

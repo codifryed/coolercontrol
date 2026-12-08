@@ -25,7 +25,6 @@ use super::{
 use crate::cc_fs;
 use crate::config_validate;
 
-/// Number of automatic backups retained.
 pub const AUTO_KEEP: u32 = 20;
 
 /// How long after an attempt a change is backed up again. A burst of edits in the
@@ -37,22 +36,14 @@ const CHANGE_INTERVAL: Duration = Duration::from_hours(1);
 /// take one; a backup still holds them.
 const UI_SETTINGS_FILE: &str = "config-ui.json";
 
-/// What an automatic backup attempt did.
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Written(PathBuf),
-    /// The files equal those of the newest automatic backup.
     Unchanged,
-    /// The daemon cannot load this file.
-    Invalid {
-        name: String,
-        error: String,
-    },
-    /// No config file exists yet.
+    Invalid { name: String, error: String },
     Empty,
 }
 
-/// Takes the automatic backups, one at a time, and keeps when the last was tried.
 #[derive(Debug)]
 pub struct AutoBackups {
     config_dir: PathBuf,
@@ -81,9 +72,8 @@ impl AutoBackups {
         *last_attempt = Some(Instant::now());
     }
 
-    /// Backs up the config before the daemon changes a file, once the last attempt
-    /// is `CHANGE_INTERVAL` old. Awaited before the write, so the backup holds the
-    /// files as they were. The clock starts at startup, which captured them then.
+    /// Awaited before the write, so the backup holds the files as they were. The
+    /// clock starts at startup, which captured them then.
     pub async fn before_change(&self) {
         let mut last_attempt = self.last_attempt.lock().await;
         if is_due(*last_attempt, Instant::now()).not() {
@@ -93,7 +83,6 @@ impl AutoBackups {
         *last_attempt = Some(Instant::now());
     }
 
-    /// Takes one backup and logs what came of it.
     async fn attempt(&self, reason: Reason) {
         let kind = reason.as_str();
         let now = chrono::Local::now();
@@ -113,11 +102,8 @@ impl AutoBackups {
     }
 }
 
-/// Backs up the config in `config_dir` before a restore overwrites it with
-/// `restoring`, dated `now`. Skipped, like any automatic backup, when a file is invalid or
-/// nothing changed since the newest one. Fails only when the backup could not be
-/// written, so the restore stops instead of overwriting the config with no copy of
-/// it.
+/// Fails only when the backup could not be written, so the restore stops instead
+/// of overwriting the config with no copy of it.
 pub async fn snapshot_before_restore(
     config_dir: &Path,
     backups_dir: &Path,
@@ -152,8 +138,7 @@ pub async fn snapshot_before_restore(
     Ok(())
 }
 
-/// The valid config files in `config_dir` that `restoring` overwrites with other
-/// contents. With no backup taken, what they held is gone. Credentials are left
+/// With no backup taken, what these files held is gone. Credentials are left
 /// out: no automatic backup ever holds them.
 async fn valid_files_overwritten(config_dir: &Path, restoring: &[CapturedFile]) -> Vec<String> {
     let reports = config_validate::check_dir(config_dir).await;
@@ -181,8 +166,6 @@ async fn valid_files_overwritten(config_dir: &Path, restoring: &[CapturedFile]) 
     lost
 }
 
-/// True when a change is to be backed up first: nothing was tried yet, or the
-/// last attempt is `CHANGE_INTERVAL` old.
 fn is_due(last_attempt: Option<Instant>, now: Instant) -> bool {
     match last_attempt {
         None => true,
@@ -190,8 +173,6 @@ fn is_due(last_attempt: Option<Instant>, now: Instant) -> bool {
     }
 }
 
-/// `upgrade` when the newest backup of either kind was made by another daemon
-/// version, `startup` otherwise.
 async fn startup_reason(backups_dir: &Path) -> Reason {
     let Some(newest) = all_backup_dirs(backups_dir).into_iter().next() else {
         return Reason::Startup;
@@ -202,10 +183,8 @@ async fn startup_reason(backups_dir: &Path) -> Reason {
     }
 }
 
-/// Backs up the config files in `config_dir` into the automatic rotation, unless
-/// one is invalid or nothing but the UI's settings changed since the newest
-/// automatic backup. Before a restore they count too, as the restore replaces them.
-/// The backup is dated `now`.
+/// Before a restore the UI's settings count as a change too, as the restore
+/// replaces them.
 async fn create_auto_backup(
     config_dir: &Path,
     backups_dir: &Path,
@@ -234,15 +213,12 @@ async fn create_auto_backup(
     Ok(Outcome::Written(dir))
 }
 
-/// The first file the daemon could not load, with why.
 fn first_invalid(files: &[CapturedFile]) -> Option<(String, String)> {
     files.iter().find_map(|file| {
         config_validate::loader_error(&file.name, &file.bytes).map(|err| (file.name.clone(), err))
     })
 }
 
-/// True when the newest backup in `rotation_dir` holds exactly `files`, byte for
-/// byte, the UI's settings aside unless `ui_counts`.
 async fn newest_holds(rotation_dir: &Path, files: &[CapturedFile], ui_counts: bool) -> bool {
     // Read from the config files, so one each at most.
     assert!(files.len() <= config_validate::CONFIG_FILE_NAMES.len());
@@ -316,9 +292,6 @@ mod tests {
             .unwrap()
     }
 
-    /// Goal: a backup lands in the automatic rotation with its reason and the files
-    /// byte for byte; an unchanged config makes no second one, and a change does.
-    /// Method: back up twice, change a file, back up again.
     #[test]
     fn writes_once_per_change() {
         crate::rt::test_runtime(async {
@@ -356,10 +329,6 @@ mod tests {
         });
     }
 
-    /// Goal: a change to the UI's settings alone makes no backup at a start or a
-    /// change, so a UI session between starts does not fill the rotation; before a
-    /// restore it does, since the restore replaces them, and every backup holds the
-    /// current ones. Method: change only config-ui.json, then try each reason.
     #[test]
     fn ui_settings_alone_are_no_change_but_before_a_restore() {
         crate::rt::test_runtime(async {
@@ -397,8 +366,6 @@ mod tests {
         });
     }
 
-    /// Goal: a file appearing or going away counts as a change. Method: back up one
-    /// file, add a second, back up, remove it, back up.
     #[test]
     fn a_new_or_removed_file_is_a_change() {
         crate::rt::test_runtime(async {
@@ -423,9 +390,6 @@ mod tests {
         });
     }
 
-    /// Goal: no backup while any file is invalid, and none of an empty config dir.
-    /// Method: back up a dir holding one broken file, then an empty dir, and check
-    /// that the backups directory was never created.
     #[test]
     fn skips_invalid_and_empty_configs() {
         crate::rt::test_runtime(async {
@@ -449,9 +413,6 @@ mod tests {
         });
     }
 
-    /// Goal: the automatic rotation keeps the newest `AUTO_KEEP` and leaves the
-    /// manual backups alone. Method: add a manual backup, take more automatic ones
-    /// than the rotation keeps, then count both.
     #[test]
     fn rotation_keeps_the_newest_and_spares_manual_backups() {
         crate::rt::test_runtime(async {
@@ -483,10 +444,6 @@ mod tests {
         });
     }
 
-    /// Goal: a restore with no backup first loses only the valid files it overwrites
-    /// with other contents: not the invalid file it repairs, not a file it leaves
-    /// as it was, and not the credentials. Method: an invalid modes.json and a valid
-    /// alerts.json, restored over first with other alerts, then with the same.
     #[test]
     fn a_restore_loses_only_valid_files_it_changes() {
         crate::rt::test_runtime(async {
@@ -515,8 +472,6 @@ mod tests {
         });
     }
 
-    /// Goal: a change is backed up when nothing was tried yet, or the last attempt is
-    /// an hour old, and not sooner. Method: probe the boundary on both sides.
     #[test]
     fn is_due_after_the_interval_only() {
         let start = Instant::now();
@@ -529,9 +484,6 @@ mod tests {
         assert!(is_due(Some(just_before), start).not());
     }
 
-    /// Goal: the first change backs up, and changes within the hour after an attempt
-    /// do not, even when the files changed. Method: call before each of two changes,
-    /// then after a startup backup.
     #[test]
     fn before_change_backs_up_once_per_interval() {
         crate::rt::test_runtime(async {
@@ -557,9 +509,6 @@ mod tests {
         });
     }
 
-    /// Goal: a start after a version change is labelled `upgrade`, any other start
-    /// `startup`, and each start records the attempt. Method: start with no backups,
-    /// then with a newest backup from another version.
     #[test]
     fn startup_labels_an_upgrade() {
         crate::rt::test_runtime(async {

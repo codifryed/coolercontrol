@@ -16,11 +16,8 @@ export class TempStatus {
 export class ChannelStatus {
     readonly name: string
     readonly rpm?: number
-    // We want to deal with duty values as integers in the UI. Reasons being ease of display and that we need to also set
-    // duty values as integers and not floats. Duties come as floats due to the fact that there is a calculation in the
-    // backend from the raw bit values to product 0-100 duty percent values, and floats are very useful for backend
-    // calculations without having to convert those number types all the time.
-    // Due to the above, the best and easiest approach currently is to be to round the duty values in the UI.
+    // The daemon sends float duties from its raw-to-percent conversion; the UI shows and
+    // writes integers.
     @Transform(({ value }) => (value != null ? Math.round(value) : value))
     readonly duty?: number
     readonly freq?: number
@@ -44,9 +41,6 @@ export class ChannelStatus {
     }
 }
 
-/**
- * A Model which contains various applicable device statuses
- */
 export class Status {
     readonly timestamp: string
 

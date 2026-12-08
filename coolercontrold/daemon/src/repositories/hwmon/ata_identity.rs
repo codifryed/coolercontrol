@@ -55,11 +55,9 @@ pub struct AtaIdentity {
     pub capacity_bytes: Option<u64>,
     pub rotation_rate: Option<RotationRate>,
     pub form_factor: Option<&'static str>,
-    /// The link the drive is on, as `SATA 6.0 Gb/s`.
     pub interface: Option<&'static str>,
 }
 
-/// How fast the drive's platters turn, or that it has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RotationRate {
     SolidState,
@@ -76,11 +74,10 @@ impl fmt::Display for RotationRate {
 }
 
 impl AtaIdentity {
-    /// Whether the drive's SCSI model bears this identity out. The kernel makes the SCSI model
-    /// of the first 16 characters of the ATA one, and a USB bridge may split the ATA model into
-    /// the SCSI vendor and model, which leaves the SCSI model as a later part of it. A page whose
-    /// model holds the SCSI one nowhere was filled some other way, as in another byte order, and
-    /// reads as plausible garbage.
+    /// The kernel makes the SCSI model of the first 16 characters of the ATA one, and a USB
+    /// bridge may split the ATA model into the SCSI vendor and model, which leaves the SCSI
+    /// model as a later part of it. A page whose model holds the SCSI one nowhere was filled
+    /// some other way, as in another byte order, and reads as plausible garbage.
     pub fn is_confirmed_by(&self, scsi_model: &str) -> bool {
         let scsi_model = scsi_model.trim();
         if scsi_model.is_empty() {
@@ -92,7 +89,7 @@ impl AtaIdentity {
     }
 }
 
-/// Reads the drive's ATA identity. `Ok(None)` for a device that is not a SATA drive.
+/// `Ok(None)` for a device that is not a SATA drive.
 ///
 /// # Errors
 ///
@@ -170,8 +167,8 @@ fn double_word(identify_data: &[u8], index: usize) -> Option<u32> {
     Some(u32::from(high) << 16 | u32::from(low))
 }
 
-/// The drive's size: its sector count times its logical sector size. A drive too old for 48-bit
-/// addresses states its size in the 28-bit count, and what its 48-bit words hold means nothing.
+/// A drive too old for 48-bit addresses states its size in the 28-bit count, and what its
+/// 48-bit words hold means nothing.
 fn capacity_bytes(identify_data: &[u8]) -> Option<u64> {
     let command_sets = word(identify_data, WORD_COMMAND_SETS)?;
     let has_48_bit_addresses = command_sets & 0xC400 == 0x4400;
@@ -190,7 +187,6 @@ fn capacity_bytes(identify_data: &[u8]) -> Option<u64> {
     sectors.checked_mul(sector_bytes(identify_data)?)
 }
 
-/// The logical sector size in bytes: 512 unless the drive states another.
 fn sector_bytes(identify_data: &[u8]) -> Option<u64> {
     let size_info = word(identify_data, WORD_SECTOR_SIZE_INFO)?;
     let is_valid = size_info & 0xC000 == 0x4000;
@@ -218,8 +214,6 @@ fn rotation_rate(identify_data: &[u8]) -> Option<RotationRate> {
         .then_some(RotationRate::Rpm(rate))
 }
 
-/// The nominal form factor. None for a drive that does not report one, and for a code the
-/// standard has not defined.
 fn form_factor(identify_data: &[u8]) -> Option<&'static str> {
     match word(identify_data, WORD_FORM_FACTOR)? & 0x000F {
         1 => Some("5.25 inch"),
@@ -235,8 +229,7 @@ fn form_factor(identify_data: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// The speed the SATA link was negotiated at. A drive that does not report it leaves the word
-/// zero, or all ones.
+/// A drive that does not report the link speed leaves the word zero, or all ones.
 fn interface(identify_data: &[u8]) -> Option<&'static str> {
     let current = word(identify_data, WORD_SATA_CURRENT)?;
     if current == 0xFFFF {
@@ -288,9 +281,7 @@ mod tests {
         0xff, 0xff, 0xff, 0x0f, 0x00, 0x00, 0x07, 0x00, 0x03, 0x00, 0x78, 0x00,
     ];
 
-    /// Goal: the whole model and firmware revision come out of a real drive's page, where SCSI
-    /// shows only `INTEL SSDSA2BW16` and `4PC1`.
-    /// Method: parse the page as it was read.
+    /// SCSI shows only `INTEL SSDSA2BW16` and `4PC1` for this drive.
     #[test]
     fn a_real_page_gives_the_whole_model() {
         let identity = parse(&INTEL_320_PAGE).unwrap();
@@ -298,9 +289,6 @@ mod tests {
         assert_eq!(identity.firmware_revision.as_deref(), Some("4PC1LE04"));
     }
 
-    /// Goal: a drive states its size, rotation rate, form factor and link speed.
-    /// Method: the words a 2 TB 5400 RPM laptop drive reports, then a solid state drive with
-    /// 4096 byte sectors, then a drive too old for a 48-bit sector count.
     #[test]
     fn a_whole_page_gives_the_drive_facts() {
         let mut page = whole_page();
@@ -333,10 +321,6 @@ mod tests {
         assert_eq!(identity.capacity_bytes, Some(0x0001_2000 * 512));
     }
 
-    /// Goal: the 48-bit sector count is believed only from a drive that says it has 48-bit
-    /// addresses, and any other drive's size is its 28-bit count.
-    /// Method: both counts set, under a word 83 without the bit, then one whose validity bits
-    /// are wrong each way, then the valid one.
     #[test]
     fn the_48_bit_count_needs_48_bit_addresses() {
         let mut page = whole_page();
@@ -359,9 +343,6 @@ mod tests {
         assert_eq!(identity.capacity_bytes, Some(2_000_398_934_016));
     }
 
-    /// Goal: a fact the drive does not report is left out, and never guessed.
-    /// Method: the real page cut where it was kept, a whole page of unset words, then words
-    /// holding reserved values.
     #[test]
     fn unreported_drive_facts_are_left_out() {
         let cut_short = parse(&INTEL_320_PAGE).unwrap();
@@ -395,8 +376,6 @@ mod tests {
         assert_eq!(RotationRate::SolidState.to_string(), "Solid State");
     }
 
-    /// Goal: a page that is not a drive's IDENTIFY answer gives nothing, and never a guess.
-    /// Method: the real page, cut short, under another page code, and as an ATAPI answer.
     #[test]
     fn other_pages_give_nothing() {
         assert_eq!(parse(&[]), None);
@@ -416,8 +395,6 @@ mod tests {
         assert_eq!(parse(&blank_page), None);
     }
 
-    /// Goal: a field holding anything but printable ASCII is left out, and the others are kept.
-    /// Method: a control byte and a high byte in the model, with NUL and space padding accepted.
     #[test]
     fn a_field_that_is_not_text_is_left_out() {
         assert_eq!(ata_string(b"BA  ").as_deref(), Some("AB"));
@@ -434,10 +411,6 @@ mod tests {
         assert_eq!(identity.firmware_revision.as_deref(), Some("4PC1LE04"));
     }
 
-    /// Goal: an identity is believed only when its model holds the SCSI model, which the kernel
-    /// cuts to 16 characters and a USB bridge may strip the vendor from.
-    /// Method: the real drive's two models, the model as a bridge would give it, then a model
-    /// in the other byte order, a blank SCSI model, and an identity without a model.
     #[test]
     fn only_the_scsi_model_confirms_an_identity() {
         let identity = parse(&INTEL_320_PAGE).unwrap();
@@ -455,9 +428,6 @@ mod tests {
         assert!(without_model.is_confirmed_by("INTEL SSDSA2BW16").not());
     }
 
-    /// Goal: the page is read from the drive's device directory, and a device without one is
-    /// simply not a SATA drive.
-    /// Method: an hwmon directory whose `device` holds the page, then one that holds nothing.
     #[test]
     fn the_page_is_read_from_the_device() {
         cc_fs::test_runtime(async {

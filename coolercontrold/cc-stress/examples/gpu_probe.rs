@@ -8,8 +8,8 @@
 //! Usage: `gpu_probe [seconds] [variant ...]`
 //!
 //! Variants are `<shader>-<loop>-<iters>-<reps>-<inflight>`, e.g.
-//! `orig-drain-64-4-1` reproduces the current shipped configuration and
-//! `fma4-drain-16-1-1` the highest-power one measured so far.
+//! `fma4-drain-16-1-1`. The default, `shipped-drain-48-1-1`, reproduces what
+//! `run_gpu_stress` runs.
 //!
 //! Only AMD is wired up for sampling (`gpu_busy_percent` + hwmon); on other
 //! vendors run it alongside an external power monitor.
@@ -34,7 +34,6 @@ const BUF_DISCRETE: u64 = 256 * 1024 * 1024;
 const BUF_INTEGRATED: u64 = 16 * 1024 * 1024;
 const MAX_WORKGROUPS_PER_DIM: u32 = 65535;
 
-/// Sysfs sample of what the GPU is actually doing.
 #[derive(Default, Clone, Copy)]
 struct Sample {
     busy: f64,
@@ -81,8 +80,8 @@ fn find_paths() -> Option<(String, String)> {
     None
 }
 
-/// The shipped shader: every transcendental argument derives from the loop
-/// index, so a driver compiler can constant-fold the whole body.
+/// Every transcendental argument derives from the loop index, so a driver
+/// compiler can constant-fold the whole body.
 fn shader_orig(vec4_count: u32, stride: u32, iters: u32) -> String {
     format!(
         r"
@@ -111,9 +110,43 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     )
 }
 
-/// Four independent dense-FMA chains. Coefficients are constant but the
-/// accumulators come from memory, so nothing folds, and the four chains give
-/// the scheduler enough ILP to keep a wide modern ALU saturated.
+/// A copy of `stress_shader_source` in cc-stress, with the iteration count as
+/// a parameter: four independent FMA chains seeded from memory.
+fn shader_shipped(vec4_count: u32, stride: u32, iters: u32) -> String {
+    format!(
+        r"
+@group(0) @binding(0) var<storage, read> src: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> dst: array<vec4<f32>>;
+const N: u32 = {vec4_count}u;
+const STRIDE: u32 = {stride}u;
+const ITERS: u32 = {iters}u;
+@compute @workgroup_size({WORKGROUP})
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let idx = gid.y * STRIDE + gid.x;
+    if idx >= N {{ return; }}
+    let s = src[idx];
+    var a0 = s + vec4<f32>(0.01);
+    var a1 = s * 1.1 + vec4<f32>(0.30);
+    var a2 = s * 0.7 + vec4<f32>(0.90);
+    var a3 = s * 1.3 + vec4<f32>(0.50);
+    let k = vec4<f32>(0.999);
+    let c = vec4<f32>(0.001);
+    for (var i: u32 = 0u; i < ITERS; i = i + 1u) {{
+        a0 = fma(a0, k, c);
+        a1 = fma(a1, k, c);
+        a2 = fma(a2, k, c);
+        a3 = fma(a3, k, c);
+    }}
+    dst[idx] = clamp(a0 + a1 + a2 + a3, vec4<f32>(-1.0), vec4<f32>(1.0));
+}}
+"
+    )
+}
+
+/// Four dense-FMA chains, cross-coupled every step. Coefficients are
+/// constant but the accumulators come from memory, so nothing folds, and the
+/// four chains give the scheduler enough ILP to keep a wide modern ALU
+/// saturated.
 fn shader_fma4(vec4_count: u32, stride: u32, iters: u32) -> String {
     format!(
         r"
@@ -296,6 +329,7 @@ async fn run_variant(
     let stride = dispatch_x * WORKGROUP;
 
     let src = match v.shader.as_str() {
+        "shipped" => shader_shipped(vec4_count, stride, iters),
         "orig" => shader_orig(vec4_count, stride, iters),
         "fma4" => shader_fma4(vec4_count, stride, iters),
         "mix4" => shader_mix4(vec4_count, stride, iters),
@@ -352,7 +386,6 @@ async fn run_variant(
         })
         .collect();
 
-    // Sampler thread: sysfs is the same source the daemon reads.
     let stop = Arc::new(AtomicBool::new(false));
     let samples = Arc::new(std::sync::Mutex::new(Vec::<(Instant, Sample)>::new()));
     let sampler = {
@@ -433,7 +466,7 @@ fn main() {
     let secs: u64 = args.next().unwrap_or_else(|| "15".into()).parse().unwrap();
     let specs: Vec<String> = args.collect();
     let specs = if specs.is_empty() {
-        vec!["orig-drain-64-4-1".to_string()]
+        vec!["shipped-drain-48-1-1".to_string()]
     } else {
         specs
     };

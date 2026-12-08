@@ -11,20 +11,20 @@ use toml_edit::DocumentMut;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServiceManifest {
-    pub id: String,                // required for all service plugins
-    pub service_type: ServiceType, // required for all service plugins
+    pub id: String,
+    pub service_type: ServiceType,
     pub description: Option<String>,
     pub version: Option<String>,
     pub url: Option<String>,
     pub executable: Option<PathBuf>, // required IF user wants to have the service managed
-    pub args: Vec<String>,           // if needed (set log level, etc.) "--arg1 --arg2"
-    pub envs: Vec<EnvVar>,           // if needed (set log level, etc.) "ENV1=value1 ENV2=value2"
-    pub address: ConnectionType,     // required for all device service plugins
+    pub args: Vec<String>,
+    pub envs: Vec<EnvVar>,
+    pub address: ConnectionType,
     /// Whether a TCP address is reached over TLS. Absent lets the token decide; see
     /// `trust::LinkPlan`. Only a plugin author knows whether their server terminates TLS,
     /// so their declaration wins over the default.
     pub tls: Option<bool>,
-    pub privileged: bool, // for device service plugins (false by default)
+    pub privileged: bool, // runs as root instead of the plugin user (false by default)
     pub proxy: Option<ProxyConfig>, // for plugins that expose a local HTTP API
     pub path: PathBuf,    // This plugin's folder path
 }
@@ -43,8 +43,7 @@ impl ServiceManifest {
             _ => return Err(anyhow!("Invalid service type")),
         };
         // These three reach only the API and the UI: the generated unit's `Description=`
-        // is built from the already strictly validated `id`. They were being run through
-        // the unit-field allowlist anyway, which silently deleted ordinary punctuation.
+        // is built from the already strictly validated `id`.
         let description = Self::get_optional_string(document, "description")
             .map(|d| validate_field("description", &d))
             .transpose()?;
@@ -69,9 +68,8 @@ impl ServiceManifest {
         let address = Self::get_address(document, &id, &service_type)?;
         // Absent is meaningful here, so this stays an `Option` rather than defaulting.
         let tls = document.get("tls").and_then(toml_edit::Item::as_bool);
-        // A mistyped `privileged` used to fall back to `false` without a word. It fails
-        // safe, but a plugin that needs root then starts unprivileged and misbehaves for
-        // a reason nothing points at.
+        // Falling back to `false` on a mistyped `privileged` fails safe, but a plugin that
+        // needs root then starts unprivileged and misbehaves for a reason nothing points at.
         let privileged = match document.get("privileged") {
             None => false,
             Some(item) => item
@@ -112,11 +110,9 @@ impl ServiceManifest {
         Ok(())
     }
 
-    /// The proxy configuration, or `None` when the plugin has no proxy or disabled it.
-    ///
-    /// Every problem here used to yield `None`, which silently disabled the proxy: a
-    /// privileged port, a missing port, or a `proxy = { ... }` inline table, since the
-    /// old code matched only a `[proxy]` table and an inline one is a value.
+    /// `None` when the plugin has no proxy or disabled it. Every other problem is an error,
+    /// since a silently disabled proxy gives the author nothing to go on. An inline
+    /// `proxy = { ... }` table is a value, hence `as_table_like`.
     fn get_proxy(document: &DocumentMut) -> Result<Option<ProxyConfig>> {
         let Some(item) = document.get("proxy") else {
             return Ok(None);
@@ -138,8 +134,6 @@ impl ServiceManifest {
             .context("Service manifest proxy.port is required when the proxy is enabled")?
             .as_integer()
             .context("Service manifest proxy.port should be an integer")?;
-        // Below 1024 needs privileges the plugin user does not have, so a proxy there
-        // could never bind.
         let port = u16::try_from(port_value)
             .ok()
             .filter(|&port| port >= PROXY_PORT_MIN)
@@ -153,8 +147,6 @@ impl ServiceManifest {
         Ok(Some(ProxyConfig { port }))
     }
 
-    /// Where a device service is reached, defaulting to a socket named after the plugin.
-    ///
     /// Only a device service connects anywhere, so an integration service is left with no
     /// address even when its manifest names one.
     fn get_address(
@@ -177,12 +169,8 @@ impl ServiceManifest {
         Ok(ConnectionType::Tcp(address))
     }
 
-    /// `args` as either a whitespace-separated string or an array of arguments.
-    ///
     /// The array form is the only way to pass an argument that contains whitespace: the
-    /// string form has to split somewhere, and it splits on whitespace. It also cannot
-    /// produce an empty argument, which the old parser did whenever an argument consisted
-    /// entirely of characters it stripped.
+    /// string form has to split somewhere, and it splits on whitespace.
     ///
     /// Values are taken verbatim. Making them safe belongs to whichever init system file
     /// they are written into, and only that layer knows what needs escaping there.
@@ -209,12 +197,8 @@ impl ServiceManifest {
         Ok(text.split_whitespace().map(str::to_string).collect())
     }
 
-    /// `envs` as either a whitespace-separated `KEY=value` string or a table.
-    ///
     /// The table form is the only way to give a value containing whitespace, and the only
-    /// one in which a malformed entry cannot be written. In the string form a token
-    /// without an `=` used to be dropped without a word, which turned a typo into a
-    /// missing variable the author had no way to notice.
+    /// one in which a malformed entry cannot be written.
     fn get_envs(document: &DocumentMut) -> Result<Vec<EnvVar>> {
         let Some(item) = document.get("envs") else {
             return Ok(Vec::new());
@@ -257,7 +241,6 @@ impl ServiceManifest {
     }
 }
 
-/// Configuration for a plugin's local HTTP proxy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyConfig {
     /// The loopback port the plugin's HTTP server listens on.
@@ -281,11 +264,9 @@ pub enum ConnectionType {
 /// plugin user does not have.
 const PROXY_PORT_MIN: u16 = 1024;
 
-/// Checks that a non-path address is something a URI can be built from.
-///
-/// Anything at all used to be accepted, so `address = "not a hostname"` parsed happily
-/// and then failed at connect time with an opaque URI error that named neither the
-/// manifest nor the field.
+/// Checks that a non-path address is something a URI can be built from, so a bad one fails
+/// here rather than at connect time with an opaque URI error naming neither the manifest
+/// nor the field.
 ///
 /// Deliberately not a full hostname grammar: this rejects what cannot possibly reach the
 /// right target, and leaves the resolver to judge whether a well-formed host exists.
@@ -376,17 +357,14 @@ fn malformed_address(address: &str) -> anyhow::Error {
     )
 }
 
-/// Rejects the one thing no manifest field may contain.
-///
 /// A control character is the only universal hazard: a newline injects a directive into a
 /// generated unit file or a statement into an `OpenRC` script, and a NUL cannot survive a
 /// syscall. Every other character is the generated file's problem to escape, which is why
-/// the escaping now lives in `service_management` next to the syntax it has to satisfy.
+/// the escaping lives in `service_management` next to the syntax it has to satisfy.
 ///
-/// This replaces an allowlist that deleted anything it did not recognise. That silently
-/// corrupted ordinary values: `--rate 50%` reached the plugin as `--rate 50`, and
-/// `--listen=[::1]:8080` lost its brackets. Rejecting is loud, and a control character in
-/// a manifest is always an authoring mistake rather than something to salvage.
+/// Rejects rather than strips: stripping silently corrupted ordinary values (`--rate 50%`
+/// reached the plugin as `--rate 50`), and a control character in a manifest is always an
+/// authoring mistake rather than something to salvage.
 fn validate_field(field_name: &str, value: &str) -> Result<String> {
     if let Some(found) = value.chars().find(|c| c.is_control()) {
         return Err(anyhow!(
@@ -397,8 +375,6 @@ fn validate_field(field_name: &str, value: &str) -> Result<String> {
     Ok(value.to_string())
 }
 
-/// One environment variable handed to a plugin's service.
-///
 /// A named type rather than a `(String, String)`, so a name can only be validated once,
 /// here, and no consumer downstream can pair the halves the wrong way round.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -471,9 +447,9 @@ mod tests {
         ServiceManifest::from_document(&doc, PathBuf::from("/tmp/test"))
     }
 
-    /// Goal: `tls` has three meanings, not two. Absent must stay absent rather than
-    /// collapsing to `false`, because absent is what hands the decision to the token and
-    /// a silent `false` would strip the token from every remote that has one.
+    /// Absent must stay absent rather than collapsing to `false`: absent is what hands the
+    /// decision to the token, and a silent `false` would strip the token from every remote
+    /// that has one.
     #[test]
     fn test_tls_field_distinguishes_absent_from_false() {
         let absent = parse_manifest(&make_manifest_toml(&[])).unwrap();
@@ -486,8 +462,8 @@ mod tests {
         assert_eq!(on.tls, Some(true));
     }
 
-    /// Goal: a non-boolean `tls` must not be read as an opinion. Treating a stray string
-    /// as `false` would silently disable TLS on a link that carries a token.
+    /// Treating a stray string as `false` would silently disable TLS on a link that carries
+    /// a token.
     #[test]
     fn test_non_boolean_tls_is_ignored() {
         let manifest = parse_manifest(&make_manifest_toml(&[("tls", "\"yes\"")])).unwrap();
@@ -556,9 +532,6 @@ mod tests {
         assert_eq!(manifest.id, id);
     }
 
-    /// Goal: an address that cannot become a URI is refused where the message can name
-    /// the manifest. It used to parse happily and fail much later inside the gRPC client,
-    /// with nothing pointing back at the field that was wrong.
     #[test]
     fn test_malformed_tcp_address_rejected() {
         for bad in [
@@ -579,9 +552,8 @@ mod tests {
         }
     }
 
-    /// Goal: a host that changes what `http://{address}` means is refused here rather
-    /// than quietly connecting elsewhere. `a/b:80` parses as host `a` with path `/b:80`,
-    /// and `u@h:80` as userinfo, so both reach a target the author never wrote.
+    /// `a/b:80` parses as host `a` with path `/b:80`, and `u@h:80` as userinfo, so both
+    /// reach a target the author never wrote.
     #[test]
     fn test_host_that_would_reparse_as_a_uri_rejected() {
         for bad in ["a/b:11987", "u@h:11987", "h?x:11987", "h#x:11987"] {
@@ -590,9 +562,6 @@ mod tests {
         }
     }
 
-    /// Goal: an unbracketed IPv6 literal is refused, and the message says to bracket it.
-    /// It used to be accepted as unambiguous, but `http://::1:11987` is not a URI, so it
-    /// still failed at connect time with the opaque error this check replaced.
     #[test]
     fn test_unbracketed_ipv6_address_rejected() {
         let toml = make_manifest_toml(&[("address", "\"::1:11987\"")]);
@@ -600,8 +569,6 @@ mod tests {
         assert!(error.contains("[::1]:11987"), "{error}");
     }
 
-    /// Goal: every shape that must keep working, so the new check cannot turn a valid
-    /// address away.
     #[test]
     fn test_valid_addresses_accepted() {
         for good in [
@@ -623,7 +590,6 @@ mod tests {
         }
     }
 
-    /// Goal: an absolute path is a Unix socket and is not held to the host:port rule.
     #[test]
     fn test_absolute_address_is_a_unix_socket() {
         let toml = make_manifest_toml(&[("address", "\"/run/my plugin.sock\"")]);
@@ -634,9 +600,6 @@ mod tests {
         );
     }
 
-    /// Goal: an integration service has nothing to connect to, so it gets no address even
-    /// when its manifest names one. This also pins the default a device service falls
-    /// back to, which the old code reached through a branch that could never run.
     #[test]
     fn test_address_defaults_only_for_a_device_service() {
         let device = parse_manifest(&make_manifest_toml(&[])).unwrap();
@@ -657,9 +620,6 @@ mod tests {
         assert_eq!(addressed_integration.address, ConnectionType::None);
     }
 
-    /// Goal: a mistyped `privileged` says so. Falling back to `false` is safe but silent,
-    /// so a plugin that needs root starts unprivileged and fails for a reason nothing
-    /// points at.
     #[test]
     fn test_non_boolean_privileged_rejected() {
         for bad in ["\"true\"", "1", "\"yes\""] {
@@ -673,8 +633,6 @@ mod tests {
         );
     }
 
-    /// Goal: a proxy the daemon cannot honour is an error, not a silent omission. Every
-    /// one of these used to disable the proxy without a word.
     #[test]
     fn test_unusable_proxy_rejected() {
         for bad in [
@@ -691,9 +649,6 @@ mod tests {
         }
     }
 
-    /// Goal: an inline `proxy` table works. The old code matched only a `[proxy]` table,
-    /// and an inline table is a value, so `proxy = { enabled = true, port = 8080 }` was
-    /// silently ignored and the proxy never came up.
     #[test]
     fn test_inline_proxy_table_is_honoured() {
         let toml = make_manifest_toml(&[("proxy", "{ enabled = true, port = 8080 }")]);
@@ -701,17 +656,12 @@ mod tests {
         assert_eq!(manifest.proxy.map(|proxy| proxy.port), Some(8080));
     }
 
-    /// Goal: a disabled proxy needs no port and is not an error, which is the normal way
-    /// to turn one off.
     #[test]
     fn test_disabled_proxy_needs_no_port() {
         let toml = make_manifest_toml(&[("proxy", "{ enabled = false }")]);
         assert!(parse_manifest(&toml).unwrap().proxy.is_none());
     }
 
-    /// Goal: a control character is refused rather than deleted. A newline in `args`
-    /// would inject a directive into the generated unit, and the old parser dropped it
-    /// silently, which meant the injected text became part of the argument instead.
     #[test]
     fn test_args_with_a_control_character_rejected() {
         let toml = make_manifest_toml(&[("args", "\"--verbose\\nExecStart=/bin/malicious\"")]);
@@ -720,8 +670,6 @@ mod tests {
         assert!(error.contains("control character"), "{error}");
     }
 
-    /// Goal: the reported bug. Every one of these was silently corrupted by the old
-    /// allowlist, most visibly by losing the final character of an argument.
     #[test]
     fn test_args_reach_the_plugin_verbatim() {
         for (written, expected) in [
@@ -749,9 +697,6 @@ mod tests {
         }
     }
 
-    /// Goal: the string form cannot express an argument containing whitespace, because it
-    /// has to split somewhere. The array form is the answer, and it used to be ignored
-    /// outright: a non-string `args` fell through and produced no arguments at all.
     #[test]
     fn test_args_array_keeps_whitespace_in_one_argument() {
         let toml = make_manifest_toml(&[("args", "[\"--name\", \"My Device\", \"-v\"]")]);
@@ -759,9 +704,8 @@ mod tests {
         assert_eq!(manifest.args, vec!["--name", "My Device", "-v"]);
     }
 
-    /// Goal: the string form can no longer produce an empty argument, which the old
-    /// parser did whenever a whole argument was stripped away. An empty argv entry is
-    /// read as a positional argument by most parsers, so it is worse than none.
+    /// An empty argv entry is read as a positional argument by most parsers, so it is worse
+    /// than none.
     #[test]
     fn test_no_argument_is_ever_empty() {
         let toml = make_manifest_toml(&[("args", "\"--filter * --sep ;\"")]);
@@ -769,7 +713,6 @@ mod tests {
         assert!(manifest.args.iter().all(|arg| arg.is_empty().not()));
     }
 
-    /// Goal: a mistyped `args` must say so rather than silently yielding nothing.
     #[test]
     fn test_args_of_the_wrong_type_rejected() {
         let numeric = make_manifest_toml(&[("args", "42")]);
@@ -779,8 +722,6 @@ mod tests {
         assert!(parse_manifest(&mixed_array).is_err());
     }
 
-    /// Goal: env values are verbatim too. `%Y-%m-%d` used to arrive as `Y-m-d`, which
-    /// silently changed the meaning of a log-format variable.
     #[test]
     fn test_env_values_reach_the_plugin_verbatim() {
         let toml = make_manifest_toml(&[("envs", "\"FMT=%Y-%m-%d PATH=/a:/b\"")]);
@@ -791,8 +732,6 @@ mod tests {
         );
     }
 
-    /// Goal: the table form, the only way to give a value containing whitespace. The
-    /// string form silently kept `hello` and threw `world` away.
     #[test]
     fn test_env_table_keeps_whitespace_in_a_value() {
         let toml = make_manifest_toml(&[("envs", "{ GREETING = \"hello world\", N = \"1\" }")]);
@@ -803,9 +742,6 @@ mod tests {
         );
     }
 
-    /// Goal: a malformed entry is an error, not a silent omission. A token with no `=`
-    /// used to be dropped without a word, so a typo became a missing variable that the
-    /// author had no way to notice.
     #[test]
     fn test_env_entry_without_an_equals_rejected() {
         let toml = make_manifest_toml(&[("envs", "\"NOEQUALS OTHER=1\"")]);
@@ -814,8 +750,6 @@ mod tests {
         assert!(error.contains("missing"), "{error}");
     }
 
-    /// Goal: an env name systemd would refuse is caught here, where the message can name
-    /// it, rather than at unit load where the whole plugin just fails to start.
     #[test]
     fn test_env_names_follow_the_systemd_rules() {
         for bad in ["1FIRST=x", "WITH-DASH=x", "=x", "WITH.DOT=x"] {
@@ -829,8 +763,6 @@ mod tests {
         );
     }
 
-    /// Goal: a control character is still refused in `executable`, which the old parser
-    /// checked by hand and now goes through the shared validator.
     #[test]
     fn test_executable_with_control_chars_rejected() {
         let toml = make_manifest_toml(&[("executable", "\"/usr/bin/test\\n--malicious\"")]);
@@ -839,10 +771,6 @@ mod tests {
         assert!(error.contains("control character"), "{error}");
     }
 
-    /// Goal: `description`, `version` and `url` reach only the API and the UI, never a
-    /// unit file, whose `Description=` is built from the validated `id`. They were being
-    /// run through the unit allowlist anyway, which deleted ordinary punctuation from
-    /// human-written text.
     #[test]
     fn test_ui_fields_keep_their_punctuation() {
         let toml = make_manifest_toml(&[
@@ -862,9 +790,7 @@ mod tests {
         );
     }
 
-    /// Goal: a newline in a UI field is still refused. It cannot reach a unit file, but
-    /// it has no legitimate use and the old behaviour, collapsing it into the text, left
-    /// the injected directive sitting in the description.
+    /// It cannot reach a unit file, but it has no legitimate use.
     #[test]
     fn test_description_with_a_control_character_rejected() {
         let toml = make_manifest_toml(&[("description", "\"Normal desc\\nExecStart=/bin/evil\"")]);

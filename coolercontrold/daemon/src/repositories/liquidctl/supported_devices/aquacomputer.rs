@@ -13,7 +13,6 @@ use crate::repositories::liquidctl::supported_devices::device_support::{DeviceSu
 
 #[derive(Debug)]
 pub struct AquaComputerSupport;
-// aquacomputer.py
 
 impl AquaComputerSupport {
     pub fn new() -> Self {
@@ -138,9 +137,8 @@ mod tests {
             .collect()
     }
 
-    /// Goal: liquidctl announces a Quadro's fans but not its flow sensor, so the reading
-    /// would have no label to carry its unit. Method: take the info and the first status the
-    /// way the repository does, and read back what the info lists.
+    /// liquidctl announces a Quadro's fans but not its flow sensor, so the reading would have no
+    /// label to carry its unit.
     #[test]
     fn a_flow_sensor_in_the_first_status_is_listed_with_its_unit() {
         let device_support = AquaComputerSupport::new();
@@ -162,8 +160,7 @@ mod tests {
         ));
     }
 
-    /// Goal: the same driver serves the Octo and the D5 Next, which report no flow, and they
-    /// must not gain a channel that never has a value. Method: a first status without one.
+    /// The same driver serves the Octo and the D5 Next, which report no flow.
     #[test]
     fn a_device_without_a_flow_reading_lists_no_flow_channel() {
         let device_support = AquaComputerSupport::new();

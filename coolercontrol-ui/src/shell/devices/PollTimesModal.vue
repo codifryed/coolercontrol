@@ -4,9 +4,7 @@
 -->
 
 <script setup lang="ts">
-// Every device's poll time in one table, slowest first, so the expensive ones
-// stand out. A modal because the list grows with the machine. Loaded when
-// opened and on request, never polled.
+// A modal because the list grows with the machine. Loaded on open and on request, never polled.
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 // @ts-ignore

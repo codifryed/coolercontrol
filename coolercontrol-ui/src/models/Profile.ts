@@ -9,52 +9,27 @@ import i18n from '@/i18n'
 
 export class ProfileTempSource {
     constructor(
-        /**
-         * The internal name for this Temperature Source. Not the frontend_name or external_name
-         */
+        /** The internal name, not the frontend_name or external_name. */
         readonly temp_name: string,
-        /**
-         * The associated device uid containing current temp values
-         */
         readonly device_uid: UID,
     ) {}
 }
 
-/**
- * This is currently an internal model that will be also used externally by daemon at some point. The existing external
- * model will be transformed into this one until then.
- */
 export class Profile {
-    /**
-     * The Unique identifier for this Profile
-     */
     uid: UID = uuidV4()
 
-    /**
-     * The type of this Profile
-     */
     p_type: ProfileType = ProfileType.Default
 
-    /**
-     * The name of this Profile
-     */
     name: string
 
-    /**
-     * The fixed duty speed to set. eg: 20 (%)
-     */
     speed_fixed?: number
 
-    /**
-     * The profile temp/duty speeds to set. eg: `[(20, 50), (25, 80)]`
-     */
+    /** (temp, duty) points. */
     @Transform(({ value }) => {
         const profile: Array<[number, number]> | undefined = value
         if (profile != null) {
             for (const point of profile) {
-                // temp:
                 point[0] = Math.round(point[0] * 10) / 10
-                // duty:
                 point[1] = Math.round(point[1])
             }
         }
@@ -62,48 +37,25 @@ export class Profile {
     })
     speed_profile: Array<[number, number]> = []
 
-    /**
-     * The associated temperature source
-     */
     @Type(() => ProfileTempSource)
     temp_source?: ProfileTempSource
 
-    /**
-     * The minimum temp for this profile
-     */
     temp_min?: number
 
-    /**
-     * The maximum temp for this profile
-     */
     temp_max?: number
 
-    /**
-     * The function UID to apply to this profile
-     */
     function_uid: UID = '0'
 
-    /**
-     * The profiles that make up the Mix ProfileType
-     */
     member_profile_uids: Array<UID> = []
 
-    /**
-     * The function to mix the members with if this is a Mix ProfileType
-     */
     mix_function_type?: ProfileMixFunctionType
 
-    /**
-     * The graph offset to apply to the associated member profile
-     * This can also be used as a static offset when there is only one duty/offset pair.
-     */
+    /** (duty, offset) points; a single pair is a static offset. */
     @Transform(({ value }) => {
         const profile: Array<[number, number]> | undefined = value
         if (profile != null) {
             for (const point of profile) {
-                // duty:
                 point[0] = Math.round(point[0])
-                // offset:
                 point[1] = Math.round(point[1])
             }
         }
@@ -133,17 +85,12 @@ export class Profile {
 
     static createDefault(): Profile {
         const profile = new Profile('Unmanaged', ProfileType.Default)
-        profile.uid = '0' // this indicates a special once-only non-deleteable default profile that we always need to have available
+        profile.uid = '0' // '0' marks the permanent, undeletable default profile
         return profile
     }
 }
 
-/**
- * Returns the user-facing display name for a profile. The default profile (UID '0')
- * is rendered using the localized `common.unmanaged` string so non-English users see
- * the term in their language across every surface, regardless of what the daemon has
- * persisted for the `name` field.
- */
+/** The default profile is always localized, whatever name the daemon persisted. */
 export function getProfileDisplayName(profile: { uid: UID; name: string }): string {
     if (profile.uid === '0') return i18n.global.t('common.unmanaged')
     return profile.name
@@ -157,9 +104,6 @@ export enum ProfileType {
     Overlay = 'Overlay',
 }
 
-/**
- * Get localized display name for ProfileType
- */
 export function getProfileTypeDisplayName(type: ProfileType): string {
     const t = i18n.global.t
     switch (type) {
@@ -189,67 +133,35 @@ export enum FunctionType {
 }
 
 export class Function {
-    /**
-     * The Unique identifier for this function
-     */
     uid: UID = uuidV4()
 
-    /**
-     * The user given name for this function
-     */
     name: string
 
-    /**
-     * The type of this function
-     */
     f_type: FunctionType = FunctionType.Identity
 
-    /**
-     * The minimum duty change (step size) to apply
-     */
+    /** Minimum duty change per step, not a duty floor. */
     duty_minimum: number
 
-    /**
-     * The maximum duty change (step size) to apply
-     * A duty maximum of `0` indicates a fixed step size. Use duty_minimum.
-     */
+    /** Maximum duty change per step; 0 means a fixed step of `duty_minimum`. */
     duty_maximum: number
 
-    /**
-     * The minimum duty change (step size) to apply when decreasing
-     * A value of 0 indicates that step size is symmetric and the same as duty_minimum.
-     */
+    /** 0 means decreasing steps mirror `duty_minimum` and `duty_maximum`. */
     step_size_min_decreasing: number = 0
 
-    /**
-     * The maximum duty change (step size) to apply when decreasing
-     * A value of 0 indicates a fixed step size. Use step_size_minimum_decreasing.
-     */
+    /** 0 means a fixed decreasing step of `step_size_min_decreasing`. */
     step_size_max_decreasing: number = 0
 
-    /**
-     * The response delay in seconds
-     */
+    /** Seconds. */
     response_delay?: number
 
-    /**
-     * The temperature deviance threshold in degrees
-     */
+    /** Degrees. */
     deviance?: number
 
-    /**
-     * Whether to apply the settings only on the way down
-     */
     only_downward?: boolean
 
-    /**
-     * Whether to temporarily bypass thresholds when fan speed remains unchanged for 30+ seconds to meet curve target.
-     */
+    /** Bypasses thresholds after 30+ seconds without a speed change, to reach the curve target. */
     threshold_hopping: boolean = true
 
-    /**
-     * Whether to bypass the minimum step size when the target duty is exactly 0% or 100%.
-     */
     bypass_min_at_extremes: boolean = false
 
     constructor(
@@ -288,9 +200,6 @@ export enum ProfileMixFunctionType {
     Sum = 'Sum',
 }
 
-/**
- * Get localized display name for ProfileMixFunctionType
- */
 export function getProfileMixFunctionTypeDisplayName(type: ProfileMixFunctionType): string {
     const t = i18n.global.t
     switch (type) {

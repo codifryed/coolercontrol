@@ -4,7 +4,6 @@
 use crate::engine::{utils, Processor, SpeedProfileData};
 use crate::setting::ProfileUID;
 
-/// The standard Graph Profile processor that calculates duty from interpolating the speed profile.
 pub struct GraphProcessor {}
 
 impl GraphProcessor {

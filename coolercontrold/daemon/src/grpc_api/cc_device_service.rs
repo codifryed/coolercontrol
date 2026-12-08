@@ -92,7 +92,6 @@ impl CCDeviceService {
 
 #[tonic::async_trait]
 impl DeviceService for CCDeviceService {
-    /// Used to confirm service connection and retrieve service health information.
     async fn health(
         &self,
         _request: Request<HealthRequest>,
@@ -110,11 +109,6 @@ impl DeviceService for CCDeviceService {
         Ok(Response::new(reply))
     }
 
-    /// This is the first message sent to the device service after establishing a connection
-    /// and is used to detect the service's devices and capabilities.
-    /// The device models should be filled out for each device and all of their
-    /// available channels. This information is used to populate the `CoolerControl` device
-    /// list and available features in the UI.
     async fn list_devices(
         &self,
         _request: Request<ListDevicesRequest>,
@@ -138,8 +132,6 @@ impl DeviceService for CCDeviceService {
         }))
     }
 
-    /// This is called and used by some devices to initialize hardware, before starting to send
-    /// commands to it. It is also be called after resuming from sleep, as many firmwares are rest.
     async fn initialize_device(
         &self,
         _request: Request<InitializeDeviceRequest>,
@@ -156,11 +148,6 @@ impl DeviceService for CCDeviceService {
         Ok(Response::new(ShutdownResponse {}))
     }
 
-    /// This is called to retrieve the status of all devices and their respective channels
-    /// and is called at a regular intervals (default 1 second).
-    ///
-    /// Note that multiple devices should be polled concurrently to speed up request time.
-    /// Device _channels_ usually can not be done concurrently, but that depends on the hardware and drivers.
     async fn status(
         &self,
         request: Request<StatusRequest>,
@@ -176,7 +163,6 @@ impl DeviceService for CCDeviceService {
             .map_err(|err| Status::internal(format!("Error listing devices status: {err}")))
     }
 
-    /// Reset the device channel to it's default state if applicable. (Auto)
     async fn reset_channel(
         &self,
         _request: Request<ResetChannelRequest>,
@@ -217,7 +203,6 @@ impl DeviceService for CCDeviceService {
         Err(Status::unimplemented("Not supported"))
     }
 
-    /// This is a placeholder for any custom functions that the device service might expose.
     async fn custom_function_one(
         &self,
         _request: Request<CustomFunctionOneRequest>,
@@ -255,7 +240,6 @@ impl From<TempInfo> for models::v1::TempInfo {
     }
 }
 
-/// The newest entry's temps, then its channels.
 impl From<DeviceStatusDto> for Vec<models::v1::Status> {
     fn from(value: DeviceStatusDto) -> Self {
         let history = &value.status_history;
@@ -302,8 +286,8 @@ mod tests {
     use crate::device::SpeedOptions;
     use std::ops::Not;
 
-    // The gRPC contract exposes only Speed channels' options (forcing `fixed_enabled = false` and
-    // dropping the extension). This must stay byte-identical after the ChannelKind refactor.
+    // The gRPC contract exposes only Speed channels' options, forcing `fixed_enabled = false`
+    // and dropping the extension.
     #[test]
     fn grpc_channel_info_exposes_only_speed_options() {
         let speed = models::v1::ChannelInfo::from(ChannelInfo {
@@ -327,7 +311,6 @@ mod tests {
         }
     }
 
-    // Lighting/Lcd/info-only channels expose no `options` over gRPC, as before.
     #[test]
     fn grpc_channel_info_non_speed_has_no_options() {
         for kind in [

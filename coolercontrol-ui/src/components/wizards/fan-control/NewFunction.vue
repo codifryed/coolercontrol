@@ -92,9 +92,8 @@ const nextStep = async (): Promise<void> => {
         currentFunction.value.duty_maximum = 0
         currentFunction.value.step_size_max_decreasing = 0
     }
-    // All-off hysteresis maps to the Identity type (the engine's no-op fast
-    // path); anything else is Standard. The type is a wire encoding, the UI
-    // presents a single Function concept.
+    // Identity is the engine's no-op fast path. The type is a wire encoding,
+    // the UI presents a single Function concept.
     const hysteresisOff =
         chosenDelay.value === 0 && chosenDeviance.value === 0 && !chosenOnlyDownward.value
     currentFunction.value.f_type = hysteresisOff ? FunctionType.Identity : FunctionType.Standard

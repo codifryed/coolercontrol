@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2022 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The JSON bodies liqctld exchanges. The calls that send them are in `liqctld_io`.
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::Not;
@@ -65,9 +64,8 @@ pub struct StatusResponse {
     pub status: LCStatus,
 }
 
-/// Parses a status reply into `lines`, reusing their buffers, so a reply with the lines of the
-/// last writes into their allocations rather than making its own. Text is borrowed from
-/// `body` while parsing, and decoded into an owned string only where liqctld escaped it.
+/// Reuses the buffers of `lines`, so a reply with the lines of the last allocates nothing. Text
+/// is borrowed from `body`, and decoded into an owned string only where liqctld escaped it.
 ///
 /// # Errors
 ///
@@ -82,7 +80,6 @@ pub fn parse_status_into(body: &[u8], lines: &mut LCStatus) -> serde_json::Resul
 #[derive(Deserialize)]
 struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
 
-/// The reply object, of which only `status` is read.
 struct StatusSeed<'a>(&'a mut LCStatus);
 
 impl<'de> DeserializeSeed<'de> for StatusSeed<'_> {
@@ -121,7 +118,6 @@ impl<'de> Visitor<'de> for StatusSeed<'_> {
     }
 }
 
-/// The status lines, each written over the line at its position.
 struct LinesSeed<'a>(&'a mut LCStatus);
 
 impl<'de> DeserializeSeed<'de> for LinesSeed<'_> {
@@ -160,7 +156,6 @@ impl<'de> Visitor<'de> for LinesSeed<'_> {
     }
 }
 
-/// Writes `text` over `current`, in its allocation when it fits.
 fn rewrite(current: &mut String, text: &str) {
     if current != text {
         current.clear();
@@ -188,7 +183,7 @@ fn serialize_shared_str<S: Serializer>(value: &Arc<str>, serializer: S) -> Resul
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpeedProfileRequest {
     pub channel: String,
-    // INFO: Some liquidctl device drivers need ints. coolercontrol-liqctld will handle this.
+    // Some liquidctl device drivers need ints. coolercontrol-liqctld will handle this.
     pub profile: Vec<(f64, u8)>,
     pub temperature_sensor: Option<u8>,
 }
@@ -224,9 +219,6 @@ mod tests {
     const STATUS_BODY: &str = r#"{"status": [["Liquid temperature", "31.5", "\u00b0C"],
         ["Pump speed", "2000", "rpm"], ["Pump duty", "70", "%"]]}"#;
 
-    /// Goal: a status reply parses to its names and values with the metric skipped, and a
-    /// parsed line still writes back in liqctld's three-element shape. Method: parse a reply as
-    /// liqctld sends it, check what landed, and serialize one line again.
     #[test]
     fn status_lines_parse_without_their_metric() {
         let parsed: StatusResponse = serde_json::from_str(STATUS_BODY).unwrap();
@@ -241,8 +233,6 @@ mod tests {
         assert_eq!(written, r#"["Pump duty","70",""]"#);
     }
 
-    /// Goal: a status line costs its name and value only, every tick, on every liquidctl worker.
-    /// Method: count the allocations of parsing a three-line reply.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_status_line_allocates_only_its_name_and_value() {
@@ -260,9 +250,6 @@ mod tests {
         Ok(lines)
     }
 
-    /// Goal: parsing into recycled lines gives what an owned parse gives, whatever the lines
-    /// held before: fewer, more, or none, and with escaped text decoded. Method: parse one
-    /// reply into each kind of recycled list and compare with `from_str`.
     #[test]
     fn a_status_parsed_into_recycled_lines_matches_an_owned_parse() {
         let owned: StatusResponse = serde_json::from_str(STATUS_BODY).unwrap();
@@ -279,9 +266,7 @@ mod tests {
         );
     }
 
-    /// Goal: a reply that is not a status fails as an owned parse would, rather than leaving a
-    /// partial status that looks whole. Method: a reply with no status, one with two, one with
-    /// trailing text, and a malformed line.
+    /// Must fail as an owned parse would, rather than leave a partial status that looks whole.
     #[test]
     fn a_reply_that_is_not_a_status_fails_to_parse() {
         let bodies = [
@@ -300,8 +285,6 @@ mod tests {
         }
     }
 
-    /// Goal: once warm, a status line costs nothing to parse: names and values are written into
-    /// last tick's buffers. Method: parse a reply into recycled lines, then count a second parse.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_warm_status_parse_allocates_nothing() {

@@ -191,12 +191,6 @@ pub async fn start_server<'s>(
     let file_store = FileSessionStore::new(sessions_dir);
     let memory_store = MemorySessionStore::new(10);
     let expired_deletion_store = file_store.clone();
-    // Watch the password file for external modification (e.g. CLI
-    // `--reset-password` against a running daemon) and clear the
-    // in-memory session cache so cached sessions stop working
-    // immediately. The on-disk session files are already removed by
-    // the CLI's `clear_session_files`; without this, cached sessions
-    // would keep authenticating until LRU eviction or expiry.
     main_scope.spawn(watch_passwd_file(
         paths::passwd_file().to_path_buf(),
         memory_store.clone(),
@@ -207,7 +201,7 @@ pub async fn start_server<'s>(
     let session_layer = SessionManagerLayer::new(caching_store)
         .with_name(SESSION_COOKIE_NAME)
         .with_private(session_key)
-        // unsecure is used for local connections:
+        // Not Secure: loopback clients stay on plain HTTP, which `HttpsRedirectLayer` allows.
         .with_secure(false)
         .with_http_only(true)
         .with_same_site(SameSite::Strict)
@@ -238,7 +232,6 @@ pub async fn start_server<'s>(
     Ok(())
 }
 
-/// What every listener's server is built from. Both listeners share one of each.
 #[derive(Clone)]
 struct ApiServerConfig {
     ipv4: Option<SocketAddrV4>,
@@ -260,12 +253,10 @@ struct ApiServerConfig {
 async fn run_all_api_servers(config: ApiServerConfig, expired_deletion_store: FileSessionStore) {
     let mut handles = Vec::with_capacity(2);
 
-    // Periodically clean up expired session files
     tokio::task::spawn_local(
         expired_deletion_store.continuously_delete_expired(Duration::from_secs(3600)),
     );
 
-    // REST API servers
     if let Some(addr) = config.ipv4 {
         let server = run_api_server(SocketAddr::from(addr), config.clone());
         handles.push(tokio::task::spawn_local(server));
@@ -275,7 +266,6 @@ async fn run_all_api_servers(config: ApiServerConfig, expired_deletion_store: Fi
         handles.push(tokio::task::spawn_local(server));
     }
 
-    // Wait for all servers (they run until canceled)
     for handle in handles {
         if let Err(e) = handle.await {
             log::error!("API server task error: {e}");
@@ -291,15 +281,11 @@ async fn run_api_server(addr: SocketAddr, config: ApiServerConfig) {
     }
 }
 
-/// Polls the password file's mtime and clears the in-memory session
-/// cache on change. The CLI `--reset-password` runs in a separate
-/// process that cannot reach the running daemon's `MemorySessionStore`,
-/// so this watcher closes the gap between disk-side cleanup
-/// (`clear_session_files`) and in-memory cache invalidation.
+/// The CLI `--reset-password` runs in a separate process that cannot reach the running
+/// daemon's `MemorySessionStore`: without this, cached sessions keep authenticating until
+/// LRU eviction or expiry.
 ///
-/// Lives on the main thread runtime alongside `main_loop` to keep
-/// wakeups coalesced. Shuts down with the rest of the structured
-/// concurrency tree via `cancel_token`.
+/// On the main thread runtime alongside `main_loop` to keep wakeups coalesced.
 async fn watch_passwd_file(
     passwd_file: std::path::PathBuf,
     memory_store: MemorySessionStore,
@@ -317,11 +303,9 @@ async fn watch_passwd_file(
                     continue;
                 }
                 last_mtime = current_mtime;
-                // `MemorySessionStore::delete` clears all entries by
-                // design (single-user system); the Id argument is
-                // unused. Errors here are unreachable because the
-                // implementation only locks a sync mutex and clears
-                // the map.
+                // `MemorySessionStore::delete` clears all entries by design (single-user system)
+                // and ignores the Id. It cannot fail: it only locks a sync mutex and clears the
+                // map.
                 let _ = SessionStore::delete(&memory_store, &Id::default()).await;
                 info!("Password file changed, cleared the session cache.");
             }
@@ -381,12 +365,8 @@ async fn create_api_server(addr: SocketAddr, config: ApiServerConfig) -> Result<
     let handle = shutdown_handle(config.cancel_token);
 
     if let Some(tls) = config.tls_config {
-        // Dual-protocol server: accepts both HTTP and HTTPS on the same port
-        // HTTP requests from non-localhost are redirected to HTTPS (via middleware)
-        // HTTP requests from localhost and to /health are allowed
         info!("Serving HTTP, HTTPS and gRPC API on {addr}");
 
-        // Add HTTPS redirect layer for non-localhost HTTP requests
         let redirect_layer = dual_protocol::HttpsRedirectLayer {
             port: addr.port(),
             allow_unencrypted: config.allow_unencrypted,
@@ -406,7 +386,6 @@ async fn create_api_server(addr: SocketAddr, config: ApiServerConfig) -> Result<
             )
             .await?;
     } else {
-        // Plain HTTP server (no redirect needed)
         info!("Serving HTTP and gRPC API on {addr}");
         let normalized_router =
             NormalizePathLayer::trim_trailing_slash().layer(from_hyper(base_router));
@@ -434,7 +413,6 @@ fn from_hyper<S>(service: S) -> tower::util::MapRequest<S, fn(HyperRequest) -> R
 
 type HyperRequest = axum::http::Request<hyper::body::Incoming>;
 
-/// A server handle that shuts down gracefully once `cancel_token` fires.
 fn shutdown_handle(cancel_token: CancellationToken) -> axum_server::Handle<SocketAddr> {
     let handle = axum_server::Handle::new();
     let shutdown_handle = handle.clone();
@@ -445,7 +423,6 @@ fn shutdown_handle(cancel_token: CancellationToken) -> axum_server::Handle<Socke
     handle
 }
 
-/// The API routes, and what the layers around them need.
 struct ApiRoutes {
     router: Router,
     token_handle: TokenHandle,
@@ -542,9 +519,9 @@ fn with_base_layers(
        + 'static {
     let router = api
         .router
-        // Limits the size of the payload in bytes: (Max 50MB for image files)
+        // 50MB for image files.
         .route_layer(RequestBodyLimitLayer::new(50 * 1024 * 1024))
-        // 2MB is the default payload limit:
+        // Otherwise axum's 2MB extractor default still caps bodies under the layer above.
         .route_layer(DefaultBodyLimit::disable())
         .route_layer(session_layer);
     // Only in safe mode, so a normal start pays nothing for it.
@@ -837,7 +814,6 @@ async fn create_app_state<'s>(
     }
 }
 
-/// The handles of the actors over the devices, engine and controllers.
 struct ActorHandles {
     device: DeviceHandle,
     stats: StatsHandle,
@@ -852,7 +828,6 @@ struct ActorHandles {
     plugin: PluginHandle,
 }
 
-/// Spawns the actors over the devices, engine and controllers in `main_scope`.
 fn spawn_actor_handles<'s>(
     all_devices: AllDevices,
     repos: Repos,
@@ -929,8 +904,6 @@ fn spawn_actor_handles<'s>(
     }
 }
 
-/// The real app state over no devices and the default config, for tests of the real routes.
-/// Its actors run in `main_scope` until `cancel_token` is cancelled.
 #[cfg(all(test, feature = "gated-tests"))]
 async fn empty_app_state<'s>(
     cancel_token: &CancellationToken,
@@ -1008,7 +981,6 @@ async fn empty_app_state<'s>(
 
 type ApiCompressionLayer = CompressionLayer<And<DefaultPredicate, NotStaticAsset>>;
 
-/// Response compression for everything except the embedded web app. See `base::StaticAsset`.
 fn api_compression_layer() -> ApiCompressionLayer {
     CompressionLayer::new().compress_when(DefaultPredicate::new().and(NotStaticAsset))
 }
@@ -1030,7 +1002,6 @@ fn cors_layer(
     ipv6: Option<SocketAddrV6>,
     exact_origins: origin_guard::ConfiguredOrigins,
 ) -> cors::CorsLayer {
-    // Allowed hosts for localhost and bound IPs (matched against parsed origin host)
     let mut allowed_hosts = vec![
         "localhost".to_string(),
         "127.0.0.1".to_string(),
@@ -1063,14 +1034,12 @@ fn cors_layer(
         .max_age(Duration::from_secs(60) * 5)
 }
 
-/// Checks if an origin is an exact origin, or an allowed host on one of the daemon's ports.
 fn is_origin_allowed(
     origin: &str,
     allowed_hosts: &[String],
     listener_ports: &[u16],
     exact_origins: &[String],
 ) -> bool {
-    // Check exact custom origins first (e.g., "https://coolercontrol.example.com")
     if exact_origins.iter().any(|o| origin == o) {
         return true;
     }
@@ -1083,8 +1052,6 @@ fn is_origin_allowed(
     allowed_hosts.iter().any(|h| h == host)
 }
 
-/// Splits an `Origin` (`scheme://host[:port]`) into its host and its port, the scheme's
-/// default when none is written. `None` for anything else, including a path.
 fn origin_host_and_port(origin: &str) -> Option<(&str, u16)> {
     let (scheme, after_scheme) = origin.split_once("://")?;
     let default_port = match scheme {
@@ -1122,7 +1089,6 @@ fn origin_host_and_port(origin: &str) -> Option<(&str, u16)> {
     Some((host, port))
 }
 
-/// TLS Configuration
 async fn tls_config(settings: &CoolerControlSettings) -> Option<RustlsConfig> {
     let tls_enabled = env::var(ENV_TLS)
         .ok()
@@ -1145,8 +1111,8 @@ async fn tls_config(settings: &CoolerControlSettings) -> Option<RustlsConfig> {
             warn!("Failed to ensure TLS certificates: {err}");
         })
         .ok()?;
-    // Announce the fingerprint a remote daemon will pin. On a headless server this log
-    // line is the only way a user can check a pin against the certificate actually served.
+    // On a headless server this log line is the only way a user can check a pin against the
+    // certificate actually served.
     if let Some(fingerprint) = tls::certificate_fingerprint(&cert_path).await {
         info!("TLS certificate fingerprint (SHA-256): {fingerprint}");
         tls::set_served_fingerprint(fingerprint);
@@ -1234,10 +1200,9 @@ pub const TRIMMED_NAME_PATTERN: &str = concat!(
 );
 const _: () = assert!(MAX_NAME_CHARS == 48 + 2);
 
-/// Validates a user-supplied name. Names are logged, persisted, and
-/// displayed by multiple clients, so every character that enables log,
-/// terminal, or display injection is rejected outright rather than
-/// escaped downstream.
+/// Names are logged, persisted, and displayed by multiple clients, so every character that
+/// enables log, terminal, or display injection is rejected outright rather than escaped
+/// downstream.
 pub fn validate_name_string(name: &str) -> Result<(), CCError> {
     if name.is_empty() {
         return Err(CCError::UserError {
@@ -1271,10 +1236,8 @@ pub fn is_forbidden_name_char(c: char) -> bool {
     ('\u{202A}'..='\u{202E}').contains(&c) || ('\u{2066}'..='\u{2069}').contains(&c)
 }
 
-/// Probes whether `address` can be bound, the same way the server binds it. The bind is
-/// synchronous: it runs on the main thread during API init, before the server moves to the
+/// Synchronous: it runs on the main thread during API init, before the server moves to the
 /// sidecar.
-/// The actual server listener is bound on the sidecar (see `create_api_server`).
 fn can_bind_tcp(address: impl Into<SocketAddr>) -> bool {
     connection::listener(address.into()).is_ok()
 }
@@ -1295,7 +1258,6 @@ fn is_free_tcp_ipv4(address: Option<&str>, port: Port) -> Result<SocketAddrV4> {
             Err(err) => Err(anyhow!(err.to_string())),
         }
     } else {
-        // try standard loopback address
         let ipv4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
         if can_bind_tcp(ipv4) {
             Ok(ipv4)
@@ -1323,7 +1285,6 @@ fn is_free_tcp_ipv6(address: Option<&str>, port: Port) -> Result<SocketAddrV6> {
             Err(err) => Err(anyhow!(err.to_string())),
         }
     } else {
-        // try standard loopback address
         let ipv6 = SocketAddrV6::new(Ipv6Addr::LOCALHOST, port, 0, 0);
         if can_bind_tcp(ipv6) {
             Ok(ipv6)
@@ -1335,7 +1296,7 @@ fn is_free_tcp_ipv6(address: Option<&str>, port: Port) -> Result<SocketAddrV6> {
     }
 }
 
-/// How an address family was configured. An empty value is a deliberate opt-out, not a failure.
+/// An empty value is a deliberate opt-out, not a failure.
 #[derive(Debug, PartialEq, Eq)]
 enum AddressSetting<'a> {
     /// Nothing configured. Falls back to the loopback address.
@@ -1353,8 +1314,8 @@ fn address_setting(configured: Option<&str>) -> AddressSetting<'_> {
     }
 }
 
-/// What to log about a resolution outcome, if anything. A disabled family is normal
-/// operation and only informational: warning about it looks like a malfunction.
+/// A disabled family is normal operation and only informational: warning about it looks like
+/// a malfunction.
 fn bind_outcome_log<A>(outcome: &Result<Option<A>>, family: &str) -> Option<(Level, String)> {
     match outcome {
         Ok(Some(_)) => None,
@@ -1363,7 +1324,6 @@ fn bind_outcome_log<A>(outcome: &Result<Option<A>>, family: &str) -> Option<(Lev
     }
 }
 
-/// Logs how an address family resolved and reduces it to the address to bind, if any.
 fn log_bind_outcome<A>(outcome: Result<Option<A>>, family: &str) -> Option<A> {
     if let Some((level, message)) = bind_outcome_log(&outcome, family) {
         log::log!(level, "{message}");
@@ -1377,8 +1337,8 @@ fn log_bind_outcome<A>(outcome: Result<Option<A>>, family: &str) -> Option<A> {
 const API_SERVER_NAME: &str = "REST API";
 const API_SERVER_CONSEQUENCE: &str = "No API, UI, or gRPC connection available.";
 
-/// What to log when the server ends up with nothing to listen on. Both families switched
-/// off is a deliberate opt-out; anything else means we tried to bind and could not.
+/// Both families switched off is a deliberate opt-out; anything else means we tried to bind
+/// and could not.
 fn unavailable_log<A4, A6>(
     ipv4: &Result<Option<A4>>,
     ipv6: &Result<Option<A6>>,
@@ -1398,9 +1358,7 @@ fn unavailable_log<A4, A6>(
     ))
 }
 
-/// Resolves and logs both address families for one server. An empty result is not fatal:
-/// the caller starts whatever did resolve, so a port conflict on one server cannot take
-/// down the other, and the daemon keeps controlling fans either way.
+/// An empty result is not fatal: the daemon keeps controlling fans either way.
 fn resolve_server_addresses(
     config: &Rc<Config>,
     port: Port,
@@ -1467,8 +1425,6 @@ pub enum CCError {
     #[error("{msg}")]
     UserError { msg: String },
 
-    // #[error("Json serialization error: {}", .0.body_text())]
-    // JsonRejection(JsonRejection),
     #[error("{msg}")]
     InvalidCredentials { msg: String },
 
@@ -1492,7 +1448,6 @@ impl IntoResponse for CCError {
     fn into_response(self) -> Response {
         let (status, error) = match self {
             CCError::InternalError { .. } => {
-                // We use the Display trait to format our errors
                 let err_msg = self.to_string();
                 debug!("{err_msg}");
                 (StatusCode::INTERNAL_SERVER_ERROR, err_msg)
@@ -1601,7 +1556,6 @@ impl From<MultipartError> for CCError {
     }
 }
 
-/// Fills in `OpenApi` info for our Error type.
 impl OperationOutput for CCError {
     type Inner = ();
 
@@ -1728,9 +1682,7 @@ mod tests {
     use std::collections::HashSet;
     use tower::ServiceExt as _;
 
-    /// Goal: a save refused because the file changed on disk answers 412, the status
-    /// the UI keys its restart notice on, and a plain conflict stays 409. Method:
-    /// convert both errors into responses and compare the status.
+    /// 412 is the status the UI keys its restart notice on; a plain conflict stays 409.
     #[test]
     fn config_file_changed_is_precondition_failed() {
         let changed = CCError::ConfigFileChanged {
@@ -1746,10 +1698,8 @@ mod tests {
         assert_eq!(conflict.into_response().status(), StatusCode::CONFLICT);
     }
 
-    /// Goal: only debug builds build and keep the `OpenAPI` document. Release builds have no
-    /// route that reads it, so there it is dead weight on every listener.
-    /// Method: `finish_api` attaches the document as a request extension, so a probe route
-    /// run through it reports whether its request carries one.
+    /// Release builds have no route that reads the document, so there it is dead weight on
+    /// every listener. `finish_api` attaches it as a request extension, which the probe reports.
     #[tokio::test]
     async fn api_doc_is_kept_only_by_debug_builds() {
         const KEPT: StatusCode = StatusCode::OK;
@@ -1774,9 +1724,8 @@ mod tests {
         assert_eq!(response.status(), expected);
     }
 
-    /// Goal: the `/api.json` route and the document stay paired: debug builds serve the
-    /// document, release builds have no route. A route without the document answers 500.
-    /// Method: the real `api_router` over an empty app state, asked for `/api.json`.
+    /// The `/api.json` route and the document must stay paired: a route without the document
+    /// answers 500.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -1812,7 +1761,6 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     const BIND_FAILURE_DEADLINE: Duration = Duration::from_secs(10);
 
-    /// A plain HTTP server config over `app_state`, with no listener address of its own.
     #[cfg(feature = "gated-tests")]
     fn server_config(app_state: AppState, cancel_token: CancellationToken) -> ApiServerConfig {
         let sessions = CachingSessionStore::new(
@@ -1837,10 +1785,7 @@ mod tests {
         }
     }
 
-    /// Goal: a listener that cannot bind ends `create_api_server` with the bind error at
-    /// once, which is the error `run_api_server` logs. It must not hang or be swallowed.
-    /// Method: hold a loopback port with `connection::listener`, then start the real server
-    /// on that same address.
+    /// The bind error is the one `run_api_server` logs, so it must not hang or be swallowed.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -1871,10 +1816,8 @@ mod tests {
         });
     }
 
-    /// Goal: the auth throttles key on the client a trusted proxy forwarded, not on the proxy.
-    /// Method: a password route wrapped as `api_router` wraps the real ones, called through a
-    /// trusted proxy for two clients. TEST-NET addresses keep the process-wide statics apart,
-    /// allotted beside them in `auth_throttle`.
+    /// TEST-NET addresses keep the process-wide statics apart, allotted beside them in
+    /// `auth_throttle`.
     #[tokio::test]
     async fn auth_throttles_see_the_forwarded_client() {
         use axum::extract::ConnectInfo;
@@ -1939,8 +1882,8 @@ mod tests {
             .map(|value| value.to_str().unwrap().to_string())
     }
 
-    /// Goal: a client that accepts gzip receives gzip on the wire. The old stack paired the
-    /// compressor with tower-http's client-side decompressor, which undid it on the way out.
+    /// Pairing the compressor with tower-http's client-side decompressor undid it on the way
+    /// out.
     #[tokio::test]
     async fn api_responses_reach_the_client_compressed() {
         assert_eq!(
@@ -1949,8 +1892,8 @@ mod tests {
         );
     }
 
-    /// Goal: a browser's offer negotiates gzip, never brotli, whose encoder zeroes about
-    /// 1 GB to compress a full status history. Method: a Chromium `Accept-Encoding` offer.
+    /// Never brotli, whose encoder zeroes about 1 GB to compress a full status history. The
+    /// offer is Chromium's `Accept-Encoding`.
     #[tokio::test]
     async fn browser_offers_negotiate_gzip() {
         assert_eq!(
@@ -1961,15 +1904,13 @@ mod tests {
         );
     }
 
-    /// Goal: a client that offers no encoding gets identity, so compression stays negotiated
-    /// rather than imposed.
     #[tokio::test]
     async fn api_responses_stay_identity_without_accept_encoding() {
         assert_eq!(content_encoding(None, "/json").await, None);
     }
 
-    /// Goal: embedded web app files are never compressed per request, since any client can
-    /// fetch them without credentials. Method: a response carrying the `StaticAsset` marker.
+    /// Per-request compression would let any client, signed in or not, spend the daemon's CPU.
+    /// See `base::StaticAsset`.
     #[tokio::test]
     async fn static_assets_are_not_compressed() {
         assert_eq!(content_encoding(Some("gzip, br"), "/static").await, None);
@@ -1980,9 +1921,7 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     const SPEC_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../openapi/openapi.json");
 
-    /// Goal: catch a stale checked-in spec, which is a release artifact that is easy to forget
-    /// to regenerate. It had already drifted by eight routes before this test existed.
-    /// Method: rebuild the spec from the route table and compare it to the file.
+    /// The checked-in spec is a release artifact that is easy to forget to regenerate.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn checked_in_openapi_spec_is_current() {
@@ -2015,9 +1954,6 @@ mod tests {
         );
     }
 
-    /// Goal: `CCError::external` turns a downstream failure into a 502, but leaves an error
-    /// that already has a status alone, and keeps the cause chain for code that inspects it.
-    /// Method: mark an I/O error and a refusal, then convert both.
     #[test]
     fn external_marks_only_unclassified_errors() {
         let io = std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem);
@@ -2039,9 +1975,8 @@ mod tests {
         assert!(matches!(CCError::from(refusal), CCError::UserError { .. }));
     }
 
-    /// Goal: `OpenAPI` 3.1 allows `bearerFormat` only on the bearer scheme, so a validator
+    /// `OpenAPI` 3.1 allows `bearerFormat` only on the bearer scheme, so a validator
     /// rejected the whole spec over the basic one.
-    /// Method: check which schemes carry it.
     #[test]
     fn only_bearer_scheme_has_bearer_format() {
         let spec = serde_json::to_value(openapi_spec()).expect("the spec serializes");
@@ -2051,9 +1986,7 @@ mod tests {
         assert_eq!(schemes["BearerAuth"]["bearerFormat"], "cc_<uuid>");
     }
 
-    /// Goal: exactly the legacy per-stream SSE routes are marked deprecated, which is how
-    /// generated clients know to leave them out.
-    /// Method: collect every deprecated operation in the generated spec.
+    /// The deprecated mark is how generated clients know to leave these routes out.
     #[test]
     fn only_legacy_sse_routes_are_deprecated() {
         let spec = serde_json::to_value(openapi_spec()).expect("the spec serializes");
@@ -2081,10 +2014,8 @@ mod tests {
         assert!(paths["/sse"]["get"].get("deprecated").is_none());
     }
 
-    /// Goal: a client can tell success from refusal by the spec alone. Every operation
-    /// documents a 2xx, every secured one the auth layer's 401, and every JSON body the
-    /// extractor's 415 and 422, whatever its handler returns.
-    /// Method: walk every operation in the generated spec.
+    /// A client must tell success from refusal by the spec alone: the auth layer's 401 and the
+    /// JSON extractor's 415 and 422 come whatever the handler returns.
     #[test]
     fn every_operation_documents_its_success_and_layer_refusals() {
         let spec = serde_json::to_value(openapi_spec()).expect("the spec serializes");
@@ -2120,8 +2051,7 @@ mod tests {
         assert!(missing.is_empty(), "undocumented statuses: {missing:#?}");
     }
 
-    /// Goal: every unsigned integer in the spec states its maximum, so a client knows the
-    /// value a 422 will refuse. Method: walk every JSON value in the spec for a `format`.
+    /// The maximum tells a client the value a 422 will refuse.
     #[test]
     fn every_unsigned_integer_has_a_maximum() {
         let spec = serde_json::to_value(openapi_spec()).expect("the spec serializes");
@@ -2150,9 +2080,8 @@ mod tests {
         assert!(unbounded.is_empty(), "unbounded integers: {unbounded:#?}");
     }
 
-    /// Goal: generated API clients name their methods after `operationId`, so every operation
-    /// needs one, unique and stable. A missing id makes some generators refuse the spec.
-    /// Method: walk every operation in the generated spec and check its id.
+    /// Generated API clients name their methods after `operationId`, and a missing id makes
+    /// some generators refuse the spec.
     #[test]
     fn every_operation_has_a_unique_camel_case_id() {
         let spec = serde_json::to_value(openapi_spec()).expect("the spec serializes");
@@ -2184,10 +2113,8 @@ mod tests {
         assert!(ids.is_empty().not());
     }
 
-    /// Goal: merging the two schema directions leaves no ref dangling or still pointing at
-    /// the response generator's temporary path, and pruning leaves no schema unused.
-    /// Method: collect every `$ref` in the generated spec and resolve it, then check that
-    /// every component schema was the target of one.
+    /// Merging the two schema directions must leave no ref dangling or still pointing at the
+    /// response generator's temporary path, and pruning no schema unused.
     #[test]
     fn every_schema_ref_resolves_and_every_schema_is_used() {
         let spec = serde_json::to_value(openapi_spec()).expect("the spec serializes");
@@ -2227,10 +2154,8 @@ mod tests {
         }
     }
 
-    /// Goal: release builds keep no schema state once routes are declared, since nothing
-    /// builds a document from it.
-    /// Method: declare the routes, then check both generators are empty after the release
-    /// finish, which every build compiles under test.
+    /// Nothing builds a document in a release build. Every build compiles the release finish
+    /// under test.
     #[test]
     fn release_finish_frees_schema_definitions() {
         let aide_count = || aide::generate::in_context(|ctx| ctx.schema.definitions().len());
@@ -2242,10 +2167,8 @@ mod tests {
         assert_eq!(json::response_schema_count(), 0);
     }
 
-    /// Goal: response schemas describe what the daemon sends. These fields were documented
-    /// by their deserialize shape, which no client receives.
-    /// Method: build the full spec, then check field names and `required` lists of types
-    /// whose serialize and deserialize shapes differ.
+    /// Guards against documenting these fields by their deserialize shape, which no client
+    /// receives.
     #[test]
     fn response_schemas_follow_the_serialize_contract() {
         let spec = serde_json::to_value(openapi_spec()).expect("the spec serializes");
@@ -2268,8 +2191,8 @@ mod tests {
         assert!(input.contains(&"poll_rate".to_string()).not());
     }
 
-    /// An empty or blank address is the documented way to turn an address family off,
-    /// so it must resolve to `Disabled` and never reach the parser.
+    /// An empty or blank address is the documented way to turn an address family off, so it
+    /// must never reach the parser.
     #[test]
     fn test_address_setting_empty_is_disabled() {
         assert_eq!(address_setting(Some("")), AddressSetting::Disabled);
@@ -2277,7 +2200,6 @@ mod tests {
         assert_eq!(address_setting(Some("\t\n")), AddressSetting::Disabled);
     }
 
-    /// A missing value falls back to loopback, a present one is used as given.
     #[test]
     fn test_address_setting_unset_and_set() {
         assert_eq!(address_setting(None), AddressSetting::Unset);
@@ -2288,8 +2210,7 @@ mod tests {
         );
     }
 
-    /// The regression this guards: disabling IPv6 on purpose used to warn, which reads
-    /// as a malfunction in the logs. It must be informational.
+    /// A WARN for a family disabled on purpose reads as a malfunction in the logs.
     #[test]
     fn test_disabled_family_logs_info() {
         let outcome: Result<Option<SocketAddrV6>> = Ok(None);
@@ -2298,7 +2219,6 @@ mod tests {
         assert_eq!(message, "IPv6 address disabled");
     }
 
-    /// A real bind failure must still warn, at both the REST and GRPC call sites.
     #[test]
     fn test_bind_failure_logs_warn() {
         let outcome: Result<Option<SocketAddrV6>> = Err(anyhow!("port in use"));
@@ -2307,7 +2227,6 @@ mod tests {
         assert_eq!(message, "IPv6 GRPC bind error: port in use");
     }
 
-    /// A successfully resolved address is silent and passes straight through.
     #[test]
     fn test_bound_address_is_silent() {
         let address = SocketAddrV6::new(Ipv6Addr::LOCALHOST, 11987, 0, 0);
@@ -2316,7 +2235,6 @@ mod tests {
         assert_eq!(log_bind_outcome(outcome, "IPv6"), Some(address));
     }
 
-    /// Both log paths reduce to "nothing to bind" so the caller's no-address check fires.
     #[test]
     fn test_disabled_and_failed_both_yield_no_address() {
         let disabled: Result<Option<SocketAddrV4>> = Ok(None);
@@ -2333,8 +2251,6 @@ mod tests {
         Ok(Some(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 11987, 0, 0)))
     }
 
-    /// A server with at least one usable family is up, so there is nothing to report,
-    /// even when the other family is off or failed.
     #[test]
     fn test_server_with_one_family_is_not_reported() {
         let disabled: Result<Option<SocketAddrV6>> = Ok(None);
@@ -2343,8 +2259,6 @@ mod tests {
         assert!(unavailable_log(&failed, &bound_v6()).is_none());
     }
 
-    /// Turning both families off is a deliberate opt-out, so a server that is entirely
-    /// off is informational, not an error.
     #[test]
     fn test_server_fully_disabled_logs_info() {
         let v4: Result<Option<SocketAddrV4>> = Ok(None);
@@ -2357,8 +2271,6 @@ mod tests {
         );
     }
 
-    /// Failing to bind every family is a malfunction and must be loud, even when the
-    /// other family was switched off on purpose.
     #[test]
     fn test_server_unable_to_bind_logs_error() {
         let failed: Result<Option<SocketAddrV4>> = Err(anyhow!("port in use"));
@@ -2403,8 +2315,7 @@ mod tests {
         ));
     }
 
-    /// Goal: an allowed host on any other port is refused, since that is another web app on
-    /// this host. Method: loopback and bound hosts on other ports, written and implied.
+    /// An allowed host on another port is another web app on this host.
     #[test]
     fn test_origin_rejects_allowed_host_on_another_port() {
         let mut hosts = default_allowed_hosts();
@@ -2426,8 +2337,6 @@ mod tests {
         }
     }
 
-    /// Goal: the implied port follows the scheme. Method: a daemon on 80 and 443 accepts
-    /// the port-less origins, and each only for its own scheme's default.
     #[test]
     fn test_origin_default_port_follows_scheme() {
         let hosts = default_allowed_hosts();
@@ -2437,8 +2346,6 @@ mod tests {
         assert!(is_origin_allowed("http://localhost", &hosts, &[443], &[]).not());
     }
 
-    /// Goal: only `scheme://host[:digits]` parses. Method: malformed ports, paths, other
-    /// schemes and an unclosed IPv6 bracket.
     #[test]
     fn test_origin_host_and_port_parsing() {
         assert_eq!(
@@ -2468,8 +2375,6 @@ mod tests {
         }
     }
 
-    /// Goal: no listener, no host match. Method: an empty port list refuses even the
-    /// daemon's usual origin, while an exact origin still passes.
     #[test]
     fn test_origin_without_listener_ports_needs_an_exact_origin() {
         let hosts = default_allowed_hosts();
@@ -2581,7 +2486,6 @@ mod tests {
     fn test_origin_custom_no_partial_match() {
         let hosts = default_allowed_hosts();
         let exact = vec!["https://coolercontrol.example.com".to_string()];
-        // Different port should not match exact origin
         assert!(is_origin_allowed(
             "https://coolercontrol.example.com:8443",
             &hosts,
@@ -2602,7 +2506,7 @@ mod tests {
     #[test]
     fn test_origin_rejects_evil_with_localhost_path() {
         let hosts = default_allowed_hosts();
-        // This was vulnerable with contains() matching
+        // `contains()` matching accepted this.
         assert!(is_origin_allowed(
             "https://evil.com//localhost:fake",
             &hosts,
@@ -2663,7 +2567,6 @@ mod tests {
         assert!(is_origin_allowed("https://other.com", &hosts, &DAEMON_PORTS, &exact).not());
     }
 
-    // validate_name_string tests
     #[test]
     fn test_validate_name_valid() {
         assert!(validate_name_string("My Profile").is_ok());
@@ -2686,9 +2589,7 @@ mod tests {
         assert!(result.is_err());
     }
 
-    /// Goal: the limit counts characters, so a name in a multibyte script gets the same 50
-    /// as the UI allows it, not a third of that.
-    /// Method: validate 50 and 51 multibyte characters, and 50 four-byte emoji.
+    /// A name in a multibyte script gets the same 50 the UI allows it, not a third of that.
     #[test]
     fn name_limit_counts_characters_not_bytes() {
         assert!(validate_name_string(&"水".repeat(50)).is_ok());
@@ -2738,8 +2639,7 @@ mod tests {
 
     #[test]
     fn test_validate_name_rejects_remaining_c0_controls() {
-        // Backspace spoofs log lines by erasing previous output; the old
-        // blacklist missed it and the other unlisted C0 characters.
+        // Backspace spoofs log lines by erasing previous output.
         assert!(validate_name_string("name\x08spoof").is_err());
         assert!(validate_name_string("name\x01ctrl").is_err());
     }
@@ -2872,7 +2772,6 @@ mod tests {
             .is_none());
     }
 
-    /// Plain `GET`s of `paths`.
     #[cfg(feature = "gated-tests")]
     fn get_requests(paths: &[&str]) -> Vec<axum::http::Request<axum::body::Body>> {
         paths
@@ -2885,9 +2784,7 @@ mod tests {
             .collect()
     }
 
-    /// The status and headers the production stack answers each of `requests` with: the real
-    /// routes and fallback over `state`, behind every base layer and `compression`. Runs on
-    /// the sidecar, as the servers do, since the timeout layer needs its reactor.
+    /// Runs on the sidecar, as the servers do, since the timeout layer needs its reactor.
     ///
     /// The status is the caller's to check: the fallback answers 404 when the build embedded
     /// no UI, as in CI, and its headers still apply.
@@ -2900,7 +2797,6 @@ mod tests {
         served_heads_in(state, compression, false, requests).await
     }
 
-    /// As `served_heads`, with the stack built for a daemon in safe mode or not.
     #[cfg(feature = "gated-tests")]
     async fn served_heads_in(
         state: AppState,
@@ -2937,11 +2833,8 @@ mod tests {
         heads
     }
 
-    /// Goal: the origin guard sits in the production stack ahead of authentication, and its
-    /// refusal still carries the security headers. Method: `POST /shutdown`, a session-only
-    /// route, with no session, so nothing can shut down. A same-site browser write must be
-    /// refused 403 by the guard, as must a plain HTTP write from another origin; a same-origin
-    /// one and a header-less client must get past it to the session check's 401.
+    /// `POST /shutdown` is a session-only route and no request carries a session, so nothing
+    /// can shut down. A request that gets past the guard meets the session check's 401.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -2994,12 +2887,8 @@ mod tests {
         });
     }
 
-    /// Goal: a daemon in safe mode has the write guard on its real routes, ahead of
-    /// authentication, and the guard keeps its allowances there. Method: the production
-    /// stack built for safe mode, with no credentials, so nothing can run. Writes must be
-    /// refused 503, also a body-less one that claims to be gRPC. The handshake, the login,
-    /// the status poll and a real gRPC call must get past the guard to their own answer.
-    /// The same writes without safe mode must get past it too.
+    /// No request carries credentials, so nothing can run. A body-less write that claims to be
+    /// gRPC must be refused too, while a real gRPC call gets past the guard.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -3068,7 +2957,6 @@ mod tests {
         });
     }
 
-    /// A read-only bearer token: the raw value a client sends and the record that accepts it.
     #[cfg(feature = "gated-tests")]
     fn read_only_token() -> (String, crate::auth::token::StoredToken) {
         let raw_token = crate::auth::token::generate_token();
@@ -3085,12 +2973,10 @@ mod tests {
         (raw_token, stored)
     }
 
-    /// Goal: the overdrive routes that run root commands or detection take only the UI's
-    /// session, so no access token, a plugin's included, reaches them. Method: the real stack
-    /// with a write and a read-only token. Each request fails before its handler if the gate
-    /// regresses to `auth_write_middleware`, so the test never runs a host command: the POST
-    /// has no body, the plan an unknown action, and the DELETE a read-only token. `/health`
-    /// shows both tokens are valid.
+    /// These routes run root commands or detection. Each request fails before its handler if
+    /// the gate regresses to `auth_write_middleware`, so the test never runs a host command:
+    /// the POST has no body, the plan an unknown action, and the DELETE a read-only token.
+    /// `/health` shows both tokens are valid.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -3149,10 +3035,8 @@ mod tests {
         });
     }
 
-    /// Goal: backing up and restoring take only the UI's session, so no access token, a
-    /// plugin's included, can prune the manual backups by backing up over and over, or stage
-    /// a restore. Method: the real stack with a write token. `/health` shows the token is
-    /// valid.
+    /// An access token, a plugin's included, could otherwise prune the manual backups by
+    /// backing up over and over, or stage a restore. `/health` shows the token is valid.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -3209,11 +3093,9 @@ mod tests {
         });
     }
 
-    /// Goal: a write token reaches the stress routes and a read-only one does not, so a
-    /// monitoring token cannot put load on the system. Method: the real stack with both tokens.
-    /// The read-only token must be refused 403 on a start, the status and a stop. The write
-    /// token's start carries no body, so it gets past the gate and fails in the handler's body
-    /// check: the test never starts a stress test.
+    /// A monitoring token must not put load on the system. The write token's start carries no
+    /// body, so it gets past the gate and fails in the handler's body check: the test never
+    /// starts a stress test.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -3275,12 +3157,9 @@ mod tests {
         });
     }
 
-    /// Goal: a write token may save one Dashboard and nothing else of the UI settings, and a
-    /// read-only token neither. Method: the real stack with both tokens. The read-only token
-    /// must be refused 403 on `POST /dashboards`. The write token's save carries no body, so
-    /// it gets past the gate and fails in the handler's body check without writing anything.
-    /// The write token's `PUT /settings/ui` must be refused 401, as that route takes only the
-    /// UI's session.
+    /// The write token's save carries no body, so it gets past the gate and fails in the
+    /// handler's body check without writing anything. `PUT /settings/ui` takes only the UI's
+    /// session, so the token gets 401 there.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -3337,11 +3216,7 @@ mod tests {
         });
     }
 
-    /// Goal: the production compression arm of `with_base_layers` compresses API responses
-    /// and leaves the embedded web app and the plugin lib alone. Method: the real stack with
-    /// the API compression layer, a deflate offer to an authenticated `/health`, to the `/`
-    /// fallback document, and to the plugin lib. Deflate, since the fallback serves its
-    /// build-time gzip copies to a gzip offer itself.
+    /// Deflate, since the fallback serves its build-time gzip copies to a gzip offer itself.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -3403,10 +3278,8 @@ mod tests {
         });
     }
 
-    /// Goal: what a browser receives decides who may frame the UI, so pin it on the
-    /// production stack rather than on a stand-in route. Method: the real router over an
-    /// empty app state, with and without a configured ancestor. The document must carry the
-    /// composed policy, and an API response must keep `X-Frame-Options` and gain no policy.
+    /// What a browser receives decides who may frame the UI, so this pins the production
+    /// stack rather than a stand-in route.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -3458,9 +3331,8 @@ mod tests {
         });
     }
 
-    /// What serving `request()` costs the sidecar through the production stack, compression
-    /// aside. Served twice first, so the counted one meets a warm stack, as in a client's
-    /// steady polling.
+    /// Served twice first, so the counted request meets a warm stack, as in a client's steady
+    /// polling.
     #[cfg(feature = "gated-tests")]
     async fn served_request_allocations<R>(state: AppState, request: R) -> u64
     where
@@ -3495,9 +3367,7 @@ mod tests {
         crate::sidecar::handle().run(serve).await.unwrap()
     }
 
-    /// Goal: pin what one token-authenticated status poll costs the sidecar, the request a
-    /// polling client such as a plugin makes every tick. Method: serve `POST /status` with a
-    /// read-only bearer token through the real stack over an empty app state, and count.
+    /// A status poll is the request a polling client such as a plugin makes every tick.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -3551,10 +3421,7 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn test_watch_passwd_file_clears_cache_on_mtime_change() {
-        // Goal: verify that the watcher clears the in-memory session
-        // cache when the password file's mtime changes (simulating a
-        // CLI `--reset-password` against a running daemon). Runs on the
-        // main runtime, since the watcher uses the rt facade.
+        // Runs on the main runtime, since the watcher uses the rt facade.
         use std::collections::HashMap;
         use time::OffsetDateTime;
         use tower_sessions::session::Record;
@@ -3563,9 +3430,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let passwd_file = dir.path().join("passwd");
             std::fs::write(&passwd_file, b"original-hash").unwrap();
-            // Initial mtime needs to be old enough that a rewrite below
-            // produces a strictly different mtime even on filesystems with
-            // 1s mtime resolution.
+            // Old enough that the rewrite below gets a strictly different mtime even on
+            // filesystems with 1s mtime resolution.
             crate::rt::sleep(Duration::from_millis(1100)).await;
 
             let store = MemorySessionStore::new(10);
@@ -3590,17 +3456,13 @@ mod tests {
                 cancel_token.clone(),
                 Duration::from_millis(50),
             ));
-            // Let the watcher run its initial mtime read before we mutate
-            // the file. Without this, the watcher's first read sees the
-            // post-mutation mtime as its baseline and never detects a
-            // change.
+            // Without this, the watcher's first read takes the post-mutation mtime as its
+            // baseline and never detects a change.
             crate::rt::sleep(Duration::from_millis(100)).await;
 
-            // Simulate `coolercontrold --reset-password`: rewrite the file.
             std::fs::write(&passwd_file, b"default-hash").unwrap();
 
-            // Poll until the watcher catches the change. Bound the wait so
-            // a regression cannot hang the test runner.
+            // Bounded so a regression cannot hang the test runner.
             let mut cleared = false;
             for _ in 0..50 {
                 crate::rt::sleep(Duration::from_millis(50)).await;
@@ -3619,9 +3481,6 @@ mod tests {
 
     #[test]
     fn test_watch_passwd_file_no_clear_when_unchanged() {
-        // Goal: verify that the watcher leaves the cache alone when
-        // the password file is untouched, so we do not invalidate
-        // sessions on every poll.
         use std::collections::HashMap;
         use time::OffsetDateTime;
         use tower_sessions::session::Record;
@@ -3648,7 +3507,6 @@ mod tests {
                 Duration::from_millis(20),
             ));
 
-            // Let several poll cycles run without modifying the file.
             crate::rt::sleep(Duration::from_millis(150)).await;
             cancel_token.cancel();
 
@@ -3688,8 +3546,6 @@ mod tests {
         proptest! {
             #![proptest_config(crate::property::config())]
 
-            /// Goal: the spec accepts a name exactly when `validate_name_string` does.
-            /// Method: compare the pattern and length bounds with the validator on generated names.
             #[test]
             fn name_pattern_matches_the_validator(name in any_name_like()) {
                 let spec_accepts = NAME.is_match(&name)
@@ -3698,9 +3554,6 @@ mod tests {
                 prop_assert_eq!(spec_accepts, validate_name_string(&name).is_ok());
             }
 
-            /// Goal: for a trimmed field, the spec accepts a value exactly when the trimmed
-            /// value passes `validate_name_string`, length included.
-            /// Method: compare the pattern with the validator on generated, then trimmed, names.
             #[test]
             fn trimmed_pattern_matches_the_validator(name in any_name_like()) {
                 prop_assert_eq!(

@@ -16,9 +16,9 @@ use thiserror::Error;
 pub type DeviceLock = Rc<RefCell<Device>>;
 pub type DeviceList = Vec<DeviceLock>;
 
-/// Zeroes each device's status history, as wake requires: the history is no longer sequential.
+/// Wake requires it: the history is no longer sequential.
 pub fn zero_device_status_histories(devices: &DeviceList, poll_rate: f64) {
-    // The next snapshot will most likely be after another loop interval:
+    // Stamped now, since the next real snapshot lands about one interval later.
     let timestamp = Local::now();
     for device in devices {
         device
@@ -27,43 +27,30 @@ pub fn zero_device_status_histories(devices: &DeviceList, poll_rate: f64) {
     }
 }
 
-/// A Repository is used to access device hardware data
 #[async_trait(?Send)]
 pub trait Repository {
     fn device_type(&self) -> DeviceType;
 
     async fn initialize_devices(&mut self) -> Result<()>;
 
-    /// Returns a reference to all the devices in this repository
     async fn devices(&self) -> DeviceList;
 
-    /// This method should be called first before calling `update_statuses`, as it then doesn't
-    /// need a write lock to the device itself and all repos can be done in parallel.
-    /// Preloading keeps response times for clients really quick and dependable, despite any
-    /// bad timing, like calling during the middle of an update which can cause inconsistent
-    /// status responses
+    /// Call before `update_statuses`. It needs no write lock on the devices, so all repos preload
+    /// in parallel and a client request mid-update never sees an inconsistent status.
     async fn preload_statuses(self: Rc<Self>);
 
-    /// This method should be called after `preload_statuses` to update the internal
-    /// device status history with the last polled status, stamped `timestamp`: one instant
-    /// for the whole tick, shared by every device.
+    /// Call after `preload_statuses`. `timestamp` is one instant for the whole tick, shared by
+    /// every device.
     fn update_statuses(&self, timestamp: DateTime<Local>) -> Result<()>;
 
-    /// Hint to the repository to abort in-flight or queued work so
-    /// the main loop's moro scope can exit promptly when shutdown
-    /// is requested. The default no-op suits repositories with no
-    /// long-running queue. Repositories that own permits or
-    /// background tasks (hwmon) should override this to fire their
-    /// internal cancellation token. `shutdown` still runs
-    /// afterwards and performs final hardware resets (returning
-    /// fans to auto control, etc.).
+    /// Aborts in-flight or queued work so the main loop's moro scope can exit promptly on
+    /// shutdown. `shutdown` still runs afterwards for the final hardware resets.
     async fn abort_pending(&self) {}
 
     async fn shutdown(&self) -> Result<()>;
 
     async fn apply_setting_reset(&self, device_uid: &UID, channel_name: &str) -> Result<()>;
 
-    /// This is used to enable manual fan control for a device channel.
     async fn apply_setting_manual_control(
         &self,
         device_uid: &UID,
@@ -77,9 +64,8 @@ pub trait Repository {
         speed_fixed: u8,
     ) -> Result<()>;
 
-    /// This is for device-internal profiles only, such as some AIOs.
-    /// The temp source must then always belong to the device itself.
-    /// Everything else is handled by `CoolerControl` itself.
+    /// For device-internal profiles only, such as some AIOs: the temp source must belong to the
+    /// device itself.
     async fn apply_setting_speed_profile(
         &self,
         device_uid: &UID,
@@ -106,26 +92,21 @@ pub trait Repository {
         pwm_mode: u8,
     ) -> Result<()>;
 
-    /// Prepare devices for system sleep by resetting to safe defaults.
     async fn prepare_for_sleep(&self) {}
 
     /// Restores device state the system's sleep may have lost. Runs on every wake, whether or
     /// not settings are re-applied.
     async fn restore_after_sleep(&self) {}
 
-    /// This is helpful/necessary after waking from sleep.
+    /// Needed after waking from sleep.
     async fn reinitialize_devices(&self);
 
-    /// Zeroes the status history of every device in this repository. Zero histories through
-    /// this method, not `Device::zero_status_history`, so a repository that derives state
-    /// from history age can reset it alongside.
+    /// Zero histories through this method, not `Device::zero_status_history`, so a repository
+    /// that derives state from history age can reset it alongside.
     async fn zero_status_histories(&self, poll_rate: f64) {
         zero_device_status_histories(&self.devices().await, poll_rate);
     }
 
-    /// Returns the channels/temps this repository is currently serving failsafe
-    /// values for. Default empty: only repositories with a failsafe layer
-    /// override this.
     fn failsafing(&self) -> Vec<FailsafeRef> {
         Vec::new()
     }
@@ -149,9 +130,7 @@ pub trait Repository {
         0
     }
 
-    /// Driver-reported attributes (limits, targets, sensor details) for one channel, read on
-    /// demand. Unset or unreadable attributes are left out. Default empty: only repositories
-    /// with hwmon-style attribute files override this.
+    /// Read on demand. Unset or unreadable attributes are left out.
     async fn channel_attributes(
         &self,
         _device_uid: &UID,
@@ -161,8 +140,6 @@ pub trait Repository {
     }
 }
 
-/// The device repositories, one optional slot per kind, while they are being initialized.
-/// `build` fixes the set for the daemon's lifetime.
 #[derive(Default)]
 pub struct RepositoriesBuilder {
     pub cpu: Option<Rc<dyn Repository>>,
@@ -174,7 +151,6 @@ pub struct RepositoriesBuilder {
 }
 
 impl RepositoriesBuilder {
-    /// The repos set so far, in poll order.
     pub fn iter(&self) -> impl Iterator<Item = &Rc<dyn Repository>> {
         [
             // liquidctl device can take the longest, so they should be first
@@ -201,7 +177,6 @@ impl RepositoriesBuilder {
     }
 }
 
-/// The device repositories that initialized, fixed once built.
 #[derive(Default)]
 pub struct Repositories {
     /// In poll order: liquidctl first, as it can take the longest, and custom sensors last, as
@@ -220,17 +195,11 @@ impl Repositories {
             .map(Rc::clone)
     }
 
-    /// The repos that are present, in poll order.
     pub fn iter(&self) -> std::slice::Iter<'_, Rc<dyn Repository>> {
         self.present.iter()
     }
 }
 
-/// A repository with no devices. Its preload counts itself finished, after waiting at `meeting`
-/// when there is one. Its duty writes fail while `failing_writes` is set, wait at
-/// `write_meeting` when there is one, and are counted in `written`. Its sleep preparations run
-/// `on_prepare` when there is one, and are counted in `prepared`. Its history zeroings are
-/// counted in `zeroed`, its restores after sleep in `restored`.
 #[cfg(test)]
 pub struct StubRepo {
     pub device_type: DeviceType,
@@ -352,8 +321,6 @@ impl Repository for StubRepo {
     async fn reinitialize_devices(&self) {}
 }
 
-/// Repository Initialization Errors
-/// Particularly useful for handling different initialization situations.
 #[derive(Debug, Clone, Error, PartialEq)]
 pub enum InitError {
     #[error("Liquidctl Integration is Disabled")]
@@ -387,8 +354,6 @@ mod tests {
 
     #[test]
     fn liquidctl_comes_first_and_custom_sensors_last() {
-        // Goal: iteration keeps the repo order the main loop relies on. Method: list the
-        // device types of a full set.
         let types: Vec<DeviceType> = all_repos()
             .build()
             .iter()
@@ -409,8 +374,6 @@ mod tests {
 
     #[test]
     fn a_missing_repo_is_skipped() {
-        // Goal: an absent repo is left out of iteration. Method: drop the GPU repo and check
-        // it is neither listed nor counted.
         let repos = RepositoriesBuilder {
             gpu: None,
             ..all_repos()
@@ -424,8 +387,6 @@ mod tests {
 
     #[test]
     fn a_repo_is_found_by_its_type_only_when_present() {
-        // Goal: lookup by type finds a built repo and nothing for an empty slot. Method:
-        // build a set without liquidctl and ask for a present and for the absent type.
         let repos = RepositoriesBuilder {
             liquidctl: None,
             ..all_repos()
@@ -441,8 +402,6 @@ mod tests {
 
     #[test]
     fn the_iterator_knows_how_many_repos_are_left() {
-        // Goal: the length is exact from the start and after each step, whichever slots are
-        // empty. Method: walk a full set, a set with gaps and an empty one.
         let with_gaps = RepositoriesBuilder {
             liquidctl: None,
             hwmon: None,
@@ -466,8 +425,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn iterating_allocates_nothing() {
-        // Goal: iterating the repos each tick costs no allocation. Method: count the
-        // allocations of a full iteration.
         let repos = all_repos().build();
         let (count, allocations) = crate::alloc_count::count_allocations(|| repos.iter().count());
         assert_eq!(count, 6);

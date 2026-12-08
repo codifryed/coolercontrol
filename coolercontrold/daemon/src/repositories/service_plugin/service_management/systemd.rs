@@ -50,15 +50,10 @@ const STOP_VERIFY_ATTEMPTS: u8 = 20;
 
 #[derive(Clone, Debug)]
 pub struct SystemdConfig {
-    /// interval in seconds to limit number of `burst` starts
     pub start_limit_interval_sec: Option<u32>,
-    /// number of starts allowed in `interval`
     pub start_limit_burst: Option<u32>,
-    /// restart type (on-failure, always, etc.)
     pub restart: SystemdServiceRestartType,
-    /// number of seconds to wait between stopping and starting service
     pub restart_sec: Option<u32>,
-    /// number of seconds to wait for service to exit on it own, before sending SIGTERM
     pub timeout_stop_sec: Option<u32>,
 }
 
@@ -93,7 +88,6 @@ impl SystemdManager {
             .await
     }
 
-    /// Runs a `systemctl` subcommand that takes no unit argument.
     async fn systemctl_global(cmd: &str) -> Result<(i32, String, String)> {
         DirectCommand::new(SYSTEMCTL, SYSTEMCTL_TIMEOUT)
             .arg(cmd)
@@ -101,8 +95,6 @@ impl SystemdManager {
             .await
     }
 
-    /// Clears a unit's failed state and its start limiter ahead of a deliberate start.
-    ///
     /// A plugin that crash loops runs into `StartLimitBurst`, and systemd then refuses every
     /// start until the interval has passed, including one requested after the cause was
     /// fixed. The limiter is there to bound automatic restarts, which it still does.
@@ -127,8 +119,7 @@ impl SystemdManager {
         stop_reason_from(&stdout)
     }
 
-    /// Waits until the unit is no longer running, so no caller acts on a stop that has
-    /// been reported but has not finished.
+    /// No caller may act on a stop that has been reported but has not finished.
     async fn await_stopped(&self, service_id: &ServiceId) -> Result<()> {
         for _ in 0..STOP_VERIFY_ATTEMPTS {
             // Any status but running means there is nothing left to wait for: stopped, or
@@ -165,9 +156,8 @@ impl ServiceManager for SystemdManager {
             Permissions::from_mode(SERVICE_FILE_PERMISSIONS),
         )
         .await?;
-        // The definition on disk just changed. systemd serves the copy it already has
-        // until it is told to re-read them, so without this the unit keeps running under
-        // the old definition and the write above has no effect.
+        // systemd serves the copy it already has until it is told to re-read, so without
+        // this the unit keeps running under the old definition.
         let (code, _, stderr) = Self::systemctl_global("daemon-reload").await?;
         if code != 0 {
             return Err(anyhow!("systemctl daemon-reload failed: {stderr}"));
@@ -180,7 +170,6 @@ impl ServiceManager for SystemdManager {
         // does under OpenRC: removing the definition of a unit that is still up leaves a
         // process behind that no later service command can address.
         if let ServiceStatus::Unmanaged = self.status(service_id).await? {
-            // Never installed, or already removed: there is nothing to stop or unlink.
             return Ok(());
         }
         self.stop(service_id).await?;
@@ -397,8 +386,6 @@ fn escape_unit_word(value: &str) -> String {
     escaped
 }
 
-/// One `Environment=` assignment, quoted as a whole so a value may hold whitespace or an
-/// equals sign.
 fn escape_environment(name: &str, value: &str) -> String {
     debug_assert!(name.is_empty().not(), "an env name is validated non-empty");
     escape_unit_word(&format!("{name}={value}"))
@@ -470,22 +457,18 @@ mod tests {
             .to_string()
     }
 
-    /// Goal: the escaping contract for `ExecStart=`, taken from `systemd.unit(5)`,
-    /// `systemd.service(5)` and `systemd.syntax(7)`. Each argument is one quoted item, a
-    /// literal percent is doubled so specifier expansion leaves it alone, and a literal
-    /// dollar is doubled so variable expansion does. Getting any of these wrong is how
-    /// `--rate 50%` reached the plugin as `--rate 50`.
     #[test]
     fn unit_files_default_to_systemds_own_directory() {
-        // Goal: a daemon with no CC_SERVICE_DIR override writes where systemd has always
-        // read from. Method: the override is sandboxed off in test builds, so resolving
-        // this manager's default must give that directory back unchanged.
+        // The CC_SERVICE_DIR override is sandboxed off in test builds, so the default
+        // resolves unchanged.
         assert_eq!(
             paths::service_dir(Path::new(DEFAULT_SYSTEMD_DIR)),
             PathBuf::from("/etc/systemd/system")
         );
     }
 
+    /// Contract from `systemd.unit(5)`, `systemd.service(5)` and `systemd.syntax(7)`.
+    /// Getting any of it wrong is how `--rate 50%` reached the plugin as `--rate 50`.
     #[test]
     fn exec_start_escapes_each_argument_as_one_item() {
         assert_eq!(
@@ -510,8 +493,6 @@ mod tests {
         );
     }
 
-    /// Goal: characters the old allowlist deleted now survive into the unit file. These
-    /// are the exact values from the bug report, and none of them may be altered.
     #[test]
     fn exec_start_preserves_previously_stripped_characters() {
         for arg in [
@@ -534,9 +515,6 @@ mod tests {
         }
     }
 
-    /// Goal: the executable is quoted like any other word. A path with a space would
-    /// otherwise become two arguments, and one starting with '-' would be read as an
-    /// ExecStart prefix rather than a program.
     #[test]
     fn exec_start_quotes_the_program_path() {
         let mut definition = base_definition();
@@ -546,10 +524,8 @@ mod tests {
         assert!(unit.contains(r#"ExecStart="/opt/my plugin/run""#), "{unit}");
     }
 
-    /// Goal: `Environment=` follows different rules from a command line.
-    /// `systemd.exec(5)` states that no variable expansion happens there and `$` has no
-    /// special meaning, so doubling it would put a literal `$$` in the plugin's
-    /// environment. Specifier expansion still applies, so `%` is still doubled.
+    /// `systemd.exec(5)`: `Environment=` gets no variable expansion, so doubling `$` would
+    /// put a literal `$$` in the plugin's environment. Specifier expansion still applies.
     #[test]
     fn environment_doubles_percent_but_leaves_dollar_alone() {
         let unit = create_unit_file(&SystemdConfig::default(), &"Test".to_string(), {
@@ -573,14 +549,9 @@ mod tests {
         );
     }
 
-    /// Goal: a quote in an argument must not end the item and let the rest of the value
-    /// be read as further arguments, which is the injection the old allowlist existed to
-    /// stop. Quoting closes it without deleting anything.
     #[test]
     fn exec_start_cannot_be_escaped_by_a_quote() {
         let exec = exec_start_of(vec![r#"a" "ExecStart=/bin/evil"#.into()], None);
-        // The payload stays inside one item: its quotes are escaped, so it cannot close
-        // the item and be read as a second command.
         assert!(exec.contains(r#""a\" \"ExecStart=/bin/evil""#), "{exec}");
         assert_eq!(exec.matches("ExecStart=").count(), 2, "{exec}");
         // Every unescaped quote pairs up, so the item cannot be broken open.
@@ -591,9 +562,6 @@ mod tests {
         assert_eq!(unescaped % 2, 0, "{exec}");
     }
 
-    /// Goal: `WorkingDirectory=` is quoted like every other unit value. A path holding a
-    /// space would otherwise end the setting early, and a `%` would be read as a
-    /// specifier rather than reaching the plugin.
     #[test]
     fn working_directory_is_quoted() {
         let mut definition = base_definition();
@@ -606,9 +574,7 @@ mod tests {
         );
     }
 
-    /// Goal: an unprivileged plugin must not be able to climb back out through a setuid binary
-    /// or a file capability, since running it as its own user is the only thing containing it.
-    /// Methodology: the default definition carries a username, which is the unprivileged case.
+    /// The default definition carries a username, which is the unprivileged case.
     #[test]
     fn unit_file_blocks_privilege_escalation_for_an_unprivileged_plugin() {
         let unit = create_unit_file(
@@ -621,10 +587,7 @@ mod tests {
         assert!(unit.contains("NoNewPrivileges=true"), "{unit}");
     }
 
-    /// Goal: an unprivileged plugin runs inside the basic sandbox, with each directive on a
-    /// line of its own inside `[Service]`, where systemd reads it.
-    /// Methodology: render the default (unprivileged) definition and look up every directive
-    /// as a whole line after the `[Service]` header.
+    /// systemd reads a directive only as a whole line inside `[Service]`.
     #[test]
     fn unit_file_sandboxes_an_unprivileged_plugin() {
         let unit = create_unit_file(
@@ -646,9 +609,8 @@ mod tests {
         }
     }
 
-    /// Goal: the sandbox stays clear of directives that broke real plugins in testing, or
-    /// that would cut the `/tmp` handoff between plugins and the daemon.
-    /// Methodology: render the unprivileged unit and assert each one is absent.
+    /// Directives that broke real plugins in testing, or that would cut the `/tmp` handoff
+    /// between plugins and the daemon:
     /// - `RestrictNamespaces`, `RestrictSUIDSGID`, `@mount`: break bubblewrap, used by glycin.
     /// - `ProtectKernelModules`: hides `/usr/lib/modules`, breaking `modinfo`.
     /// - `PrivateTmp`, `ProtectSystem`: hide or freeze the shared `/tmp`.
@@ -680,11 +642,8 @@ mod tests {
         }
     }
 
-    /// Goal: a plugin the user deliberately gave root must keep working. `NoNewPrivileges` and
-    /// the sandbox would add nothing there (it is already root) but could break a setuid or
-    /// capability helper it calls.
-    /// Methodology: a privileged plugin is expressed by the absence of a username, which is also
-    /// what makes systemd default the unit to root.
+    /// A privileged plugin is expressed by the absence of a username, which is also what
+    /// makes systemd default the unit to root.
     #[test]
     fn unit_file_does_not_restrict_a_privileged_plugin() {
         let mut definition = base_definition();
@@ -706,9 +665,7 @@ mod tests {
         );
     }
 
-    /// Goal: a unit that failed says why, and one that was stopped on purpose says nothing,
-    /// since the reason is shown next to the plugin's status.
-    /// Method: feed the values `systemctl show --property=Result --value` prints.
+    /// Inputs are what `systemctl show --property=Result --value` prints.
     #[test]
     fn stop_reason_names_a_failure_and_stays_silent_on_a_clean_stop() {
         assert_eq!(
@@ -723,9 +680,8 @@ mod tests {
         assert_eq!(stop_reason_from("\n"), None);
     }
 
-    /// Goal: pin the exact strings written to `Restart=` in a generated unit
-    /// file. systemd rejects the unit outright if these drift, and the Display
-    /// impl is derived, so nothing else would catch a rename.
+    /// systemd rejects the unit outright if these drift, and the Display impl is derived,
+    /// so nothing else would catch a rename.
     #[test]
     fn restart_type_renders_systemd_values() {
         let cases = [

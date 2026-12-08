@@ -12,14 +12,12 @@ pub mod lcd;
 pub mod mix;
 pub mod overlay;
 
-/// Default tick count before the safety latch forces a re-application.
-/// Matches the Graph commander's default of 30 seconds at 1s poll rate.
+/// In ticks. Matches the Graph commander's default of 30 seconds at 1s poll rate.
 const DEFAULT_SAFETY_LATCH_COUNT: u8 = 30;
 
-/// Tracks output deduplication state per profile. When the computed duty is
-/// unchanged between ticks, the hardware write is suppressed. After
-/// `DEFAULT_SAFETY_LATCH_COUNT` consecutive suppressions the write is forced
-/// through (safety latch) to re-verify hardware compliance.
+/// When the computed duty is unchanged between ticks, the hardware write is
+/// suppressed. After `DEFAULT_SAFETY_LATCH_COUNT` consecutive suppressions the
+/// write is forced through (safety latch) to re-verify hardware compliance.
 pub struct OutputDedupState {
     last_applied_duty: Option<Duty>,
     no_change_counter: u8,
@@ -34,19 +32,16 @@ impl OutputDedupState {
         }
     }
 
-    /// Returns `true` when the duty should be written to hardware.
     pub fn should_apply(&mut self, duty: Duty) -> bool {
         debug_assert!(duty <= 100, "duty must be in 0..=100 range");
         if self.last_applied_duty == Some(duty) {
             if self.no_change_counter >= DEFAULT_SAFETY_LATCH_COUNT {
-                // Safety latch: allow write through, reset counter.
                 self.no_change_counter = 0;
                 return true;
             }
             self.no_change_counter += 1;
             return false;
         }
-        // Duty changed: apply immediately.
         self.last_applied_duty = Some(duty);
         self.no_change_counter = 0;
         true
@@ -62,14 +57,12 @@ pub struct DutyBuffer {
 }
 
 impl DutyBuffer {
-    /// An empty buffer, with the room of the last one given back.
     pub fn take(&self) -> Vec<ChannelDuty> {
         let duties = self.spare.take();
         debug_assert_eq!(duties.len(), 0);
         duties
     }
 
-    /// Keeps `duties`' room for a later tick, dropping its channels.
     pub fn give_back(&self, mut duties: Vec<ChannelDuty>) {
         duties.clear();
         let mut spare = self.spare.borrow_mut();
@@ -123,8 +116,6 @@ mod tests {
 
     #[test]
     fn a_given_back_buffer_keeps_its_room_and_drops_its_channels() {
-        // Goal: the next tick reuses the room of the last, and no channel outlives its tick.
-        // Method: give back a filled buffer, then take it again.
         let buffer = DutyBuffer::default();
         let channel = std::rc::Rc::new(crate::engine::DeviceChannelProfileSetting::Graph {
             device_uid: "dev1".to_string(),
@@ -143,8 +134,6 @@ mod tests {
 
     #[test]
     fn the_larger_of_two_buffers_is_kept() {
-        // Goal: when a slow tick's writes overlap the next tick's, the room kept is the larger.
-        // Method: give back a larger buffer, then a smaller one.
         let buffer = DutyBuffer::default();
         buffer.give_back(Vec::with_capacity(8));
 

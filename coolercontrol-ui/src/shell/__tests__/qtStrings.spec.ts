@@ -44,7 +44,7 @@ describe('qt string bridge', () => {
     })
 
     // Unlike most strings, these leave the SPA entirely, so a locale missing one shows
-    // English inside an otherwise translated dialog. Cheap to enforce, easy to lose.
+    // English inside an otherwise translated dialog.
     it('defines every desktop key in every locale', () => {
         const locales = import.meta.glob('../../i18n/locales/*.ts', { eager: true }) as Record<
             string,

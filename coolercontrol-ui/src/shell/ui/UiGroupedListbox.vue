@@ -12,11 +12,8 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 export interface UiGroupedOption {
     label: string
     value: string
-    /** Sensor line color rendered as a dash before the label. */
     color?: string
-    /** Render the color as a round dot (tags) instead of a line (sensors). */
     dot?: boolean
-    /** Right-aligned live value, e.g. '45.0 °C'. */
     rightText?: string
     disabled?: boolean
 }
@@ -24,16 +21,13 @@ export interface UiGroupedOption {
 export interface UiOptionGroup {
     label: string
     options: UiGroupedOption[]
-    /** Keys the group. Needed only when two groups share a label, as
-     *  unlabelled runs between labelled groups do. */
+    /** Needed only when two groups share a label, as unlabelled runs
+     *  between labelled groups do. */
     id?: string
-    /** Heading icon; the memory chip when a group does not name one. */
     icon?: string
-    /** Heading icon color, such as the device's color; the text color when unset. */
     color?: string
 }
 
-// Grouped single- or multi-select option list with optional filtering.
 const model = defineModel<string | string[] | undefined>()
 const props = withDefaults(
     defineProps<{
@@ -79,8 +73,7 @@ const toggle = (value: string): void => {
 
 const scrollContainer = ref<HTMLDivElement>()
 
-// Center the first selected option on mount: these lists can be long and the
-// current selection may sit far below the fold. Manual scrollTop math keeps
+// The selection may sit far below the fold. Manual scrollTop math keeps
 // ancestor scroll containers untouched (scrollIntoView would move them too).
 onMounted(async () => {
     await nextTick()

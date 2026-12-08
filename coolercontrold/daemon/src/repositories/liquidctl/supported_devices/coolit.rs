@@ -12,7 +12,6 @@ use std::collections::HashMap;
 
 #[derive(Debug)]
 pub struct CoolitSupport;
-// coolit.py
 
 impl CoolitSupport {
     pub fn new() -> Self {

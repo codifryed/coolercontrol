@@ -4,9 +4,6 @@
 -->
 
 <script setup lang="ts">
-// One Library section: a header with its two add buttons, then the entities and
-// their folders in one interleaved, drag-sortable list. Used twice, for
-// Profiles and for Functions, which differ only in icon, route and badge.
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import {
@@ -164,7 +161,6 @@ const openHoveredFolder = (event: { related?: HTMLElement }): boolean => {
 // even when the drag layer's moved nodes and Vue's disagree.
 const renderKey = ref(0)
 
-// Only the folder the item landed in stays open; auto-opened ones re-collapse.
 const onDragEnd = (event: { to?: HTMLElement }): void => {
     const landedIn = event.to?.dataset?.folderItems
     for (const [id, items] of autoOpened) {

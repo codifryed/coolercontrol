@@ -17,27 +17,23 @@ docker_build_flags := --provenance=false --sbom=false
 
 docker-build-images:
 	@docker build $(docker_build_flags) -t registry.gitlab.com/coolercontrol/coolercontrol/pipeline:$(docker_image_tag) -f .gitlab/images/pipeline/Dockerfile ./
-	#@docker build $(docker_build_flags) -t registry.gitlab.com/coolercontrol/coolercontrol/deb-bookworm:$(docker_image_tag) -f .gitlab/images/bookworm/Dockerfile ./
-	# ubuntu is multi-arch, built and pushed by docker-arm64
-	#@docker build $(docker_build_flags) -t registry.gitlab.com/coolercontrol/coolercontrol/ubuntu:$(docker_image_tag) -f .gitlab/images/ubuntu/Dockerfile ./
+	# ubuntu and deb-bookworm are multi-arch, built and pushed by docker-arm64
 	@docker build $(docker_build_flags) -t registry.gitlab.com/coolercontrol/coolercontrol/appimage:$(docker_image_tag) -f .gitlab/images/appimage/Dockerfile ./
 	@docker build $(docker_build_flags) -t registry.gitlab.com/coolercontrol/coolercontrol/cloudsmith-cli:$(docker_image_tag) -f .gitlab/images/cloudsmith-cli/Dockerfile ./
 	@docker build $(docker_build_flags) -t registry.gitlab.com/coolercontrol/coolercontrol/apt-publish:$(apt_publish_image_tag) -f .gitlab/images/apt-publish/Dockerfile ./
 
 docker-login:
-	# this has now changed with 2FA to require a personal access token: docker login -u <username> -p <access_token> registry.gitlab.com
+	# With 2FA the password must be a personal access token.
 	@docker login registry.gitlab.com
 
 docker-arm64:
-	# This is a special build from arm64 where your system needs to be setup to be able to build aarch64 images
+	# Needs a buildx builder that can build aarch64 images.
 	@docker buildx build $(docker_build_flags) --platform linux/arm64,linux/amd64 -t registry.gitlab.com/coolercontrol/coolercontrol/ubuntu:$(docker_image_tag) -f .gitlab/images/ubuntu/Dockerfile --push ./
 	@docker buildx build $(docker_build_flags) --platform linux/arm64,linux/amd64 -t registry.gitlab.com/coolercontrol/coolercontrol/deb-bookworm:$(docker_image_tag) -f .gitlab/images/bookworm/Dockerfile --push ./
 
 docker-push:
 	@docker push registry.gitlab.com/coolercontrol/coolercontrol/pipeline:$(docker_image_tag)
-	#@docker push registry.gitlab.com/coolercontrol/coolercontrol/deb-bookworm:$(docker_image_tag)
-	# ubuntu is pushed by docker-arm64 (buildx --push)
-	#@docker push registry.gitlab.com/coolercontrol/coolercontrol/ubuntu:$(docker_image_tag)
+	# ubuntu and deb-bookworm are pushed by docker-arm64 (buildx --push)
 	@docker push registry.gitlab.com/coolercontrol/coolercontrol/appimage:$(docker_image_tag)
 	@docker push registry.gitlab.com/coolercontrol/coolercontrol/cloudsmith-cli:$(docker_image_tag)
 	@docker push registry.gitlab.com/coolercontrol/coolercontrol/apt-publish:$(apt_publish_image_tag)
@@ -74,7 +70,6 @@ docker-ci-run-apt-publish:
 prerelease-local:
 	@PRERELEASE_IMAGE_TAG=$(docker_image_tag) .gitlab/scripts/prerelease-local.sh
 
-# General:
 docker-clean:
 	@docker rm coolercontrol-ci || true
 	@docker rmi registry.gitlab.com/coolercontrol/coolercontrol/pipeline:$(docker_image_tag)

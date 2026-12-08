@@ -1,12 +1,8 @@
-# VIA / Winbond / Nuvoton / Fintek Super-I/O chips
-# Entry password: [0x87, 0x87] for both 0x2E and 0x4E
-
 [family]
 name = "Winbond / Nuvoton / Fintek"
 entry_sequence_2e = [0x87, 0x87]
 entry_sequence_4e = [0x87, 0x87]
 
-# VIA chips
 [[chips]]
 name = "VIA VT1211 Super IO Sensors"
 driver = "vt1211"
@@ -15,7 +11,6 @@ devid_mask = 0xFF
 logdev = 0x0B
 features = ["voltage", "fan", "temp"]
 
-# Winbond chips
 [[chips]]
 name = "Winbond W83627HF/F/HG/G Super IO Sensors"
 driver = "w83627hf"
@@ -112,7 +107,6 @@ devid_mask = 0xFFF0
 logdev = 0x0B
 features = ["voltage", "fan", "temp"]
 
-# Nuvoton NCT67xx chips
 [[chips]]
 name = "Nuvoton NCT6683D eSIO"
 driver = "nct6683"
@@ -145,7 +139,6 @@ devid_mask = 0xFFFF
 logdev = 0x0B
 features = ["voltage", "fan", "temp"]
 
-# Nuvoton NCT6xxx nct6775 driver family
 [[chips]]
 name = "Nuvoton NCT6102D/NCT6104D/NCT6106D Super IO Sensors"
 driver = "nct6775"
@@ -258,7 +251,6 @@ devid_mask = 0xFFFF
 logdev = 0x0B
 features = ["voltage", "fan", "temp"]
 
-# Fintek chips
 [[chips]]
 name = "Fintek F71805F/FG Super IO Sensors"
 driver = "f71805f"

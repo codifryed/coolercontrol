@@ -11,8 +11,6 @@
 class QFileSystemWatcher;
 
 /*
-  The desktop's own colors, for the UI's System theme.
-
   Two sources, because the desktops publish different amounts. KDE writes its
   resolved palette to kdeglobals, a plain INI any process can read, so the whole
   token set is available. Everywhere else only the XDG appearance portal answers,
@@ -32,8 +30,7 @@ namespace system_palette {
 QString readAsJson();
 
 /*
-  Reports when the desktop's colors change, so the UI can follow without a
-  restart. Both sources are watched: the portal announces accent and light/dark
+  Both sources are watched: the portal announces accent and light/dark
   changes on every desktop, and kdeglobals covers the KDE scheme edits that the
   portal has no key for.
 */

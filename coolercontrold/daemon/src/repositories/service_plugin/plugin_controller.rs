@@ -115,7 +115,6 @@ impl PluginController {
         }
     }
 
-    /// Create a disabled controller with no plugins and no service manager.
     /// Used when the service plugin repo fails to initialize.
     pub fn new_disabled() -> Self {
         Self {
@@ -133,9 +132,6 @@ impl PluginController {
 }
 
 impl<M: ServiceManager> PluginController<M> {
-    /// Registers plugins whose folder appeared after the daemon started, and picks up the
-    /// manifest edits of known ones.
-    ///
     /// An integration plugin without a service has nothing to restart, so its edited
     /// manifest is applied here. One with a service applies it when the service starts,
     /// so that the two stay in step. An edit only a daemon restart applies is noted, see
@@ -166,7 +162,6 @@ impl<M: ServiceManager> PluginController<M> {
         }
     }
 
-    /// Notes or applies the manifest a rescan found for a registered plugin.
     fn rescan_known(&self, found: ServiceManifest) {
         let plugins = self.plugins.borrow();
         let registered = plugins
@@ -205,8 +200,6 @@ impl<M: ServiceManager> PluginController<M> {
         self.register(found);
     }
 
-    /// The problems of a rescan that the one before it did not have, which makes them news.
-    ///
     /// The plugins are listed on every page load and after every plugin action, so a broken
     /// manifest would otherwise be logged as an error each time. One that was fixed and
     /// broke again is news again.
@@ -238,7 +231,6 @@ impl<M: ServiceManager> PluginController<M> {
             .any(|manifest| manifest.id == plugin_id)
     }
 
-    /// Whether a device plugin's devices were loaded when the daemon started.
     fn was_loaded_at_startup(&self, plugin_id: &str) -> bool {
         self.is_runtime_plugin(plugin_id).not()
             && self.disabled_at_startup.contains(plugin_id).not()
@@ -374,7 +366,6 @@ impl<M: ServiceManager> PluginController<M> {
         let path = config_path.clone();
         let is_managed = manifest.is_managed();
         let owner = self.owner(&manifest);
-        // Off the runtime thread, as the load is.
         crate::rt::spawn_blocking(move || write_config_file(&path, &config, is_managed, owner))
             .await?
             .map_err(|err| {
@@ -401,20 +392,17 @@ impl<M: ServiceManager> PluginController<M> {
         Ok(ui_dir)
     }
 
-    /// Returns the proxy port for a plugin that has `[proxy]` configured, or `None` if not set.
     pub fn get_proxy_port(&self, plugin_id: &str) -> Result<Option<u16>> {
         let manifest = self.manifest(plugin_id)?;
         Ok(manifest.proxy.as_ref().map(|p| p.port))
     }
 
-    /// Start a managed integration plugin's service.
     pub async fn start_plugin(&self, plugin_id: &str) -> Result<()> {
         self.reload_and_bring_up(plugin_id, StartAction::Start)
             .await
             .with_context(|| format!("Starting plugin service: {plugin_id}"))
     }
 
-    /// Stop a managed integration plugin's service.
     pub async fn stop_plugin(&self, plugin_id: &str) -> Result<()> {
         let service_id = self.get_integration_manifest(plugin_id)?.id;
         self.service_manager
@@ -423,8 +411,6 @@ impl<M: ServiceManager> PluginController<M> {
             .with_context(|| format!("Stopping plugin service: {plugin_id}"))
     }
 
-    /// Restart a managed integration plugin's service.
-    ///
     /// Handed to the init system as one operation. Doing it as a stop then a start leaves a
     /// window where the old process has not gone yet, and starting into that window is what
     /// leaves two of them running.
@@ -434,7 +420,6 @@ impl<M: ServiceManager> PluginController<M> {
             .with_context(|| format!("Restarting plugin service: {plugin_id}"))
     }
 
-    /// Get the status of a plugin's service.
     pub async fn get_plugin_status(&self, plugin_id: &str) -> Result<ServiceStatus> {
         let manifest = self.manifest(plugin_id)?;
         if self.is_unloaded_device_plugin(&manifest) {
@@ -453,8 +438,6 @@ impl<M: ServiceManager> PluginController<M> {
         Ok(reported_status(&manifest, status))
     }
 
-    /// Disable a plugin persistently.
-    /// Integration plugins have their service stopped immediately.
     /// Device plugins require a daemon restart.
     pub async fn disable_plugin(&self, plugin_id: &str) -> Result<()> {
         let manifest = self.manifest(plugin_id)?;
@@ -467,7 +450,6 @@ impl<M: ServiceManager> PluginController<M> {
             config.set_disabled_plugins(&disabled);
             config.save_config_file().await?;
         }
-        // Stop integration plugins immediately
         if manifest.service_type == ServiceType::Integration && manifest.is_managed() {
             if let Err(err) = self.stop_plugin(plugin_id).await {
                 info!("Could not stop plugin service on disable: {err}");
@@ -476,8 +458,6 @@ impl<M: ServiceManager> PluginController<M> {
         Ok(())
     }
 
-    /// Enable a previously disabled plugin.
-    /// Integration plugins have their service started immediately.
     /// Device plugins require a daemon restart.
     pub async fn enable_plugin(&self, plugin_id: &str) -> Result<()> {
         let privileged_before = self.manifest(plugin_id)?.privileged;
@@ -494,7 +474,6 @@ impl<M: ServiceManager> PluginController<M> {
             format!("Plugin {plugin_id} is enabled, but its manifest cannot be used")
         })?;
         let manifest = self.manifest(plugin_id)?;
-        // Start integration plugins immediately.
         if manifest.service_type != ServiceType::Integration {
             return Ok(());
         }
@@ -543,14 +522,12 @@ impl<M: ServiceManager> PluginController<M> {
         })
     }
 
-    /// Check if a plugin is disabled in config.
     pub fn is_plugin_disabled(&self, plugin_id: &str) -> bool {
         self.config
             .as_ref()
             .is_some_and(|c| c.get_disabled_plugins().contains(&plugin_id.to_string()))
     }
 
-    /// Validate that a plugin is a managed integration type and return its manifest.
     fn get_integration_manifest(&self, plugin_id: &str) -> Result<ServiceManifest> {
         let manifest = self.manifest(plugin_id)?;
         if manifest.service_type != ServiceType::Integration {
@@ -593,7 +570,6 @@ fn ensure_same_plugin(registered: &ServiceManifest, reloaded: &ServiceManifest) 
     Ok(())
 }
 
-/// The status shown for a managed plugin, given what the init system reports.
 fn reported_status(manifest: &ServiceManifest, status: ServiceStatus) -> ServiceStatus {
     match status {
         // A managed plugin whose service is not installed is stopped, not unmanaged:
@@ -605,7 +581,6 @@ fn reported_status(manifest: &ServiceManifest, status: ServiceStatus) -> Service
     }
 }
 
-/// Stops and removes the services of plugins found while the daemon was running.
 pub async fn remove_runtime_services(
     manager: &impl ServiceManager,
     runtime_plugins: &[ServiceManifest],
@@ -622,7 +597,6 @@ pub async fn remove_runtime_services(
     }
 }
 
-/// Stops and removes one plugin's service as the daemon shuts down, and says how that went.
 pub async fn remove_service(manager: &impl ServiceManager, service_id: &ServiceId) {
     match manager.remove(service_id).await {
         Ok(()) => info!("Plugin Service {service_id} stopped."),
@@ -630,8 +604,6 @@ pub async fn remove_service(manager: &impl ServiceManager, service_id: &ServiceI
     }
 }
 
-/// Brings a managed plugin's service up from whatever state it is in.
-///
 /// Does everything a daemon restart does for a plugin, so that restarting the daemon is
 /// never the fix: the service definition is installed, the plugin's folder is handed to the
 /// user it runs as, and the service has to still be up a moment later.
@@ -689,8 +661,6 @@ async fn bring_up_service(
     await_running(manager, &service_id).await
 }
 
-/// Confirms a service that was just started is still up a moment later.
-///
 /// An init system reports a start once the process is spawned, so a plugin that exited
 /// straight away looked like a success while its supervisor restarted it in a loop.
 async fn await_running(manager: &impl ServiceManager, service_id: &ServiceId) -> Result<()> {
@@ -711,8 +681,6 @@ async fn await_running(manager: &impl ServiceManager, service_id: &ServiceId) ->
     Ok(())
 }
 
-/// Hands a managed plugin's folder and config file to `owner`.
-///
 /// A failure is logged and the plugin is started regardless: one that cannot use its own
 /// files says so in its service log.
 ///
@@ -792,8 +760,6 @@ async fn secure_plugin_folder(path: &Path, owner: Option<&Owner<'_>>) -> Result<
     secured.and(handover)
 }
 
-/// Makes the folder itself root's, while the plugin's group can still write in it.
-///
 /// The owner of a directory can rename or delete any entry in it, whoever owns the entry, so
 /// a plugin that owned its folder could swap the root-owned manifest or TLS pin for a file
 /// of its own. Under a root-owned folder with the sticky bit, it can only replace what it owns.
@@ -812,7 +778,6 @@ fn secure_folder_entries(plugin_dir: &Path, owner: &Owner<'_>) -> Result<()> {
     ids.map(|_| ())
 }
 
-/// Gives `owner` every entry of the plugin folder that is not root's, and what is under it.
 /// `listed` is `handover_paths`, taken on the blocking pool.
 async fn hand_over_entries(
     plugin_dir: &Path,
@@ -856,8 +821,6 @@ fn handover_paths(plugin_dir: &Path) -> Result<(Vec<String>, usize)> {
     Ok((paths, skipped_count))
 }
 
-/// Returns the daemon's own credentials for this plugin to root, readable by nobody else.
-///
 /// The handover gives the rest of the plugin directory to the plugin user, but the
 /// token and TLS pin are the *daemon's* credentials for talking to a remote device
 /// service, not the plugin's. A plugin has no business reading the bearer token that
@@ -883,7 +846,6 @@ fn secure_daemon_credentials(plugin_dir: &Path) -> Result<()> {
     outcome
 }
 
-/// Returns `manifest.toml` to root and drops any group or world write bit left on it.
 fn secure_manifest(plugin_dir: &Path) -> Result<()> {
     let manifest_path = plugin_dir.join(SERVICE_MANIFEST_FILE_NAME);
     let secured = secure_file(
@@ -907,8 +869,6 @@ fn secure_config_file(path: &Path, owner: Option<&Owner<'_>>) -> Result<()> {
     }
 }
 
-/// The content of a plugin's config file, or `None` where the plugin has none yet.
-///
 /// The plugin's page is given this text. Read through a link the plugin put in the file's
 /// place, it would be the text of any file that root can read: see `open_entry`.
 fn read_config_file(path: &Path) -> Result<Option<String>> {
@@ -923,8 +883,6 @@ fn read_config_file(path: &Path) -> Result<Option<String>> {
     Ok(Some(config))
 }
 
-/// Replaces the content of a plugin's config file, which is created where there is none.
-///
 /// The plugin's page chooses this text. Written through a link the plugin put in the file's
 /// place, it would go to any file on the system, the plugin's own manifest among them: see
 /// `open_entry`. The config of a managed plugin is kept to `owner` alone, which is set
@@ -953,8 +911,6 @@ fn write_config_file(
     Ok(())
 }
 
-/// Opens a plugin's config file for a save, and creates it where there is none.
-///
 /// A symlink, or anything else that is not a file, is removed and a file is created in its
 /// place, which is what a handover does with one: see `secure_config_file`. The save is the
 /// user's, and what the plugin planted does not get to lose it.
@@ -991,7 +947,6 @@ fn refused_hard_link(path: &Path) -> anyhow::Error {
     anyhow!("{} is a hard link, and is left as it is", path.display())
 }
 
-/// What stands at a path in a plugin folder.
 enum Entry {
     /// A regular file with no other name, opened without following a link.
     File(File),
@@ -1002,8 +957,6 @@ enum Entry {
     HardLinked,
 }
 
-/// Opens the regular file at `path` as `options` ask, and never through a link.
-///
 /// The plugin can create entries in its own folder, so any name in it may be a link the
 /// plugin planted to have root work on another file: the manifest, which decides whether
 /// it runs as root, or any file on the system. The entry is therefore opened without
@@ -1033,7 +986,6 @@ fn open_entry(path: &Path, options: &mut OpenOptions) -> Result<Entry> {
     Ok(Entry::File(file))
 }
 
-/// Sets the mode of the regular file at `path` and, given an owner, its ownership.
 fn secure_file(path: &Path, mode: u32, owner: Option<&Owner<'_>>) -> Result<Entry> {
     let entry = open_entry(path, OpenOptions::new().read(true))?;
     if let Entry::File(file) = &entry {
@@ -1064,8 +1016,6 @@ struct OwnerIds {
 
 const ROOT_IDS: OwnerIds = OwnerIds { uid: 0, gid: 0 };
 
-/// Who a plugin's files are handed to.
-///
 /// Looked up once for a whole handover and passed along: the lookup reads the system's user
 /// database, which can block, so it is made once, on the blocking pool (`resolve_owner`).
 struct Owner<'a> {
@@ -1135,7 +1085,6 @@ async fn resolve_owner(name: &str) -> Owner<'_> {
     Owner { name, ids }
 }
 
-/// The uid of `owner` and the gid of the group that carries its name.
 fn owner_ids(owner: &str) -> Result<OwnerIds> {
     let user = User::from_name(owner)?.ok_or_else(|| anyhow!("There is no user {owner}"))?;
     let group = Group::from_name(owner)?.ok_or_else(|| anyhow!("There is no group {owner}"))?;
@@ -1145,9 +1094,6 @@ fn owner_ids(owner: &str) -> Result<OwnerIds> {
     })
 }
 
-/// Removes an entry that stands where a plugin file belongs but is a link, or not a regular
-/// file at all.
-///
 /// Only the entry goes: unlinking a link, symbolic or hard, never touches what it leads to.
 fn remove_planted(path: &Path) -> Result<()> {
     std::fs::remove_file(path).with_context(|| {
@@ -1164,8 +1110,7 @@ fn remove_planted(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Builds the `chown` argument vector. Extracted from the I/O so the argument boundaries can be
-/// asserted directly: each path must stay a single argument no matter what characters it holds.
+/// Extracted from the I/O so the argument boundaries can be asserted directly.
 fn chown_args(paths: &[String], owner: &str) -> Vec<String> {
     assert!(
         paths.is_empty().not(),
@@ -1315,7 +1260,6 @@ mod tests {
         .unwrap();
     }
 
-    /// A controller with a config, whose init system is the given fake.
     fn controller_with(config: Rc<Config>, manager: FakeManager) -> PluginController<FakeManager> {
         PluginController {
             plugins: RefCell::new(HashMap::new()),
@@ -1330,8 +1274,6 @@ mod tests {
         }
     }
 
-    /// A controller that knows one integration plugin, registered as `registered` describes
-    /// it, whose folder holds a manifest with a different description and an executable.
     fn controller_with_edited_manifest(
         plugins_dir: &Path,
         registered: impl FnOnce(&mut ServiceManifest),
@@ -1359,10 +1301,7 @@ mod tests {
         manifest
     }
 
-    /// Goal: enabling a plugin starts it, and a start that fails must come back as an error
-    /// instead of an enabled plugin that looks fine and is not running. The plugin still
-    /// counts as enabled, which is what the error says.
-    /// Method: a disabled plugin and a fake init system that reports it up once, then down.
+    /// The plugin still counts as enabled, which is what the error says.
     #[test]
     fn enable_reports_a_plugin_that_does_not_stay_up() {
         crate::rt::test_runtime(async {
@@ -1391,9 +1330,6 @@ mod tests {
         });
     }
 
-    /// Goal: a manifest edited under a running daemon has to take effect when its plugin is
-    /// started, instead of needing a daemon restart.
-    /// Method: a plugin registered with one description and a manifest on disk with another.
     #[test]
     fn a_start_applies_the_manifest_on_disk() {
         crate::rt::test_runtime(async {
@@ -1414,9 +1350,6 @@ mod tests {
         });
     }
 
-    /// Goal: a manifest that cannot be read must fail the start and say why, rather than
-    /// quietly start the plugin as it was registered.
-    /// Method: break the manifest's syntax, start, and check what stays registered.
     #[test]
     fn a_start_refuses_a_broken_manifest_and_keeps_the_registered_one() {
         crate::rt::test_runtime(async {
@@ -1439,10 +1372,8 @@ mod tests {
         });
     }
 
-    /// Goal: a plugin with no service has no restart to re-read its manifest, so a rescan
-    /// has to apply it. One that gains an executable must be tracked, or its service would
-    /// outlive the daemon.
-    /// Method: register the plugin without an executable, rescan a manifest with one.
+    /// A plugin with no service has no restart to re-read its manifest. One that gains an
+    /// executable must be tracked, or its service would outlive the daemon.
     #[test]
     fn a_rescan_applies_the_manifest_of_a_plugin_without_a_service() {
         crate::rt::test_runtime(async {
@@ -1463,9 +1394,7 @@ mod tests {
         });
     }
 
-    /// Goal: a managed plugin's manifest must only change together with its service, so a
-    /// rescan leaves it to the plugin's restart, which needs no daemon restart.
-    /// Method: rescan an edited manifest of a plugin registered with an executable.
+    /// A managed plugin's manifest must only change together with its service.
     #[test]
     fn a_rescan_leaves_a_managed_plugin_manifest_to_its_restart() {
         crate::rt::test_runtime(async {
@@ -1483,11 +1412,8 @@ mod tests {
         });
     }
 
-    /// Goal: a device plugin's devices are registered at startup, so an edit to its manifest
-    /// takes a daemon restart, and the UI has to offer one. An edit that is undone needs
-    /// none, and a broken edit must not apply anything.
-    /// Method: register the manifest on disk as at startup, then edit, break and revert it,
-    /// rescanning after each.
+    /// A device plugin's devices are registered at startup, so an edit to its manifest takes a
+    /// daemon restart. A broken edit must not apply anything.
     #[test]
     fn a_rescan_flags_an_edited_device_manifest_until_it_is_reverted() {
         crate::rt::test_runtime(async {
@@ -1527,11 +1453,8 @@ mod tests {
         });
     }
 
-    /// Goal: a plugin's type decides whether its devices are registered at startup, so a
-    /// changed type takes a daemon restart even for a plugin whose edits a rescan applies.
-    /// The edit must not be applied, and one that is undone needs no restart.
-    /// Method: register an integration plugin without a service, then change its type to
-    /// device and revert it, rescanning after each.
+    /// A plugin's type decides whether its devices are registered at startup, so a changed type
+    /// takes a daemon restart even for a plugin whose edits a rescan applies.
     #[test]
     fn a_rescan_flags_a_changed_plugin_type_until_it_is_reverted() {
         crate::rt::test_runtime(async {
@@ -1561,10 +1484,8 @@ mod tests {
         });
     }
 
-    /// Goal: devices are loaded or dropped only at startup, so a device plugin enabled or
-    /// disabled since then takes a daemon restart, and one switched back needs none. One
-    /// enabled since has no devices, which its status has to say.
-    /// Method: one device plugin enabled at startup and one disabled, then swap them.
+    /// Devices are loaded or dropped only at startup. One enabled since has no devices, which its
+    /// status has to say.
     #[test]
     fn a_device_plugin_toggled_since_startup_requires_a_restart() {
         crate::rt::test_runtime(async {
@@ -1599,10 +1520,7 @@ mod tests {
         });
     }
 
-    /// Goal: the repository stops the services it registered at startup. A plugin it
-    /// registered without one, which a manifest edit has since given an executable, would
-    /// keep running after the daemon stops unless it is tracked for shutdown.
-    /// Method: register the plugin without an executable, start it from a manifest with one.
+    /// The repository stops only the services it registered at startup.
     #[test]
     fn a_plugin_that_gains_a_service_is_tracked_for_shutdown() {
         crate::rt::test_runtime(async {
@@ -1620,12 +1538,9 @@ mod tests {
         });
     }
 
-    /// Goal: a manifest edit that flips `privileged` changes the user the plugin runs as, and
-    /// its folder still belongs to the old one. The folder is only handed over while the
-    /// plugin is down, so a restart has to stop a running plugin first, or it comes back up
-    /// unable to read its own files, restart after restart.
-    /// Method: a running plugin restarted with and without that edit. The handover resets
-    /// the mode of the config file, which needs no root and so shows whether it ran.
+    /// The folder is only handed over while the plugin is down, so a restart has to stop a running
+    /// plugin first, or it comes back up unable to read its own files. The handover resets the
+    /// mode of the config file, which needs no root and so shows whether it ran.
     #[test]
     fn a_restart_hands_the_folder_over_when_privileged_changed() {
         crate::rt::test_runtime(async {
@@ -1661,11 +1576,8 @@ mod tests {
         });
     }
 
-    /// Goal: a manifest that lost its `executable` makes its plugin one without a service,
-    /// which nothing can stop any more. The service it still has must be removed before
-    /// that, or it runs on with no control over it and outlives the daemon.
-    /// Method: a plugin found at runtime with a service, a manifest on disk without an
-    /// executable, a restart, and what the fake init system was asked to do.
+    /// A plugin without a service is one nothing can stop, so the service must be removed before
+    /// the manifest is registered, or it runs on and outlives the daemon.
     #[test]
     fn a_manifest_that_loses_its_executable_has_its_service_removed() {
         crate::rt::test_runtime(async {
@@ -1703,9 +1615,8 @@ mod tests {
         });
     }
 
-    /// Goal: a service that could not be removed is still running, so its plugin has to stay
-    /// registered with it: that is what keeps stop, restart and disable working on it.
-    /// Method: the same edit, with a fake init system whose removal fails.
+    /// A service that could not be removed is still running, and staying registered with it is
+    /// what keeps stop, restart and disable working on it.
     #[test]
     fn a_service_that_cannot_be_removed_keeps_its_plugin_managed() {
         crate::rt::test_runtime(async {
@@ -1738,9 +1649,6 @@ mod tests {
         });
     }
 
-    /// Goal: a re-read manifest may not turn a plugin into a different one. The id names
-    /// its service, and a device plugin's devices are registered at startup.
-    /// Method: compare a manifest with a renamed, a retyped and a merely edited copy.
     #[test]
     fn a_reloaded_manifest_must_describe_the_same_plugin() {
         let registered = managed_manifest(PathBuf::from("/nonexistent/test-plugin"));
@@ -1760,9 +1668,6 @@ mod tests {
         controller.manifest(plugin_id).unwrap().description
     }
 
-    /// Goal: a plugin folder added under a running daemon has to show up without a restart,
-    /// while a managed plugin keeps the manifest it was started with until it restarts.
-    /// Method: one known and one new plugin on disk, scanned twice.
     #[test]
     fn discovery_registers_new_plugins_and_leaves_managed_ones_alone() {
         crate::rt::test_runtime(async {
@@ -1790,11 +1695,8 @@ mod tests {
         });
     }
 
-    /// Goal: the plugins are rescanned every time they are listed, so a folder that cannot be
-    /// loaded must be reported once, not on every request. It must not hide the plugins
-    /// that do load, and one that is fixed and breaks again is reported again.
-    /// Method: one good and one broken manifest, scanned repeatedly. What is reported is
-    /// what `unreported_problems` returns, so that and what it remembers are checked.
+    /// The plugins are rescanned every time they are listed. What is reported is what
+    /// `unreported_problems` returns, so that and what it remembers are checked.
     #[test]
     fn discovery_reports_a_broken_manifest_once() {
         crate::rt::test_runtime(async {
@@ -1829,9 +1731,6 @@ mod tests {
         });
     }
 
-    /// Goal: what is remembered as reported must not grow with the number of broken plugin
-    /// folders, and a problem past the limit must not be reported on every rescan instead.
-    /// Method: more problems than the limit, twice.
     #[test]
     fn remembered_scan_problems_are_bounded() {
         let controller = PluginController::new_disabled();
@@ -1850,9 +1749,6 @@ mod tests {
         );
     }
 
-    /// Goal: a device plugin found under a running daemon cannot be loaded, since devices are
-    /// registered at startup, and its status has to say so rather than look broken or idle.
-    /// Method: discover one, and compare with a device plugin that was there from the start.
     #[test]
     fn a_discovered_device_plugin_reports_that_it_needs_a_restart() {
         crate::rt::test_runtime(async {
@@ -1878,10 +1774,7 @@ mod tests {
         });
     }
 
-    /// Goal: the UI offers a daemon restart only where one would load a plugin's devices.
-    /// That is a device plugin found while running, unless it is disabled, which a restart
-    /// would not load either. A plugin from startup or a new integration needs none.
-    /// Method: discover one of each, then disable the device plugin.
+    /// A disabled device plugin would not be loaded by a restart either.
     #[test]
     fn only_an_enabled_discovered_device_plugin_requires_a_restart() {
         crate::rt::test_runtime(async {
@@ -1918,10 +1811,8 @@ mod tests {
         });
     }
 
-    /// Goal: a new integration plugin has no service installed yet, and reporting that as
-    /// unmanaged hides the start button that would install it. A device plugin is left as
-    /// it was, since nothing starts one while the daemon runs.
-    /// Method: map the statuses an init system can report, for one plugin of each type.
+    /// Reporting an uninstalled integration service as unmanaged hides the start button that
+    /// would install it. Nothing starts a device plugin while the daemon runs, so it is left.
     #[test]
     fn an_uninstalled_integration_service_is_reported_stopped() {
         let integration = managed_manifest(PathBuf::from("/nonexistent/test-plugin"));
@@ -1942,11 +1833,8 @@ mod tests {
         );
     }
 
-    /// Goal: the repository only stops the plugins it registered at startup, so one started
-    /// after being found later would outlive the daemon. An unmanaged plugin has no service,
-    /// and neither has one that was found but never started, so nothing is stopped for them.
-    /// Method: one of each, and what the fake init system is asked to do. Its status
-    /// script answers for the two managed plugins in turn.
+    /// The repository only stops the plugins it registered at startup. The status script answers
+    /// for the two managed plugins in turn.
     #[test]
     fn shutdown_removes_only_the_installed_runtime_services() {
         crate::rt::test_runtime(async {
@@ -1962,9 +1850,6 @@ mod tests {
         });
     }
 
-    /// Goal: starting a plugin whose service was never installed must work, which is what a
-    /// daemon restart used to be needed for. Method: a fake init system that does not know
-    /// the service yet, and the order of what it is asked to do.
     #[test]
     fn bring_up_installs_the_service_before_starting_it() {
         crate::rt::test_runtime(async {
@@ -1984,9 +1869,6 @@ mod tests {
         });
     }
 
-    /// Goal: a plugin that exits right after it starts must not be reported as started, and
-    /// the reason the init system gives has to reach the caller.
-    /// Method: the fake reports it up once, then down with a reason.
     #[test]
     fn bring_up_reports_a_plugin_that_stops_right_after_starting() {
         crate::rt::test_runtime(async {
@@ -2007,11 +1889,9 @@ mod tests {
         });
     }
 
-    /// Goal: a plugin that keeps exiting is reported as down while its init system waits to
-    /// start it again, which would land in the middle of the handover of its folder. So a
-    /// plugin that is down is stopped before the handover, and a running one is left alone.
-    /// Method: the handover resets the manifest's mode, so the fake init system records
-    /// that mode when it is asked to stop: still unset there means the stop came first.
+    /// A plugin that keeps exiting is down while its init system waits to start it again, which
+    /// would land in the middle of the handover. The handover resets the manifest's mode, so the
+    /// fake records that mode at the stop: still unset means the stop came first.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn bring_up_stops_a_plugin_that_is_down_before_the_handover() {
@@ -2049,11 +1929,8 @@ mod tests {
         });
     }
 
-    /// Goal: a plugin folder that was installed after the daemon started is still root's, and
-    /// an unprivileged plugin cannot use it until it is handed over. That has to happen on a
-    /// start, but never under a running plugin: see `secure_plugin_folder`.
-    /// Method: the manifest's mode is reset whenever the folder is secured, and that needs
-    /// no root, so it shows whether the handover ran.
+    /// A folder installed after the daemon started is still root's. The manifest's mode is reset
+    /// whenever the folder is secured, which needs no root, so it shows whether the handover ran.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn bring_up_secures_the_folder_only_while_the_plugin_is_down() {
@@ -2091,10 +1968,8 @@ mod tests {
         });
     }
 
-    /// Goal: a plugin disabled when the daemon started is skipped during registration, so
-    /// nothing writes its service definition. Enabling it later has to install one before
-    /// it can start, and the definition has to be the same one registration would have
-    /// written. Method: build it from a manifest and pin the fields that matter.
+    /// A plugin disabled at startup is skipped during registration, so enabling it later has to
+    /// install the same definition registration would have written.
     #[test]
     fn service_definition_is_built_from_the_manifest() {
         let manifest = ServiceManifest {
@@ -2125,9 +2000,6 @@ mod tests {
         assert!(envs.contains(&EnvVar::new("MY_VAR", "value").unwrap()));
     }
 
-    /// Goal: a manifest without an executable has nothing for an init system to manage, and
-    /// must not produce a definition that would be installed as an empty service.
-    /// Method: drop the executable and require nothing back.
     #[test]
     fn service_definition_is_absent_without_an_executable() {
         let manifest = ServiceManifest {
@@ -2151,8 +2023,6 @@ mod tests {
         );
     }
 
-    /// Goal: an unprivileged plugin must be supervised as the dedicated plugin user rather
-    /// than root. Method: flip `privileged` and check the user that comes back.
     #[test]
     fn unprivileged_plugins_run_as_the_plugin_user() {
         let manifest = ServiceManifest {
@@ -2178,10 +2048,7 @@ mod tests {
         assert_eq!(definition.username.as_deref(), Some(CC_PLUGIN_USER));
     }
 
-    /// Goal: a file name containing shell metacharacters, or one that looks like an option,
-    /// must reach `chown` as one argument, so it can never be split into a command.
-    /// Methodology: assert the argument vector directly. A shell would have split on `;` and the
-    /// spaces; a direct exec cannot.
+    /// A shell would have split on `;` and the spaces; a direct exec cannot.
     #[test]
     fn chown_args_keep_a_hostile_path_as_one_argument() {
         let hostile = "/var/lib/coolercontrol/plugins/x/; touch /tmp/pwned".to_string();
@@ -2192,11 +2059,8 @@ mod tests {
         assert_eq!(args, vec!["-Rh", "root:root", "--", &hostile, &option]);
     }
 
-    /// Goal: the folder and root's files in it must never be the plugin user's, not even
-    /// until they are taken back: another process of that user could use the moment to put
-    /// its own manifest in place. So the handover may name neither.
-    /// Method: a folder holding root's three files and the plugin's own, and what the
-    /// handover would pass to `chown`.
+    /// Not even until they are taken back: another process of the plugin user could use the
+    /// moment to put its own manifest in place.
     #[test]
     fn the_handover_names_neither_the_folder_nor_roots_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -2217,9 +2081,6 @@ mod tests {
         assert_eq!(args.len(), 5, "{args:?}");
     }
 
-    /// Goal: a plugin decides how many files its folder holds, so the handover has to stop
-    /// at a limit and say that it did, instead of growing a command line without bound.
-    /// Method: a folder with a few entries too many, and what the handover would name.
     #[test]
     fn the_handover_stops_at_its_entry_limit() {
         let dir = tempfile::tempdir().unwrap();
@@ -2233,10 +2094,8 @@ mod tests {
         assert_eq!(skipped_count, 3);
     }
 
-    /// Goal: the daemon's outbound credentials must not follow the rest of the plugin
-    /// directory to the plugin user. A plugin that could read the token could
-    /// authenticate as this daemon to a remote machine; one that could rewrite the pin
-    /// could redirect trust to a certificate of its choosing.
+    /// A plugin that could read the token could authenticate as this daemon to a remote machine;
+    /// one that could rewrite the pin could redirect trust to a certificate of its choosing.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn secure_plugin_folder_locks_down_daemon_credentials() {
@@ -2250,8 +2109,7 @@ mod tests {
             std::fs::set_permissions(&token_path, Permissions::from_mode(0o644)).unwrap();
             std::fs::set_permissions(&pin_path, Permissions::from_mode(0o666)).unwrap();
 
-            // The chown needs root; the permission bits are what this asserts, and they
-            // are applied before it, exactly as the manifest test does.
+            // The chown needs root; the permission bits this asserts are applied before it.
             let _ = secure_daemon_credentials(dir.path());
 
             for path in [&token_path, &pin_path] {
@@ -2266,12 +2124,8 @@ mod tests {
         });
     }
 
-    /// Goal: a failure part-way through securing must not skip the steps after it. The
-    /// caller only warns and starts the plugin anyway, so a skipped step leaves the
-    /// daemon's own credentials owned and readable by the plugin user.
-    /// Methodology: as a non-root user every `chown` fails, which is exactly the partial
-    /// failure this guards. Setting the permission bits needs no root, so all three files
-    /// must still be hardened even though the call reports an error.
+    /// As a non-root user every `chown` fails, which is the partial failure this guards. Setting
+    /// the permission bits needs no root, so all three files must still be hardened.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn secure_plugin_folder_hardens_every_file_despite_a_failure() {
@@ -2311,8 +2165,7 @@ mod tests {
         });
     }
 
-    /// Goal: a plugin with no credentials is the normal case, so securing must be a
-    /// no-op rather than an error that aborts plugin initialization.
+    /// A plugin with no credentials is the normal case.
     #[test]
     fn secure_daemon_credentials_ignores_absent_files() {
         crate::sidecar::ensure_test_handle();
@@ -2339,11 +2192,9 @@ mod tests {
         assert_eq!(std::fs::read_to_string(sentinel).unwrap(), "untouched");
     }
 
-    /// Goal: a plugin owns its `config.json`, so it can swap it for a symlink to a file it
-    /// wants: its own manifest, to set `privileged`, or any file on the system. Securing
-    /// the config must change neither the mode nor the owner of what the link points to.
-    /// Method: plant such a link, to a file and to nothing, and secure the plugin's files.
-    /// The mode needs no root, so a followed link shows in the sentinel's mode.
+    /// A plugin owns its `config.json`, so it can swap it for a symlink to its own manifest, to
+    /// set `privileged`, or to any file on the system. The mode needs no root, so a followed link
+    /// shows in the sentinel's mode.
     #[test]
     fn a_planted_config_link_is_removed_and_never_followed() {
         crate::sidecar::ensure_test_handle();
@@ -2365,9 +2216,8 @@ mod tests {
         });
     }
 
-    /// Goal: where hard links to files of others are allowed, a second name for a file does
-    /// what a symlink does. Such a config must not be secured, as that secures the other file.
-    /// Method: link the config to a sentinel and require an error and an unchanged mode.
+    /// Where hard links to files of others are allowed, a second name for a file does what a
+    /// symlink does.
     #[test]
     fn a_hard_linked_config_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -2381,7 +2231,6 @@ mod tests {
         assert_untouched(&sentinel);
     }
 
-    /// A controller that knows one managed plugin, and the path of that plugin's config.
     fn controller_and_config_path(plugins_dir: &Path) -> (PluginController, PathBuf) {
         let controller = controller_with_edited_manifest(plugins_dir, |_| {});
         let config_path = plugins_dir
@@ -2399,11 +2248,6 @@ mod tests {
         assert_eq!(rc, 0, "mkfifo failed: {}", std::io::Error::last_os_error());
     }
 
-    /// Goal: the plugin owns its config, so it can put a link in its place, and its own page
-    /// chooses the text that is saved. A save through that link has root write the plugin's
-    /// text to any file: to the plugin's manifest, which sets `privileged`.
-    /// Method: make the config a link to a file and to nothing, then save. The file has to
-    /// stay as it was, nothing may be created, and the text ends up in a file of its own.
     #[test]
     fn a_config_save_never_writes_through_a_planted_link() {
         crate::rt::test_runtime(async {
@@ -2427,10 +2271,7 @@ mod tests {
         });
     }
 
-    /// Goal: a config with a second name is some other file as well, so a save leaves it
-    /// alone. That includes emptying it, which an open that truncates does before any check.
-    /// Method: give a sentinel the config's name too, save, and require an error and the
-    /// sentinel's content and mode as they were.
+    /// An open that truncates would empty the other file before any check.
     #[test]
     fn a_config_save_refuses_a_hard_linked_config() {
         crate::rt::test_runtime(async {
@@ -2449,10 +2290,6 @@ mod tests {
         });
     }
 
-    /// Goal: a load hands the config's text to the plugin's page, so through a link it would
-    /// hand the plugin any file that root can read.
-    /// Method: make the config a symlink, then a second name, for a sentinel. Neither load
-    /// may return the sentinel's text.
     #[test]
     fn a_config_load_never_reads_through_a_link() {
         crate::rt::test_runtime(async {
@@ -2474,10 +2311,8 @@ mod tests {
         });
     }
 
-    /// Goal: opening a FIFO waits for its other end, and a plugin that made its config one
-    /// would have the daemon wait for good. A load refuses it, a save replaces it.
-    /// Method: make the config a FIFO with no other end, then load and save within a time
-    /// limit, so that a wait fails this test and does not hang the suite.
+    /// Opening a FIFO waits for its other end. The time limit makes a wait fail this test
+    /// instead of hanging the suite.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_config_that_is_a_fifo_never_makes_the_daemon_wait() {
@@ -2503,9 +2338,6 @@ mod tests {
         });
     }
 
-    /// Goal: a save replaces the whole config, and a managed plugin's config is its owner's
-    /// alone from the first save on. A plugin with no config yet loads an empty one.
-    /// Method: load, save a long text and then a short one, and read back content and mode.
     #[test]
     fn a_config_save_replaces_the_content_and_keeps_it_private() {
         crate::rt::test_runtime(async {
@@ -2532,10 +2364,8 @@ mod tests {
         });
     }
 
-    /// Goal: the daemon does not run an unmanaged plugin, so whoever does has to keep
-    /// reading its config. A save must leave the mode of that file as it found it.
-    /// Method: give an unmanaged plugin a config that others can read, save, and read back
-    /// the mode and the content.
+    /// The daemon does not run an unmanaged plugin, so whoever does has to keep reading its
+    /// config.
     #[test]
     fn a_config_save_leaves_the_mode_of_an_unmanaged_config() {
         crate::rt::test_runtime(async {
@@ -2564,11 +2394,10 @@ mod tests {
         });
     }
 
-    /// Goal: with `fs.protected_regular=2` (as seen on Ubuntu) the kernel refuses root an
-    /// `O_CREAT` open of an existing file it does not own in a group-writable sticky folder,
-    /// which is what a plugin folder is after a handover.
-    /// Method: as root, make the folder 1775 and the config `nobody`'s, as a handover does,
-    /// then save. Run with `sudo sysctl fs.protected_regular=2` and `--ignored`.
+    /// With `fs.protected_regular=2` (as seen on Ubuntu) the kernel refuses root an `O_CREAT`
+    /// open of an existing file it does not own in a group-writable sticky folder, which is what a
+    /// plugin folder is after a handover. Run with `sudo sysctl fs.protected_regular=2` and
+    /// `--ignored`.
     #[test]
     #[ignore = "requires root and fs.protected_regular=2"]
     fn a_config_save_works_in_a_protected_sticky_folder() {
@@ -2594,10 +2423,8 @@ mod tests {
         });
     }
 
-    /// Goal: the daemon reads its token and writes its TLS pin by name, so a link planted
-    /// under either name would have root secure, read or overwrite another file.
-    /// Method: plant a link to a file as the token and a dangling one as the pin, then
-    /// secure the credentials. Both links have to go and the sentinel stays as it was.
+    /// The daemon reads its token and writes its TLS pin by name, so a link planted under either
+    /// would have root secure, read or overwrite another file.
     #[test]
     fn planted_credential_links_are_removed_and_never_followed() {
         let outside = tempfile::tempdir().unwrap();
@@ -2619,11 +2446,8 @@ mod tests {
         assert!(pin_path.symlink_metadata().is_err(), "the pin link stays");
     }
 
-    /// Goal: a credential with a second name is not the daemon's alone, since whoever holds
-    /// the other name reads and rewrites it. Refusing it would leave the daemon using it, so
-    /// it goes like a planted symlink does, and the file behind it stays as it was.
-    /// Method: give a sentinel the token's and the pin's name as well, then secure the
-    /// credentials. Both names have to go, with the sentinel's mode and content unchanged.
+    /// Refusing a hard-linked credential would leave the daemon using it, so it goes like a
+    /// planted symlink does.
     #[test]
     fn hard_linked_credentials_are_removed_and_never_secured() {
         let dir = tempfile::tempdir().unwrap();
@@ -2641,9 +2465,7 @@ mod tests {
         assert!(pin_path.symlink_metadata().is_err(), "the pin stays");
     }
 
-    /// Goal: a manifest that is a link is never secured through it, and never removed
-    /// either: a plugin without its manifest is not a plugin.
-    /// Method: make the manifest a link to a sentinel and require an error, with both left.
+    /// Never removed either: a plugin without its manifest is not a plugin.
     #[test]
     fn a_linked_manifest_is_refused_and_kept() {
         let outside = tempfile::tempdir().unwrap();
@@ -2659,10 +2481,7 @@ mod tests {
         assert!(manifest_path.symlink_metadata().is_ok());
     }
 
-    /// Goal: the owner is looked up once, ahead of the handover, and a system without the
-    /// plugin user must still have every mode set, since a mode needs no owner. A lookup
-    /// that fails early must not turn into files that were never secured.
-    /// Method: hand a plugin's files to a user that does not exist and read the modes back.
+    /// A mode needs no owner, so a lookup that fails early must not leave files unsecured.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_handover_to_an_unknown_user_still_sets_every_mode() {
@@ -2690,10 +2509,8 @@ mod tests {
         });
     }
 
-    /// Goal: the manifest must not stay group- or world-writable, since it declares `privileged`
-    /// and therefore decides whether the plugin runs as root.
-    /// Methodology: leave a 0666 manifest behind, secure the folder, and re-read the mode. This
-    /// half of `secure_plugin_folder` does not need root, unlike the ownership reset.
+    /// The manifest declares `privileged`, so it decides whether the plugin runs as root. This
+    /// half of `secure_plugin_folder` needs no root, unlike the ownership reset.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn secure_plugin_folder_resets_manifest_permissions() {
@@ -2718,10 +2535,8 @@ mod tests {
         });
     }
 
-    /// Goal: the plugin must not be able to rename or delete what root owns in its folder,
-    /// or the root-owned manifest protects nothing. The sticky bit is what enforces that, and
-    /// the group write bit is what keeps the folder usable by the plugin.
-    /// Methodology: setting the mode needs no root, so secure a folder and read it back.
+    /// The sticky bit keeps the plugin from renaming or deleting what root owns in its folder,
+    /// and the group write bit keeps the folder usable by the plugin.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn secure_plugin_folder_makes_the_folder_sticky() {
@@ -2736,9 +2551,7 @@ mod tests {
         });
     }
 
-    /// Goal: a folder with no manifest is still secured without erroring.
-    /// Methodology: secure an empty directory as root and assert success, so plugins that have
-    /// not yet been given a manifest do not fail initialization.
+    /// Plugins not yet given a manifest must not fail initialization.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn secure_plugin_folder_without_manifest_succeeds() {
@@ -2756,10 +2569,7 @@ mod tests {
         });
     }
 
-    /// Goal: the manifest stays root-owned even though the rest of the folder is handed to the
-    /// unprivileged plugin user, which is what stops a plugin from setting `privileged = true`.
-    /// Methodology: root-only. Secure a folder as `cc-plugin-user` and compare the manifest's uid
-    /// against the directory's.
+    /// A root-owned manifest is what stops a plugin from setting `privileged = true`.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn secure_plugin_folder_keeps_manifest_owned_by_root() {
@@ -2811,8 +2621,7 @@ mod tests {
             std::fs::write(&config_path, "{}").unwrap();
             std::fs::set_permissions(&config_path, Permissions::from_mode(0o644)).unwrap();
 
-            // secure_config_file will set permissions and attempt chown.
-            // chown may fail if not root, but permissions should still be set.
+            // The chown may fail if not root, but permissions should still be set.
             let _ = secure_config_file(&config_path, Some(&Owner::ROOT));
 
             let perms = std::fs::metadata(&config_path).unwrap().permissions();
@@ -2893,7 +2702,6 @@ mod tests {
 
             let _ = secure_config_file(&config_path, Some(&Owner::ROOT));
 
-            // Simulate a rewrite that resets permissions
             std::fs::write(&config_path, "{\"updated\": true}").unwrap();
             std::fs::set_permissions(&config_path, Permissions::from_mode(0o644)).unwrap();
 
@@ -2931,8 +2739,6 @@ mod tests {
 
     #[test]
     fn root_resolves_without_a_lookup() {
-        // Goal: root's ids are fixed, so resolving root asks no user database and takes no trip
-        // to the blocking pool. Method: resolve root and compare with the constant.
         crate::rt::test_runtime(async {
             let owner = resolve_owner(ROOT_USER).await;
 
@@ -2945,9 +2751,6 @@ mod tests {
 
     #[test]
     fn an_owner_crosses_threads_with_its_ids_or_its_error() {
-        // Goal: an owner rebuilt on the blocking pool secures with the same ids, and one whose
-        // lookup failed still fails each step with the lookup's reason. Method: round-trip a
-        // resolved owner and a failed one through their parts.
         let found = Owner {
             name: "cc-plugin-user",
             ids: Ok(OwnerIds { uid: 961, gid: 962 }),

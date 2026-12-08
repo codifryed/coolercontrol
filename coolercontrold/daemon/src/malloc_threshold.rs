@@ -16,7 +16,7 @@ const _: () = assert!(MMAP_THRESHOLD_BYTES > 0);
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const _: () = assert!(MMAP_THRESHOLD_BYTES <= 32 * 1024 * 1024);
 
-/// Pins the threshold. Call first in `main`, before any thread allocates.
+/// Call first in `main`, before any thread allocates.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub fn pin() {
     // SAFETY: `mallopt` only sets an allocator parameter, and the value is in its range.
@@ -53,10 +53,8 @@ mod tests {
     /// THP heaps, the aarch64 default since glibc 2.43, opted into so every platform runs them.
     const THP_TUNABLES: &str = "glibc.malloc.hugetlb=1";
 
-    /// Goal: a large block stays in its own mapping after a larger one is freed, which would
-    /// otherwise raise glibc's threshold past it, with the platform's malloc defaults and with
-    /// THP heaps. Method: the probe runs in a fresh test process for each, since free heap
-    /// space left by other tests serves a request before the threshold is consulted.
+    /// The probe runs in a fresh test process for each set of tunables: free heap space left by
+    /// other tests serves a request before the threshold is consulted.
     #[test]
     fn large_blocks_stay_mapped_after_a_larger_free() {
         for tunables in [None, Some(THP_TUNABLES)] {
@@ -77,10 +75,9 @@ mod tests {
         }
     }
 
-    /// Goal: with the threshold pinned, 4 MiB blocks stay mapped after a 16 MiB free. Method:
-    /// free a 16 MiB block, then check four 4 MiB blocks each start 16 bytes into a page, as a
-    /// mapped block does; four heap blocks all landing there by chance is negligible. Returns
-    /// early without `CC_MALLOC_THRESHOLD_PROBE`, so a direct `--ignored` run checks nothing.
+    /// A mapped block starts 16 bytes into a page; four heap blocks all landing there by chance
+    /// is negligible. Returns early without `CC_MALLOC_THRESHOLD_PROBE`, so a direct `--ignored`
+    /// run checks nothing.
     #[test]
     #[ignore = "run in a fresh process by large_blocks_stay_mapped_after_a_larger_free"]
     fn mapped_block_probe() {

@@ -1,13 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Restores a backup over the live configuration.
-//!
-//! Restore prints a loud warning and requires a typed confirmation (bypassable for
-//! automation), validates the backup before touching anything, backs the current
-//! config up into the automatic rotation, and copies each file into place
-//! atomically. A running daemon refuses to save over a file changed on disk, so the
-//! restored files wait for its restart, which loads them.
+//! A running daemon refuses to save over a file changed on disk, so restored files
+//! wait for its restart, which loads them.
 
 use std::ffi::OsStr;
 use std::fs::Permissions;
@@ -26,11 +21,8 @@ use crate::cc_fs;
 use crate::paths;
 
 pub struct RestoreOptions {
-    /// Backup to restore; the most recent backup is used when `None`.
     pub source: Option<PathBuf>,
-    /// Skip the interactive confirmation (for scripts).
     pub yes: bool,
-    /// Restore even if the backup fails validation.
     pub force: bool,
 }
 
@@ -39,8 +31,6 @@ enum Source {
     Archive(PathBuf),
 }
 
-/// Restores a backup over the live config after warning, validating, and
-/// confirming. A running daemon keeps the restored files for its restart.
 pub async fn run_restore(opts: &RestoreOptions) -> Result<()> {
     restore_at(
         opts,
@@ -51,8 +41,8 @@ pub async fn run_restore(opts: &RestoreOptions) -> Result<()> {
     .await
 }
 
-/// `run_restore` with its time from `clock`, read again after the confirmation, which
-/// can wait: the backup of the current config is dated when it is taken.
+/// `clock` is read again after the confirmation, which can wait: the backup of the
+/// current config is dated when it is taken.
 async fn restore_at(
     opts: &RestoreOptions,
     config_dir: &Path,
@@ -100,8 +90,6 @@ async fn restore_at(
     Ok(())
 }
 
-/// Resolves the restore source: the most recent backup of either kind when
-/// unspecified, else a directory or `.tar.gz` file, auto-detected.
 fn resolve_source(source: Option<&Path>, backups_dir: &Path) -> Result<Source> {
     match source {
         None => {
@@ -118,8 +106,6 @@ fn resolve_source(source: Option<&Path>, backups_dir: &Path) -> Result<Source> {
     }
 }
 
-/// Logs a warning when the backup was made by a different daemon version, or when
-/// its manifest is missing or unreadable. Non-fatal: restore proceeds.
 async fn warn_on_version_mismatch(backup_dir: &Path) {
     let Ok(contents) = cc_fs::read_txt(backup_dir.join(MANIFEST_FILE_NAME)).await else {
         warn!("Backup has no manifest; it may not be a CoolerControl backup");
@@ -136,8 +122,8 @@ async fn warn_on_version_mismatch(backup_dir: &Path) {
     }
 }
 
-/// Validates the backup's config files. Refuses (unless `force`) when any is
-/// invalid, so a corrupt backup cannot be restored into a startup failure.
+/// Refuses an invalid backup (unless `force`) so it cannot be restored into a startup
+/// failure.
 async fn verify_backup(backup_dir: &Path, force: bool) -> Result<()> {
     let reports = crate::config_validate::check_dir(backup_dir).await;
     let mut any_invalid = false;
@@ -162,7 +148,6 @@ async fn verify_backup(backup_dir: &Path, force: bool) -> Result<()> {
     }
 }
 
-/// When and why the backup was taken, for the confirmation.
 pub fn describe(manifest: Option<&Manifest>, now: chrono::DateTime<chrono::Local>) -> String {
     let Some(manifest) = manifest else {
         return "taken at an unknown time (no readable manifest)".to_string();
@@ -175,7 +160,6 @@ pub fn describe(manifest: Option<&Manifest>, now: chrono::DateTime<chrono::Local
     )
 }
 
-/// How long ago an RFC 3339 time was, in the largest whole unit.
 fn describe_age(created: &str, now: chrono::DateTime<chrono::Local>) -> String {
     let Ok(created_at) = chrono::DateTime::parse_from_rfc3339(created) else {
         return format!("at {created}");
@@ -202,8 +186,7 @@ fn ago(count: i64, unit: &str) -> String {
     }
 }
 
-/// Prompts for a typed `yes` unless `yes` was passed. Refuses rather than hangs
-/// when stdin is not a terminal and no bypass was given.
+/// Refuses rather than hangs when stdin is not a terminal and no bypass was given.
 fn confirm(backup_dir: &Path, taken_description: &str, yes: bool) -> Result<bool> {
     if yes {
         return Ok(true);
@@ -227,9 +210,6 @@ fn confirm(backup_dir: &Path, taken_description: &str, yes: bool) -> Result<bool
     Ok(line.trim() == "yes")
 }
 
-/// Reads the backup's config files. The set of files comes from the manifest (see
-/// `restorable_files`), never from a raw directory listing, so an untrusted backup
-/// cannot smuggle extra files.
 pub async fn read_backup(backup_dir: &Path) -> Result<Vec<CapturedFile>> {
     let names = restorable_files(backup_dir).await;
     let mut files = Vec::with_capacity(names.len());
@@ -246,8 +226,6 @@ pub async fn read_backup(backup_dir: &Path) -> Result<Vec<CapturedFile>> {
     Ok(files)
 }
 
-/// Writes each file over the live config, to a temp file renamed into place.
-/// Credential files are made owner-only. Returns the number of files written.
 pub async fn write_files(files: Vec<CapturedFile>, config_dir: &Path) -> Result<usize> {
     cc_fs::create_dir_all(config_dir)
         .await
@@ -278,12 +256,10 @@ pub async fn write_files(files: Vec<CapturedFile>, config_dir: &Path) -> Result<
     Ok(restored)
 }
 
-/// The config file names a restore will write, taken from the backup manifest so
-/// only files the backup declares are applied: an untrusted archive cannot smuggle
-/// arbitrary files, and a manifest that declares no secrets cannot carry
-/// credentials. Falls back to the recognized config names for a manifest-less
-/// directory. Every name is constrained to a single path component, so a crafted
-/// manifest entry can never escape the config directory.
+/// Taken from the manifest so only files the backup declares are applied: an
+/// untrusted archive cannot smuggle arbitrary files, and a manifest that declares
+/// no secrets cannot carry credentials. Names are held to a single path component
+/// so a crafted entry cannot escape the config directory.
 async fn restorable_files(backup_dir: &Path) -> Vec<String> {
     let Some(manifest) = Manifest::read(backup_dir).await else {
         warn!("Backup has no readable manifest; restoring only recognized config files");
@@ -299,14 +275,12 @@ async fn restorable_files(backup_dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// True when `name` is a single path component (no directory parts, no `..`), so
-/// `config_dir.join(name)` cannot escape the config directory.
+/// A single path component, so `config_dir.join(name)` cannot escape the config
+/// directory.
 pub fn is_plain_file_name(name: &str) -> bool {
     Path::new(name).file_name() == Some(OsStr::new(name))
 }
 
-/// The files a restore recognizes when a backup has no manifest to enumerate them:
-/// the known daemon config files plus the two credential files.
 fn known_config_names() -> Vec<String> {
     let mut names: Vec<String> = crate::config_validate::CONFIG_FILE_NAMES
         .iter()
@@ -317,9 +291,8 @@ fn known_config_names() -> Vec<String> {
     names
 }
 
-/// Writes a credential file's bytes with owner-only permissions from creation, so
-/// the file is never briefly world-readable in the config directory. Synchronous
-/// std IO on a small file is fine for this one-shot CLI command about to exit.
+/// Synchronous std IO on a small file is fine for this one-shot CLI command about to
+/// exit.
 fn write_secret_temp(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -348,16 +321,11 @@ mod tests {
         std::fs::write(dir.join(name), contents).unwrap();
     }
 
-    /// Copies the backup's config files over the live config. Returns the number of
-    /// files restored.
     async fn apply_backup(backup_dir: &Path, config_dir: &Path) -> Result<usize> {
         let files = read_backup(backup_dir).await?;
         write_files(files, config_dir).await
     }
 
-    /// Goal: apply overwrites present config, restores secrets owner-only, and
-    /// never copies the manifest. Method: stage a backup and a stale config dir,
-    /// apply, and assert contents, the skipped manifest, and secret permissions.
     #[test]
     fn apply_backup_overwrites_and_secures_secrets() {
         crate::rt::test_runtime(async {
@@ -393,8 +361,6 @@ mod tests {
         });
     }
 
-    /// Goal: an invalid backup is refused without `--force` and allowed with it.
-    /// Method: stage a backup with malformed alerts.json and check both paths.
     #[test]
     fn verify_backup_gates_on_force() {
         crate::rt::test_runtime(async {
@@ -408,8 +374,6 @@ mod tests {
         });
     }
 
-    /// Goal: source auto-detection maps a directory to Dir, a file to Archive, and
-    /// a missing path to an error. Method: exercise each with a real temp path.
     #[test]
     fn resolve_source_detects_dir_file_and_missing() {
         let tmp = tempfile::tempdir().unwrap();
@@ -429,9 +393,6 @@ mod tests {
         assert!(resolve_source(Some(&tmp.path().join("missing")), tmp.path()).is_err());
     }
 
-    /// Goal: `--yes` bypasses the prompt; a non-terminal stdin without it refuses
-    /// rather than hanging. Method: assert the bypass, and the non-TTY refusal only
-    /// when the test's stdin is actually not a terminal.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn confirm_yes_bypasses_and_non_tty_refuses() {
@@ -442,9 +403,6 @@ mod tests {
         }
     }
 
-    /// Goal: a backup archived then extracted restores identically (spans archive
-    /// write, extract, and apply). Method: build a backup dir, archive it, extract
-    /// it, apply, and assert the file lands.
     #[test]
     fn restore_from_extracted_archive_round_trips() {
         crate::rt::test_runtime(async {
@@ -472,11 +430,6 @@ mod tests {
         });
     }
 
-    /// Goal: restore applies only the files the manifest declares, so an untrusted
-    /// backup cannot smuggle an unlisted file, and a "no secrets" manifest cannot
-    /// carry credentials even when a `.passwd` sits in the directory. Method: stage
-    /// a backup whose manifest lists only config.toml but whose directory also holds
-    /// an extra file and a secret, then assert only config.toml is restored.
     #[test]
     fn apply_backup_restores_only_manifested_files() {
         crate::rt::test_runtime(async {
@@ -511,10 +464,6 @@ mod tests {
         });
     }
 
-    /// Goal: manifest file names that are not a single path component (traversal or
-    /// nested paths) are dropped, so `config_dir.join(name)` cannot escape. Method:
-    /// build a manifest with a `..` entry and a nested entry and assert only the
-    /// plain name survives.
     #[test]
     fn restorable_files_rejects_path_traversal() {
         crate::rt::test_runtime(async {
@@ -539,9 +488,6 @@ mod tests {
         });
     }
 
-    /// Goal: a restored credential file is owner-only, even when a stale temp from
-    /// a crashed run already existed at looser perms. Method: pre-create the temp at
-    /// 0644, write a secret over it, and assert the mode and contents.
     #[test]
     fn write_secret_temp_is_owner_only_over_stale_file() {
         let tmp = tempfile::tempdir().unwrap();
@@ -558,7 +504,6 @@ mod tests {
 
     const VALID_ALERTS: &str = "{\"alerts\":[]}";
 
-    /// A backup in `dir` holding `alerts.json`, marked valid by its manifest.
     fn stage_backup(dir: &Path, reason: Reason, alerts: &str) {
         std::fs::create_dir_all(dir).unwrap();
         write(dir, "alerts.json", alerts);
@@ -596,9 +541,6 @@ mod tests {
             .collect()
     }
 
-    /// Goal: the confirmation names the age in the largest whole unit, with the
-    /// reason, and falls back to the time itself when no age makes sense. Method:
-    /// describe fixed times against a fixed now.
     #[test]
     fn describe_names_the_age_and_the_reason() {
         let now = chrono::DateTime::parse_from_rfc3339("2026-12-04T12:00:00+00:00")
@@ -632,9 +574,6 @@ mod tests {
         assert!(describe(None, now).contains("unknown"));
     }
 
-    /// Goal: a bare restore takes the newest backup of either kind, and backs the
-    /// current config up into the automatic rotation before writing over it.
-    /// Method: an automatic backup newer than a manual one, then restore.
     #[test]
     fn restore_backs_up_the_current_config_first() {
         crate::rt::test_runtime(async {
@@ -675,8 +614,6 @@ mod tests {
         });
     }
 
-    /// Goal: an invalid current config is not backed up, and does not stop the
-    /// restore that repairs it. Method: restore over a malformed file.
     #[test]
     fn restore_over_an_invalid_config_skips_the_backup() {
         crate::rt::test_runtime(async {
@@ -703,8 +640,6 @@ mod tests {
         });
     }
 
-    /// Goal: restoring the oldest automatic backup works although the backup taken
-    /// first rotates it out. Method: fill the rotation, restore its oldest.
     #[test]
     fn restore_of_the_oldest_automatic_backup_survives_its_rotation() {
         crate::rt::test_runtime(async {
@@ -747,9 +682,6 @@ mod tests {
         });
     }
 
-    /// Goal: the backup a restore takes is dated when it is taken, not when the restore
-    /// started, since the confirmation between them can wait. Method: a clock that moves
-    /// on at every read; the backup's name is the last reading.
     #[test]
     fn the_backup_before_a_restore_is_dated_when_taken() {
         crate::rt::test_runtime(async {

@@ -1,9 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Daemon restart with confirm + toast, ported from the old top bar. Bridged
-// here so the shell rail stays free of direct PrimeVue imports.
-
 import { useConfirm } from '@/shell/confirm'
 import { useToast } from '@/shell/toast'
 import { useI18n } from 'vue-i18n'
@@ -16,7 +13,6 @@ export function useSystemActions() {
     const { t } = useI18n()
     const deviceStore = useDeviceStore()
 
-    /** Restarts without asking, for a caller that already confirmed. */
     const restartNow = async (): Promise<void> => {
         const successful = await deviceStore.daemonClient.shutdownDaemon()
         if (successful) {

@@ -41,7 +41,6 @@ pub async fn read(controller: &Path, reader: &IdentityReader) -> NvmeFacts {
     facts
 }
 
-/// The link's width is read only once its speed is known.
 async fn read_interface(controller: &Path, reader: &IdentityReader) -> Option<String> {
     // The controller's `device` is the PCI device, which holds the link's state.
     let pci_device = controller.join("device");
@@ -64,9 +63,8 @@ fn capacity_bytes(size: &str) -> Option<u64> {
     units.checked_mul(SIZE_UNIT_BYTES)
 }
 
-/// The link as its `PCIe` generation and lane count. The kernel states the speed per lane, as
-/// `16.0 GT/s PCIe`, and each generation has its own. None for a speed that is no generation's,
-/// as `Unknown`.
+/// The kernel states the speed per lane, as `16.0 GT/s PCIe`, and each generation has its own.
+/// None for a speed that is no generation's, as `Unknown`.
 fn interface(speed: &str, width: Option<&str>) -> Option<String> {
     let rate = speed.split_whitespace().next()?;
     let generation = match rate.strip_suffix(".0").unwrap_or(rate) {
@@ -94,8 +92,7 @@ mod tests {
     use crate::repositories::hwmon::device_io::DeviceIo;
     use std::time::Duration;
 
-    /// Goal: the link reads as its generation and lanes, for each way the kernel writes a speed.
-    /// Method: speeds as current and older kernels give them, with and without a lane count.
+    /// Speeds as current and older kernels write them.
     #[test]
     fn the_link_is_named_by_its_generation() {
         assert_eq!(
@@ -126,8 +123,7 @@ mod tests {
         assert_eq!(interface("", Some("4")), None);
     }
 
-    /// Goal: the size is counted in the 512 byte units sysfs uses, and a blank one is none.
-    /// Method: the size a real 2 TB drive reports, then zero, text and an overflowing count.
+    /// 3907029168 is the size a real 2 TB drive reports.
     #[test]
     fn the_size_is_in_sysfs_units() {
         assert_eq!(capacity_bytes("3907029168\n"), Some(2_000_398_934_016));
@@ -136,9 +132,6 @@ mod tests {
         assert_eq!(capacity_bytes("18446744073709551615"), None);
     }
 
-    /// Goal: the facts are read from the first namespace and the PCI device, and a controller
-    /// with neither has none.
-    /// Method: a controller directory laid out as the kernel does, empty and then filled.
     #[test]
     fn facts_are_read_from_the_controller() {
         cc_fs::test_runtime(async {
@@ -167,10 +160,8 @@ mod tests {
         });
     }
 
-    /// Goal: a drive whose size read stalls is not read again for its link, so it parks one
-    /// worker and not two.
-    /// Method: a filled controller read through a wedged worker whose replacement answers. A
-    /// link read that went out would come back with the link.
+    /// A link read after a stalled size read would park a second worker on the drive. A link read
+    /// that went out would come back with the link.
     #[test]
     fn a_stalled_size_ends_the_reads() {
         cc_fs::test_runtime(async {

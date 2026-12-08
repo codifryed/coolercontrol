@@ -23,29 +23,22 @@ pub fn default_key_path() -> PathBuf {
     paths::config_dir().join(DEFAULT_KEY_FILE)
 }
 
-/// The fingerprint of the certificate this daemon is serving, once TLS has been set up.
-///
-/// Read-mostly and fixed for the process' lifetime, since the certificate is loaded once
-/// at startup and never reloaded.
+/// Fixed for the process lifetime: the certificate is loaded once at startup and never reloaded.
 static SERVED_FINGERPRINT: OnceLock<String> = OnceLock::new();
 
-/// Records the fingerprint being served, so the API can report it without re-reading and
-/// re-parsing the certificate on every settings request.
+/// Cached so the API can report it without re-reading and re-parsing the certificate on every
+/// settings request.
 pub fn set_served_fingerprint(fingerprint: String) {
     let _ = SERVED_FINGERPRINT.set(fingerprint);
 }
 
-/// The fingerprint this daemon serves, or `None` when TLS is disabled.
+/// `None` when TLS is disabled.
 pub fn served_fingerprint() -> Option<&'static str> {
     SERVED_FINGERPRINT.get().map(String::as_str)
 }
 
-/// The SHA-256 fingerprint of the certificate this daemon serves.
-///
 /// A remote daemon pins this value on first contact, and the desktop app shows the same
-/// value in the same format, so it has to be reachable by a user who wants to verify a
-/// pin. Nothing else in the daemon publishes it: a user on a headless server has only the
-/// log, which is exactly the case federation targets are deployed in.
+/// value in the same format, so it has to be reachable by a user who wants to verify a pin.
 pub async fn certificate_fingerprint(cert_path: &Path) -> Option<String> {
     let pem = cc_fs::read_txt(cert_path).await.ok()?;
     let der = CertificateDer::pem_slice_iter(pem.as_bytes())
@@ -105,7 +98,6 @@ fn self_signed_params() -> Result<CertificateParams> {
     distinguished_name.push(DnType::CommonName, "CoolerControl self signed cert");
     distinguished_name.push(DnType::OrganizationName, "CoolerControl");
     let subject_alt_names = vec![
-        // standard localhost DNS names
         "localhost".to_string(),
         "localhost4".to_string(),
         "localhost6".to_string(),
@@ -156,9 +148,7 @@ mod tests {
         });
     }
 
-    /// Goal: the private key never sits in a file created in place, which is readable at the
-    /// umask mode until its chmod. Method: watch the directory while certificates are
-    /// generated; the key must only be renamed in.
+    /// A key created in place is readable at the umask mode until its chmod.
     #[cfg(feature = "gated-tests")]
     #[test]
     fn generated_key_is_renamed_into_place() {
@@ -182,8 +172,7 @@ mod tests {
         });
     }
 
-    /// Goal: a change to the generated names never churns a certificate already in use, which
-    /// a remote daemon may have pinned. Method: an existing pair comes back byte for byte.
+    /// A client may have pinned the certificate in use.
     #[test]
     fn existing_certificates_are_kept() {
         crate::rt::test_runtime(async {
@@ -210,8 +199,6 @@ mod tests {
         });
     }
 
-    /// Goal: the certificate names only addresses a client can connect to. Method: every IP SAN
-    /// of the generated params is loopback, and both loopback addresses are there.
     #[test]
     fn self_signed_cert_ip_names_are_loopback_only() {
         let params = self_signed_params().unwrap();
@@ -228,11 +215,8 @@ mod tests {
         assert!(ips.iter().all(IpAddr::is_loopback), "{ips:?}");
     }
 
-    /// Goal: the TLS half of the claim that gRPC needs no transport of its own. gRPC
-    /// requires HTTP/2, so the listener must offer `h2` via ALPN; if it advertised only
-    /// `http/1.1`, every TLS gRPC client would fail to negotiate. The order matters too:
-    /// `h2` must be preferred, or a client that accepts either settles on HTTP/1.1 and
-    /// gRPC breaks on an otherwise working server.
+    /// gRPC requires HTTP/2, so the listener must offer `h2` via ALPN. `h2` must also be
+    /// preferred, or a client that accepts either settles on HTTP/1.1 and gRPC breaks.
     #[test]
     fn tls_config_advertises_http2_first() {
         let CertifiedKey { cert, signing_key } = generate_self_signed_cert().unwrap();

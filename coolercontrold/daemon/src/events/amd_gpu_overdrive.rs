@@ -1,9 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The AMD GPU overdrive setup state, served by `GET /amd-gpu-overdrive` and pushed as the
-//! `amd-gpu-overdrive` SSE event whenever it changes.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -78,8 +75,6 @@ pub struct AmdGpuOverdrivePlan {
     pub problem: Option<String>,
 }
 
-/// Broadcast-only handle for publishing the setup state to SSE subscribers, like
-/// `SystemEventHandle`.
 #[derive(Clone)]
 pub struct AmdGpuOverdriveHandle {
     broadcaster: broadcast::Sender<AmdGpuOverdriveStatus>,
@@ -95,7 +90,6 @@ impl AmdGpuOverdriveHandle {
         }
     }
 
-    /// No-op if there are no active listeners.
     pub fn broadcast(&self, status: AmdGpuOverdriveStatus) {
         if self.broadcaster.receiver_count() > 0 {
             let _ = self.broadcaster.send(status);
@@ -115,7 +109,6 @@ impl AmdGpuOverdriveHandle {
 mod tests {
     use super::*;
 
-    // Verify the state names clients match on are stable snake_case strings.
     #[test]
     fn states_serialize_to_snake_case() {
         let names: Vec<String> = [
@@ -140,7 +133,6 @@ mod tests {
         );
     }
 
-    // Verify a status reaches a subscriber, and that broadcasting with none is harmless.
     #[test]
     fn a_broadcast_reaches_subscribers() {
         let handle = AmdGpuOverdriveHandle::new(CancellationToken::new());

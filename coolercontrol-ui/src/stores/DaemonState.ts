@@ -25,15 +25,13 @@ export const useDaemonState = defineStore('daemonState', () => {
     const toast = useToast()
     const { t } = useI18n()
 
-    // Reactive properties ------------------------------------------------
     const systemName: Ref<string> = ref('Localhost')
     const warnings: Ref<number> = ref(0)
     const errors: Ref<number> = ref(0)
     const status: Ref<DaemonStatus> = ref(DaemonStatus.ERROR)
     const connected: Ref<boolean> = ref(false)
     const preDisconnectedStatus: Ref<DaemonStatus> = ref(DaemonStatus.ERROR)
-    // Kept here so views render it without their own blocking fetch. Falls back to
-    // defaultHealthCheck's empty values until the first refresh lands.
+    // Kept here so views render it without their own blocking fetch.
     const healthCheck: Ref<HealthCheck> = ref(defaultHealthCheck())
     // The level only changes on a daemon restart, which reloads the UI, so the
     // health check fetched at boot stays accurate.
@@ -109,13 +107,12 @@ export const useDaemonState = defineStore('daemonState', () => {
     }
 
     async function setConnected(isConnected: boolean): Promise<void> {
-        // If the connection state hasn't changed, do nothing
         if (connected.value === isConnected) return
         connected.value = isConnected
         if (isConnected) {
-            // re-connected
             status.value = preDisconnectedStatus.value
-            // force-reloading the UI results in a better UX, especially when the daemon is restarted
+            // A full reload redoes the login and init a restarted daemon needs, and picks up
+            // the UI an upgraded daemon now serves.
             const deviceStore = useDeviceStore()
             if (deviceStore.isQtApp()) {
                 const settingsStore = useSettingsStore()
@@ -123,21 +120,10 @@ export const useDaemonState = defineStore('daemonState', () => {
             } else {
                 deviceStore.reloadUI(true)
             }
-            // Previous behavior:
-            // toast.add({
-            //     severity: 'success',
-            //     summary: t('views.daemon.connectionRestored'),
-            //     detail: t('views.daemon.connectionRestoredMessage'),
-            //     life: 4000,
-            // })
-            // re-load the logs in case the daemon has restarted
-            // await deviceStore.loadLogs()
-            // re-check if the session is valid, in case the daemon has restarted
-            // await deviceStore.login()
             return
         }
-        // else disconnected. No toast: a drop that resolves within the watchdog's
-        // grace period is invisible on purpose, and a lasting one gets the overlay.
+        // No toast: a drop that resolves within the watchdog's grace period is
+        // invisible on purpose, and a lasting one gets the overlay.
         preDisconnectedStatus.value = status.value
         status.value = DaemonStatus.ERROR
     }

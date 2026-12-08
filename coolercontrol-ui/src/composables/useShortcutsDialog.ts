@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Keyboard-shortcuts dialog bridge (PrimeVue dialog service stays out of the
-// shell). The module-level flag prevents stacking via the hotkey.
+// The module-level flag prevents stacking via the hotkey.
 
 import { defineAsyncComponent } from 'vue'
 import { useDialog } from '@/shell/dialog'

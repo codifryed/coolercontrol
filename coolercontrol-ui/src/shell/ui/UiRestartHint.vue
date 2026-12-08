@@ -4,8 +4,6 @@
 -->
 
 <script setup lang="ts">
-// Tag beside a setting's label whose change only takes effect after a daemon
-// restart. Goes in the row's label slot, warning-colored.
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import { mdiRestart } from '@mdi/js'

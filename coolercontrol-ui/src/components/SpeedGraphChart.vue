@@ -36,15 +36,13 @@ interface Props {
 const props = defineProps<Props>()
 
 const deviceStore = useDeviceStore()
-// We need to use the raw state to watch for changes, as the pinia reactive proxy isn't properly
-// reacting to changes from Vue's shallowRef & triggerRef anymore.
+// Watch the raw state: the pinia proxy does not react to shallowRef and triggerRef changes.
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 const colors = useThemeColorsStore()
 const router = useRouter()
 const { t } = useI18n()
 
-// set min & max dependent of temp source range:
 let currentAxisTempMin = 0
 let currentAxisTempMax = 100
 for (const device of deviceStore.allDevices()) {
@@ -56,6 +54,7 @@ for (const device of deviceStore.allDevices()) {
         currentAxisTempMax = device.info!.temp_max
     }
 }
+// Matches the profile editor's axis (ProfileView): capped at 100 unless the profile sets temp_max.
 if (props.profile.temp_max != null && currentAxisTempMax > 100) {
     currentAxisTempMax = Math.min(currentAxisTempMax, props.profile.temp_max)
 } else if (props.profile.temp_max == null && currentAxisTempMax > 100) {
@@ -66,8 +65,7 @@ const axisXTempMax: number = currentAxisTempMax
 const dutyMin: number = 0
 const dutyMax: number = 100
 
-// Clamp the live temp indicator to the visible axis range so the line and its
-// label stay pinned to the nearest edge instead of disappearing off-chart.
+// Pins the live temp line and its label to the nearest edge instead of leaving the chart.
 const clampTemp = (temp: number): number => Math.min(Math.max(temp, axisXTempMin), axisXTempMax)
 
 interface LineData {
@@ -147,14 +145,13 @@ const calcLineShadowSize = (): number => {
 const profileTitle = (): string => {
     let title = `Applied Profile: ${getProfileDisplayName(props.profile)}`
     if (deviceStore.isSafariWebKit()) {
-        // add some extra length for WebKit to keep default profile text all linkable
+        // Padding keeps the whole title linkable on WebKit.
         title = title + '                      '
     }
     return title
 }
 const option = {
     title: {
-        // probably no longer needed due to the control wizard:
         show: false,
         text: profileTitle(),
         link: props.profile.uid !== '0' ? '' : undefined,
@@ -169,7 +166,6 @@ const option = {
             textShadowBlur: 10,
         },
         triggerEvent: props.profile.uid !== '0',
-        // z: 0,
     },
     grid: {
         show: false,
@@ -393,7 +389,6 @@ const handleGraphClick = (params: any): void => {
         if (props.profile.uid == '0') {
             return
         }
-        // handle click on Profile Title in graph:
         router.push({ name: 'profiles', params: { profileUID: props.profile.uid } })
     }
 }

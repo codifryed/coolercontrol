@@ -108,7 +108,7 @@ impl DeviceSupport for KrakenZ3Support {
                             brightness: true,
                             orientation: true,
                             image: false,
-                            colors_min: 0, // for custom types
+                            colors_min: 0,
                             colors_max: 0,
                             type_: LcdModeType::Custom,
                         },
@@ -118,7 +118,7 @@ impl DeviceSupport for KrakenZ3Support {
                             brightness: true,
                             orientation: true,
                             image: false,
-                            colors_min: 0, // for custom types
+                            colors_min: 0,
                             colors_max: 0,
                             type_: LcdModeType::Custom,
                         },
@@ -158,7 +158,6 @@ impl DeviceSupport for KrakenZ3Support {
     }
 
     fn get_color_channel_modes(&self, _channel_name: Option<&str>) -> Vec<LightingMode> {
-        // same as the KrakenX3
         let color_modes = vec![
             ColorMode::new("off", 0, 0, false, false),
             ColorMode::new("fixed", 1, 1, false, false),
@@ -229,9 +228,6 @@ mod tests {
         info.as_ref().expect("lcd info should be present")
     }
 
-    /// Goal: liquidctl asserts on a processed gif over `_LCD_TOTAL_MEMORY` KB, and an
-    /// assertion inside the driver reaches the user as an unexplained device fault. The cap
-    /// has to refuse first, so it must not sit above that number. Method: read it back.
     #[test]
     fn the_image_cap_stays_under_liquidctls_own_assert() {
         let info = KrakenZ3Support::new().extract_info(&kraken_response(Some((640, 640))));
@@ -244,8 +240,7 @@ mod tests {
         );
     }
 
-    /// Goal: the screen's own geometry drives image processing, and the 2024 Elite is the
-    /// one model that is not 320x320. Method: the resolution liquidctl reports for it.
+    /// The 2024 Elite is the one model that is not 320x320.
     #[test]
     fn the_screen_geometry_comes_from_the_driver() {
         let info = KrakenZ3Support::new().extract_info(&kraken_response(Some((640, 640))));
@@ -257,8 +252,6 @@ mod tests {
         assert_eq!(lcd_info_of(&fallback).screen_width, 320);
     }
 
-    /// Goal: gifs are assumed until liqctld says otherwise, since the firmware version is
-    /// not known this early. Method: the freshly extracted info.
     #[test]
     fn gifs_are_offered_until_the_firmware_is_known() {
         let info = KrakenZ3Support::new().extract_info(&kraken_response(Some((240, 240))));

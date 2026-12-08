@@ -49,9 +49,7 @@ struct FanInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppleSmc73 {
     path: PathBuf,
-    /// Every controllable fan, by fan number.
     fans: HashMap<u8, FanInfo>,
-    /// Set once the first failed `fanN_min` write has been logged.
     #[serde(skip)]
     min_failure_logged: Cell<bool>,
 }
@@ -110,14 +108,13 @@ impl AppleSmc73 {
         apple::write_number(&target_path, rpm_from_duty(fan.max_rpm, duty), io).await
     }
 
-    /// Takes the fan over. Its minimum goes to 0 first, or the firmware would hold the fan at
-    /// its own floor whatever target is written.
+    /// The minimum goes to 0 first, or the firmware would hold the fan at its own floor whatever
+    /// target is written.
     pub async fn set_to_manual_control(&self, channel_number: u8, io: &DeviceIo) -> Result<()> {
         self.write_mode(channel_number, Some(0), PWM_ENABLE_MANUAL, io)
             .await
     }
 
-    /// Returns the fan to the firmware, with the minimum it had at startup.
     pub async fn set_to_auto_control(&self, channel_number: u8, io: &DeviceIo) -> Result<()> {
         let startup_min_rpm = self
             .fans
@@ -127,8 +124,7 @@ impl AppleSmc73 {
             .await
     }
 
-    /// Every fan the driver exposes, including ones the user has disabled. A fan's files allow
-    /// control when its mode can be switched and its limits can be read.
+    /// Every fan the driver exposes, including ones the user has disabled.
     ///
     /// Says nothing about a fan it cannot control, and leaves an error to the caller: the
     /// hardware report calls this too.
@@ -141,8 +137,6 @@ impl AppleSmc73 {
         .await
     }
 
-    /// Writes the fan's minimum, when one is known, and then its mode.
-    ///
     /// Only the mode decides the result, as in the module for the older driver: a fan whose
     /// minimum cannot be written is still switched, and must still be given its duty.
     async fn write_mode(
@@ -172,8 +166,6 @@ impl AppleSmc73 {
     }
 }
 
-/// The fan's maximum and current minimum, or `None` when either cannot be read or there is no
-/// maximum to map a duty onto.
 async fn read_fan_info(base_path: &Path, channel_number: u8, io: &DeviceIo) -> Option<FanInfo> {
     let max_rpm = apple::read_rpm(&base_path.join(format_fan_max!(channel_number)), io).await?;
     let startup_min_rpm =
@@ -184,15 +176,14 @@ async fn read_fan_info(base_path: &Path, channel_number: u8, io: &DeviceIo) -> O
     })
 }
 
-/// The speed a duty stands for: that share of the fan's maximum, in steps of 10 rpm. The same
-/// arithmetic as the module for the older driver, so a duty means the same speed on both.
+/// The same arithmetic as the module for the older driver, in steps of 10 rpm, so a duty means
+/// the same speed on both.
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
 fn rpm_from_duty(max_rpm: RPM, duty: Duty) -> RPM {
     let tens_of_rpm = (f64::from(duty.min(100)) * f64::from(max_rpm) / 1_000.).round();
     ((tens_of_rpm * 10.) as RPM).min(TARGET_RPM_MAX)
 }
 
-/// The duty a speed stands for, the inverse of `rpm_from_duty`.
 fn duty_from_rpm(max_rpm: RPM, rpm: RPM) -> f64 {
     debug_assert!(max_rpm > 0);
     if rpm >= max_rpm {
@@ -214,8 +205,7 @@ mod tests {
     /// The `fanN_max` of the MacBookPro9,2 fan, from the reporter of issue 622.
     const MAX_RPM: RPM = 6200;
 
-    /// A fake hwmon directory with one fan, as the driver shows it from Linux 7.3: in automatic
-    /// mode at the firmware's floor.
+    /// As the driver shows a fan from Linux 7.3: in automatic mode at the firmware's floor.
     async fn seed_fan() -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_path_buf();
@@ -246,9 +236,8 @@ mod tests {
         (AppleSmc73::new(dir, &channels, io).await, channels)
     }
 
-    /// Goal: a duty means the same speed as on the older driver, 0% is 0 rpm, and the cap
-    /// holds. Method: the speeds the reporter measured on a MacBookPro9,2 with the older
-    /// driver, plus a fan faster than the cap.
+    /// The speeds the reporter measured on a MacBookPro9,2 with the older driver, plus a fan
+    /// faster than the cap.
     #[test]
     fn a_duty_is_a_share_of_the_maximum() {
         assert_eq!(rpm_from_duty(MAX_RPM, 0), 0);
@@ -260,8 +249,6 @@ mod tests {
         assert_eq!(rpm_from_duty(9000, 100), TARGET_RPM_MAX);
     }
 
-    /// Goal: the duty shown is the inverse of the one written and stays within 0 to 100%.
-    /// Method: the same speeds, a stopped fan, and an overshoot.
     #[test]
     fn a_speed_reads_back_as_the_duty_that_set_it() {
         assert_eq!(duty_from_rpm(MAX_RPM, 0), 0.);
@@ -272,8 +259,6 @@ mod tests {
         assert_eq!(duty_from_rpm(MAX_RPM, 7000), 100.);
     }
 
-    /// Goal: a fan is controllable from the files Linux 7.3 gives it, with no `fanN_manual` or
-    /// `fanN_output`. Method: the files of a MacBookPro9,2 fan under the newer driver.
     #[test]
     #[serial]
     fn a_fan_with_a_target_and_a_mode_is_controllable() {
@@ -298,8 +283,6 @@ mod tests {
         });
     }
 
-    /// Goal: a fan whose mode cannot be switched, or that reports no maximum, is shown
-    /// read-only. Method: a read-only `pwm1_enable`, and a `fan1_max` of 0.
     #[test]
     #[serial]
     fn a_fan_that_cannot_be_switched_or_scaled_is_not_controllable() {
@@ -330,9 +313,6 @@ mod tests {
         });
     }
 
-    /// Goal: the whole cycle writes what the older driver's module writes, under the new file
-    /// names. Method: take the fan, set 50% then 0%, and return it, reading the files after
-    /// each step.
     #[test]
     #[serial]
     fn a_fan_is_taken_driven_and_returned() {
@@ -368,11 +348,8 @@ mod tests {
         });
     }
 
-    /// Goal: a minimum that cannot be written does not fail the switch to manual or back, as
-    /// with the older driver. A failed switch keeps the engine from ever setting a duty, which
-    /// would leave the fan in manual at a stale target. Method: a controllable fan whose
-    /// `fan1_min` becomes a directory, which no write can land on, then both switches and a
-    /// duty.
+    /// A failed switch keeps the engine from ever setting a duty, which would leave the fan in
+    /// manual at a stale target. `fan1_min` becomes a directory, which no write can land on.
     #[test]
     #[serial]
     fn a_failed_minimum_write_does_not_fail_the_mode_switch() {
@@ -407,8 +384,6 @@ mod tests {
         });
     }
 
-    /// Goal: one status carries the speed and the duty it stands for, and an unreadable speed
-    /// leaves the channel out. Method: a fan at half its maximum, then with its input gone.
     #[test]
     #[serial]
     fn a_status_carries_the_speed_and_its_duty() {

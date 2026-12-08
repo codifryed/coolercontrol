@@ -10,14 +10,12 @@ import type { ChannelNameOverrides } from '@/models/NameOverrides'
 // spaced bracket text is a description, not a unit.
 const TRAILING_UNIT = /\[([^\s[\]]{1,10})\]\s*$/u
 
-// The unit a label names in its trailing brackets, as written.
 export function labelUnit(label: string | undefined): string | undefined {
     if (label == null) return undefined
     return TRAILING_UNIT.exec(label)?.[1]
 }
 
-// The unit of a channel's rpm value, or undefined when it is rpm. The user's label is
-// read first, then the detected one, and the first to name a unit wins, so a user's
+// Undefined when the value is rpm. The user's label is read first, so a user's
 // "[rpm]" resets a unit the driver named.
 export function channelUnit(
     displayedLabel: string | undefined,
@@ -32,7 +30,6 @@ export function channelUnit(
     return undefined
 }
 
-// Looks up a channel's unit, as the settings store's `channelUnit` does.
 export type ChannelUnitOf = (deviceUID: UID, channelName: string) => string | undefined
 
 // A value in another unit that cannot be controlled is a sensor: a flow meter or a
@@ -48,7 +45,6 @@ export function isUnitSensor(
     return !controllable && unitOf(device.uid, channelName) != null
 }
 
-// A fan or pump channel: it has speed options and is not a sensor in another unit.
 export function isFanChannel(
     device: Device | undefined,
     channelName: string,

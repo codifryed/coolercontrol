@@ -1,14 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Kit dynamic-dialog host: a drop-in for PrimeVue's useDialog()/DynamicDialog,
-// rendered by shell/ui/UiDynamicDialog.vue. `open(component, { props, data })`
-// pushes a dialog; the opened component injects `dialogRef` (a ref exposing
-// `.data` and `.close()`), matching the old contract so call sites and wizards
-// only swap the import path.
+// Keeps the contract of PrimeVue's useDialog()/DynamicDialog: the opened component
+// injects `dialogRef` exposing `.data` and `.close()`. Rendered by shell/ui/UiDynamicDialog.vue.
 import { markRaw, reactive, type Component } from 'vue'
 
-// Minimal shape the wizards use from the injected dialogRef.value.
 export interface DynamicDialogInstance {
     data?: any
     close: (result?: any) => void

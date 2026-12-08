@@ -67,7 +67,7 @@ const memberProfileOptions: Ref<Array<Profile>> = computed(() =>
         if (profile.p_type === ProfileType.Graph) return true
         if (profile.p_type === ProfileType.Fixed) return true
         if (profile.p_type !== ProfileType.Mix) return false
-        // Exclude Mix profiles that already have Mix sub-members
+        // The daemon allows one level of Mix nesting (api/actor/profile.rs).
         const hasMixSubMembers = profile.member_profile_uids.some(
             (uid) => settingsStore.profiles.find((p) => p.uid === uid)?.p_type === ProfileType.Mix,
         )

@@ -8,11 +8,6 @@ from it, heads at top, bottom, top. All three C's share one orientation: a 270
 degree ring open at the top-right quadrant. The middle column is not rotated,
 its stem simply arrives from above.
 
-Two weights are drawn from the same geometry. The symbolic icon is read at 16px
-in a tray, so it takes a 1.75 band on a 16 grid and fills the box edge to edge.
-The colour icon is read at 48-256px, where that weight starts closing the ring,
-so it takes 1.25x the original band instead.
-
 Usage:  scripts/gen-app-icons.py            # writes into the working tree
         scripts/gen-app-icons.py --check    # render only, touch nothing
 """
@@ -405,7 +400,7 @@ def main():
 
     # The alert icon was renamed from -symbolic-alert in 5.0.0. A symlink under
     # the old name sits beside it so out-of-tree packaging that still installs
-    # that filename keeps building; drop it once those have caught up.
+    # that filename keeps building.
     files = {
         META / "org.coolercontrol.CoolerControl-symbolic.svg": symbolic(False),
         META / "org.coolercontrol.CoolerControl-alert-symbolic.svg": symbolic(True),

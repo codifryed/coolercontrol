@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Portable `.tar.gz` export of a backup directory.
-//!
 //! Entries are nested under the backup's timestamp directory, so extracting the
 //! archive yields the same `<stamp>/config.toml` layout as an on-disk backup and
 //! restore can treat the two identically.
@@ -16,19 +14,16 @@ use anyhow::{Context, Result};
 
 use super::manifest::MANIFEST_FILE_NAME;
 
-/// Cap on total decompressed bytes read while extracting an archive. A config
-/// backup is tiny (KBs); this exists only to stop a malicious archive (a
-/// decompression bomb) from filling the temp filesystem during restore.
+/// A config backup is KBs; the cap only stops a decompression bomb from filling
+/// the temp filesystem during restore.
 const MAX_EXTRACT_BYTES: u64 = 128 * 1024 * 1024;
 
-/// Writes a gzipped tarball of `backup_dir` and returns the archive path. `name`
-/// is the backup's directory name, used both to nest the entries and to name the
-/// default archive file (so distinct backups never collide on the same output).
-/// `secure` forces owner-only permissions, used when the backup contains
-/// credentials so the portable archive is never world-readable.
+/// `name` is the backup's directory name: it nests the entries and names the
+/// default archive file, so distinct backups never collide on the same output.
+/// `secure` is for a backup holding credentials.
 ///
-/// The work is synchronous std file IO on a few small files; the backup CLI is a
-/// one-shot command about to exit, so briefly running it inline is acceptable.
+/// Synchronous std file IO on a few small files: the backup CLI is a one-shot
+/// command about to exit.
 pub fn write(
     backup_dir: &Path,
     name: &str,
@@ -52,7 +47,6 @@ pub fn write(
     }
     let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
     let mut builder = tar::Builder::new(encoder);
-    // Nest under the backup name so extraction mirrors an on-disk backup directory.
     builder
         .append_dir_all(name, backup_dir)
         .with_context(|| format!("Archiving backup into {}", dest.display()))?;
@@ -64,8 +58,6 @@ pub fn write(
     Ok(dest)
 }
 
-/// Extracts a `.tar.gz` backup into `dest` and returns the backup root directory
-/// (the extracted directory that holds the manifest).
 pub fn extract(archive_path: &Path, dest: &Path) -> Result<PathBuf> {
     let file = std::fs::File::open(archive_path)
         .with_context(|| format!("Opening archive {}", archive_path.display()))?;
@@ -82,8 +74,8 @@ pub fn extract(archive_path: &Path, dest: &Path) -> Result<PathBuf> {
     })
 }
 
-/// Locates the extracted backup root: `dest` when it holds a manifest, otherwise
-/// its single manifest-bearing subdirectory (backups nest under their name).
+/// `dest` when it holds a manifest, otherwise its manifest-bearing subdirectory:
+/// backups nest under their name.
 fn find_backup_root(dest: &Path) -> Result<PathBuf> {
     if dest.join(MANIFEST_FILE_NAME).exists() {
         return Ok(dest.to_path_buf());
@@ -97,9 +89,6 @@ fn find_backup_root(dest: &Path) -> Result<PathBuf> {
     anyhow::bail!("no manifest.toml found in archive")
 }
 
-/// Resolves where the archive is written: the current directory by default, a
-/// generated name inside `output` when it is a directory, or `output` verbatim
-/// when it names a file.
 fn resolve_dest(name: &str, output: Option<&Path>) -> Result<PathBuf> {
     let default_name = format!("coolercontrol-backup-{name}.tar.gz");
     match output {
@@ -111,8 +100,6 @@ fn resolve_dest(name: &str, output: Option<&Path>) -> Result<PathBuf> {
     }
 }
 
-/// Read adapter that fails once more than `remaining` bytes have been read,
-/// bounding how much an archive is allowed to decompress to.
 struct LimitReader<R> {
     inner: R,
     remaining: u64,
@@ -148,9 +135,6 @@ impl<R: Read> Read for LimitReader<R> {
 mod tests {
     use super::*;
 
-    /// Goal: `resolve_dest` must place the archive at the current dir by default,
-    /// inside a given directory with the generated name, and at an explicit file
-    /// path verbatim. Method: exercise all three branches and assert the result.
     #[test]
     fn resolve_dest_covers_default_dir_and_file() {
         let tmp = tempfile::tempdir().unwrap();
@@ -173,9 +157,6 @@ mod tests {
         assert_eq!(as_file, file);
     }
 
-    /// Goal: an archive must round-trip, extracting to the same files nested under
-    /// the timestamp directory. Method: build a backup dir, archive it, unpack the
-    /// tarball, and assert a file's contents survive.
     #[test]
     fn archive_round_trips_through_extraction() {
         let tmp = tempfile::tempdir().unwrap();
@@ -196,9 +177,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(restored).unwrap(), "answer = 42\n");
     }
 
-    /// Goal: a `secure` archive (one that carries credentials) is owner-only,
-    /// even when it overwrites a pre-existing looser file. Method: pre-create the
-    /// destination at 0644, write a secure archive over it, and assert the mode.
     #[test]
     fn secure_archive_is_owner_only() {
         let tmp = tempfile::tempdir().unwrap();
@@ -215,9 +193,6 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
     }
 
-    /// Goal: the limit reader yields bytes up to the cap and then errors, so a
-    /// decompression bomb cannot stream unbounded data into extraction. Method:
-    /// read a 100-byte source through a 10-byte limit and assert the failure.
     #[test]
     fn limit_reader_errors_past_cap() {
         let data = [0_u8; 100];

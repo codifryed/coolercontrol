@@ -74,8 +74,7 @@ interface Props {
 
 const props = defineProps<Props>()
 const deviceStore = useDeviceStore()
-// We need to use the raw state to watch for changes, as the pinia reactive proxy isn't properly
-// reacting to changes from Vue's shallowRef & triggerRef anymore.
+// Watch the raw state: the pinia proxy does not react to shallowRef and triggerRef changes.
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 const confirm = useConfirm()
@@ -131,7 +130,6 @@ const selectedScale: Ref<number> = ref(customSensor.scale ?? 1)
 const selectedOffset: Ref<number> = ref(customSensor.offset ?? 0)
 const selectedTimeWindowSeconds: Ref<number> = ref(customSensor.time_window_seconds ?? 10)
 
-// Generate options with localized display names
 const metricOptions = computed(() => {
     return [...$enum(CustomSensorMetric).values()].map((metric) => ({
         value: metric,
@@ -170,7 +168,6 @@ const getSensorTypeHelpText = (type: CustomSensorType): string => {
     }
 }
 
-// Scale & Offset and the two smoothing types read exactly one source.
 const isSingleSourceType = (type: CustomSensorType): boolean =>
     type === CustomSensorType.Offset ||
     type === CustomSensorType.TimeAverage ||
@@ -201,7 +198,6 @@ const findSource = (key: string | string[] | undefined): AvailableSource | undef
         ? allSources.value.find((candidate) => sourceKey(candidate) === key)
         : undefined
 
-// Selects the saved sources among the available ones, with their saved weights.
 const selectSavedSources = (): void => {
     const saved: Array<AvailableSource> = []
     for (const sourceData of customSensor.sources) {
@@ -216,14 +212,12 @@ const selectSavedSources = (): void => {
 }
 selectSavedSources()
 
-// Sources in the saved config whose target is gone. They are invisible in the
-// pickers below and will be dropped on save.
+// Missing sources are invisible in the pickers, so saving drops them.
 const droppedSources: Array<string> = customSensor.sources
     .filter((sourceData) => findSource(sourceKey(sourceData)) == null)
     .map((sourceData) => sourceData.name)
 
-// Rebuilds the lists and keeps what is selected: the entries are new objects, so the
-// selection is carried over by key.
+// fillSources makes new objects, so the selection is carried over by key.
 const refreshSources = (): void => {
     const mixWeights = new Map(
         chosenMixSources.value.map((source) => [sourceKey(source), source.weight]),
@@ -267,7 +261,6 @@ const saveSensor = async (): Promise<void> => {
     if (shouldCreateSensor) {
         const successful = await settingsStore.saveCustomSensor(customSensor)
         if (successful) {
-            // The name is a daemon override on the new sensor's channel;
             // saveChannelName surfaces a rejected name as a toast.
             if (sensorName.value) {
                 sensorName.value = deviceStore.sanitizeString(sensorName.value)
@@ -288,7 +281,6 @@ const saveSensor = async (): Promise<void> => {
             await deviceStore.waitAndReload(1)
         }
     } else {
-        // edit
         const successful = await settingsStore.updateCustomSensor(customSensor)
         if (successful) {
             if (sensorName.value) {
@@ -307,8 +299,7 @@ const defaultLabel = computed(() =>
     settingsStore.defaultChannelLabel(customSensorsDeviceUID, customSensor.id),
 )
 const saveNameFunction = async (newName: string): Promise<boolean> => {
-    // User names are persisted as daemon name overrides. An empty name removes
-    // the override and falls back to the detected label, which has to be read
+    // An empty name falls back to the detected label, which has to be read
     // before saving drops the override it is derived from.
     const applied = newName.length > 0 ? newName : defaultLabel.value
     if (shouldCreateSensor) {
@@ -354,7 +345,7 @@ const updateValues = () => {
 
 const changeMetric = (value: string | undefined): void => {
     if (value == null || value === selectedMetric.value) {
-        return // do not update on unselect
+        return
     }
     selectedMetric.value = value as CustomSensorMetric
     // A source of the previous metric is no source of this one.
@@ -366,18 +357,17 @@ const changeMetric = (value: string | undefined): void => {
 }
 const changeSensorType = (value: string | undefined): void => {
     if (value == null) {
-        return // do not update on unselect
+        return
     }
     selectedSensorType.value = value as CustomSensorType
 }
 const changeMixFunction = (value: string | undefined): void => {
     if (value == null) {
-        return // do not update on unselect
+        return
     }
     selectedMixFunction.value = value as CustomSensorMixFunctionType
 }
 
-// The unit a source's value is shown in. An rpm source may name its own.
 const sourceUnit = (source: AvailableSource): string => {
     switch (selectedMetric.value) {
         case CustomSensorMetric.Temp:
@@ -394,7 +384,6 @@ const sourceUnit = (source: AvailableSource): string => {
             return ''
     }
 }
-// What a File sensor of the chosen metric expects in its file.
 const fileUnitText = computed((): string => {
     switch (selectedMetric.value) {
         case CustomSensorMetric.Temp:
@@ -476,7 +465,6 @@ const chartMinutesChanged = (value: number): void => {
     singleDashboard.value.timeRangeSeconds = value * 60
 }
 const chartKey: Ref<string> = ref(uuidV4())
-// The sensor's page under Monitoring, linked from the chart.
 const fullChartRoute: RouteLocationRaw = {
     name: 'monitoring-sensor',
     params: { deviceUID: customSensorsDeviceUID, channelName: customSensor.id },
@@ -487,12 +475,6 @@ const fullChartRoute: RouteLocationRaw = {
 const onChartWheelCapture = (event: WheelEvent): void => {
     if (!event.ctrlKey) event.stopPropagation()
 }
-// const inputArea = ref()
-// nextTick(async () => {
-//     const delay = () => new Promise((resolve) => setTimeout(resolve, 100))
-//     await delay()
-//     inputArea.value.$el.focus()
-// })
 
 const checkForUnsavedChanges = (): boolean | Promise<boolean> => {
     if (!contextIsDirty.value) {
@@ -857,7 +839,6 @@ onMounted(async () => {
                         </UiTable>
                     </div>
                 </div>
-                <!--The single-source types share one selection-->
                 <div
                     v-if="isSingleSourceType(selectedSensorType)"
                     class="flex flex-col lg:flex-row mt-0 w-full"

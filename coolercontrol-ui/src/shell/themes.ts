@@ -2,11 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Installed color themes.
- *
- * Each theme carries the tokens a theme is allowed to define. The palette
- * hues (pink/green/red/yellow/blue/white) are deliberately NOT themed and stay
- * global. Nothing that carries meaning may use them: a status color comes from
+ * The palette hues (pink/green/red/yellow/blue/white) are deliberately NOT
+ * themed and stay global. Nothing that carries meaning may use them: a status color comes from
  * `success`/`warning`/`error`/`info`, which follow the theme and hold the contrast
  * floor below. The hues do neither.
  *
@@ -19,7 +16,6 @@
  * it clears the floor in `themes.spec.ts`; those are marked `nudged from`.
  */
 
-/** The tokens a theme defines. Everything else is derived or global. */
 export interface ThemeTokens {
     accent: string
     /** Far end of the brand gradient. Equal to `accent` means no gradient. */
@@ -38,9 +34,8 @@ export interface ThemeTokens {
 export interface InstalledTheme {
     /** Stable id; persisted as the UI's theme mode. */
     id: string
-    /** Display name. A proper noun, so it is never translated. */
+    /** A proper noun, so it is never translated. */
     name: string
-    /** Drives the derived surface-hover tint and the OS color-scheme hint. */
     variant: 'dark' | 'light'
     tokens: ThemeTokens
 }
@@ -417,8 +412,8 @@ const THEMES_BY_ID = new Map(INSTALLED_THEMES.map((theme) => [theme.id, theme]))
 export const installedTheme = (id: string): InstalledTheme | undefined => THEMES_BY_ID.get(id)
 
 /**
- * Hover tint. A dark theme lifts the surface with white, a light theme deepens
- * it with black, matching what the compiled themes do. Only the tint color is a
+ * A dark theme lifts the surface with white, a light theme deepens it with
+ * black, matching what the compiled themes do. Only the tint color is a
  * variable: tailwind bakes the 0.05 alpha into the utility at build time.
  */
 export const surfaceHoverFor = (theme: InstalledTheme): string =>
@@ -433,9 +428,6 @@ export const hexToTriplet = (hex: string): string =>
     ].join(' ')
 
 /**
- * The variable each token drives. Custom themes carry the same keys, so both
- * paths apply a theme through this one map.
- *
  * This order is the theme-code wire order (see `shell/themeCode.ts`): a `cct1`
  * code holds the first six entries. Append new tokens, never insert, or every
  * shared code decodes into the wrong colors. `themeCode.spec.ts` locks it.
@@ -456,7 +448,6 @@ export const THEME_TOKEN_VARS: Record<keyof ThemeTokens, string> = {
 
 export const THEME_TOKEN_KEYS = Object.keys(THEME_TOKEN_VARS) as Array<keyof ThemeTokens>
 
-/** Every `--colors-*` variable an installed theme sets, including the derived hover tint. */
 export const themeCssVars = (theme: InstalledTheme): Array<[string, string]> => [
     ...THEME_TOKEN_KEYS.map((token): [string, string] => [
         THEME_TOKEN_VARS[token],
@@ -465,14 +456,13 @@ export const themeCssVars = (theme: InstalledTheme): Array<[string, string]> => 
     ['--colors-surface-hover', surfaceHoverFor(theme)],
 ]
 
-/** The variables a theme switch has to clear before the next theme is applied. */
 export const THEME_CSS_VAR_NAMES: string[] = [
     ...Object.values(THEME_TOKEN_VARS),
     '--colors-surface-hover',
 ]
 
-/** The id the System theme applies its palette under. Never persisted: the theme
- * mode stays `system`, and the palette behind it is whatever the desktop says today. */
+/** Never persisted: the theme mode stays `system`, and the palette behind it is
+ * whatever the desktop says today. */
 export const SYSTEM_THEME_ID = 'system'
 
 /**
@@ -492,7 +482,6 @@ export interface SystemPalette {
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/
 
-/** Parses what the Qt app sends: the palette as JSON text. */
 export const parseSystemPalette = (json: string): SystemPalette | null => {
     let raw: unknown
     try {
@@ -504,9 +493,9 @@ export const parseSystemPalette = (json: string): SystemPalette | null => {
 }
 
 /**
- * Checks a palette from outside the UI. Anything malformed is dropped rather
- * than let through to a CSS variable, since these are the palettes the UI does
- * not ship and cannot check at build time. Null when nothing usable survives.
+ * Anything malformed is dropped rather than let through to a CSS variable,
+ * since these are the palettes the UI does not ship and cannot check at build
+ * time.
  */
 export const systemPaletteFrom = (raw: unknown): SystemPalette | null => {
     if (raw == null || typeof raw !== 'object') return null
@@ -541,9 +530,8 @@ export const systemPaletteFrom = (raw: unknown): SystemPalette | null => {
 }
 
 /**
- * The hover tint for an arbitrary background, used by custom themes where the
- * variant is not declared: a light background darkens, a dark one lightens.
- * Accepts either `#rrggbb` or the `r g b` form the settings store holds.
+ * For custom themes, which declare no variant. Accepts either `#rrggbb` or the
+ * `r g b` form the settings store holds.
  */
 export const surfaceTintFor = (background: string): string => {
     const [r, g, b] = background.startsWith('#')
@@ -568,8 +556,8 @@ export const swatchFor = (theme: InstalledTheme): ThemeSwatch => [
 ]
 
 /**
- * The same preview for a compiled theme, read back from its own class rather
- * than duplicated here, so the picker cannot drift from tailwind.config.js.
+ * Read back from the compiled theme's own class rather than duplicated here, so
+ * the picker cannot drift from tailwind.config.js.
  */
 export const probeCompiledSwatch = (className: string): ThemeSwatch => {
     const probe = document.createElement('div')

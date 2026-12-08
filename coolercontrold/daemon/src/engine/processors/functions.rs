@@ -39,7 +39,6 @@ pub fn calc_ideal_stack_size(function: &Function, poll_rate: f64) -> usize {
     MIN_TEMP_HIST_STACK_SIZE.max(stack_size) as usize
 }
 
-/// The default function returns the source temp as-is.
 pub struct FunctionIdentityPreProcessor {
     all_devices: AllDevices,
 }
@@ -53,7 +52,6 @@ impl FunctionIdentityPreProcessor {
 impl Processor for FunctionIdentityPreProcessor {
     fn is_applicable(&self, data: &SpeedProfileData) -> bool {
         data.profile.function.f_type() == FunctionType::Identity && data.temp.is_none()
-        // preprocessor only
     }
 
     fn init_state(&self, _: &ProfileUID) {}
@@ -85,7 +83,6 @@ impl Processor for FunctionIdentityPreProcessor {
     }
 }
 
-/// The standard Function with Hysteresis control
 pub struct FunctionStandardPreProcessor {
     all_devices: AllDevices,
     channel_settings_metadata: Rc<RefCell<HashMap<ProfileUID, ChannelSettingMetadata>>>,
@@ -151,7 +148,6 @@ impl FunctionStandardPreProcessor {
                 return;
             }
         } else {
-            // the normal operation
             let current_temp_celsius = if temp_source_device.history_len() == 0 {
                 EMERGENCY_MISSING_TEMP
             } else {
@@ -204,7 +200,6 @@ impl FunctionStandardPreProcessor {
         }
         if data.safety_latch_triggered {
             if data.profile.function.threshold_hopping {
-                // Bypass thresholds.
                 data.temp = Some(oldest_temp_celsius);
                 metadata.last_applied_temp = oldest_temp_celsius;
                 data
@@ -223,7 +218,6 @@ impl FunctionStandardPreProcessor {
             }
             data
         } else {
-            // Should use temp from hysteresis stack.
             data.temp = Some(oldest_temp_celsius);
             metadata.last_applied_temp = oldest_temp_celsius;
             data
@@ -247,7 +241,7 @@ impl FunctionStandardPreProcessor {
             return false;
         };
         let Some(last_applied_duty) = metadata.last_applied_duty else {
-            return false; // No duty history yet, let normal path handle it.
+            return false;
         };
         debug_assert!(last_applied_duty <= 100, "duty must be in valid range");
         let temp_rising = newest_temp_celsius > metadata.last_applied_temp;
@@ -286,7 +280,7 @@ impl FunctionStandardPreProcessor {
         data: &SpeedProfileData,
     ) -> bool {
         let Some(last_applied_duty) = metadata.last_applied_duty else {
-            return false; // No duty history yet, nothing to continue.
+            return false;
         };
         debug_assert!(last_applied_duty <= MAX_DUTY, "duty must be in valid range");
         if data.profile.speed_profile.is_empty() {
@@ -384,7 +378,6 @@ impl Processor for FunctionStandardPreProcessor {
             return data;
         }
 
-        // setup metadata:
         let mut metadata_lock = self.channel_settings_metadata.borrow_mut();
         let Some(metadata) = metadata_lock.get_mut(&data.profile.profile_uid) else {
             error!("Missing metadata for profile: {}", data.profile.profile_uid);
@@ -465,8 +458,6 @@ impl Processor for FunctionStandardPostProcessor {
     }
 }
 
-/// This post-processor keeps a set of last-applied-duties and applies only duties within set upper and
-/// lower thresholds. It also handles improvements for edge cases.
 pub struct FunctionDutyThresholdPostProcessor {
     scheduled_settings_metadata: RefCell<HashMap<ProfileUID, DutySettingMetadata>>,
 }
@@ -478,7 +469,6 @@ impl FunctionDutyThresholdPostProcessor {
         }
     }
 
-    /// Returns the duty to apply based on step size thresholds and settings.
     fn apply_step_size_thresholds(&self, data: &SpeedProfileData) -> Option<u8> {
         if self.scheduled_settings_metadata.borrow()[&data.profile.profile_uid]
             .last_manual_speeds_set
@@ -504,9 +494,6 @@ impl FunctionDutyThresholdPostProcessor {
             // as that is the only case where a duty is possibly not applied.
             // MAX step size limits we will respect in all cases.
             if data.profile.function.threshold_hopping || extreme_bypass_active {
-                // For threshold hopping or extreme bypass, we only want to bypass the min thresholds,
-                // as that is the only case where duty is not applied.
-                // For duty increases or zero, we handling it like normal - always applying
                 if duty_has_decreased {
                     if abs_diff_to_last_duty < step_decrease_min {
                         return data.duty;
@@ -528,29 +515,24 @@ impl FunctionDutyThresholdPostProcessor {
             }
         }
 
-        // Normal flow. Extreme bypass skips the min check; max clamp still applies.
+        // Extreme bypass skips the min check; max clamp still applies.
         if duty_has_decreased {
             if abs_diff_to_last_duty < step_decrease_min && extreme_bypass_active.not() {
                 None
             } else if abs_diff_to_last_duty > step_decrease_max {
-                Some(last_duty - step_decrease_max) // limit to max step size
+                Some(last_duty - step_decrease_max)
             } else {
-                // within range
                 data.duty
             }
         } else if abs_diff_to_last_duty < step_increase_min && extreme_bypass_active.not() {
             None
         } else if abs_diff_to_last_duty > step_increase_max {
-            Some(last_duty + step_increase_max) // limit to max step size
+            Some(last_duty + step_increase_max)
         } else {
-            // within range
             data.duty
         }
     }
 
-    /// This returns the last duty that was set manually. This used to also do extra work to
-    /// determine if it was a true value of the device, but with the introduction of the
-    /// safety-latch, that is superfluous.
     fn get_appropriate_last_duty(&self, profile_uid: &ProfileUID) -> u8 {
         *self.scheduled_settings_metadata.borrow()[profile_uid]
             .last_manual_speeds_set
@@ -631,11 +613,10 @@ impl Processor for FunctionDutyThresholdPostProcessor {
     }
 }
 
-/// This is used to help in deciding exactly when to apply a setting
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DutySettingMetadata {
-    /// (internal use) the last duty speeds that we set manually. This keeps track of applied settings
-    /// to not re-apply the same setting over and over again needlessly. eg: [20, 25, 30]
+    /// Tracks applied settings to not re-apply the same setting over and over again
+    /// needlessly. eg: [20, 25, 30]
     #[serde(skip_serializing, skip_deserializing)]
     pub last_manual_speeds_set: VecDeque<u8>,
 }
@@ -699,9 +680,7 @@ impl Processor for FunctionSafetyLatchProcessor {
         let mut metadata_lock = self.scheduled_settings_metadata.borrow_mut();
         let metadata = metadata_lock.get_mut(&data.profile.profile_uid).unwrap();
         if data.processing_started.not() {
-            // Check whether to trigger the latch at the start of processing
             if metadata.max_no_duty_set_count == 0 {
-                // first run, set the max_count
                 metadata.max_no_duty_set_count = Self::initial_max_no_duty_set_count(&data.profile);
             }
             if metadata.no_duty_set_counter >= metadata.max_no_duty_set_count {
@@ -710,7 +689,6 @@ impl Processor for FunctionSafetyLatchProcessor {
             data.processing_started = true;
             return data;
         }
-        // end of processing logic
         if data.duty.is_some() {
             metadata.no_duty_set_counter = 0;
         } else {
@@ -723,7 +701,6 @@ impl Processor for FunctionSafetyLatchProcessor {
     }
 }
 
-/// Metadata used for the Safety Latch
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SafetyLatchMetadata {
     /// (internal use) a counter to be able to know how many times the to-be-applied duty was under
@@ -732,7 +709,6 @@ pub struct SafetyLatchMetadata {
     #[serde(skip_serializing, skip_deserializing)]
     pub no_duty_set_counter: u8,
 
-    /// The max count allowed for a particular channel's settings configuration
     #[serde(skip_serializing, skip_deserializing)]
     pub max_no_duty_set_count: u8,
 }
@@ -776,7 +752,6 @@ mod tests {
     use crate::setting::{Function, FunctionKind};
     use std::ops::Not;
 
-    // Helper to create a test function with specific step size settings
     fn create_test_function(
         step_size_min: u8,
         step_size_max: u8,
@@ -810,11 +785,8 @@ mod tests {
         })
     }
 
-    // ==================== determine_step_sizes tests ====================
-
     #[test]
     fn determine_step_sizes_symmetric_variable() {
-        // Default case: symmetric step sizes (step_size_min_decreasing = 0)
         let function = create_test_function(2, 100, 0, 0, true);
         let (inc_min, inc_max, dec_min, dec_max) =
             FunctionDutyThresholdPostProcessor::determine_step_sizes(&function);
@@ -833,7 +805,6 @@ mod tests {
 
     #[test]
     fn determine_step_sizes_symmetric_fixed() {
-        // Fixed step size: step_size_max = 0 means use step_size_min for both
         let function = create_test_function(5, 0, 0, 0, true);
         let (inc_min, inc_max, dec_min, dec_max) =
             FunctionDutyThresholdPostProcessor::determine_step_sizes(&function);
@@ -849,7 +820,6 @@ mod tests {
 
     #[test]
     fn determine_step_sizes_asymmetric_variable() {
-        // Asymmetric: different step sizes for increase vs decrease
         let function = create_test_function(2, 50, 5, 30, true);
         let (inc_min, inc_max, dec_min, dec_max) =
             FunctionDutyThresholdPostProcessor::determine_step_sizes(&function);
@@ -862,7 +832,6 @@ mod tests {
 
     #[test]
     fn determine_step_sizes_asymmetric_fixed_decrease() {
-        // Asymmetric with fixed decrease step (step_size_max_decreasing = 0)
         let function = create_test_function(2, 50, 10, 0, true);
         let (inc_min, inc_max, dec_min, dec_max) =
             FunctionDutyThresholdPostProcessor::determine_step_sizes(&function);
@@ -875,7 +844,6 @@ mod tests {
 
     #[test]
     fn determine_step_sizes_asymmetric_fixed_increase() {
-        // Asymmetric with fixed increase step (step_size_max = 0)
         let function = create_test_function(3, 0, 5, 20, true);
         let (inc_min, inc_max, dec_min, dec_max) =
             FunctionDutyThresholdPostProcessor::determine_step_sizes(&function);
@@ -886,14 +854,11 @@ mod tests {
         assert_eq!(dec_max, 20);
     }
 
-    // ==================== apply_step_size_thresholds tests ====================
-
     fn setup_processor_with_last_duty(last_duty: u8) -> FunctionDutyThresholdPostProcessor {
         use crate::engine::Processor;
         let processor = FunctionDutyThresholdPostProcessor::new();
         let profile_uid = "test-profile".to_string();
         processor.init_state(&profile_uid);
-        // Add a last duty to the metadata
         processor
             .scheduled_settings_metadata
             .borrow_mut()
@@ -924,7 +889,6 @@ mod tests {
         let processor = FunctionDutyThresholdPostProcessor::new();
         let profile_uid = "test-profile".to_string();
         processor.init_state(&profile_uid);
-        // No last duty set - simulates first application
 
         let function = create_test_function(2, 100, 0, 0, true);
         let data = create_test_data(function, 50, false);
@@ -941,7 +905,6 @@ mod tests {
     fn apply_step_size_increase_below_min_threshold() {
         let processor = setup_processor_with_last_duty(50);
         let function = create_test_function(5, 100, 0, 0, true);
-        // Duty increase of 3 (50 -> 53), below min threshold of 5
         let data = create_test_data(function, 53, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -955,7 +918,6 @@ mod tests {
     fn apply_step_size_increase_within_range() {
         let processor = setup_processor_with_last_duty(50);
         let function = create_test_function(5, 100, 0, 0, true);
-        // Duty increase of 10 (50 -> 60), within range [5, 100]
         let data = create_test_data(function, 60, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -966,7 +928,6 @@ mod tests {
     fn apply_step_size_increase_above_max_threshold() {
         let processor = setup_processor_with_last_duty(30);
         let function = create_test_function(2, 20, 0, 0, true);
-        // Duty increase of 50 (30 -> 80), above max threshold of 20
         let data = create_test_data(function, 80, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -981,7 +942,6 @@ mod tests {
     fn apply_step_size_decrease_below_min_threshold() {
         let processor = setup_processor_with_last_duty(50);
         let function = create_test_function(5, 100, 0, 0, true);
-        // Duty decrease of 3 (50 -> 47), below min threshold of 5
         let data = create_test_data(function, 47, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -995,7 +955,6 @@ mod tests {
     fn apply_step_size_decrease_within_range() {
         let processor = setup_processor_with_last_duty(50);
         let function = create_test_function(5, 100, 0, 0, true);
-        // Duty decrease of 10 (50 -> 40), within range
         let data = create_test_data(function, 40, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1006,7 +965,6 @@ mod tests {
     fn apply_step_size_decrease_above_max_threshold() {
         let processor = setup_processor_with_last_duty(70);
         let function = create_test_function(2, 20, 0, 0, true);
-        // Duty decrease of 50 (70 -> 20), above max threshold of 20
         let data = create_test_data(function, 20, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1020,9 +978,7 @@ mod tests {
     #[test]
     fn apply_step_size_asymmetric_decrease() {
         let processor = setup_processor_with_last_duty(50);
-        // Asymmetric: increase min=2, decrease min=10
         let function = create_test_function(2, 100, 10, 100, true);
-        // Duty decrease of 5 (50 -> 45), below asymmetric decrease min of 10
         let data = create_test_data(function, 45, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1035,9 +991,7 @@ mod tests {
     #[test]
     fn apply_step_size_asymmetric_decrease_within_range() {
         let processor = setup_processor_with_last_duty(50);
-        // Asymmetric: increase min=2, decrease min=10
         let function = create_test_function(2, 100, 10, 100, true);
-        // Duty decrease of 15 (50 -> 35), within asymmetric range
         let data = create_test_data(function, 35, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1048,14 +1002,10 @@ mod tests {
         );
     }
 
-    // ==================== Safety latch with threshold hopping tests ====================
-
     #[test]
     fn apply_step_size_safety_latch_hopping_bypasses_min_increase() {
         let processor = setup_processor_with_last_duty(50);
-        let function = create_test_function(10, 100, 0, 0, true); // hopping enabled
-                                                                  // Duty increase of 5 (50 -> 55), below min threshold of 10
-                                                                  // With safety latch + hopping, should bypass min and return duty
+        let function = create_test_function(10, 100, 0, 0, true);
         let data = create_test_data(function, 55, true);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1069,8 +1019,7 @@ mod tests {
     #[test]
     fn apply_step_size_safety_latch_hopping_bypasses_min_decrease() {
         let processor = setup_processor_with_last_duty(50);
-        let function = create_test_function(10, 100, 0, 0, true); // hopping enabled
-                                                                  // Duty decrease of 5 (50 -> 45), below min threshold of 10
+        let function = create_test_function(10, 100, 0, 0, true);
         let data = create_test_data(function, 45, true);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1084,9 +1033,7 @@ mod tests {
     #[test]
     fn apply_step_size_safety_latch_hopping_respects_max() {
         let processor = setup_processor_with_last_duty(50);
-        let function = create_test_function(2, 20, 0, 0, true); // hopping enabled
-                                                                // Duty increase of 40 (50 -> 90), above max threshold of 20
-                                                                // Even with safety latch, max should be respected
+        let function = create_test_function(2, 20, 0, 0, true);
         let data = create_test_data(function, 90, true);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1100,9 +1047,7 @@ mod tests {
     #[test]
     fn apply_step_size_safety_latch_no_hopping_returns_last_duty() {
         let processor = setup_processor_with_last_duty(50);
-        let function = create_test_function(10, 100, 0, 0, false); // hopping disabled
-                                                                   // Duty increase of 5 (50 -> 55), below min threshold of 10
-                                                                   // With safety latch but NO hopping, should return last_duty
+        let function = create_test_function(10, 100, 0, 0, false);
         let data = create_test_data(function, 55, true);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1116,8 +1061,7 @@ mod tests {
     #[test]
     fn apply_step_size_safety_latch_no_hopping_decrease_returns_last_duty() {
         let processor = setup_processor_with_last_duty(50);
-        let function = create_test_function(10, 100, 0, 0, false); // hopping disabled
-                                                                   // Duty decrease of 5 (50 -> 45), below min threshold
+        let function = create_test_function(10, 100, 0, 0, false);
         let data = create_test_data(function, 45, true);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1131,9 +1075,7 @@ mod tests {
     #[test]
     fn apply_step_size_fixed_step_size() {
         let processor = setup_processor_with_last_duty(50);
-        // Fixed step size: step_size_max = 0 means min == max
         let function = create_test_function(5, 0, 0, 0, true);
-        // Duty increase of 10 (50 -> 60), above fixed step of 5
         let data = create_test_data(function, 60, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1148,7 +1090,6 @@ mod tests {
     fn apply_step_size_fixed_step_size_exact_match() {
         let processor = setup_processor_with_last_duty(50);
         let function = create_test_function(5, 0, 0, 0, true);
-        // Duty increase of exactly 5 (50 -> 55), matches fixed step
         let data = create_test_data(function, 55, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1158,8 +1099,6 @@ mod tests {
             "exact fixed step size match should return duty"
         );
     }
-
-    // ==================== bypass_min_at_extremes tests ====================
 
     fn create_test_function_with_bypass_extremes(
         step_size_min: u8,
@@ -1181,11 +1120,8 @@ mod tests {
 
     #[test]
     fn apply_step_size_bypass_increase_to_100_below_min() {
-        // Goal: with bypass enabled, an increase to exactly 100 should be applied
-        // even when the diff is below step_size_min.
         let processor = setup_processor_with_last_duty(98);
         let function = create_test_function_with_bypass_extremes(5, 100, 0, 0, true);
-        // Duty increase of 2 (98 -> 100), below step_size_min of 5.
         let data = create_test_data(function, 100, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1198,11 +1134,8 @@ mod tests {
 
     #[test]
     fn apply_step_size_bypass_decrease_to_0_below_min() {
-        // Goal: with bypass enabled, a decrease to exactly 0 should be applied
-        // even when the diff is below step_size_min.
         let processor = setup_processor_with_last_duty(2);
         let function = create_test_function_with_bypass_extremes(5, 100, 0, 0, true);
-        // Duty decrease of 2 (2 -> 0), below step_size_min of 5.
         let data = create_test_data(function, 0, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1215,11 +1148,8 @@ mod tests {
 
     #[test]
     fn apply_step_size_bypass_target_99_not_extreme() {
-        // Goal: bypass is strict at exactly 100, so target=99 should still
-        // be filtered out by the min threshold.
         let processor = setup_processor_with_last_duty(98);
         let function = create_test_function_with_bypass_extremes(5, 100, 0, 0, true);
-        // Duty increase of 1 (98 -> 99), below min, but 99 is not an extreme.
         let data = create_test_data(function, 99, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1231,11 +1161,8 @@ mod tests {
 
     #[test]
     fn apply_step_size_bypass_target_1_not_extreme() {
-        // Goal: bypass is strict at exactly 0, so target=1 should still
-        // be filtered out by the min threshold.
         let processor = setup_processor_with_last_duty(2);
         let function = create_test_function_with_bypass_extremes(5, 100, 0, 0, true);
-        // Duty decrease of 1 (2 -> 1), below min, but 1 is not an extreme.
         let data = create_test_data(function, 1, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1247,11 +1174,8 @@ mod tests {
 
     #[test]
     fn apply_step_size_bypass_disabled_unchanged_behavior() {
-        // Goal: with bypass disabled, an increase to 100 below the min
-        // threshold should still be filtered (current pre-feature behavior).
         let processor = setup_processor_with_last_duty(98);
         let function = create_test_function(5, 100, 0, 0, true);
-        // bypass_min_at_extremes defaults to false via create_test_function.
         let data = create_test_data(function, 100, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1263,11 +1187,8 @@ mod tests {
 
     #[test]
     fn apply_step_size_bypass_increase_above_max_still_clamps() {
-        // Goal: bypass-min-only invariant. Even with bypass on and target=100,
-        // a large increase must be clamped to last_duty + step_size_max.
         let processor = setup_processor_with_last_duty(80);
         let function = create_test_function_with_bypass_extremes(2, 10, 0, 0, true);
-        // Duty increase of 20 (80 -> 100), above max of 10.
         let data = create_test_data(function, 100, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1280,10 +1201,8 @@ mod tests {
 
     #[test]
     fn apply_step_size_bypass_decrease_above_max_still_clamps() {
-        // Goal: bypass-min-only invariant on the decrease side.
         let processor = setup_processor_with_last_duty(20);
         let function = create_test_function_with_bypass_extremes(2, 100, 2, 10, true);
-        // Duty decrease of 20 (20 -> 0), above decrease max of 10.
         let data = create_test_data(function, 0, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1296,12 +1215,8 @@ mod tests {
 
     #[test]
     fn apply_step_size_bypass_asymmetric_decrease_to_0() {
-        // Goal: with asymmetric step sizes, the decrease bypass uses
-        // step_size_min_decreasing. last=10, target=0 with decrease min=15
-        // would normally be filtered; bypass should let it through.
         let processor = setup_processor_with_last_duty(10);
         let function = create_test_function_with_bypass_extremes(5, 100, 15, 100, true);
-        // Duty decrease of 10 (10 -> 0), below decrease min of 15.
         let data = create_test_data(function, 0, false);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1314,14 +1229,10 @@ mod tests {
 
     #[test]
     fn apply_step_size_bypass_safety_latch_no_hopping_extreme_applies() {
-        // Goal: bypass is independent of threshold_hopping. With
-        // threshold_hopping=false and safety_latch_triggered, the normal
-        // path replays last_duty when below min. Bypass should override
-        // and apply the extreme target.
+        // Bypass is independent of threshold_hopping: with hopping off and the safety latch
+        // triggered, the normal path replays last_duty when below min.
         let processor = setup_processor_with_last_duty(98);
-        // hopping=false, bypass=true.
         let function = create_test_function_with_bypass_extremes(10, 100, 0, 0, false);
-        // Duty increase of 2 (98 -> 100), below min.
         let data = create_test_data(function, 100, true);
 
         let result = processor.apply_step_size_thresholds(&data);
@@ -1334,10 +1245,8 @@ mod tests {
 
     #[test]
     fn apply_step_size_bypass_last_equals_target_extreme() {
-        // Goal: when last_duty already equals the extreme target (no diff),
-        // bypass still fires and re-applies the same value. The device-level
-        // dedup handles redundant writes; the post-processor just needs to
-        // not return None.
+        // With no diff, bypass still re-applies the extreme. The device-level dedup handles
+        // redundant writes; the post-processor just needs to not return None.
         let processor = setup_processor_with_last_duty(100);
         let function = create_test_function_with_bypass_extremes(5, 100, 0, 0, true);
         let data = create_test_data(function, 100, false);
@@ -1352,8 +1261,6 @@ mod tests {
 
     #[test]
     fn apply_step_size_bypass_first_application_target_100() {
-        // Goal: regression check. The first-application short-circuit must
-        // still fire regardless of bypass state.
         use crate::engine::Processor;
         let processor = FunctionDutyThresholdPostProcessor::new();
         let profile_uid = "test-profile".to_string();
@@ -1368,8 +1275,6 @@ mod tests {
             "first application should apply target=100 (bypass irrelevant here)"
         );
     }
-
-    // ==================== should_bypass_for_upward_temp tests ====================
 
     fn create_bypass_test_data(
         speed_profile: Vec<(f64, u8)>,
@@ -1407,7 +1312,6 @@ mod tests {
 
     #[test]
     fn bypass_returns_false_when_temp_steady_and_duty_dropping_beyond_step() {
-        // Temp unchanged AND target duty drops beyond step_decrease_min.
         let mut metadata = super::ChannelSettingMetadata::new();
         metadata.last_applied_temp = 50.0;
         metadata.last_applied_duty = Some(80);
@@ -1425,7 +1329,6 @@ mod tests {
 
     #[test]
     fn bypass_returns_true_when_temp_steady_and_duty_within_step() {
-        // Temp unchanged but duty drop is within step_decrease_min tolerance.
         let mut metadata = super::ChannelSettingMetadata::new();
         metadata.last_applied_temp = 50.0;
         metadata.last_applied_duty = Some(62);
@@ -1443,7 +1346,6 @@ mod tests {
 
     #[test]
     fn bypass_returns_true_when_temp_steady_and_duty_equal() {
-        // Temp unchanged but target duty equals last applied duty.
         let mut metadata = super::ChannelSettingMetadata::new();
         metadata.last_applied_temp = 50.0;
         metadata.last_applied_duty = Some(60);
@@ -1460,7 +1362,6 @@ mod tests {
 
     #[test]
     fn bypass_returns_false_when_temp_decreasing_and_duty_dropping_beyond_step() {
-        // Temp decreasing AND target duty drops beyond step_decrease_min.
         let mut metadata = super::ChannelSettingMetadata::new();
         metadata.last_applied_temp = 50.0;
         metadata.last_applied_duty = Some(80);
@@ -1478,7 +1379,6 @@ mod tests {
 
     #[test]
     fn bypass_returns_true_when_temp_rising_even_if_duty_dropping() {
-        // Temp is rising - bypass fires regardless of duty.
         let mut metadata = super::ChannelSettingMetadata::new();
         metadata.last_applied_temp = 49.0;
         metadata.last_applied_duty = Some(80);
@@ -1496,7 +1396,6 @@ mod tests {
 
     #[test]
     fn bypass_returns_true_when_duty_above_last_even_if_temp_steady() {
-        // Temp unchanged but target duty above last applied duty.
         let mut metadata = super::ChannelSettingMetadata::new();
         metadata.last_applied_temp = 50.0;
         metadata.last_applied_duty = Some(20);
@@ -1513,7 +1412,6 @@ mod tests {
 
     #[test]
     fn bypass_uses_asymmetric_step_decrease_min() {
-        // Asymmetric steps: step_size_min_decreasing differs from step_size_min.
         let mut metadata = super::ChannelSettingMetadata::new();
         metadata.last_applied_temp = 50.0;
         metadata.last_applied_duty = Some(65);
@@ -1561,7 +1459,6 @@ mod tests {
     fn bypass_returns_false_when_no_duty_history() {
         let mut metadata = super::ChannelSettingMetadata::new();
         metadata.last_applied_temp = 30.0;
-        // last_applied_duty is None
         metadata.temp_hist_stack.push_back(50.0);
         let mut data = create_bypass_test_data(vec![(20.0, 20), (80.0, 100)], 2);
 
@@ -1576,7 +1473,6 @@ mod tests {
         let mut metadata = super::ChannelSettingMetadata::new();
         metadata.last_applied_temp = 30.0;
         metadata.last_applied_duty = Some(20);
-        // temp_hist_stack is empty
         let mut data = create_bypass_test_data(vec![(20.0, 20), (80.0, 100)], 2);
 
         assert!(
@@ -1585,10 +1481,7 @@ mod tests {
         );
     }
 
-    // ==================== should_continue_stepping tests ====================
-
-    /// Builds the data for a continuation check. The curve is linear from
-    /// 20C/20% to 80C/100%, so 50C interpolates to 60%.
+    /// The curve is linear from 20C/20% to 80C/100%, so 50C interpolates to 60%.
     fn create_continuation_test_data(
         step_size_min: u8,
         step_size_max: u8,
@@ -1615,8 +1508,7 @@ mod tests {
 
     #[test]
     fn continue_stepping_fires_on_a_clamped_decrease() {
-        // Goal: the max decreasing step left the fan short of the target, so
-        // the ramp must continue. 50C targets 60%, the fan sits at 80%.
+        // 50C targets 60%, the fan sits at 80%.
         let data = create_continuation_test_data(1, 100, 1, 1);
         let metadata = continuation_metadata(50.0, Some(80));
 
@@ -1628,8 +1520,7 @@ mod tests {
 
     #[test]
     fn continue_stepping_fires_on_a_clamped_increase() {
-        // Goal: the same in the increasing direction. 50C targets 60%, the
-        // fan sits at 40%.
+        // 50C targets 60%, the fan sits at 40%.
         let data = create_continuation_test_data(1, 1, 1, 1);
         let metadata = continuation_metadata(50.0, Some(40));
 
@@ -1641,7 +1532,6 @@ mod tests {
 
     #[test]
     fn continue_stepping_stops_on_target() {
-        // Goal: the ramp must terminate once the fan is on the curve target.
         // Without this the chain would run and re-write the same duty forever.
         let data = create_continuation_test_data(1, 100, 1, 1);
         let metadata = continuation_metadata(50.0, Some(60));
@@ -1654,8 +1544,6 @@ mod tests {
 
     #[test]
     fn continue_stepping_stops_below_the_min_decreasing_step() {
-        // Goal: a remainder under the min step is the limiter's own deadband.
-        // Clearing it is the safety latch's job, not the continuation's.
         // 50C targets 60%, the fan sits at 65%, min decreasing step is 10.
         let data = create_continuation_test_data(2, 100, 10, 20);
         let metadata = continuation_metadata(50.0, Some(65));
@@ -1668,8 +1556,7 @@ mod tests {
 
     #[test]
     fn continue_stepping_stops_below_the_min_increasing_step() {
-        // Goal: the same guard on the increasing side. 50C targets 60%, the
-        // fan sits at 55%, min increasing step is 10.
+        // 50C targets 60%, the fan sits at 55%, min increasing step is 10.
         let data = create_continuation_test_data(10, 20, 0, 0);
         let metadata = continuation_metadata(50.0, Some(55));
 
@@ -1681,9 +1568,8 @@ mod tests {
 
     #[test]
     fn continue_stepping_uses_the_symmetric_min_step() {
-        // Goal: with step_size_min_decreasing=0 the decrease side must mirror
-        // step_size_min, matching determine_step_sizes. Min step 10, so a 5%
-        // remainder must not continue.
+        // With step_size_min_decreasing=0 the decrease side must mirror step_size_min,
+        // matching determine_step_sizes.
         let data = create_continuation_test_data(10, 100, 0, 0);
         let metadata = continuation_metadata(50.0, Some(65));
 
@@ -1695,9 +1581,8 @@ mod tests {
 
     #[test]
     fn continue_stepping_skips_interpolation_without_a_max_clamp() {
-        // Goal: the default function (step_size_max=100) can never be clamped,
-        // so the fast path must reject before interpolating. Verified through
-        // behaviour: a remainder that would otherwise continue must not.
+        // The fast path is verified through behaviour: a remainder that would otherwise
+        // continue must not.
         let data = create_continuation_test_data(2, 100, 0, 0);
         let metadata = continuation_metadata(50.0, Some(80));
 
@@ -1709,9 +1594,6 @@ mod tests {
 
     #[test]
     fn continue_stepping_fires_when_only_one_direction_is_clamped() {
-        // Goal: the fast path needs BOTH directions unclamped. An asymmetric
-        // function with a free increase but a clamped decrease must still
-        // continue a downward ramp.
         let data = create_continuation_test_data(2, 100, 1, 1);
         let metadata = continuation_metadata(50.0, Some(80));
 
@@ -1723,9 +1605,7 @@ mod tests {
 
     #[test]
     fn continue_stepping_fires_below_the_min_step_at_an_extreme_target() {
-        // Goal: bypass_min_at_extremes lets the post-processor apply a sub-min
-        // step at 0% and 100%, so the continuation must keep feeding it there.
-        // Otherwise the last remainder stalls on the 30 second safety latch,
+        // Without the continuation the last remainder stalls on the 30 second safety latch,
         // which is the exact symptom this fix exists to remove.
         // 80C targets 100%, the fan sits at 95%, min increasing step is 10.
         let mut data = create_continuation_test_data(10, 20, 0, 0);
@@ -1743,7 +1623,6 @@ mod tests {
 
     #[test]
     fn continue_stepping_stops_below_the_min_step_without_extreme_bypass() {
-        // Goal: the same setup with the option off must keep the min deadband.
         let data = create_continuation_test_data(10, 20, 0, 0);
         let metadata = continuation_metadata(80.0, Some(95));
 
@@ -1755,9 +1634,7 @@ mod tests {
 
     #[test]
     fn continue_stepping_ignores_extreme_bypass_off_the_extremes() {
-        // Goal: the bypass is scoped to 0% and 100% only. 50C targets 60%,
-        // the fan sits at 65%, min decreasing step is 10, so the 5% remainder
-        // stays the limiter's deadband even with the option on.
+        // 50C targets 60%, the fan sits at 65%, min decreasing step is 10.
         let mut data = create_continuation_test_data(2, 100, 10, 20);
         std::rc::Rc::get_mut(&mut data.profile)
             .unwrap()
@@ -1773,7 +1650,6 @@ mod tests {
 
     #[test]
     fn continue_stepping_stops_without_duty_history() {
-        // Goal: before the first application there is nothing to continue.
         let data = create_continuation_test_data(1, 100, 1, 1);
         let metadata = continuation_metadata(50.0, None);
 
@@ -1800,12 +1676,10 @@ mod tests {
         );
     }
 
-    // ==================== calc_ideal_stack_size tests ====================
-
     #[test]
     fn test_calc_ideal_stack_size_zero_delay_clamps_to_min() {
-        // Goal: verify that a zero response_delay still leaves room for one temp,
-        // since the stack is what the hysteresis reads from.
+        // A zero response_delay still leaves room for one temp, since the stack is what the
+        // hysteresis reads from.
         let function = Function {
             kind: FunctionKind::Standard {
                 deviance: None,
@@ -1820,8 +1694,8 @@ mod tests {
 
     #[test]
     fn test_calc_ideal_stack_size_exact() {
-        // Goal: verify that response_delay=5 with poll_rate=1.0 gives exactly 5,
-        // not 6 (the old off-by-one behavior).
+        // response_delay=5 with poll_rate=1.0 gives exactly 5, not 6 (the old off-by-one
+        // behavior).
         let function = Function {
             kind: FunctionKind::Standard {
                 deviance: None,
@@ -1836,7 +1710,6 @@ mod tests {
 
     #[test]
     fn test_calc_ideal_stack_size_fractional_poll() {
-        // Goal: verify ceiling division with a sub-second poll rate.
         // response_delay=3 / poll_rate=0.5 = 6.0 (exact, no rounding needed).
         let function = Function {
             kind: FunctionKind::Standard {

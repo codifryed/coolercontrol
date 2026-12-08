@@ -5,8 +5,6 @@ import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-rou
 // @ts-ignore
 import ShellLayout from '@/shell/ShellLayout.vue'
 
-// Shell section routes. Placeholder pages until each section's phase lands;
-// the settings section reuses the existing settings route.
 const sectionRoutes: RouteRecordRaw[] = [
     {
         path: 'home',
@@ -128,10 +126,8 @@ const sectionRoutes: RouteRecordRaw[] = [
 ]
 
 const router = createRouter({
-    // For our use case, using the hash history allows users to bookmark links
-    // without the daemon needing a catch-all rule. The only downside is that
-    // it adds an extra # in the URL, which is bad for SEO, but that is not
-    // a concern for us.
+    // Hash history lets users bookmark links without the daemon needing a
+    // catch-all rule.
     history: createWebHashHistory(import.meta.env.BASE_URL),
     routes: [
         {
@@ -145,8 +141,7 @@ const router = createRouter({
                     // Static on purpose. Resolving the configured startup page
                     // here would mean reading the settings store, which cannot
                     // be created outside a component setup (see sections.spec).
-                    // Callers that want the configured page resolve it
-                    // themselves; App.vue applies it at boot.
+                    // App.vue applies it at boot.
                     redirect: { name: 'section-home' },
                 },
                 // Legacy route names kept as redirects: wizards, bookmarks,
@@ -285,7 +280,7 @@ const router = createRouter({
                     meta: { section: 'plugins' },
                 },
                 {
-                    path: '/:pathMatch(.*)', // match any other route
+                    path: '/:pathMatch(.*)',
                     name: 'not-found',
                     component: () => import('@/components/NotFound.vue'),
                 },

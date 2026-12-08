@@ -29,8 +29,6 @@ const wizards = shallowRef<Wizard[]>([])
 let frame = 0
 let lastFrameAt = 0
 
-// They cross the entire viewport, which is the motion this query exists to
-// prevent. The toast still fires, so the thank-you lands either way.
 const motionAllowed = (): boolean =>
     window.matchMedia?.('(prefers-reduced-motion: reduce)').matches !== true
 
@@ -66,9 +64,8 @@ onBeforeUnmount(stop)
 
 <template>
     <Teleport to="body">
-        <!-- Decorative and inert: nothing here takes a click and none of it
-             reaches a screen reader. Below the dialog layer (1200) so anything
-             the user actually opened still covers them. -->
+        <!-- Below the dialog layer (1200) so anything the user actually opened
+             still covers them. -->
         <div
             v-for="wizard in wizards"
             :key="wizard.saying"

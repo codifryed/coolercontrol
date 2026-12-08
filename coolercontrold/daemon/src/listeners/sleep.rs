@@ -35,15 +35,17 @@ const LOGIND_OPERATION_IN_PROGRESS: &str = "org.freedesktop.login1.OperationInPr
 // Inhibit that times out leaves the next sleep without a lock.
 const DBUS_CALL_TIMEOUT_S: u64 = 5;
 
-/// What the main loop should do this tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SleepPhase {
-    /// No sleep in progress: poll as usual.
     Awake,
     /// Going to sleep, or not woken yet. Pass `wake_count` to `release_inhibitor`.
-    Sleeping { wake_count: u64 },
+    Sleeping {
+        wake_count: u64,
+    },
     /// Woken since the last handled wake. Pass `wake_count` to `wake_handled` once done.
-    Woken { wake_count: u64 },
+    Woken {
+        wake_count: u64,
+    },
 }
 
 #[derive(Default, Clone, Copy)]
@@ -63,7 +65,8 @@ struct SleepSignals {
     state: Mutex<SleepState>,
     /// The delay lock, held while awake so logind waits for the sleep arm before it sleeps.
     inhibitor: Mutex<Option<HeldInhibitor>>,
-    /// Wakes the main loop on each signal, so a sleep is not left waiting on the next tick.
+    /// Wakes the main loop on each signal: logind waits on the delay lock for only a few seconds
+    /// (`InhibitDelayMaxSec`), too short to wait on the next tick.
     changed: Notify,
 }
 
@@ -167,7 +170,6 @@ impl SleepSignals {
             .as_ref()
             .is_some_and(|held| held.wake_count <= wake_count)
         {
-            // Closing the descriptor is what releases the lock.
             drop(held.take());
         }
         // Checked under the lock: the listener may take a fresh one as soon as it is free.
@@ -186,10 +188,9 @@ impl SleepSignals {
     }
 }
 
-/// Tracks system sleep/resume state for the main loop. The dbus connection and signal loop run on
-/// the Tokio sidecar (zbus needs a Tokio reactor); the signals are shared back to the main thread
-/// and polled each tick. If dbus is disabled or fails to connect, nothing is recorded and the
-/// listener is effectively deaf.
+/// The dbus connection and signal loop run on the Tokio sidecar (zbus needs a Tokio reactor); the
+/// signals are shared back to the main thread and polled each tick. If dbus is disabled or fails
+/// to connect, nothing is recorded and the listener is deaf.
 pub struct SleepListener {
     signals: Arc<SleepSignals>,
     /// Main-thread only: the wakes the main loop has finished handling.
@@ -237,8 +238,8 @@ impl SleepListener {
         }
     }
 
-    /// Marks the wakes up to `wake_count` handled. Any that arrived since stay pending, so the
-    /// main loop handles them on a later tick.
+    /// Wakes that arrived after `wake_count` stay pending, so the main loop handles them on a
+    /// later tick.
     pub fn wake_handled(&self, wake_count: u64) {
         debug_assert!(wake_count >= self.handled_wake_count.get());
         debug_assert!(wake_count <= self.signals.wake_count());
@@ -291,8 +292,6 @@ fn dbus_listener_enabled() -> bool {
         .unwrap_or(true)
 }
 
-/// Runs on the sidecar: connects to dbus, then records `PrepareForSleep` signals as they arrive.
-/// Returns (running deaf) if the connection cannot be established within the timeout.
 async fn run_listener(run_token: CancellationToken, signals: Arc<SleepSignals>) {
     // We wrap the full setup (not just the connect) because the hang has been seen on the AddMatch
     // inside `receive_signal` as well, not only on `Connection::system`.
@@ -334,8 +333,6 @@ async fn run_listener(run_token: CancellationToken, signals: Arc<SleepSignals>) 
     let _ = conn.close().await;
 }
 
-/// Records each signal until the run is cancelled or the stream ends. A stream that ends while
-/// the daemon runs on is a lost listener.
 async fn record_signals(
     run_token: &CancellationToken,
     signals: &SleepSignals,
@@ -373,7 +370,7 @@ async fn record_signals(
 
 /// Without a delay lock logind sleeps at once, and the freeze can land before the sleep arm has
 /// widened the watchdog deadline or prepared the devices. Bounded by `DBUS_CALL_TIMEOUT_S`, for the
-/// same wedged-logind reason as the setup. Without one the daemon runs on, as before.
+/// same wedged-logind reason as the setup. Without one the daemon runs on.
 async fn take_inhibitor(proxy: &Proxy<'_>, signals: &SleepSignals) {
     if signals.renew_inhibitor() {
         return;
@@ -429,8 +426,6 @@ mod tests {
         SleepListener::from_signals(Arc::default())
     }
 
-    /// Each signal must set `preparing` and count only wakes. Sleep, wake, sleep again, then a
-    /// wake with no sleep seen before it, checking both fields after every step.
     #[test]
     fn each_signal_updates_preparing_and_counts_wakes() {
         let signals = SleepSignals::default();
@@ -448,7 +443,6 @@ mod tests {
         assert_eq!(read(), (false, 3));
     }
 
-    /// A deaf listener, dbus disabled or never connected, must leave the main loop polling.
     #[test]
     fn a_deaf_listener_stays_awake() {
         let listener = listener();
@@ -456,8 +450,6 @@ mod tests {
         assert_eq!(listener.phase(), SleepPhase::Awake);
     }
 
-    /// The common path: sleep, wake, handle the wake, back to polling. Feed one signal of each
-    /// and check the phase after every step.
     #[test]
     fn a_sleep_and_wake_is_handled_once() {
         let listener = listener();
@@ -473,8 +465,6 @@ mod tests {
         assert_eq!(listener.phase(), SleepPhase::Awake);
     }
 
-    /// A second sleep and wake while the first wake is being handled must not be wiped when
-    /// that handling finishes. Record both mid-handling, then mark only the first handled.
     #[test]
     fn a_wake_during_wake_handling_stays_pending() {
         let listener = listener();
@@ -493,8 +483,6 @@ mod tests {
         assert_eq!(listener.phase(), SleepPhase::Awake);
     }
 
-    /// A second sleep that has begun but not woken by the time wake handling finishes must read
-    /// as sleeping, so the sleep arm prepares for it. Then its wake must still be handled.
     #[test]
     fn a_sleep_during_wake_handling_reads_as_sleeping() {
         let listener = listener();
@@ -508,8 +496,6 @@ mod tests {
         assert_eq!(listener.phase(), SleepPhase::Woken { wake_count: 2 });
     }
 
-    /// A wake followed by another sleep before the main loop looks is one sleep to the loop:
-    /// prepare once, wake once. Record wake then sleep unseen, and check sleeping wins.
     #[test]
     fn sleeping_takes_precedence_over_a_pending_wake() {
         let listener = listener();
@@ -522,8 +508,6 @@ mod tests {
         assert_eq!(listener.phase(), SleepPhase::Woken { wake_count: 2 });
     }
 
-    /// A daemon started mid-sleep sees only the wake, yet its devices still went through the
-    /// sleep. Record a lone wake and check it is handled like any other.
     #[test]
     fn a_wake_with_no_sleep_seen_is_still_handled() {
         let listener = listener();
@@ -533,8 +517,6 @@ mod tests {
         assert_eq!(listener.phase(), SleepPhase::Awake);
     }
 
-    /// logind waits on the delay lock for only a few seconds, so a signal must wake the main
-    /// loop rather than wait for its next tick. Poll the change once before and after a signal.
     #[test]
     fn a_signal_wakes_the_main_loop() {
         use futures_util::FutureExt;
@@ -551,8 +533,6 @@ mod tests {
         );
     }
 
-    /// A second lock would hold logind up for longer, and a released one must be gone. Hold two
-    /// pipes as locks, check only one is kept, then release it.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn one_delay_lock_is_held_and_released() {
@@ -569,8 +549,7 @@ mod tests {
         assert!(listener.holds_inhibitor().not());
     }
 
-    /// A lock a child inherits outlives its release and holds up every later sleep. Clear
-    /// close-on-exec on a pipe, as zbus hands the lock over, hold it, and check the held copy.
+    /// Close-on-exec is cleared on the pipe first, as zbus hands the lock over.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_held_lock_is_closed_on_exec() {
@@ -588,9 +567,6 @@ mod tests {
         ));
     }
 
-    /// A lock that serves a later sleep must outlast the sleep arm still preparing for this
-    /// one, or that later sleep runs unlocked. Read the sleep's wake count, then sleep and wake
-    /// mid-preparation: a lock renewed at that wake, or a fresh one, must survive the release.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_lock_for_a_later_sleep_outlasts_the_release() {
@@ -621,8 +597,6 @@ mod tests {
         assert!(listener.holds_inhibitor().not());
     }
 
-    /// A listener lost mid-sleep would leave the loop in the sleep arm for good, with no
-    /// watchdog to end it outside systemd. Lose it after a sleep signal: that counts as a wake.
     #[test]
     fn a_listener_lost_while_sleeping_counts_as_a_wake() {
         let listener = listener();
@@ -633,8 +607,6 @@ mod tests {
         assert_eq!(listener.phase(), SleepPhase::Woken { wake_count: 1 });
     }
 
-    /// A stream that ends mid-sleep must end the loop and count as a wake, or the main loop
-    /// sits in the sleep arm for good. Feed one sleep, then end the stream, and poll once.
     #[test]
     fn an_ended_signal_stream_counts_as_a_wake() {
         use futures_util::FutureExt;
@@ -648,8 +620,6 @@ mod tests {
         assert_eq!(listener.phase(), SleepPhase::Woken { wake_count: 1 });
     }
 
-    /// Lost while awake there is nothing to wake from, so no wake may be invented. Lose it with
-    /// no sleep recorded.
     #[test]
     fn a_listener_lost_while_awake_changes_nothing() {
         let listener = listener();
@@ -658,8 +628,6 @@ mod tests {
         assert_eq!(listener.signals.wake_count(), 0);
     }
 
-    /// A lock left held would hold up every later sleep once nobody can release it. Hold a pipe
-    /// as the lock, then lose the listener.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_listener_lost_releases_its_lock() {
@@ -672,8 +640,6 @@ mod tests {
         assert!(listener.holds_inhibitor().not());
     }
 
-    /// A daemon started mid-sleep is refused the lock, which is expected and must not read as
-    /// a fault; anything else still must. Check logind's refusal and two other errors.
     #[test]
     fn only_a_sleep_in_progress_counts_as_expected() {
         assert!(is_sleep_in_progress(
@@ -684,7 +650,7 @@ mod tests {
     }
 
     /// A wake that never arrives leaves the loop in the sleep arm; the watchdog's sleep budget
-    /// bounds that. Record a lone sleep and check nothing else turns it into a wake.
+    /// bounds that.
     #[test]
     fn a_sleep_with_no_wake_stays_sleeping() {
         let listener = listener();

@@ -94,7 +94,7 @@ void forgetAllPins() {
 Decision decide(const QString& host, const int port, const QSslCertificate& leaf,
                 const bool chainIsValid) {
   if (chainIsValid) {
-    return Decision::Accept;  // a normally valid certificate needs no special case
+    return Decision::Accept;
   }
   if (strictModeEnabled()) {
     return Decision::Reject;

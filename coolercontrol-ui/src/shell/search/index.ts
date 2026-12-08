@@ -1,14 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Builds the palette's index from the lists the sections already derive, so a
-// channel is classified here exactly as the Cooling and Monitoring panels
-// classify it, and lands on the same page `channelRoute` would send it to.
+// Built from the lists the sections already derive, so a channel is classified
+// exactly as the Cooling and Monitoring panels classify it, and lands on the
+// page `channelRoute` would send it to.
 //
-// A plain function taking its inputs, never a `computed`. The device status
-// stream ticks every poll interval; a reactive index would rebuild on each one
-// for no gain, since the palette is closed the rest of the time. The caller
-// builds on open.
+// A plain function, never a `computed`: the device status stream ticks every
+// poll interval, and a reactive index would rebuild on each one while the
+// palette is closed. The caller builds on open.
 
 import { type Device, DeviceType, type UID } from '@/models/Device.ts'
 import { channelRoute } from '@/shell/channelRoute.ts'
@@ -28,11 +27,11 @@ interface Named {
 
 export interface IndexDeps {
     devices: readonly Device[]
-    /** Display name for a device, user renames included. */
+    /** User renames included. */
     deviceLabel: (deviceUID: UID) => string
-    /** Display name for a channel or sensor, user renames included. */
+    /** User renames included. */
     channelLabel: (deviceUID: UID, channelName: string) => string
-    /** The unit a channel's label names, which makes an uncontrollable fan input a sensor. */
+    /** A named unit makes an uncontrollable fan input a sensor. */
     channelUnit: ChannelUnitOf
     profiles: readonly Named[]
     functions: readonly Named[]
@@ -41,9 +40,8 @@ export interface IndexDeps {
     alerts: readonly Named[]
     pluginIds: readonly string[]
     isQtApp: boolean
-    /** Active-locale lookup. */
     t: (key: string) => string
-    /** English lookup, indexed alongside `t` so docs terminology still finds things. */
+    /** Indexed alongside `t` so English docs terminology still finds things. */
     tEn: (key: string) => string
 }
 
@@ -57,7 +55,6 @@ export function buildIndex(deps: IndexDeps): SearchEntry[] {
     const entries: SearchEntry[] = []
     const { t, tEn, deviceLabel, channelLabel } = deps
 
-    // Section landings, sub-pages and the settings cards.
     for (const page of PAGE_ENTRIES) {
         if (page.qtOnly === true && !deps.isQtApp) continue
         if (page.pluginsOnly === true && deps.pluginIds.length === 0) continue

@@ -20,7 +20,6 @@ const device = {
     },
 } as unknown as Device
 const noUnit = (): undefined => undefined
-// fan2 and the info-only flow channel are labelled in dL/h.
 const flowUnit = (_uid: string, channelName: string): string | undefined =>
     channelName === 'fan2' || channelName === 'flow' ? 'dL/h' : undefined
 

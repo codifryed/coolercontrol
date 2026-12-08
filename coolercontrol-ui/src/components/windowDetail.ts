@@ -11,10 +11,6 @@ import {
     type SampleRange,
 } from '@/components/chartStats.ts'
 
-// The stats panel's measured behaviour rows: time in range for every line, direction changes
-// for duty, stopped time and stalls for speed. Time in range covers the whole recorded history,
-// the others the chart's current window.
-
 export const BANDS_MAX = 5
 // The share of readings cut from each end before sizing the bands, so a brief spike does not
 // widen them.
@@ -32,7 +28,6 @@ export interface TimeInRangeBand {
     from: number
     to: number
     share: number
-    // Holds the channel's current value.
     current: boolean
 }
 
@@ -42,7 +37,6 @@ export interface TimeInRange {
     // Share of the readings outside the bands.
     rest: number
     width: number
-    // How many readings the shares are of.
     readings: number
 }
 
@@ -68,8 +62,8 @@ export interface DetailOptions {
     stallDutyMin: number
 }
 
-// The statuses whose timestamps (in seconds) fall inside [tMin, tMax], oldest first. History is
-// in time order, so the scan runs from the newest status and stops at the first one before tMin.
+// tMin and tMax are in seconds. History is in time order, so the scan stops at the first status
+// before tMin.
 export function statusesInWindow(
     history: ReadonlyArray<Status>,
     tMin: number,
@@ -92,8 +86,8 @@ function valueOf(status: Status, channelName: string, dataType: DataType): numbe
     return status.channels.find((c) => c.name === channelName)?.[field]
 }
 
-// One line's raw values across the statuses, NaN where there is no reading: the daemon's
-// zero-fill, or a status without the value. A NaN breaks every pair that would span it.
+// NaN where there is no reading (the daemon's zero-fill, or a status without the value), so no
+// pair spans a gap.
 export function windowValues(
     statuses: ReadonlyArray<Status>,
     channelName: string,
@@ -107,8 +101,8 @@ export function windowValues(
     return values
 }
 
-// How often the line turned from rising to falling or back. Flat stretches do not reset the
-// direction, so a duty that holds between two steps up is not a change.
+// Flat stretches do not reset the direction, so a duty that holds between two steps up is not a
+// change.
 export function directionChanges(values: ArrayLike<number>): number {
     let changes = 0
     let previous = Number.NaN
@@ -139,7 +133,6 @@ function readingCount(values: ArrayLike<number>): number {
     return count
 }
 
-// Share of the readings at 0 rpm, or null without readings.
 export function stoppedShare(rpm: ArrayLike<number>): number | null {
     let readings = 0
     let stopped = 0
@@ -151,9 +144,7 @@ export function stoppedShare(rpm: ArrayLike<number>): number | null {
     return readings === 0 ? null : stopped / readings
 }
 
-// Runs of at least STALL_POLLS_MIN polls at 0 rpm while the fan was told to spin. A speed
-// reading answers the duty set one poll earlier, so each rpm pairs with the previous duty. Null
-// when no such pair exists (the channel reports no duty).
+// A speed reading answers the duty set one poll earlier, so each rpm pairs with the previous duty.
 export function stalls(
     duty: ArrayLike<number>,
     rpm: ArrayLike<number>,
@@ -218,15 +209,12 @@ export function bandWidthFor(low: number, high: number, minWidth: number): numbe
     return width
 }
 
-// Decimals needed to print a band edge: none for whole steps, otherwise as many as the step has.
 export function edgeDecimals(width: number): number {
     if (Number.isInteger(width)) return 0
     return Math.min(3, Math.max(0, Math.ceil(-Math.log10(width))))
 }
 
-// Sizes the bands on the central 90% of the readings, then counts every reading into bands
-// aligned to multiples of the width, so the edges read as round numbers. Spare bands go to the
-// visited neighbours, the busier side first. Null without readings.
+// Bands align to multiples of the width so the edges read as round numbers.
 export function timeInRange(
     values: ArrayLike<number>,
     minWidth: number,
@@ -279,8 +267,6 @@ function recordedStatuses(history: ReadonlyArray<Status>): ReadonlyArray<Status>
     return first === -1 ? [] : history.slice(first)
 }
 
-// One line's values across recorded statuses in display units, NaN where a status lacks the
-// value.
 function recordedValues(
     recorded: ReadonlyArray<Status>,
     channelName: string,

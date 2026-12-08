@@ -27,7 +27,7 @@ const scope = (): { deviceUID: UID; channelName: string } => ({
 
 const autoCreateThisFan = (): void => openGenerateWizard(scope())
 const autoCreateAllFans = (): void => openGenerateWizard()
-// Opens the fan-control wizard straight at its New Profile step for this fan.
+// Step 3 is the fan-control wizard's New Profile step.
 const createNewProfile = (): void =>
     fanWizard.open({ deviceUID: props.deviceUID, channelName: props.channelName, initialStep: 3 })
 const calibrateThisFan = (): void => openCalibrationWizard([scope()])

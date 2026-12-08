@@ -33,7 +33,6 @@ const contrast = (a: string, b: string): number => {
 // 4.15 against bg-two, so this is the honest floor to hold new themes to.
 const MIN_CONTRAST = 3.0
 
-/** Foreground tokens that land on bg-one or bg-two and so must stay readable. */
 const FOREGROUND_KEYS = [
     'success',
     'warning',
@@ -45,8 +44,6 @@ const FOREGROUND_KEYS = [
 ] as const satisfies readonly (keyof ThemeTokens)[]
 
 describe('installed themes', () => {
-    /// Goal: every token is a real 6-digit hex, so a typo cannot silently parse
-    /// as a different color. Method: match each token against the hex pattern.
     it('defines every token as a 6-digit hex color', () => {
         for (const theme of INSTALLED_THEMES) {
             for (const [key, value] of Object.entries(theme.tokens)) {
@@ -55,15 +52,13 @@ describe('installed themes', () => {
         }
     })
 
-    /// Goal: ids are unique, since the id is what gets persisted as the theme mode.
+    // The id is what gets persisted as the theme mode.
     it('has unique ids', () => {
         const ids = INSTALLED_THEMES.map((theme) => theme.id)
         expect(new Set(ids).size).toBe(ids.length)
     })
 
-    /// Goal: no theme repeats the washed-out status colors that made warnings
-    /// invisible on light backgrounds. Method: check every foreground token
-    /// against both surfaces it can be drawn on.
+    // Washed-out status colors once made warnings invisible on light backgrounds.
     it('keeps every foreground readable on both surfaces', () => {
         for (const theme of INSTALLED_THEMES) {
             for (const key of FOREGROUND_KEYS) {
@@ -79,11 +74,9 @@ describe('installed themes', () => {
         }
     })
 
-    /// Goal: the brand gradient stays visible wherever it is drawn. Its far end
-    /// only ever paints a rail indicator, a pill border and a small dot, so it
-    /// is held to the same non-text bar as the other foregrounds rather than to
-    /// body-text contrast. A theme opts out by setting it equal to the accent,
-    /// which the accent's own check already covers.
+    // The gradient end only paints a rail indicator, a pill border and a small
+    // dot, so it gets the non-text bar. A theme opts out by setting it equal to
+    // the accent, which the accent's own check covers.
     it('keeps the gradient end visible on both surfaces', () => {
         for (const theme of INSTALLED_THEMES) {
             const { accent, accentGradientTo } = theme.tokens
@@ -98,16 +91,12 @@ describe('installed themes', () => {
         }
     })
 
-    /// Goal: cards stay visually distinct from the page behind them. Method:
-    /// assert the two surfaces are not the same color.
     it('separates the two surfaces', () => {
         for (const theme of INSTALLED_THEMES) {
             expect(theme.tokens.bgTwo, theme.id).not.toBe(theme.tokens.bgOne)
         }
     })
 
-    /// Goal: the hover tint matches the theme's brightness, so a light theme
-    /// darkens on hover instead of washing out.
     it('derives the hover tint from the variant', () => {
         for (const theme of INSTALLED_THEMES) {
             const expected = theme.variant === 'dark' ? '255 255 255' : '0 0 0'
@@ -115,9 +104,7 @@ describe('installed themes', () => {
         }
     })
 
-    /// Goal: themes are applied as the `r g b` triplets the variables carry, not
-    /// hex, or every utility resolves to an invalid color. Method: convert a
-    /// known theme and check the variable list.
+    // The variables carry `r g b` triplets; hex would make every utility an invalid color.
     it('emits rgb triplets for every variable', () => {
         const vars = new Map(themeCssVars(installedTheme('dracula')!))
         expect(vars.get('--colors-accent')).toBe('189 147 249')
@@ -129,7 +116,6 @@ describe('installed themes', () => {
         }
     })
 
-    /// Goal: lookup by id resolves, and an unknown id does not.
     it('looks themes up by id', () => {
         expect(installedTheme('dracula')?.name).toBe('Dracula')
         expect(installedTheme('not-a-theme')).toBeUndefined()

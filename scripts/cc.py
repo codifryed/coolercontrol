@@ -4,13 +4,14 @@
 
 """
 This script is an example of how to interact with the CoolerControl daemon via the REST API.
-It can be uses as a reference for how to create your own scripts or a CLI tool.
+It can be used as a reference for how to create your own scripts or a CLI tool.
 
 Usage:
     cc.py -h | --help
     cc.py -l | --list
     cc.py -m <match> -c <channel> [--image <image>] [--password <password>] [--speed <speed>]
     cc.py -u <uid> -c <channel> [--image <image>] [--password <password>] [--speed <speed>]
+    cc.py --mode <mode> [--password <password>]
 
 Examples:
     Set a manual fan speed:
@@ -168,10 +169,6 @@ class CoolerControlCLI:
         response.raise_for_status()
 
     def set_lcd_image(self, image_path: str):
-        """
-        Set LCD Screen image
-        This request is a bit more complex compared to the others
-        """
         file_name: str = Path(image_path).name
         mime_content_type, _ = mimetypes.guess_type(file_name)
         image_settings = [

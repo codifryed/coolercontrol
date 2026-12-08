@@ -64,11 +64,10 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectsOnly<T> {
     }
 }
 
-/// Forwards to the wrapped deserializer, answering a struct request with a map request.
-/// A struct's visitor reads an object through the same `visit_map` either way.
+/// A struct request is answered as a map request: a struct's visitor reads an object through
+/// the same `visit_map` either way.
 struct StructsAsMaps<D>(D);
 
-/// Forwards each named `deserialize_*` method, with its extra arguments, to the wrapped one.
 macro_rules! forward_to_inner {
     ($($method:ident($($arg:ident: $ty:ty),*);)*) => {
         $(
@@ -200,7 +199,6 @@ impl<T: JsonSchema> OperationOutput for Json<T> {
     }
 }
 
-/// A ref to `T`'s serialize-direction schema, plus that schema's description.
 pub fn serialize_subschema_for<T: JsonSchema>() -> (Schema, Option<String>) {
     SERIALIZE_GENERATOR.with_borrow_mut(|generator| {
         let schema = generator.subschema_for::<T>();
@@ -222,7 +220,7 @@ pub fn serialize_subschema_for<T: JsonSchema>() -> (Schema, Option<String>) {
     })
 }
 
-/// Drops the serialize-direction definitions. For builds that never produce a document.
+/// For builds that never produce a document.
 #[cfg(any(test, not(debug_assertions)))]
 pub fn discard_response_schemas() {
     SERIALIZE_GENERATOR.set(serialize_generator());
@@ -233,7 +231,7 @@ pub fn response_schema_count() -> usize {
     SERIALIZE_GENERATOR.with_borrow(|generator| generator.definitions().len())
 }
 
-/// Completes a document aide has built. Call after `finish_api_with`.
+/// Call after `finish_api_with`.
 pub fn finish_spec(api: &mut OpenApi) {
     document_layer_responses(api);
     merge_response_schemas(api);
@@ -249,10 +247,9 @@ pub fn finish_spec(api: &mut OpenApi) {
     });
 }
 
-/// Documents the refusals that come before a handler runs: the auth layers' and the JSON body
-/// extractor's. A handler that returns `CCError` documents them already, but one that does not
-/// still sits behind both, and clients need the full list. Statuses already declared keep their
-/// description.
+/// The auth layers and the JSON body extractor refuse before a handler runs. A handler that
+/// returns `CCError` documents those statuses already; one that does not still sits behind both,
+/// and clients need the full list.
 fn document_layer_responses(api: &mut OpenApi) {
     let Some(paths) = api.paths.as_mut() else {
         return;
@@ -286,7 +283,6 @@ fn document_layer_responses(api: &mut OpenApi) {
     }
 }
 
-/// The statuses the layers in front of `operation` can answer.
 fn layer_statuses(operation: &Operation) -> Vec<(u16, &'static str)> {
     let accepts = |scheme: &str| {
         operation
@@ -328,9 +324,6 @@ fn layer_statuses(operation: &Operation) -> Vec<(u16, &'static str)> {
     statuses
 }
 
-/// Folds the serialize-direction definitions into `api`, after aide's request-direction
-/// definitions.
-///
 /// A type that is the same in both directions keeps one entry under its name. A type that
 /// differs splits into `INPUT_SUFFIX` and `OUTPUT_SUFFIX` variants.
 fn merge_response_schemas(api: &mut OpenApi) {
@@ -384,9 +377,8 @@ fn merge_response_schemas(api: &mut OpenApi) {
     });
 }
 
-/// Drops component schemas that nothing in the document refs. aide records a schema for
-/// every `Path` and `Query` type, then copies its fields into the parameter list, leaving the
-/// definition unused.
+/// aide records a schema for every `Path` and `Query` type, then copies its fields into the
+/// parameter list, leaving the definition unused.
 fn prune_unreferenced_schemas(api: &mut OpenApi) {
     let mut pending = Vec::new();
     for_each_root_schema(api, &mut |schema| {
@@ -446,9 +438,9 @@ const NAMED_SCHEMA_KEYWORDS: [&str; 5] = [
     "definitions",
 ];
 
-/// Writes a tuple back as `prefixItems`. Both generators use schemars' draft-07 settings, whose
-/// `ReplacePrefixItems` transform emits a tuple as `items: [..]`. `OpenAPI` 3.1 schemas are
-/// JSON Schema 2020-12, where an `items` array is invalid.
+/// Both generators use schemars' draft-07 settings, whose `ReplacePrefixItems` transform emits a
+/// tuple as `items: [..]`. `OpenAPI` 3.1 schemas are JSON Schema 2020-12, where an `items` array
+/// is invalid.
 fn restore_prefix_items(object: &mut Map<String, Value>) {
     if object.get("items").is_some_and(Value::is_array) {
         assert!(object.contains_key("prefixItems").not());
@@ -464,9 +456,8 @@ fn restore_prefix_items(object: &mut Map<String, Value>) {
     assert!(object.contains_key("additionalItems").not());
 }
 
-/// Gives wider unsigned integers their type's maximum. schemars bounds `uint8` and `uint16`,
-/// but gives `uint32`, `uint64` and `uint` only `minimum: 0`, so a client sees no limit and an
-/// overflowing value meets a 422. A tighter `maximum` already set is kept.
+/// schemars bounds `uint8` and `uint16`, but gives `uint32`, `uint64` and `uint` only
+/// `minimum: 0`, so a client sees no limit and an overflowing value meets a 422.
 fn bound_unsigned_integers(object: &mut Map<String, Value>) {
     let maximum = match object.get("format").and_then(Value::as_str) {
         Some("uint32") => u64::from(u32::MAX),
@@ -477,8 +468,7 @@ fn bound_unsigned_integers(object: &mut Map<String, Value>) {
     object.entry("maximum").or_insert(maximum.into());
 }
 
-/// Visits a schema and every subschema in it, each before its children, so a visit may
-/// reshape the node it is given.
+/// Each node is visited before its children, so a visit may reshape the node it is given.
 fn walk_subschemas(root: &mut Map<String, Value>, visit: &mut impl FnMut(&mut Map<String, Value>)) {
     let mut stack = vec![root];
     // Each node is popped once and pushes only its own children, so this ends.
@@ -544,7 +534,6 @@ fn rename_request_variants(
     }
 }
 
-/// The name a serialize-direction definition takes in the merged document.
 fn output_name(name: String, split: &HashSet<String>) -> String {
     if split.contains(&name) {
         format!("{name}{OUTPUT_SUFFIX}")
@@ -553,7 +542,6 @@ fn output_name(name: String, split: &HashSet<String>) -> String {
     }
 }
 
-/// Where a ref points once both generators' definitions share `SCHEMAS_PATH`.
 fn final_ref(reference: &str, split: &HashSet<String>) -> Option<String> {
     if let Some(name) = reference.strip_prefix(SERIALIZE_PATH) {
         let name = output_name(name.to_string(), split);
@@ -615,7 +603,6 @@ fn shared_names(
     unreachable!("the shared set shrinks on every pass");
 }
 
-/// Names of the definitions that `value` refs under `prefix`.
 fn referenced_names(value: &Value, prefix: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut stack = vec![value];
@@ -640,7 +627,6 @@ fn referenced_names(value: &Value, prefix: &str) -> Vec<String> {
     names
 }
 
-/// Rewrites every `$ref` under `object` that `map` returns a replacement for.
 fn rewrite_refs(object: &mut Map<String, Value>, map: &impl Fn(&str) -> Option<String>) {
     let mut stack: Vec<&mut Value> = Vec::new();
     rewrite_object_refs(object, map, &mut stack);
@@ -671,7 +657,6 @@ fn rewrite_object_refs<'a>(
     }
 }
 
-/// Visits every schema in the document.
 fn for_each_schema(api: &mut OpenApi, visit: &mut impl FnMut(&mut Schema)) {
     if let Some(components) = api.components.as_mut() {
         for entry in components.schemas.values_mut() {
@@ -681,7 +666,6 @@ fn for_each_schema(api: &mut OpenApi, visit: &mut impl FnMut(&mut Schema)) {
     for_each_root_schema(api, visit);
 }
 
-/// A part of the document that holds schemas, directly or through other parts.
 enum Node<'a> {
     PathItem(&'a mut PathItem),
     Operation(&'a mut Operation),
@@ -694,8 +678,8 @@ enum Node<'a> {
     Media(&'a mut MediaType),
 }
 
-/// Visits every schema outside `components.schemas`. A component schema is in use when one
-/// of these refs it, directly or through other component schemas.
+/// A component schema is in use when a schema outside `components.schemas` refs it, directly or
+/// through other component schemas.
 fn for_each_root_schema(api: &mut OpenApi, visit: &mut impl FnMut(&mut Schema)) {
     let mut stack = Vec::new();
     if let Some(paths) = api.paths.as_mut() {
@@ -716,7 +700,6 @@ fn for_each_root_schema(api: &mut OpenApi, visit: &mut impl FnMut(&mut Schema)) 
     }
 }
 
-/// Visits the schemas `node` holds directly and pushes the parts that hold more.
 fn expand<'a>(node: Node<'a>, stack: &mut Vec<Node<'a>>, visit: &mut impl FnMut(&mut Schema)) {
     match node {
         Node::PathItem(item) => {
@@ -774,8 +757,7 @@ fn expand<'a>(node: Node<'a>, stack: &mut Vec<Node<'a>>, visit: &mut impl FnMut(
     }
 }
 
-/// The inline items among `refs`. A `$ref` to a non-schema component is reached through
-/// that component instead.
+/// A `$ref` to a non-schema component is skipped: it is reached through that component instead.
 fn items<'a, T: 'a>(
     refs: impl IntoIterator<Item = &'a mut ReferenceOr<T>>,
 ) -> impl Iterator<Item = &'a mut T> {
@@ -789,9 +771,6 @@ mod tests {
     use aide::axum::ApiRouter;
     use serde::Deserialize;
 
-    /// Goal: a body documented as an object must be one. `serde_json` alone reads a struct from
-    /// an array of its fields, so `[null, null]` was a valid `StatusRequest`.
-    /// Method: read a struct from an object, then from an array of its fields.
     #[test]
     fn request_structs_refuse_arrays() {
         #[derive(Debug, Deserialize, PartialEq)]
@@ -812,9 +791,6 @@ mod tests {
         assert!(refused.contains("expected struct Body"), "{refused}");
     }
 
-    /// Goal: only the top level changes. A list body and the lists and nested values inside an
-    /// object read as before.
-    /// Method: read a top level list and an object holding nested lists.
     #[test]
     fn lists_still_read_as_lists() {
         #[derive(Debug, Deserialize, PartialEq)]
@@ -920,9 +896,6 @@ mod tests {
             .to_string()
     }
 
-    /// Goal: a type renamed on the way out documents each direction under its own name.
-    /// Method: route the type as both a request and a response body, then check each body's
-    /// ref and the field names of the two schemas.
     #[test]
     fn asymmetric_type_splits_into_input_and_output() {
         let spec = spec(
@@ -951,8 +924,6 @@ mod tests {
         );
     }
 
-    /// Goal: a type that is the same both ways is documented once, under its plain name.
-    /// Method: route the type both ways, then check the schema list and both body refs.
     #[test]
     fn symmetric_type_is_shared() {
         let spec = spec(
@@ -970,9 +941,6 @@ mod tests {
         assert_eq!(response_ref(&spec, "/same"), "#/components/schemas/Same");
     }
 
-    /// Goal: a type is split when anything it references is split, even if it matches itself.
-    /// Method: route a holder of a split type both ways, then check that each holder variant
-    /// refs the matching variant of the inner type.
     #[test]
     fn split_spreads_to_referencing_types() {
         let spec = spec(
@@ -1000,9 +968,6 @@ mod tests {
         );
     }
 
-    /// Goal: a response-only type is documented by what is sent, under its plain name.
-    /// Method: route the type only as a response, then check its field name and that no
-    /// split variant exists.
     #[test]
     fn response_only_type_uses_serialize_contract() {
         let spec = spec(ApiRouter::new().api_route("/renamed", get(give_renamed)));
@@ -1012,10 +977,6 @@ mod tests {
         assert!(schemas.contains_key("Renamed-Output").not());
     }
 
-    /// Goal: path and query types, which aide inlines as parameters, leave no unused schema
-    /// behind, while types reached only through another schema survive.
-    /// Method: route path, query and body extractors, then check the schema names left and
-    /// that the parameters stay inlined.
     #[test]
     fn unreferenced_schemas_are_pruned() {
         let spec = spec(ApiRouter::new().api_route("/items/{id}", post(take_params)));
@@ -1040,10 +1001,6 @@ mod tests {
     #[allow(clippy::unused_async, reason = "axum handlers must be async")]
     async fn take_renamed_input(Json(_): Json<TakesSplitName>) {}
 
-    /// Goal: a split whose variant name is already taken fails loudly rather than overwriting
-    /// a schema.
-    /// Method: route a split type both ways and a separate type named after its request
-    /// variant, then expect the merge to panic.
     #[test]
     #[should_panic(expected = "Renamed-Input already exists")]
     fn split_name_collision_panics() {
@@ -1078,10 +1035,6 @@ mod tests {
     #[allow(clippy::unused_async, reason = "axum handlers must be async")]
     async fn take_second_twin(Json(_): Json<second::Twin>) {}
 
-    /// Goal: two types that share a name fail the build of the spec rather than reaching
-    /// clients under a numbered name that depends on route order.
-    /// Method: route two same-named types as request bodies, then expect the merge to panic
-    /// on the name schemars numbered.
     #[test]
     #[should_panic(expected = "Twin2 collides with Twin")]
     fn numbered_name_collision_panics() {
@@ -1109,7 +1062,6 @@ mod tests {
         "/components/pathItems/i/parameters/0/schema",
     ];
 
-    /// A document with an empty schema at every one of `SCHEMA_SITES`.
     fn document_with_every_site() -> Value {
         let parameter =
             |name: &str| serde_json::json!({"name": name, "in": "header", "schema": {}});
@@ -1141,11 +1093,7 @@ mod tests {
         })
     }
 
-    /// Goal: a response schema anywhere in the document gets its final ref and keeps its
-    /// definition, not just in operation bodies and parameters.
-    /// Method: for each site, place only there a ref to a response-direction type, finish the
-    /// document, then check the ref and the definition. The document round trip proves each
-    /// site parses into aide's types rather than vanishing.
+    /// The document round trip proves each site parses into aide's types rather than vanishing.
     #[test]
     fn refs_at_every_schema_site_are_merged_and_kept() {
         for site in SCHEMA_SITES {
@@ -1191,9 +1139,7 @@ mod tests {
         })
     }
 
-    /// Goal: tuples are valid JSON Schema 2020-12, which `OpenAPI` 3.1 uses. Generated
-    /// clients reject the draft-07 `items: [..]` form.
-    /// Method: route a tuple-holding type both ways, then check its tuple fields.
+    /// Generated clients reject the draft-07 `items: [..]` form.
     #[test]
     fn tuples_use_prefix_items() {
         let spec = spec(
@@ -1211,9 +1157,7 @@ mod tests {
         assert!(color.get("items").is_none());
     }
 
-    /// Goal: only subschemas change. Instance data may hold an `items` array, and a property
-    /// may be named after a data keyword.
-    /// Method: restore a hand-built schema with both, plus a draft-07 tail schema.
+    /// Instance data may hold an `items` array, and a property may be named after a data keyword.
     #[test]
     fn restore_prefix_items_skips_data_and_moves_tail() {
         let mut schema = serde_json::json!({
@@ -1249,10 +1193,6 @@ mod tests {
     #[allow(clippy::unused_async, reason = "axum handlers must be async")]
     async fn take_nothing() {}
 
-    /// Goal: a catch-all route's template names its parameter, like the plugin UI route, and
-    /// other templates pass through unchanged.
-    /// Method: document a `{*rest}` route beside plain and untemplated routes, then check the
-    /// path keys and the catch-all parameter.
     #[test]
     fn catch_all_route_template_matches_its_parameter() {
         let spec = spec(

@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Pure profile-curve resolution for the cooling landing mini graphs, revived
-// from the 4.3.1 SpeedGraph/Overlay/Mix charts. Graph profiles draw their
-// speed curve; Overlay profiles draw the effective (offset-applied) curve over
-// a faint base; Mix profiles draw one line per member, since members with
-// different temp sources cannot reduce to a single duty-vs-temp curve.
+// A Mix draws one line per member: members with different temp sources cannot
+// reduce to a single duty-vs-temp curve.
 
 import {
     Profile,
@@ -14,20 +11,14 @@ import {
     type ProfileTempSource,
 } from '@/models/Profile.ts'
 
-// A mini stays readable with only a few lines; larger mixes draw the first
-// MAX_MINI_CURVES members in order.
+// A mini stays readable with only a few lines.
 export const MAX_MINI_CURVES = 4
 const SAMPLE_STEP = 2
 
 export interface MiniCurve {
-    // The temp source driving this line; the component uses it for the line
-    // color and the live operating point.
     tempSource?: ProfileTempSource
-    // Sampled [temp, duty] points across the set's temp range.
     points: Array<[number, number]>
-    // Overlay base curve, drawn de-emphasized under the effective curve.
     isBase: boolean
-    // Evaluates this line's duty at a temperature (for the live dot).
     dutyAt: (temp: number) => number
 }
 
@@ -35,12 +26,10 @@ export interface MiniCurveSet {
     curves: MiniCurve[]
     tempMin: number
     tempMax: number
-    // Members beyond MAX_MINI_CURVES that are not drawn.
     truncated: number
 }
 
-// Direct port of the daemon's interpolation (via the 4.3.1 SpeedOverlayChart):
-// clamps to the first/last step outside the profile range, linear in between.
+// A direct port of the daemon's interpolation.
 export function interpolateProfile(speedProfile: Array<[number, number]>, temp: number): number {
     let stepBelow = speedProfile[0]
     let stepAbove = speedProfile[speedProfile.length - 1]
@@ -68,7 +57,7 @@ export function interpolateOffsetProfile(
 
 const clampDuty = (duty: number): number => Math.min(100, Math.max(0, duty))
 
-// Reduces a mix's member duties the way the daemon's mix functions do.
+// Mirrors the daemon's mix functions.
 export function applyMixFunction(
     duties: Array<number>,
     functionType: ProfileMixFunctionType,
@@ -88,11 +77,9 @@ export function applyMixFunction(
     }
 }
 
-// The duty a profile is asking for right now, from live temps and before the channel's Function
-// shapes it: what a chart labels Target. Recursive, so a Mix or Overlay resolves through its
-// members the way the daemon evaluates them. `tempOf` supplies the live temp for a source, which
-// keeps this module free of the stores. `seen` is per branch rather than shared, so a profile used
-// by two members still counts twice while a cycle still terminates.
+// Before the channel's Function shapes it: what a chart labels Target. `tempOf` keeps this module
+// free of the stores. `seen` is per branch rather than shared, so a profile used by two members
+// still counts twice while a cycle still terminates.
 export function currentProfileDuty(
     profile: Profile,
     allProfiles: Array<Profile>,
@@ -132,8 +119,6 @@ export function currentProfileDuty(
     }
 }
 
-// Graph profiles that actually supply a drawable line for a mix/overlay,
-// flattening nested Mix members. Cycles are guarded by the seen set.
 function flattenToGraphs(profile: Profile, allProfiles: Profile[], seen: Set<string>): Profile[] {
     if (seen.has(profile.uid)) return []
     seen.add(profile.uid)
@@ -177,9 +162,6 @@ function tempRangeOf(graphs: Profile[]): [number, number] {
     return [min, max]
 }
 
-// Resolves the mini curve set for an assigned profile, or null when the
-// profile has no drawable curve (Fixed/Default: the caller falls back to the
-// live sparkline).
 export function resolveMiniCurves(profile: Profile, allProfiles: Profile[]): MiniCurveSet | null {
     switch (profile.p_type) {
         case ProfileType.Graph: {
@@ -256,8 +238,6 @@ export function resolveMiniCurves(profile: Profile, allProfiles: Profile[]): Min
             return null
     }
 }
-
-// ----- live sparkline scaling (A+B) -----
 
 // Auto-scale keeps small real movement visible without inventing noise: the
 // Y range fits the data but never zooms tighter than MIN_DUTY_SPAN, so a

@@ -25,7 +25,7 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QShortcut>
-#include <QStringBuilder>  // for % operator
+#include <QStringBuilder>
 #include <QSystemTrayIcon>
 #include <QThread>
 #include <QTimer>
@@ -52,9 +52,8 @@
 
 /*
   Icon themes disagree on what exists: Breeze carries the plain names, modern Adwaita
-  only the symbolic ones, and neither covers everything. Take the first name the current
-  theme actually has, and no icon at all when it has none. A wrong icon reads worse than
-  none, so nothing here substitutes an approximation.
+  only the symbolic ones. A wrong icon reads worse than none, so nothing here
+  substitutes an approximation.
 */
 QIcon themeIcon(const std::initializer_list<const char*> names) {
   for (const auto* name : names) {
@@ -69,14 +68,6 @@ QIcon showIcon() { return themeIcon({"view-restore", "view-restore-symbolic"}); 
 
 QIcon hideIcon() { return themeIcon({"window-minimize", "window-minimize-symbolic"}); }
 
-/*
-  Qt has no API for the settings file's mode, and QSettings creates it 0644. It does
-  preserve the mode across later atomic rewrites (verified on Qt 6.11), so one call once
-  the file exists is enough; this runs on each credential write only so a file that gets
-  recreated cannot silently regress. Both credentials live in that file: the session
-  cookie and the daemon access token. The token is the more sensitive of the two, since
-  it does not expire and carries write access.
-*/
 QString accessTokenKey(const QString& daemonKey) {
   return QString(SETTING_GROUP_ACCESS_TOKENS.data()) % "/" % daemonKey;
 }
@@ -85,6 +76,12 @@ QString accessTokenIdKey(const QString& daemonKey) {
   return QString(SETTING_GROUP_ACCESS_TOKEN_IDS.data()) % "/" % daemonKey;
 }
 
+/*
+  Qt has no API for the settings file's mode, and QSettings creates it 0644. It preserves
+  the mode across later atomic rewrites (verified on Qt 6.11); this runs on each
+  credential write so a recreated file cannot silently regress. The file holds the
+  session cookie and the access token, which does not expire and carries write access.
+*/
 void restrictSettingsFilePermissions(const QSettings& settings) {
   if (!QFile::setPermissions(settings.fileName(),
                              QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
@@ -160,7 +157,6 @@ MainWindow::MainWindow(QWidget* parent)
   m_profile->settings()->setAttribute(QWebEngineSettings::PluginsEnabled, false);
   m_profile->settings()->setAttribute(QWebEngineSettings::JavascriptCanAccessClipboard, true);
   m_profile->settings()->setAttribute(QWebEngineSettings::PdfViewerEnabled, false);
-  // local storage: ~/.local/share/{APP_NAME}
   m_profile->settings()->setAttribute(QWebEngineSettings::LocalStorageEnabled, true);
   m_profile->setPersistentCookiesPolicy(
       QWebEngineProfile::PersistentCookiesPolicy::ForcePersistentCookies);
@@ -174,7 +170,7 @@ MainWindow::MainWindow(QWidget* parent)
             const QString path = QFileDialog::getSaveFileName(
                 this, tr("Save as"),
                 QDir(download->downloadDirectory()).filePath(download->downloadFileName()));
-            if (path.isEmpty()) return;  // cancelled
+            if (path.isEmpty()) return;
 
             download->setDownloadDirectory(QFileInfo(path).path());
             download->setDownloadFileName(QFileInfo(path).fileName());
@@ -187,8 +183,8 @@ MainWindow::MainWindow(QWidget* parent)
   const auto paletteWatcher = new system_palette::Watcher(this);
   connect(paletteWatcher, &system_palette::Watcher::changed, this,
           &MainWindow::refreshSystemPalette);
-  // This allows external links in our app to be opened by the external browser. Web links
-  // only: any other scheme would be handed to whatever local handler is registered for it.
+  // Web links only: any other scheme would be handed to whatever local handler is
+  // registered for it.
   connect(m_page, &QWebEnginePage::newWindowRequested,
           [](QWebEngineNewWindowRequest const& request) {
             const QUrl url = request.requestedUrl();
@@ -227,8 +223,6 @@ MainWindow::MainWindow(QWidget* parent)
   m_retryTimer->setInterval(DEFAULT_CONNECTION_RETRY_INTERVAL_MS);
   connect(m_retryTimer, &QTimer::timeout, this, &MainWindow::tryDaemonConnection);
   m_discardTimer->setSingleShot(true);
-  // Sits just above the UI's own stale-history threshold, so the two never disagree
-  // about whether a restore counts as fresh.
   m_discardTimer->setInterval(DISCARD_DELAY_MS);
   connect(m_discardTimer, &QTimer::timeout, this, &MainWindow::discardPage);
   m_sensorPollTimer->setInterval(TRAY_SENSOR_POLL_MS);
@@ -237,7 +231,7 @@ MainWindow::MainWindow(QWidget* parent)
   m_uiBridgeTimer->setInterval(UI_BRIDGE_CHECK_DELAY_MS);
   connect(m_uiBridgeTimer, &QTimer::timeout, this, &MainWindow::checkUiBridge);
   connect(m_ipc, &IPC::forceWindowShow, this, [this]() {
-    // This is used so the UI Window will show when password input is required
+    // The UI asks for this when password input is required.
     showWindow();
     qInfo() << "Force UI Window to show.";
   });
@@ -320,8 +314,6 @@ void MainWindow::initSystemTray() {
   m_trayIconMenu->setTitle("CoolerControl");
   m_trayIconMenu->addAction(ccHeader);
   m_trayIconMenu->addSeparator();
-  // Pinned-sensor rows go above Modes, either inline or inside this submenu once there
-  // are enough of them to crowd the main menu.
   m_sensorsTrayMenu = new QMenu(this);
   m_sensorsTrayMenu->setIcon(
       themeIcon({"utilities-system-monitor", "speedometer-symbolic", "temperature-normal-symbolic",
@@ -347,8 +339,6 @@ void MainWindow::initSystemTray() {
   m_trayIconMenu->addSeparator();
   m_trayIconMenu->addAction(m_quitAction);
 
-  // Readings are fetched only while the menu is opening, so nothing polls in the
-  // background and a closed menu costs nothing.
   connect(m_trayIconMenu, &QMenu::aboutToShow, this, &MainWindow::refreshTraySensors);
   connect(m_trayIconMenu, &QMenu::aboutToHide, this, &MainWindow::stopTraySensorPolling);
 
@@ -360,7 +350,6 @@ void MainWindow::initSystemTray() {
   m_sysTrayIcon->setToolTip("CoolerControl");
   m_sysTrayIcon->show();
 
-  // left click:
   connect(
       m_sysTrayIcon, &QSystemTrayIcon::activated, this,
       [this](auto reason) {
@@ -409,9 +398,8 @@ void MainWindow::initWebUI() {
       notifyDaemonConnectionError();
     } else {
       // Blanking the page is deliberate, and that load reports success. Treating it as a
-      // loaded UI cleared the stop flag a refused certificate had just set, logged a false
-      // success and restarted the retry timer, which left m_startup set and closeEvent
-      // ignoring every close for the rest of the process.
+      // loaded UI would clear the stop flag a refused certificate just set and restart the
+      // retry timer, leaving m_startup set and closeEvent ignoring every close.
       if (m_view->url().toString() == QStringLiteral("about:blank")) {
         return;
       }
@@ -427,23 +415,10 @@ void MainWindow::initWebUI() {
 }
 
 /*
-  Confirms the configured address is a CoolerControl daemon before rendering it.
-
-  The address is user-configurable, so without this a typo can point an embedded browser
-  at an arbitrary site. /handshake is unauthenticated and answers {"shake": true}, so the
-  check works before login and costs one small request.
-
-  This proves "responds like a daemon", not "is trustworthy": any server can return that
-  JSON. It is a guard against misconfiguration; TLS pinning is what guards against an
-  attacker.
-*/
-/*
-  Stops after a certificate is refused.
-
   A page loaded earlier keeps its own connections, and the web engine remembers the
   exception it was already granted, so leaving it on screen would let it carry on talking
   to a daemon the user just declined. Only trust refusals do this: a daemon that is merely
-  unreachable should keep its page and reconnect, as it always has.
+  unreachable should keep its page and reconnect.
 */
 void MainWindow::refuseDaemonCertificate(const QString& reason) {
   m_lastConnectionError = reason;
@@ -453,6 +428,14 @@ void MainWindow::refuseDaemonCertificate(const QString& reason) {
   displayAddressWizard();
 }
 
+/*
+  The address is user-configurable, so without this a typo can point an embedded browser
+  at an arbitrary site. /handshake is unauthenticated, so the check works before login.
+
+  This proves "responds like a daemon", not "is trustworthy": any server can return that
+  JSON. It is a guard against misconfiguration; TLS pinning is what guards against an
+  attacker.
+*/
 void MainWindow::loadVerifiedDaemonUi() {
   /*
     Force a fresh handshake. Qt pools connections, and a pooled one is reused without
@@ -553,16 +536,14 @@ void MainWindow::loadVerifiedDaemonUi() {
 void MainWindow::forceQuit() {
   qDebug() << "Force Quit Triggered";
   m_forceQuit = true;
-  // Triggers the close event but with the forceQuit flag set
   close();
 }
 
 void MainWindow::forceRefresh() const {
   qInfo() << "Forced UI refresh";
-  // Note: clearHttpCache() is intentionally NOT called here because it can
-  // interfere with QWebEngineProfile's cookie state, causing session cookies
-  // to be lost on page reload. The daemon's cache headers already handle asset
-  // freshness correctly (no-cache for index.html, immutable for hashed assets).
+  // Not clearHttpCache(): it can interfere with QWebEngineProfile's cookie state, losing
+  // session cookies on reload. The daemon's cache headers already handle asset freshness
+  // (no-cache for index.html, immutable for hashed assets).
   m_uiLoadingStopped = false;
   m_view->load(getDaemonUrl());
 }
@@ -590,8 +571,8 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     event->ignore();
     return;
   }
-  m_forceQuit = true;    // keeps from triggering disconnect notification
-  m_retryTimer->stop();  // stop reconnecting if running
+  m_forceQuit = true;  // keeps from triggering disconnect notification
+  m_retryTimer->stop();
   emit dropConnections();
   m_ipc->syncSettings();
   event->accept();
@@ -603,11 +584,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 /*
   Users leave the window open because they believe closing it stops cooling control. It
   does not: coolercontrold runs as its own service either way. Correcting that once, at
-  the moment it matters, is what makes the tray worth entering, and everything the tray
-  saves depends on people actually using it.
-
-  Returns true when the app should carry on quitting, false when the user chose the tray.
-  Shown once ever; the choice can be changed in settings afterwards.
+  the moment it matters, is what makes the tray worth entering.
 */
 bool MainWindow::offerCloseToTray() const {
   QSettings settings;
@@ -667,12 +644,8 @@ void MainWindow::setPinnedSensors(const QString& sensorsJson) const {
 }
 
 /*
-  Rebuilds the pinned-sensor rows and keeps their readings fresh while the menu is open.
-
   Values are polled rather than fetched once, so a menu left open shows live numbers.
-  Polling runs only between aboutToShow and aboutToHide: nothing ticks while the menu is
-  closed, and this client never subscribes to the status stream. One bulk request per
-  tick covers every row, so the cost does not grow with the number of pins.
+  This client never subscribes to the status stream.
 */
 void MainWindow::refreshTraySensors() {
   QSettings settings;
@@ -716,8 +689,6 @@ QIcon MainWindow::sensorColorIcon(const QString& color) {
 }
 
 /*
-  Opens the window on the sensor's own page.
-
   The route arrives already resolved and percent-encoded from the UI. It is still
   validated here: it crosses a process boundary and embeds channel names, and one branch
   below hands it to runJavaScript.
@@ -748,7 +719,6 @@ void MainWindow::buildTraySensorRows(const QJsonArray& sensors) {
   }
   m_traySensors.clear();
 
-  // Past a handful, rows crowd out Modes/Show/Quit, so give them their own submenu.
   const auto useSubmenu = sensors.size() > TRAY_SENSORS_INLINE_MAX;
   m_sensorsTrayMenu->setTitle(uiString("tray.sensors", tr("Sensors")));
   m_sensorsTrayMenu->menuAction()->setVisible(useSubmenu && !sensors.isEmpty());
@@ -777,10 +747,9 @@ void MainWindow::buildTraySensorRows(const QJsonArray& sensors) {
   }
 }
 
-// Formats whichever fields the daemon reported for this channel. A fan reports both rpm
-// and duty, a PSU rail only watts, a temp only its value, so nothing can be assumed.
-// The daemon reports every speed value as rpm; `unit` is what the channel's label says
-// it really is, and is empty for an actual fan speed.
+// A fan reports both rpm and duty, a PSU rail only watts, a temp only its value, so
+// nothing can be assumed. The daemon reports every speed value as rpm; `unit` is what the channel's
+// label says it really is, and is empty for an actual fan speed.
 static QString formatSensorReading(const QJsonObject& status, const QString& channelName,
                                    const QString& unit) {
   QStringList parts;
@@ -856,8 +825,6 @@ void MainWindow::pollTraySensors() const {
 }
 
 /*
-  Trust decision for a daemon certificate, plus the prompt when one is needed.
-
   The daemon is self-signed by default, so refusing everything unsigned by a CA would
   break every install. Loopback is accepted silently; a remote daemon is pinned on first
   use after the user confirms, and a pin that later stops matching asks again with
@@ -874,8 +841,6 @@ bool MainWindow::confirmCertificate(const QString& host, const int port,
     return false;
   }
   if (silent) {
-    // Background requests must not raise dialogs. They fail until a page load has
-    // established the pin, and the retry timer picks them up afterwards.
     return false;
   }
   const auto changed = decision == tls_trust::Decision::AskChanged;
@@ -912,10 +877,9 @@ bool MainWindow::confirmCertificate(const QString& host, const int port,
 }
 
 /*
-  Every request used to call ignoreSslErrors() unconditionally, which meant the session
-  cookie and the access token travelled over a channel nothing verified. They now consult
-  the same policy as the page load, silently: a background request cannot raise a dialog,
-  so it fails until a page load has pinned the certificate.
+  Background requests carry the session cookie and the access token, so they consult the
+  same policy as the page load, silently: a background request cannot raise a dialog, so
+  it fails until a page load has pinned the certificate.
 */
 void MainWindow::applyTlsPolicy(QNetworkReply* reply) const {
   connect(reply, &QNetworkReply::sslErrors, reply, [reply, this](const QList<QSslError>& errors) {
@@ -1021,23 +985,15 @@ QUrl MainWindow::getDaemonUrl(const bool forceHttp) {
 QUrl MainWindow::getEndpointUrl(const QString& endpoint, const bool forceHttp) {
   auto url = getDaemonUrl(forceHttp);
   url.setPath(endpoint);
-  // for testing with npm dev server:
-  // url.setPort(DEFAULT_DAEMON_PORT);
   return url;
 }
 
 /*
-  The rows are built once and kept; a switch only moves the checked one. Only the
-  submenu's own visibility touches the top-level menu, so hosts that cache the tray
-  layout over DBusMenu see a stable one.
-
-  Rebuilding the rows on every switch is what wedged the tray. A StatusNotifierItem host
-  draws the menu from its own copy of the layout, and rows destroyed underneath it stay
-  on screen addressing ids the app no longer has: the second switch showed two daemons
-  checked at once, which this function cannot produce (one liveIndex, exclusive group),
-  and its rows then did nothing when clicked. So the row set is only torn down when the
-  saved list actually changes length, the way the Modes submenu keeps its rows and just
-  flips `checked` in setActiveMode.
+  Rows are torn down only when the saved list changes length; a switch only moves the
+  checked one. A StatusNotifierItem host draws the menu from its own DBusMenu copy of the
+  layout, and rows destroyed underneath it stay on screen addressing ids the app no
+  longer has: rebuilding on every switch showed two daemons checked at once, and its
+  rows then did nothing when clicked.
 */
 void MainWindow::rebuildDaemonsTrayMenu() {
   const auto list = connections::all();
@@ -1056,9 +1012,8 @@ void MainWindow::rebuildDaemonsTrayMenu() {
     for (auto i = 0; i < list.size(); ++i) {
       const auto action = new QAction(m_daemonsActionGroup);
       action->setCheckable(true);
-      // The row reads its connection when clicked instead of capturing one. Rows now
-      // outlive edits to the saved list, and a captured copy would point at the entry
-      // that sat there when the row was made.
+      // Read when clicked, not captured: rows outlive edits to the saved list, and a
+      // captured copy would point at the entry that sat there when the row was made.
       connect(action, &QAction::triggered, this, [this, i]() {
         const auto saved = connections::all();
         if (i < saved.size()) {
@@ -1077,8 +1032,6 @@ void MainWindow::rebuildDaemonsTrayMenu() {
 }
 
 /*
-  Points the app at a saved daemon.
-
   The window is brought up rather than left in the tray on purpose. The tray's modes,
   pinned sensors and alert badge are all pushed by the UI over IPC, so until the new
   daemon's page has loaded there is nothing for the tray to show. Connecting without
@@ -1099,7 +1052,7 @@ void MainWindow::applyDaemonConnection(const connections::Connection connection)
   m_retryTimer->stop();
   m_changeAddress = true;
   emit dropConnections();
-  delay(300);  // give signals a moment to process.
+  delay(300);
   m_changeAddress = false;
   resetPerDaemonState();
   // Reactivating a discarded page reloads it at its old address, so it is blanked before
@@ -1108,16 +1061,15 @@ void MainWindow::applyDaemonConnection(const connections::Connection connection)
   restorePage();
   m_view->load(QUrl(QStringLiteral("about:blank")));
   showWindow();
-  m_originFilter->setDaemonUrl(getDaemonUrl());  // the address just changed
+  m_originFilter->setDaemonUrl(getDaemonUrl());
   loadVerifiedDaemonUi();
-  rebuildDaemonsTrayMenu();  // moves the checked row
+  rebuildDaemonsTrayMenu();
 }
 
 /*
-  Pushes the desktop's colors to the UI, which uses them only while its theme is
-  set to System. Sent rather than pulled because the accent and the light/dark
-  preference can change while the app is running, and compared first because the
-  portal announces every appearance key, most of which are not colors.
+  Sent rather than pulled because the accent and the light/dark preference can change
+  while the app is running, and compared first because the portal announces every
+  appearance key, most of which are not colors.
 */
 void MainWindow::refreshSystemPalette() {
   const auto palette = system_palette::readAsJson();
@@ -1130,7 +1082,7 @@ void MainWindow::refreshSystemPalette() {
 
 void MainWindow::resetPerDaemonState() {
   m_accessToken.clear();
-  loadAccessToken();  // the new daemon's own, under its own key
+  loadAccessToken();
   m_activeModeUID.clear();
   m_modesTrayMenu->clear();
   m_modesTrayMenu->setEnabled(false);
@@ -1162,11 +1114,7 @@ void MainWindow::displayAddressWizard() const {
   if (m_wizard->isVisible()) {
     return;
   }
-  // The page is built once with the window, so it would otherwise still show whatever
-  // was configured at startup.
   m_addressPage->reload();
-  // Both pages, because the wizard reopens on whichever one was last shown, and a
-  // failure that follows Apply lands the user back on the address page.
   m_introPage->setError(m_lastConnectionError);
   m_addressPage->setError(m_lastConnectionError);
   // Opened from the tray with nothing wrong, "Error" is simply untrue.
@@ -1178,7 +1126,7 @@ void MainWindow::displayAddressWizard() const {
 
 QString MainWindow::describeReplyError(const QNetworkReply* reply) {
   if (reply->error() != QNetworkReply::NoError) {
-    return reply->errorString();  // "Connection refused", "Host not found", and so on
+    return reply->errorString();
   }
   const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
   return uiString("wizard.errorNotDaemon",
@@ -1191,11 +1139,11 @@ void MainWindow::handleStartInTray() {
   setZoomFactor(m_ipc->getZoomFactor());
   if (m_ipc->getStartInTray()) {
     setAttribute(Qt::WidgetAttribute::WA_DontShowOnScreen, true);
-    show();  // this triggers browser engine rendering - which we want for startup&login
+    show();  // the engine only renders a shown window, and startup and login need it
     connect(
         m_ipc, &IPC::webLoadFinished, this,
         [this]() {
-          delay(300);  // small pause to let web engine breath before suspending.
+          delay(300);
           m_webLoadFinished = true;
           // Shown before the load finished, by the user or a login prompt: leave it up.
           if (!testAttribute(Qt::WidgetAttribute::WA_DontShowOnScreen)) {
@@ -1308,8 +1256,7 @@ void MainWindow::showVersionMismatchDialog(const QString& daemonVersion) const {
 }
 
 void MainWindow::notifyDaemonConnectionError() {
-  // Qt has some issues around message icons, and we now use DBus notifications
-  // now directly to handle the important ones better.
+  // D-Bus rather than QSystemTrayIcon::showMessage, which mishandles message icons.
   Notifier::send("Daemon Connection Error", "Connection with the daemon could not be established",
                  1);
 }
@@ -1327,7 +1274,8 @@ void MainWindow::notifyDaemonConnectionRestored() {
 }
 
 QIcon MainWindow::createIconWithNotificationBadge(const QIcon& baseIcon, const bool redColor) {
-  // This doesn't work very well with newer Gnome and symbolic icons. Using actual icons.
+  // Unused: drawn over symbolic icons it looks wrong on newer GNOME, so dedicated alert
+  // icons are used instead.
   constexpr int iconSize = 64;
   QPixmap pixmap = baseIcon.pixmap(iconSize, iconSize);
   QPainter painter(&pixmap);
@@ -1337,7 +1285,6 @@ QIcon MainWindow::createIconWithNotificationBadge(const QIcon& baseIcon, const b
   constexpr int x = (iconSize / 2) - (dotSize / 2);
   constexpr int y = iconSize - (dotSize + 6);
 
-  // Bootstrap danger red or warning yellow
   painter.setBrush(redColor ? QColor(220, 53, 69) : QColor(255, 193, 7));
   painter.setPen(QPen(redColor ? QColor(180, 40, 50) : QColor(215, 165, 0), 2));
   painter.drawEllipse(x, y, dotSize, dotSize);
@@ -1432,13 +1379,10 @@ void MainWindow::deleteAccessToken(const QString& tokenId) const {
 }
 
 /*
-  Mints this app its own bearer token from an authenticated session, so the tray's
-  alerts, modes and notifications survive a daemon restart or a torn-down renderer.
-  Until this exists, the app's only credential is the session cookie synced out of
-  QWebEngineProfile, which means the tray silently stops working whenever the page
-  is not there to re-authenticate.
-
-  /tokens is session-only, so this can only run while the cookie is valid.
+  The app's own bearer token, so the tray's alerts, modes and notifications survive a
+  daemon restart or a torn-down renderer. Without it the only credential is the session
+  cookie synced out of QWebEngineProfile, and the tray silently stops working whenever
+  the page is not there to re-authenticate.
 */
 void MainWindow::provisionAccessToken() const {
   if (!m_accessToken.isEmpty()) {
@@ -1548,9 +1492,8 @@ void MainWindow::acknowledgeDaemonErrors() const {
   applyTrayIconNotificationBadge();
 }
 
-// Reflects the UI's alert state on the tray badge. The UI is the single source of
-// truth and pushes this over IPC whenever the set of enabled, active, unsilenced
-// alerts changes; silencing/disabling happen in the UI and never reach the wire.
+// The UI is the single source of truth for alert state; silencing and disabling happen
+// there and never reach the wire.
 void MainWindow::setAlertsActive(const bool active) const {
   m_uiAlertsActive = active;
   applyTrayIconNotificationBadge();
@@ -1654,11 +1597,8 @@ void MainWindow::requestActiveMode() const {
 
 void MainWindow::startWatchingSSE() const { watchDaemonEvents(); }
 
-/*
-  One connection for the three event kinds this client needs. The daemon multiplexes
-  them onto /sse and tags each with its own event name; subscribing narrowly keeps the
-  once-per-poll status ticks off a connection that has no use for them.
-*/
+// The daemon multiplexes the event kinds onto /sse and tags each with its own event name.
+
 void MainWindow::watchDaemonEvents() const {
   QNetworkRequest sseRequest;
   sseRequest.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
@@ -1730,7 +1670,6 @@ void MainWindow::watchDaemonEvents() const {
       sseReply->deleteLater();
       return;
     }
-    // on error or dropped connection will be re-connected once connection is re-established.
     // Reconnection is unconditional: gating it could strand the app offline. Only the
     // notification is gated, so a second stream closing cannot report the same loss twice.
     // Starting the clock rather than notifying here is what keeps a mobile blip quiet: the
@@ -1758,18 +1697,14 @@ void MainWindow::handleLogEvent(const QString& log) const {
 }
 
 /*
-  The outage outlived the grace period, so tell the user.
+  A free-running timer raced the recovery it was waiting on: a daemon taking about the
+  grace period to come back produced the timeout and the successful probe in the same
+  instant, so a restart fired "disconnected" and "restored" together. Deciding from a
+  failed probe means a recovery in flight always wins.
 
-  Only ever called from a health probe that just failed. A free-running timer was tried
-  first and raced the recovery it was waiting on: a daemon taking about the grace period
-  to come back produced the timeout and the successful probe in the same instant, so a
-  restart fired "disconnected" and "restored" together. Deciding from a failed probe
-  means a recovery in flight always wins.
-
-  Everything the drop used to do immediately happens here instead: the tray readings are
-  blanked at the same moment, because a reading that is stale by this long is the same
-  problem the notification reports, and clearing it on every brief drop only made the
-  tray flicker.
+  The tray readings are blanked here, not on the drop: a reading stale by this long is
+  the same problem the notification reports, and clearing it on every brief drop made
+  the tray flicker.
 */
 void MainWindow::confirmDaemonLossIfOverdue() const {
   if (m_disconnectNotified || !m_disconnectedFor.isValid() ||
@@ -1821,7 +1756,7 @@ void MainWindow::tryDaemonConnection() {
       clearAccessToken();
       qDebug() << "Daemon connection returned 401 - waiting for authentication...";
       if (!m_loginWindowShown) {
-        showWindow();  // show window once, if we have login credentials error
+        showWindow();
         m_loginWindowShown = true;
       }
       healthReply->deleteLater();
@@ -1843,7 +1778,7 @@ void MainWindow::tryDaemonConnection() {
     // notifyDaemonConnectionRestored below is already paired to m_disconnectNotified,
     // so an unreported outage cannot leave a lone "restored" notification behind.
     m_disconnectedFor.invalidate();
-    provisionAccessToken();  // no-op once we hold one
+    provisionAccessToken();
     if (m_startup) {
       requestDaemonErrors();
       requestAllModes();
@@ -1860,15 +1795,13 @@ void MainWindow::tryDaemonConnection() {
         m_disconnectNotified = false;
         notifyDaemonConnectionRestored();
       }
-      // reset states on reconnection
       m_daemonHasErrors = false;
       m_daemonHasWarnings = false;
       m_loginWindowShown = false;
       if (isHidden()) {
         // Refreshing a window nobody is looking at would resurrect the whole renderer,
-        // in exactly the long-idle case this is meant to keep cheap. The tray no longer
-        // depends on the page for its own requests, so defer the refresh to the next
-        // show. A discarded page reloads on reactivation anyway, so it cannot go stale.
+        // in exactly the long-idle case this is meant to keep cheap. A discarded page
+        // reloads on reactivation anyway, so it cannot go stale.
         m_reloadOnShow = true;
       }
       // systray badge update: daemon errors re-checked here; alerts come from the UI.
@@ -1897,8 +1830,7 @@ void MainWindow::handleModeEvent(const QString& data) const {
   const auto modeAlreadyActive = currentModeUID == m_activeModeUID;
   setActiveMode(currentModeUID);
   if (m_activeModeUID.isEmpty()) {
-    // This will happen if there is currently no active Mode (null)
-    // - such as when applying a setting.
+    // No active mode (null), such as after applying a setting.
     return;
   }
   const auto msgTitle = modeAlreadyActive ? QString("Mode %1 Already Active").arg(currentModeName)

@@ -48,18 +48,14 @@ impl StatusAugmenter for CalibrationStatusAugmenter {
         if self.fan_state_map.is_under_diagnosis(key) {
             return;
         }
-        // Three-tier resolution:
-        // 1. Hybrid cache: if the dispatcher recently commanded a
-        //    true-duty AND the hardware's read-back device-duty's
-        //    preimage still contains that commanded value, display
-        //    the commanded value exactly. This closes the cross-fan
-        //    drift the stateless midpoint reverse cannot remove.
-        // 2. Midpoint reverse via `device_to_true_duty`: hardware's
-        //    device-duty alone, used for un-cached channels (fresh
-        //    startup) and when hardware has diverged from command.
-        // 3. RPM-derived: fallback for rpm-only devices with no PWM
-        //    readback, and for a sub-floor device-duty whose rpm says the
-        //    fan is turning anyway.
+        // Resolution order:
+        // 1. The commanded true-duty, while the read-back device-duty's
+        //    preimage still contains it. This closes the cross-fan drift the
+        //    stateless midpoint reverse cannot remove.
+        // 2. Midpoint reverse of the device-duty: un-cached channels (fresh
+        //    startup) and hardware that has diverged from the command.
+        // 3. RPM-derived: rpm-only devices with no PWM readback, and a
+        //    sub-floor device-duty whose rpm says the fan is turning anyway.
         let device_duty = channel.duty.map(clamp_f64_to_duty);
         let commanded = self.fan_state_map.commanded_true_duty(key);
         let cache_hit = match (device_duty, commanded) {
@@ -85,10 +81,9 @@ impl StatusAugmenter for CalibrationStatusAugmenter {
 }
 
 impl CalibrationStatusAugmenter {
-    /// Resolves the device-duty and rpm answers against each other. A device-duty
-    /// below the sustain floor reverses to 0, which is honest for a stalled fan but
-    /// wrong for one the firmware is still turning below the floor we measured. A
-    /// non-zero rpm proves it is turning, so that evidence wins.
+    /// A device-duty below the sustain floor reverses to 0, which is honest for a
+    /// stalled fan but wrong for one the firmware is still turning below the floor
+    /// we measured. A non-zero rpm proves it is turning, so that evidence wins.
     fn prefer_rpm_over_stall(
         device_derived: Option<Duty>,
         rpm_derived: Option<Duty>,
@@ -101,7 +96,6 @@ impl CalibrationStatusAugmenter {
     }
 }
 
-/// Round and clamp an `f64` duty into 0..=100 percent. NaN coerces to 0.
 fn clamp_f64_to_duty(value: f64) -> Duty {
     if value.is_nan() {
         return 0;
@@ -112,8 +106,8 @@ fn clamp_f64_to_duty(value: f64) -> Duty {
     as_u8
 }
 
-/// Install the augmenter on every known device. Devices added later
-/// (e.g. custom sensors) carry no fan channels, so they don't need it.
+/// Devices added later (e.g. custom sensors) carry no fan channels, so they don't
+/// need it.
 pub fn install_augmenter_on_all_devices(
     all_devices: &std::collections::HashMap<DeviceUID, Rc<std::cell::RefCell<Device>>>,
     augmenter: &Rc<dyn StatusAugmenter>,
@@ -186,9 +180,8 @@ mod tests {
 
     #[test]
     fn prefer_rpm_over_stall_lets_a_turning_fan_beat_a_sub_floor_zero() {
-        // Goal: pin the resolution order. Only the stall answer defers to rpm;
-        // every other combination keeps the device-duty answer, which is the
-        // more accurate of the two whenever it is not claiming the fan is off.
+        // The device-duty answer is the more accurate of the two unless it claims
+        // the fan is off.
         assert_eq!(
             CalibrationStatusAugmenter::prefer_rpm_over_stall(Some(0), Some(3)),
             Some(3),
@@ -222,9 +215,6 @@ mod tests {
 
     #[test]
     fn augment_reports_a_spinning_fan_below_the_sustain_floor() {
-        // Goal: a calibrated fan the firmware drives below the measured sustain
-        // floor reads a sub-floor pwm, which reverses to 0. Its rpm says it is
-        // turning, so the displayed duty must not claim the fan is stopped.
         let store = Rc::new(CalibrationStore::empty());
         let state = Rc::new(FanStateMap::new());
         let device = "dev-a".to_string();
@@ -255,8 +245,6 @@ mod tests {
 
     #[test]
     fn augment_reports_zero_for_a_stopped_fan_below_the_sustain_floor() {
-        // Goal: negative space for the test above. With the fan actually stopped,
-        // the sub-floor reverse stays 0 rather than inventing a floor reading.
         let store = Rc::new(CalibrationStore::empty());
         let state = Rc::new(FanStateMap::new());
         let device = "dev-a".to_string();
@@ -283,11 +271,8 @@ mod tests {
 
     #[test]
     fn hybrid_cache_displays_commanded_value_for_same_profile_across_curves() {
-        // Goal: the user's exact bug. Two fans on the same Profile target
-        // (commanded true_duty=13) but with different calibration curves.
-        // The dispatcher writes a different device-duty to each (curve
-        // truncation). The augmenter, with the cached commanded value in
-        // each fan's FanStateMap entry, must rewrite both to 13.
+        // Two fans on the same Profile target with different curves are written
+        // different device-duties (curve truncation), and displayed different duties.
         let store = Rc::new(CalibrationStore::empty());
         let state = Rc::new(FanStateMap::new());
         let device = "dev-a".to_string();
@@ -322,9 +307,6 @@ mod tests {
             ]),
         );
 
-        // Compute each fan's forward-truncated device-duty for commanded=13.
-        // The augmenter receives these as the hardware read-back. The
-        // dispatcher would have recorded commanded=13 in each entry.
         let gentle_dev = store
             .get(&key_gentle)
             .expect("inserted")
@@ -337,7 +319,6 @@ mod tests {
             .true_to_device(13)
             .expect("smooth maps")
             .sustain;
-        // Pre-populate the state map as if the dispatcher had just written.
         state.replace(
             (&key_gentle).into(),
             ChannelEntry {
@@ -368,9 +349,6 @@ mod tests {
 
     #[test]
     fn hybrid_falls_back_to_midpoint_when_no_cached_command() {
-        // Goal: channels never written by the daemon (no entry in
-        // FanStateMap, or commanded_true_duty=None) must still produce
-        // a sensible displayed duty via the existing midpoint reverse.
         let store = Rc::new(CalibrationStore::empty());
         let state = Rc::new(FanStateMap::new());
         let device = "dev-a".to_string();
@@ -399,11 +377,6 @@ mod tests {
 
     #[test]
     fn hybrid_falls_back_when_hardware_diverged_from_command() {
-        // Goal: when hardware reads a device duty whose preimage does
-        // NOT contain the cached commanded value (the user wrote PWM
-        // externally, or the fan controller overrode our value), the
-        // augmenter must fall back to midpoint reverse so the user sees
-        // the hardware truth rather than a stale command.
         let store = Rc::new(CalibrationStore::empty());
         let state = Rc::new(FanStateMap::new());
         let device = "dev-a".to_string();
@@ -437,7 +410,6 @@ mod tests {
         let augmenter = CalibrationStatusAugmenter::new(Rc::clone(&store), Rc::clone(&state));
         augmenter.augment(&mut status, &device);
 
-        // Not the stale commanded value; the hardware-derived midpoint.
         assert_eq!(status.channels[0].duty, Some(f64::from(expected)));
         assert_ne!(status.channels[0].duty, Some(f64::from(commanded)));
     }
@@ -445,11 +417,8 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn augment_reuses_its_key_across_devices_without_allocating() {
-        // Goal: the reused lookup key names the current device and channel on
-        // every lookup, and a warm call allocates nothing. One augmenter serves
-        // two devices and only dev-a's fan2 is calibrated. The first call sees a
-        // longer UID and channel name, so a stale suffix would break the shorter
-        // lookups that follow.
+        // The first call sees a longer UID and channel name, so a stale suffix
+        // would break the shorter lookups that follow.
         let store = Rc::new(CalibrationStore::empty());
         let state = Rc::new(FanStateMap::new());
         let cal = cal_with_samples(&[

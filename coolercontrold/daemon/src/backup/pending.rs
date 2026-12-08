@@ -41,13 +41,11 @@ fn pending_dir(config_dir: &Path) -> PathBuf {
     config_dir.join(PENDING_DIR_NAME)
 }
 
-/// Whether a restore waits for the next start.
 pub fn is_restore_pending(config_dir: &Path) -> bool {
     pending_dir(config_dir).join(MANIFEST_FILE_NAME).exists()
 }
 
-/// Validates the listed backup `name` and copies it, without credentials, to be
-/// restored at the next start. Replaces a restore already waiting.
+/// Replaces a restore already waiting.
 pub async fn stage_restore(
     config_dir: &Path,
     backups_dir: &Path,
@@ -109,7 +107,7 @@ async fn copy_to_pending(backup_dir: &Path, config_dir: &Path) -> Result<()> {
         .context("Publishing the pending restore")
 }
 
-/// Removes a restore waiting for the next start. Returns whether one was waiting.
+/// Returns whether one was waiting.
 pub async fn discard_pending_restore(config_dir: &Path) -> Result<bool> {
     let pending = pending_dir(config_dir);
     if cc_fs::exists(&pending).not() {
@@ -131,10 +129,8 @@ pub async fn discard_pending_restore(config_dir: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// Applies a restore staged by `stage_restore`, at startup before the config is
-/// read. Backs the current config up first, like `coolercontrold restore`. Never
-/// fails startup: a restore that cannot be applied is logged and the current
-/// config kept.
+/// Runs at startup before the config is read. Never fails startup: a restore
+/// that cannot be applied is logged and the current config kept.
 pub async fn apply_pending_restore(config_dir: &Path, backups_dir: &Path) {
     let pending = pending_dir(config_dir);
     if cc_fs::exists(&pending).not() {
@@ -188,7 +184,6 @@ pub async fn apply_pending_restore(config_dir: &Path, backups_dir: &Path) {
     }
 }
 
-/// The staged files and when they were taken, once they validate again.
 async fn read_staged(pending: &Path) -> Result<(Vec<super::CapturedFile>, String)> {
     let invalid = loader_failures(pending).await;
     anyhow::ensure!(invalid.is_empty(), "{}", invalid.join("; "));
@@ -224,7 +219,6 @@ mod tests {
         std::fs::write(dir.join(name), contents).unwrap();
     }
 
-    /// A manual backup named `name` holding `alerts.json` and a `.passwd`.
     fn stage_backup(backups: &Path, name: &str, alerts: &str) {
         stage_backup_of(
             backups,
@@ -233,7 +227,6 @@ mod tests {
         );
     }
 
-    /// A manual backup named `name` holding `files`, credentials included.
     fn stage_backup_of(backups: &Path, name: &str, files: &[(&str, &str)]) {
         let dir = backups.join(name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -253,9 +246,6 @@ mod tests {
         std::fs::read_to_string(dir.join(name)).unwrap()
     }
 
-    /// Goal: a staged restore is applied at the next start, without credentials,
-    /// after the current config is backed up, and only once. Method: stage, apply
-    /// twice, and look at the files, the automatic backups and the pending dir.
     #[test]
     fn a_staged_restore_applies_once_at_the_next_start() {
         crate::rt::test_runtime(async {
@@ -273,7 +263,6 @@ mod tests {
                 .unwrap();
             assert!(is_restore_pending(&config));
             assert!(pending_dir(&config).join(".passwd").exists().not());
-            // Nothing changes until the next start.
             assert_eq!(read(&config, "alerts.json"), "{\"alerts\":[ ]}");
 
             apply_pending_restore(&config, &backups).await;
@@ -291,9 +280,6 @@ mod tests {
         });
     }
 
-    /// Goal: only a listed, valid backup is staged, and a refusal leaves a restore
-    /// already waiting alone. Method: stage one, then try a missing name, a path
-    /// outside the backups and an invalid backup.
     #[test]
     fn only_a_listed_valid_backup_is_staged() {
         crate::rt::test_runtime(async {
@@ -324,9 +310,8 @@ mod tests {
         });
     }
 
-    /// Goal: a backup the next start loads in part, as it drops a legacy calibration
-    /// entry, is staged and applied like any other. Method: stage and apply a backup
-    /// holding such a calibrations.json.
+    /// The loader drops a legacy calibration entry, so the next start loads this
+    /// backup in part.
     #[test]
     fn a_backup_the_loader_accepts_is_staged_and_applied() {
         crate::rt::test_runtime(async {
@@ -351,9 +336,6 @@ mod tests {
         });
     }
 
-    /// Goal: a pending dir without its manifest, as a discard cut short leaves it,
-    /// is removed and never applied. Method: leave a config file in a pending dir
-    /// with no manifest, then apply.
     #[test]
     fn a_pending_restore_without_a_manifest_is_discarded() {
         crate::rt::test_runtime(async {
@@ -373,8 +355,6 @@ mod tests {
         });
     }
 
-    /// Goal: a staged restore that no longer validates is discarded at startup and
-    /// the current config kept. Method: corrupt the staged copy, then apply.
     #[test]
     fn an_invalid_staged_restore_is_discarded() {
         crate::rt::test_runtime(async {

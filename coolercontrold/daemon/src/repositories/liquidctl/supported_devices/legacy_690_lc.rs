@@ -88,7 +88,6 @@ impl DeviceSupport for Legacy690LcSupport {
     }
 
     fn get_color_channel_modes(&self, _channel_name: Option<&str>) -> Vec<LightingMode> {
-        // alert temp is also supported for this device
         let color_modes = vec![
             ColorMode::new("blackout", 0, 0, false, false),
             ColorMode::new("fixed", 1, 1, false, false),

@@ -30,8 +30,7 @@ const deviceStore = useDeviceStore()
 const settingsStore = useSettingsStore()
 const deviceActions = useDeviceActions()
 
-// Custom sensors are created and removed on their own device page, not toggled
-// here, so they are excluded from the bulk editor.
+// Custom sensors are created and removed on their own device page, so the bulk editor skips them.
 const editableDevices = computed(() =>
     hardwareDevices(deviceStore.allDevices()).filter(
         (device) => device.type !== DeviceType.CUSTOM_SENSORS,
@@ -58,9 +57,6 @@ const disabledChannelNames = (deviceUID: UID): string[] => {
 const togglesFor = (device: Device): SensorToggle[] =>
     sensorToggles(device, disabledChannelNames(device.uid))
 
-// Current UI state. Live devices default enabled with sensors from their
-// toggles; disabled devices default off. Compared against the store to derive
-// what changed.
 const deviceEnabled = ref<Map<UID, boolean>>(new Map())
 const sensorEnabled = ref<Map<UID, Map<string, boolean>>>(new Map())
 
@@ -104,8 +100,6 @@ const sensorLabel = (deviceUID: UID, channelName: string): string =>
     settingsStore.ccDeviceSettings.get(deviceUID)?.channel_settings.get(channelName)?.label ??
     channelName
 
-// Only changed devices are saved; a device is dirty when its enable state
-// changed or (while enabled) any of its sensors changed.
 const edits = computed(() => {
     const map = new Map<UID, { deviceEnabled: boolean; channelStates: Map<string, boolean> }>()
     for (const device of editableDevices.value) {
@@ -159,8 +153,6 @@ const cancel = (): void => {
     router.push({ name: 'section-devices' })
 }
 
-// Deep link ?device=<uid> from a device page: scroll to and briefly highlight
-// that device's card.
 const highlightUID = ref<UID | null>(null)
 onMounted(async () => {
     const target = route.query.device

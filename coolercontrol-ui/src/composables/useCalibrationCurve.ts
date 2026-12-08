@@ -10,9 +10,6 @@ import type { Calibration } from '@/models/Calibration.ts'
 import type { UID } from '@/models/Device.ts'
 
 /**
- * The calibration curve modal, plus the "is this channel actually mapped"
- * question every surface that offers it needs to answer.
- *
  * A completed calibration does not imply calibrated output: a `Stepped` curve
  * is explicit passthrough, and `no_tachometer` arrives as Stepped with a
  * warning. The dispatcher maps every `Smooth` curve, warnings included, so

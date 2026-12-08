@@ -5,10 +5,9 @@ import { UID } from '@/models/Device.ts'
 import i18n from '@/i18n'
 
 export class ChannelSource {
-    // The associated device uid containing current values
     device_uid: UID
 
-    /// The internal name for this channel source. NOT the Label.
+    /** The internal name, not the label. */
     channel_name: string
 
     channel_metric: ChannelMetric
@@ -28,11 +27,6 @@ export enum ChannelMetric {
     Freq = 'Freq',
 }
 
-/**
- * 获取ChannelMetric的本地化显示名称
- * @param metric ChannelMetric枚举值
- * @returns 本地化的显示名称
- */
 export function getChannelMetricDisplayName(metric: ChannelMetric): string {
     const { t } = i18n.global
     switch (metric) {

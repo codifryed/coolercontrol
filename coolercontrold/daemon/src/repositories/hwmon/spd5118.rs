@@ -35,8 +35,6 @@ const RETRY_DELAY: Duration = Duration::from_millis(500);
 
 const _: () = assert!(ATTEMPTS_MAX > 0);
 
-/// Whether a device's bus answered the last request sent to it.
-///
 /// The DIMMs share one bus, so a caller with more of them stops at the first that stalled
 /// instead of waiting out a reply timeout for each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,21 +53,18 @@ impl SensorBus {
     }
 }
 
-/// Whether this module applies to a device, by the name its hwmon `name` attribute gives.
-/// Never by its display name, which replaces that one after detection.
+/// By the name its hwmon `name` attribute gives, never its display name, which replaces that one
+/// after detection.
 pub fn affects(hwmon_name: &str) -> bool {
     hwmon_name == DEVICE_NAME
 }
 
-/// What a memory module's SPD says of it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ModuleIdentity {
     pub model: Option<String>,
     pub maker: Option<&'static str>,
 }
 
-/// The module's identity, from the SPD EEPROM the driver exposes beside the sensor.
-///
 /// Empty when it cannot be read. A board that write-protects the hub gives only the first
 /// page, which identifies nothing: the rest needs a page switch such a board refuses.
 pub async fn read_identity(hwmon_path: &Path, io: &DeviceIo) -> ModuleIdentity {
@@ -89,11 +84,7 @@ pub async fn read_identity(hwmon_path: &Path, io: &DeviceIo) -> ModuleIdentity {
     }
 }
 
-/// Switches the temperature sensors of an affected device back on. A sensor that is not among
-/// `channels` is left alone: the user disabled or ignores it.
-///
-/// Each temp channel is handled by its own hwmon number, and the pass ends at the first that
-/// stalls.
+/// A sensor that is not among `channels` is left alone: the user disabled or ignores it.
 pub async fn reenable_sensors(
     hwmon_path: &Path,
     channels: &[HwmonChannelInfo],
@@ -110,9 +101,7 @@ pub async fn reenable_sensors(
     SensorBus::Answered
 }
 
-/// Switches the sensor behind `temp<temp_number>` back on when it reads exactly 0, as a
-/// switched-off one does. A sensor with any other or no reading is left alone. A failure is
-/// logged and not returned: the sensor then reads 0, as it did before.
+/// A failure is logged and not returned: the sensor then reads 0, as it did before.
 async fn reenable_sensor(hwmon_path: &Path, temp_number: u8, io: &DeviceIo) -> SensorBus {
     let input_path = hwmon_path.join(temp_input_file(temp_number));
     let reading = match io.read_value(&input_path).await {
@@ -156,15 +145,11 @@ fn temp_enable_file(temp_number: u8) -> String {
     format!("temp{temp_number}{TEMP_ENABLE_SUFFIX}")
 }
 
-/// Whether a temp input reading, in millidegrees, is exactly 0. One that does not parse is
-/// not: the toggle is only for the known symptom.
+/// A reading that does not parse is not zero: the toggle is only for the known symptom.
 fn reads_zero(reading: &SysfsValue) -> bool {
     matches!(reading.parse::<i64>(), Ok(0))
 }
 
-/// Repeats the whole toggle until it succeeds, at most `ATTEMPTS_MAX` times, and only while
-/// the device answers.
-///
 /// Never the enabling write alone: after a failed write the driver's cached state can already
 /// say enabled, and it drops a write that matches its cache.
 async fn toggle_with_retries(
@@ -192,8 +177,8 @@ async fn toggle_with_retries(
     unreachable!("ATTEMPTS_MAX > 0, and the last attempt returns")
 }
 
-/// Off, then on. The driver believes the sensor is on and would drop a lone enabling write, so
-/// the disabling write comes first to make the enabling one reach the hardware.
+/// The driver believes the sensor is on and would drop a lone enabling write, so the disabling
+/// write comes first to make the enabling one reach the hardware.
 async fn toggle(enable_path: &Path, io: &DeviceIo) -> Result<()> {
     io.write_value(enable_path, SENSOR_DISABLED.to_vec())
         .await?;
@@ -212,7 +197,6 @@ mod tests {
     /// Short, as the tests of a stalled device wait it out in real time.
     const TEST_REPLY_TIMEOUT: Duration = Duration::from_millis(20);
 
-    /// Every request still queued for a device nobody served.
     fn queued(rx: &mut tokio::sync::mpsc::Receiver<Request>) -> Vec<Request> {
         std::iter::from_fn(|| rx.try_recv().ok()).collect()
     }
@@ -260,8 +244,6 @@ mod tests {
         writes.iter().map(|(_, value)| value.as_str()).collect()
     }
 
-    /// Goal: the sensor is switched off and then on, in that order, on its enable attribute.
-    /// Method: a device whose writes are recorded.
     #[test]
     fn toggle_writes_off_then_on() {
         cc_fs::test_runtime(async {
@@ -281,8 +263,6 @@ mod tests {
         });
     }
 
-    /// Goal: a failed write restarts the whole toggle, never the enabling write alone.
-    /// Method: fail the first write and check the second attempt starts with the disabling one.
     #[test]
     fn a_failed_write_restarts_the_toggle() {
         cc_fs::test_runtime(async {
@@ -301,8 +281,6 @@ mod tests {
         });
     }
 
-    /// Goal: the retries are bounded and the last failure is returned.
-    /// Method: fail every write and count the attempts.
     #[test]
     fn gives_up_after_the_attempt_limit() {
         cc_fs::test_runtime(async {
@@ -323,9 +301,6 @@ mod tests {
         });
     }
 
-    /// Goal: a write that timed out is not retried: each attempt would wait out the full
-    /// timeout and leave one more disabling write queued for when the bus recovers.
-    /// Method: a device that never answers, then count what was queued for it.
     #[test]
     fn a_timed_out_write_is_not_retried() {
         cc_fs::test_runtime(async {
@@ -344,8 +319,6 @@ mod tests {
         });
     }
 
-    /// Goal: the caller learns of a stalled bus, and an answered error is not taken for one.
-    /// Method: a device that never answers, then one whose every write fails.
     #[test]
     fn reports_a_stalled_bus_only_when_unanswered() {
         cc_fs::test_runtime(async {
@@ -372,8 +345,7 @@ mod tests {
         });
     }
 
-    /// A device directory with a disabled sensor, and `temp1_input` holding `reading` if any.
-    /// Disabled, so that a toggle shows: it leaves the enable attribute at 1.
+    /// The sensor starts disabled so that a toggle shows: it leaves the enable attribute at 1.
     async fn device_dir(reading: Option<&str>) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let enable_path = dir.path().join(temp_enable_file(1));
@@ -394,8 +366,6 @@ mod tests {
         enabled.trim().to_owned()
     }
 
-    /// Goal: a `spd5118` sensor that reads 0 is toggled, and ends up enabled.
-    /// Method: real files, with the reading as the kernel gives it.
     #[test]
     fn toggles_a_sensor_that_reads_zero() {
         cc_fs::test_runtime(async {
@@ -408,8 +378,6 @@ mod tests {
         });
     }
 
-    /// Goal: a working sensor gets no write: a toggle that failed halfway would switch it off.
-    /// Method: non-zero readings, then check the enable attribute was not written.
     #[test]
     fn leaves_a_sensor_with_a_reading_alone() {
         cc_fs::test_runtime(async {
@@ -425,8 +393,6 @@ mod tests {
         });
     }
 
-    /// Goal: without a reading that is known to be 0 nothing is written.
-    /// Method: a device with no `temp1_input`, then ones whose reading does not parse.
     #[test]
     fn leaves_a_sensor_without_a_usable_reading_alone() {
         cc_fs::test_runtime(async {
@@ -442,10 +408,6 @@ mod tests {
         });
     }
 
-    /// Goal: a sensor the user disabled or ignores is not toggled, and each remaining one is
-    /// toggled through the attributes of its own hwmon number.
-    /// Method: sensors 1 and 2 both off and reading 0. Pass no channel, then a fan numbered 1,
-    /// then only temp channel 2.
     #[test]
     fn toggles_only_the_given_temp_channels_by_number() {
         cc_fs::test_runtime(async {
@@ -473,9 +435,6 @@ mod tests {
         });
     }
 
-    /// Goal: the model and maker are decoded from the `eeprom` file of the device behind the
-    /// hwmon directory, and a missing file gives neither.
-    /// Method: a hwmon directory with and without `device/eeprom`.
     #[test]
     fn reads_the_identity_from_the_device_eeprom() {
         cc_fs::test_runtime(async {
@@ -502,9 +461,7 @@ mod tests {
         });
     }
 
-    /// Goal: only the `spd5118` driver is affected: a user may have disabled another driver's
-    /// sensor on purpose.
-    /// Method: the driver name, another DIMM driver, and the display name a DIMM gets later.
+    /// A user may have disabled another driver's sensor on purpose.
     #[test]
     fn affects_only_the_spd5118_driver() {
         assert!(affects(DEVICE_NAME));

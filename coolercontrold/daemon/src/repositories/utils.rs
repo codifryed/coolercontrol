@@ -30,7 +30,7 @@ const THINKPAD_ACPI_CONF_PATH: &str = "/etc/modprobe.d";
 const THINKPAD_ACPI_CONF_FILE: &str = "thinkpad_acpi.conf";
 const RELOAD_THINKPAD_ACPI_MODULE_COMMAND: &str =
     "modprobe -r thinkpad_acpi && modprobe thinkpad_acpi";
-const MAX_OUTPUT_LENGTH_BYTES: usize = 2_000; // This is the maximum length of the output we want to log
+const MAX_OUTPUT_LENGTH_BYTES: usize = 2_000;
 /// One byte past the limit, which is enough to see that the output was cut.
 const OUTPUT_CAPTURE_BYTES: usize = MAX_OUTPUT_LENGTH_BYTES + 1;
 const PIPE_READ_CHUNK_BYTES: usize = 8 * 1024;
@@ -38,8 +38,6 @@ const PIPE_READ_CHUNK_BYTES: usize = 8 * 1024;
 /// on a descendant that outlives it and holds the pipe open. The drain itself carries on.
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(100);
 
-/// This struct is essentially a wrapper around [`Command`] which adds some
-/// additional safety measures and handling for our use cases.
 pub struct ShellCommand {
     command: String,
     timeout: Duration,
@@ -52,8 +50,7 @@ pub enum ShellCommandResult {
 }
 
 impl ShellCommand {
-    /// Creates a new `ShellCommand` instance with the specified command and timeout.
-    /// Make sure to sanitize the command input before passing it to this function.
+    /// The caller must sanitize the command input first.
     pub fn new(command: &str, timeout: Duration) -> Self {
         let default_env = HashMap::from([("LC_ALL".to_string(), "C".to_string())]);
         Self {
@@ -69,9 +66,9 @@ impl ShellCommand {
     }
 
     pub async fn run(&self) -> ShellCommandResult {
-        // tokio::process gives us async wait + kill-on-timeout + kill_on_drop (so a hung child
-        // never blocks the runtime or fills the blocking pool, and is killed on overrun/cancel). It
-        // runs on the sidecar, with the daemon's other child processes.
+        // tokio::process gives an async wait, kill on timeout and `kill_on_drop`, so a hung child
+        // never blocks the runtime or fills the blocking pool. It runs on the sidecar, with the
+        // daemon's other child processes.
         let command = self.command.clone();
         let env = self.env.clone();
         let timeout = self.timeout;
@@ -84,8 +81,6 @@ impl ShellCommand {
     }
 }
 
-/// Runs a shell command on the sidecar Tokio runtime, bounded by `timeout` (the child is killed if
-/// it overruns), with `kill_on_drop` so a cancelled future cannot orphan the process.
 async fn run_shell_command(
     command: String,
     env: HashMap<String, String>,
@@ -136,7 +131,6 @@ async fn run_shell_command(
     }
 }
 
-/// How a child ended, and what it wrote.
 struct ChildOutput {
     /// `None` if the timeout passed first and the child was killed.
     exit: Option<io::Result<ExitStatus>>,
@@ -235,7 +229,6 @@ fn captured_to_string(captured: &[u8]) -> String {
     output.trim().to_string()
 }
 
-/// Runs a binary directly (no shell). Adds timeout protection and output capturing.
 pub struct DirectCommand {
     binary: String,
     args: Vec<String>,
@@ -256,7 +249,6 @@ impl DirectCommand {
         self
     }
 
-    /// Run. Returns `ShellCommandResult::Success` on exit 0, `Error` otherwise.
     pub async fn run(self) -> ShellCommandResult {
         match self.execute().await {
             Ok((0, stdout, stderr)) => ShellCommandResult::Success { stdout, stderr },
@@ -265,15 +257,12 @@ impl DirectCommand {
         }
     }
 
-    /// Run and return `(exit_code, stdout, stderr)`.
     /// `Err` only if the process could not be spawned or timed out.
     pub async fn run_with_code(self) -> Result<(i32, String, String)> {
         self.execute().await
     }
 
     async fn execute(self) -> Result<(i32, String, String)> {
-        // See `ShellCommand::run`: tokio::process runs on the sidecar for resilient async
-        // wait/kill, off the main thread and off the blocking pool.
         crate::sidecar::handle()
             .run(move || run_direct_command(self.binary, self.args, self.timeout))
             .await?
@@ -290,8 +279,6 @@ pub struct CommandTimedOut {
     pub stderr: String,
 }
 
-/// Runs a binary directly on the sidecar Tokio runtime, bounded by `timeout` (killed on overrun),
-/// with `kill_on_drop`. Returns `(exit_code, stdout, stderr)`; `Err` on spawn failure or timeout.
 async fn run_direct_command(
     binary: String,
     args: Vec<String>,
@@ -328,8 +315,7 @@ async fn run_direct_command(
     Ok((exit_code, output.stdout, output.stderr))
 }
 
-/// This enables or disables the `thinkpad_acpi` kernel module `fan_control` option.
-/// It also reloads the module so as to have immediate effect if possible.
+/// Reloads the module so the option takes effect at once.
 pub async fn thinkpad_fan_control(enable: &bool) -> Result<()> {
     let fan_control_option = u8::from(*enable);
     let thinkpad_acpi_conf_file_path =
@@ -372,9 +358,6 @@ const GLOB_XAUTHORITY_PATH_SDDM_USER: &str = "/run/user/*/xauth_*";
 const GLOB_XAUTHORITY_PATH_MUTTER_XWAYLAND_USER: &str = "/run/user/*/.*Xwaylandauth*";
 const GLOB_XAUTHORITY_PATH_ROOT: &str = "/root/.Xauthority";
 
-/// Searches for the Xauthority magic cookie on the system. Checks the XAUTHORITY
-/// environment variable first, then searches common file paths used by various
-/// display managers (GDM, SDDM, mutter-xwayland, etc.).
 pub fn find_xauthority_path() -> Option<String> {
     if let Ok(environment_xauthority) = std::env::var("XAUTHORITY") {
         info!("Found existing Xauthority in the environment: {environment_xauthority}");
@@ -399,9 +382,6 @@ pub fn find_xauthority_path() -> Option<String> {
     None
 }
 
-/// Enforces a minimum delay after a device command completes.
-/// Called at the end of each `apply_setting_*` method to guarantee the
-/// configured minimum time gap before the next command can start.
 /// Whether a device read cost the wait it took: it was answered, or it ran out its timeout.
 /// A read that failed any other way, such as one refused unsent, says nothing of the device.
 pub fn is_timed_read<T>(read: &Result<T>) -> bool {
@@ -434,10 +414,8 @@ mod tests {
 
     #[test]
     fn xwayland_pattern_matches_only_the_hidden_mutter_cookie() {
-        // Goal: mutter writes its Xwayland cookie as a hidden file, so the pattern must match a
-        // leading-dot name and nothing else in the runtime dir. Method: lay out a fake
-        // `/run/user/<uid>` under a temp root, glob the real pattern beneath that root, and check
-        // that only the mutter cookie is found.
+        // mutter writes its Xwayland cookie as a hidden file, so the pattern must match a
+        // leading-dot name and nothing else in the runtime dir.
         let root = tempfile::tempdir().unwrap();
         let runtime_dir = root.path().join("run/user/1000");
         std::fs::create_dir_all(&runtime_dir).unwrap();
@@ -461,9 +439,6 @@ mod tests {
 
     #[tokio::test]
     async fn drain_keeps_the_start_of_a_pipe_and_reads_all_of_it() {
-        // Goal: memory stays bounded, and the child is never left blocked on a full pipe.
-        // Method: drain far more than the capture holds through a reader that is still usable
-        // afterwards, and check that nothing is left to read from it.
         let written = vec![b'x'; OUTPUT_CAPTURE_BYTES * 8];
         let mut pipe = written.as_slice();
         let captured = RefCell::new(Vec::new());
@@ -476,8 +451,6 @@ mod tests {
 
     #[tokio::test]
     async fn drain_handles_a_missing_pipe() {
-        // Goal: a child without a pipe captures nothing, and is not an error.
-        // Method: drain `None`.
         let captured = RefCell::new(Vec::new());
         drain_pipe(None::<&[u8]>, &captured).await.unwrap();
         assert!(captured.borrow().is_empty());
@@ -485,8 +458,7 @@ mod tests {
 
     #[test]
     fn capture_cut_inside_a_char_decodes_cleanly() {
-        // Goal: a capture that ends inside a char neither panics nor leaves a replacement char.
-        // Method: offset a run of four byte chars through every alignment against the cut.
+        // A run of four byte chars is offset through every alignment against the cut.
         for padding_bytes in 0..4 {
             let mut written = "a".repeat(padding_bytes);
             written.push_str(&"\u{1F600}".repeat(MAX_OUTPUT_LENGTH_BYTES));
@@ -500,8 +472,6 @@ mod tests {
 
     #[test]
     fn invalid_utf8_is_kept_rather_than_dropped() {
-        // Goal: output that is not UTF-8 still reaches the caller. It used to be lost whole.
-        // Method: decode a capture with an invalid byte in it.
         assert_eq!(
             captured_to_string(b"before\xFFafter"),
             "before\u{FFFD}after"
@@ -510,15 +480,12 @@ mod tests {
 
     #[test]
     fn output_at_the_limit_is_not_marked_as_truncated() {
-        // Goal: the capture holds one byte past the limit so that only longer output is cut.
-        // Method: decode exactly the limit, and one byte more.
         let at_limit = vec![b'x'; MAX_OUTPUT_LENGTH_BYTES];
         assert_eq!(captured_to_string(&at_limit).len(), MAX_OUTPUT_LENGTH_BYTES);
         let past_limit = vec![b'x'; OUTPUT_CAPTURE_BYTES];
         assert!(captured_to_string(&past_limit).ends_with("... (truncated)"));
     }
 
-    // Should truncate the output string if it exceeds the maximum length and is ASCII-encoded
     #[test]
     fn should_truncate_output_if_exceeds_max_length_and_is_ascii() {
         let mut output = String::from(
@@ -531,7 +498,6 @@ mod tests {
         );
     }
 
-    // Should not modify the output string if it is shorter than or equal to the maximum length
     #[test]
     fn should_not_modify_output_if_shorter_or_equal_to_max_length() {
         let mut output = String::from("Short output");
@@ -589,8 +555,7 @@ mod command_tests {
         format!("head -c {size_bytes} /dev/zero | tr '\\0' x")
     }
 
-    /// A job that blocks until `gate` exists, so a test can decide when it writes. `timeout` ends
-    /// the wait if the test fails before opening the gate.
+    /// `timeout` ends the wait if the test fails before opening the gate.
     fn wait_for_gate(gate: &std::path::Path) -> String {
         format!(
             "timeout 30 sh -c 'until [ -e \"$0\" ]; do sleep 0.02; done' '{}'",
@@ -610,9 +575,6 @@ mod command_tests {
 
     #[tokio::test]
     async fn output_past_the_pipe_buffer_does_not_hang() {
-        // Goal: a child that writes more than a pipe holds exits instead of blocking until the
-        // timeout, and what comes back stays within the limit.
-        // Method: write just past the pipe buffer and then 1 MiB, to each stream on each runner.
         for runner in RUNNERS {
             for size_bytes in [PIPE_BUFFER_BYTES + 1024, 1024 * 1024] {
                 for redirect in ["", ">&2"] {
@@ -632,9 +594,8 @@ mod command_tests {
 
     #[tokio::test]
     async fn neither_pipe_starves_the_other() {
-        // Goal: both pipes are read at once. A reader that finished one pipe before starting the
-        // other deadlocks with a child blocked on the other pipe.
-        // Method: overfill stdout, then stderr, then stdout, so either read order would block.
+        // A reader that finished one pipe before starting the other deadlocks with a child blocked
+        // on the other pipe. Overfilling stdout, then stderr, then stdout blocks either read order.
         let fill = fill_script(PIPE_BUFFER_BYTES + 1024);
         let script = format!("{fill}; {{ {fill}; }} >&2; {fill}");
         for runner in RUNNERS {
@@ -647,8 +608,6 @@ mod command_tests {
 
     #[tokio::test]
     async fn long_non_ascii_output_stays_within_the_limit() {
-        // Goal: the limit holds for non-ASCII output, which used to come back whole.
-        // Method: overfill a pipe with a two byte char and check the length of what comes back.
         let script = format!("yes é | head -c {}", PIPE_BUFFER_BYTES + 1024);
         for runner in RUNNERS {
             let (stdout, _) = run(runner, &script, TIMEOUT_GENEROUS).await.unwrap();
@@ -660,9 +619,8 @@ mod command_tests {
 
     #[tokio::test]
     async fn timeout_kills_the_child_and_keeps_output_read_so_far() {
-        // Goal: a child that overruns is killed at the timeout, and its output is not lost.
-        // Method: the child writes its pid to stderr then becomes a long sleep. The error must
-        // carry that pid, and that process must be gone.
+        // The child writes its pid to stderr then becomes a long sleep, so the error carries the
+        // pid of the process that must be gone.
         for runner in RUNNERS {
             let start = Instant::now();
             let result = run(runner, "echo $$ >&2; exec sleep 60", TIMEOUT_SHORT).await;
@@ -679,9 +637,6 @@ mod command_tests {
 
     #[tokio::test]
     async fn exit_status_is_trusted_when_a_descendant_holds_the_pipes() {
-        // Goal: a child that exits 0 is a success, even though a background process it left
-        // behind still holds its pipes, and that process is not killed.
-        // Method: background a sleep past the timeout and report its pid on stdout.
         for runner in RUNNERS {
             let start = Instant::now();
             let result = run(runner, "sleep 15 & echo $!", TIMEOUT_GENEROUS).await;
@@ -694,9 +649,8 @@ mod command_tests {
 
     #[tokio::test]
     async fn timeout_covers_reads_held_open_by_a_descendant() {
-        // Goal: killing the child ends the run at the timeout, even with a process of its own
-        // still holding the pipes.
-        // Method: the shell waits on a sleep past the timeout. Killing the shell leaves the sleep.
+        // The shell waits on a sleep past the timeout. Killing the shell leaves the sleep holding
+        // the pipes.
         for runner in RUNNERS {
             let start = Instant::now();
             let result = run(runner, "sleep 10; true", TIMEOUT_SHORT).await;
@@ -707,9 +661,7 @@ mod command_tests {
 
     #[tokio::test]
     async fn a_descendant_that_keeps_writing_cannot_hold_the_caller() {
-        // Goal: the wait ends soon after the child exits, even if a pipe never goes quiet.
-        // Method: leave a writer that outlasts ELAPSED_MAX, then kill it. `timeout` ends it if an
-        // assert fails first.
+        // The writer outlasts ELAPSED_MAX. `timeout` ends it if an assert fails first.
         for runner in RUNNERS {
             let start = Instant::now();
             let result = run(runner, "timeout 10 yes & echo $! >&2", TIMEOUT_GENEROUS).await;
@@ -727,11 +679,9 @@ mod command_tests {
 
     #[tokio::test]
     async fn a_descendant_can_still_write_after_the_caller_returns() {
-        // Goal: nothing the daemon does ends a descendant. Closing the read end would kill it with
-        // SIGPIPE at its next write.
-        // Method: background a job that writes only once the caller has returned, then touches a
-        // marker it never reaches if the write kills it. One child exits, the other is killed at
-        // the timeout.
+        // Closing the read end would kill a descendant with SIGPIPE at its next write. The job
+        // writes only once the caller has returned, then touches a marker it never reaches if the
+        // write kills it. One child exits, the other is killed at the timeout.
         let cases = [("", TIMEOUT_GENEROUS), ("exec sleep 60", TIMEOUT_SHORT)];
         for runner in RUNNERS {
             for (foreground, timeout) in cases {
@@ -752,8 +702,6 @@ mod command_tests {
 
     #[tokio::test]
     async fn closing_the_pipes_does_not_end_the_wait() {
-        // Goal: the status is still the child's own when its pipes reach their end first.
-        // Method: close both pipes, outlive that, then exit with a known code.
         for runner in RUNNERS {
             let script = "exec >&- 2>&-; sleep 0.2; exit 3";
             assert!(

@@ -4,7 +4,7 @@
 import type { RouteLocationRaw } from 'vue-router'
 import type { ActionId } from '@/shell/search/actionCatalog.ts'
 
-// Result kinds, in the order groups fall back to when their best scores tie.
+// Order breaks ties between equal scores.
 export const SEARCH_KINDS = [
     'fan',
     'sensor',
@@ -29,10 +29,8 @@ export function kindRank(kind: SearchKind): number {
     return SEARCH_KINDS.indexOf(kind)
 }
 
-// Group headings. Almost all reuse a key that already exists in every locale;
-// only the two the app had no word for are new. Held in a record rather than
-// inline `t()` calls, so an unused-key sweep cannot see them: the search spec
-// walks this map for exactly that reason.
+// An unused-key sweep cannot see keys held in a record, so catalogs.spec walks
+// this map.
 export const KIND_LABEL_KEYS: Readonly<Record<SearchKind, string>> = Object.freeze({
     fan: 'layout.shell.search.kindFan',
     sensor: 'layout.shell.search.kindSensor',
@@ -51,22 +49,19 @@ export const KIND_LABEL_KEYS: Readonly<Record<SearchKind, string>> = Object.free
     page: 'layout.shell.search.kindPage',
 })
 
-// Every entry either goes somewhere or opens something. Nothing in the palette
-// mutates device state on its own: an action hands off to the dialog or wizard
-// that already owns the change.
+// Nothing in the palette mutates device state on its own: an action hands off
+// to the dialog or wizard that already owns the change.
 export type SearchTarget = { route: RouteLocationRaw } | { action: ActionId }
 
 export interface SearchEntry {
     /** Stable across rebuilds; recents are stored by this. */
     id: string
     kind: SearchKind
-    /** Display label, in the active locale or straight from user data. */
     label: string
-    /** English label, indexed alongside `label` when the two differ. */
     labelEn?: string
-    /** Untranslated synonyms. Plain strings, deliberately not i18n keys. */
+    /** Deliberately plain strings, not i18n keys. */
     keywords?: readonly string[]
-    /** Where this lives, outermost first. Rendered under the label. */
+    /** Outermost first. */
     breadcrumb: string[]
     target: SearchTarget
 }
@@ -74,6 +69,5 @@ export interface SearchEntry {
 export interface SearchGroup {
     kind: SearchKind
     entries: SearchEntry[]
-    /** Matches beyond the per-group cap, revealed in place. */
     hidden: SearchEntry[]
 }

@@ -36,16 +36,9 @@ static QString iconResourcePath(int icon) {
   }
 }
 
-// Builds the "image-data" hint value: a D-Bus struct (signature iiibiiay) that carries the icon
-// pixels inline, per the Freedesktop Notifications spec. Fields, in order:
-//   i  width            pixel width
-//   i  height           pixel height
-//   i  rowstride        bytes per row (width * channels)
-//   b  has_alpha        true (we always emit RGBA)
-//   i  bits_per_sample  8
-//   i  channels         4 (RGBA)
-//   ay pixel_data       row-major RGBA8888 bytes
-// Sending pixels inline means the notification server needs no icon theme or file path lookup.
+// Freedesktop "image-data" hint, a (iiibiiay) struct: width, height, rowstride, has_alpha,
+// bits_per_sample, channels, row-major RGBA8888 pixels. Inline pixels need no icon theme or
+// file path lookup on the notification server.
 static QVariant buildImageData(int icon) {
   const QImage img(iconResourcePath(icon));
   if (img.isNull()) {
@@ -73,26 +66,8 @@ static bool isGnome() {
   return desktop.contains(QLatin1String("gnome"));
 }
 
-// Fires a desktop notification by calling org.freedesktop.Notifications.Notify on the session bus
-// (Freedesktop Notifications spec: https://specifications.freedesktop.org/notification/latest).
-// Method signature is (susssasa{sv}i) -> u; arguments, in order:
-//   s      app_name        "CoolerControl"
-//   u      replaces_id     0, always a new notification (we never replace one)
-//   s      app_icon        APP_ID; GNOME shows this as the application icon
-//   s      summary         title text
-//   s      body            body text
-//   as     actions         empty (we offer no actions)
-//   a{sv}  hints           see below
-//   i      expire_timeout  -1, let the server decide when it disappears
-// Hints we set:
-//   "desktop-entry" (s)         APP_ID, set only when NOT on GNOME: GNOME misbehaves when it is
-//                               set, while KDE uses it to persist the notification.
-//   "resident"      (b)         true, keep the notification resident.
-//   "image-data"    (iiibiiay)  inline icon pixels for known icons 1..5 (see buildImageData).
-//   "image-path"    (s)         APP_ID, fallback icon when no specific icon applies.
-//   "sound-name"    (s)         "alarm-clock-elapsed", only when audio is requested.
-//   "urgency"       (y)         single byte: 0 low, 1 normal, 2 critical.
-// The returned notification id is ignored; we send non-blocking (QDBus::NoBlock).
+// Notify(app_name, replaces_id, app_icon, summary, body, actions, hints, expire_timeout),
+// signature susssasa{sv}i, per the Freedesktop Notifications spec.
 void Notifier::send(const QString& summary, const QString& body, int icon, bool audio,
                     int urgency) {
   QDBusMessage msg = QDBusMessage::createMethodCall(DBUS_SERVICE, DBUS_PATH, DBUS_INTERFACE,
@@ -102,10 +77,10 @@ void Notifier::send(const QString& summary, const QString& body, int icon, bool 
   QVariantMap hints;
 
   if (!isGnome()) {
-    // Gnome has a bug if the desktop-entry is set.
-    // For KDE it enables proper persistence of notifications.
+    // GNOME misbehaves when desktop-entry is set; KDE needs it to persist notifications.
     hints[QStringLiteral("desktop-entry")] = APP_ID;
   }
+  // KDE keeps a notification in its history only with this hint.
   hints[QStringLiteral("resident")] = true;
 
   if (icon >= 1 && icon <= 5) {

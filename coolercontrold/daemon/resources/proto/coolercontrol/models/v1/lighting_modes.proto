@@ -25,7 +25,7 @@ message LightingModes {
     // Whether this mode has speed controls (fast/slow)
     bool speed_enabled = 5;
 
-    // If this lighting mode and go backwards or not: (direction controls)
+    // Whether this lighting mode can go backwards: (direction controls)
     bool backward_enabled = 6;
   }
 }

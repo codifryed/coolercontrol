@@ -47,27 +47,20 @@ import { useI18n } from 'vue-i18n'
 const deviceStore = useDeviceStore()
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
-// const yCrosshair = computed(
-//     () =>
-//         `${settingsStore.systemOverviewOptions.timeChartLineScale}px solid color-mix(in srgb, var(--primary-color) 30%, transparent)`,
-// )
 const colors = useThemeColorsStore()
 const uSeriesData: uPlot.AlignedData = []
 const uLineNames: Array<string> = []
 
 interface Props {
     dashboard: Dashboard
-    // Emit windowStats as the data or the visible range changes. Off unless a legend or panel
-    // shows them, so embedded charts do no extra work.
+    // Off unless a legend or panel shows window stats, so embedded charts do no extra work.
     emitWindowStats?: boolean
-    // Driver limits to draw as dashed lines; they arrive after mount and redraw in place.
     limitLines?: Array<LimitLine>
 }
 
 const props = defineProps<Props>()
-// The chart is built once from the line set it finds at mount. When that set changes the
-// only honest repair is a fresh chart, which the parent gives us by remounting this
-// component, the same way it does for a dashboard settings change.
+// The chart is built once from the line set at mount; when that set changes the parent
+// remounts this component for a fresh chart.
 const emit = defineEmits<{
     (e: 'lineSetChanged'): void
     (e: 'windowStats', payload: WindowStatsPayload): void
@@ -110,17 +103,9 @@ const lineKeys = new Map<string, LineKey>()
 // uMasks[i] is 1 where uSeriesData[i + 1] holds a real reading, 0 for zero-fill and gaps.
 const uMasks: Array<Uint8Array> = []
 
-/**
- * Line Names should be unique for our Series Data.
- * @param device
- * @param statusName
- */
 const createLineName = (device: Device, statusName: string): string =>
     `${device.type}_${device.type_index}_${statusName}`
 
-/**
- * Converts our internal Device objects and statuses into the format required by uPlot
- */
 const initUSeriesData = () => {
     const builtLineNames = uLineNames.slice()
     uLineNames.length = 0
@@ -131,11 +116,10 @@ const initUSeriesData = () => {
     for (const [statusIndex, status] of firstDevice.status_history
         .slice(-currentStatusLength)
         .entries()) {
-        uTimeData[statusIndex] = new Date(status.timestamp).getTime() / 1000 // Status' Unix timestamp
+        uTimeData[statusIndex] = new Date(status.timestamp).getTime() / 1000
     }
 
-    // We need to use decimal values for at least temps, so Float32.
-    // TypedArrays have a fixed length, so we need to manage this ourselves
+    // Float32 because temps need decimals.
     const uLineData = new Map<string, Float32Array>()
     const uMaskData = new Map<string, Uint8Array>()
     const record = (
@@ -238,11 +222,8 @@ const initUSeriesData = () => {
         }
     }
 
-    // The chart's series carry the label, unit, scale and colour each line is drawn with,
-    // and they are matched to the data by position alone. Swapping in data for a different
-    // set of lines would draw one channel's values as another channel: an rpm reading
-    // under a duty's label and percent scale, say. Keep the data the chart was built for
-    // and let the remount rebuild both together.
+    // Series match data by position only, so data for a different line set would draw one
+    // channel under another's label and scale. Keep the built data until the remount.
     if (chart != null && !lineSetMatches(builtLineNames, uLineNames)) {
         uLineNames.length = 0
         uLineNames.push(...builtLineNames)
@@ -253,18 +234,17 @@ const initUSeriesData = () => {
     uSeriesData.length = 0
     uMasks.length = 0
     for (const lineName of uLineNames) {
-        // the uLineNames Array keeps our LineData arrays in order
         uSeriesData.push(uLineData.get(lineName)!)
         uMasks.push(uMaskData.get(lineName)!)
     }
-    uSeriesData.splice(0, 0, uTimeData) // 'inserts' time values as the first array, where uPlot expects it
+    uSeriesData.splice(0, 0, uTimeData) // uPlot expects the x values first.
     console.debug('Initialized uPlot Series Data')
 }
 
 const shiftSeriesData = (shiftLength: number) => {
     for (const arr of uSeriesData) {
         for (let i = 0; i < arr.length - shiftLength; i++) {
-            arr[i] = arr[i + shiftLength] // Shift left
+            arr[i] = arr[i + shiftLength]
         }
     }
     for (const mask of uMasks) {
@@ -284,9 +264,7 @@ const updateUSeriesData = () => {
         mask[currentStatusLength - 1] = 0
     }
 
-    // Writes the latest value of one line, and asks for a remount for a line the chart was
-    // not built with: a channel that has started reporting needs a series of its own before
-    // it can be drawn, and until then its value has nowhere to go.
+    // A newly reporting channel needs its own series, so an unknown line requests a remount.
     const setLatest = (lineName: string, value: number, valid: boolean): void => {
         const dataIndex = lineDataIndex(uLineNames, lineName)
         if (dataIndex == null) {
@@ -335,23 +313,15 @@ const updateUSeriesData = () => {
     console.debug('Updated uPlot Data')
 }
 
-// const callRefreshSeriesListData = () => {
-//     // we use a wrapper function here so we can easily update the
-//     // function reference after the onMount() below
-//     refreshSeriesListData()
-// }
-
 let chart: uPlot | null = null
 let isZoomed: boolean = false
 let rafId: number | null = null
 let rafPaused: boolean = false // rAF stopped due to user interaction
-let userZoomed: boolean = false // user has made a zoom selection
+let userZoomed: boolean = false
 // New data arrives roughly once a second, so a full-canvas redraw on every display
-// frame is wasted work. Throttle the scroll redraw to a fixed, lower cadence.
+// frame is wasted work.
 const rafFrameIntervalMs = 1000 / 30
 let lastRafDrawMs = 0
-// Skip animating while the chart is scrolled out of view (dashboards can stack
-// several charts, only some of them visible at a time).
 let chartOnScreen = true
 let visibilityObserver: IntersectionObserver | null = null
 let resizeObserver: ResizeObserver | null = null
@@ -364,9 +334,7 @@ const startRaf = () => {
         lastRafDrawMs = nowMs
         const now = nowMs / 1000
         chart!.setData(uSeriesData, false)
-        // Snap the right edge to a whole device-pixel boundary so the x-axis only
-        // advances in integer-pixel steps. This stabilizes the dash/dot phase between
-        // frames and eliminates the shaky/crawling appearance of dashed series.
+        // Snap the right edge to whole pixels so dashed series do not crawl between frames.
         const pxPerSec = chart!.bbox.width / timeRangeSeconds
         const snappedNow = pxPerSec > 0 ? Math.round(now * pxPerSec) / pxPerSec : now
         chart!.setScale('x', { min: snappedNow - timeRangeSeconds, max: snappedNow })
@@ -381,7 +349,6 @@ const stopRaf = () => {
     }
 }
 
-// Window stats cover whatever the x scale shows: the time range, or the zoomed-in part of it.
 const computeWindowStats = (): void => {
     if (chart == null || uSeriesData.length === 0) return
     const time = uSeriesData[0]
@@ -462,7 +429,6 @@ const currentLimitLines = (): Array<DrawnLimitLine> =>
         label: line.label,
     }))
 
-// Auto-scaled rpm stretches to show the fan limits; a user-set range is left alone.
 const highestRpmLimit = (): number => {
     let highest = 0
     for (const line of props.limitLines ?? []) {
@@ -476,10 +442,9 @@ watch(
     () => chart?.redraw(false, true),
 )
 
-// chartKey remounts this component on any dashboard/device settings change, so anything
-// held past unmount is stranded for the life of the page. The observers are the retainers:
-// they keep the chart element reachable, which keeps its listener closures, the uPlot
-// instance and the series arrays alive.
+// chartKey remounts this component on settings changes, so anything held past unmount leaks
+// for the life of the page. The observers keep the chart element, its listener closures, the
+// uPlot instance and the series arrays reachable.
 onUnmounted(() => {
     stopRaf()
     if (windowStatsRafId !== null) cancelAnimationFrame(windowStatsRafId)
@@ -523,15 +488,6 @@ for (const lineName of uLineNames) {
             dash,
             spanGaps: true,
             width: settingsStore.chartLineScale,
-            // min: 0,
-            // max: 10000,
-            // value: (_, rawValue) => (rawValue != null ? rawValue.toFixed(0) : rawValue),
-            // value: (_, rawValue) => {
-            //     // if (props.dashboard.frequencyPrecision === 1)
-            //     //     return rawValue != null ? rawValue.toFixed(0) : rawValue
-            //     // else
-            //         return rawValue != null ? (rawValue / 1000).toFixed(1) : rawValue
-            // },
         })
     } else if (lineName.endsWith('_watts')) {
         hasWattsAxis = true
@@ -560,24 +516,21 @@ for (const lineName of uLineNames) {
             dash,
             spanGaps: true,
             width: settingsStore.chartLineScale,
-            // min: 0,
-            // max: 100,
             value: (_, rawValue) => (rawValue != null ? rawValue.toFixed(1) : rawValue),
         })
     }
 }
-// When every line on the frequency axis names the same label unit, the axis is titled with
-// it and its ticks read as reported. The lines stay plotted on the frequency scale.
+// A unit shared by every frequency line titles the axis and its ticks read as reported; the
+// lines stay on the frequency scale.
 const frequencyAxisUnit = sharedAxisUnit(frequencyLineUnits)
 
 const hourFormat = settingsStore.time24 ? 'HH' : 'h'
-// Escalating tick increments so axes still render values at small chart
-// heights: uPlot picks the first increment whose ticks fit, so full-height
-// rendering is unchanged while smaller charts fall back to coarser steps.
+// uPlot picks the first increment whose ticks fit, so small charts fall back to coarser steps
+// while full height is unchanged.
 const incrSteps = (base: number): number[] => [base, base * 2, base * 2.5, base * 5, base * 10]
 
-// The frequency axis is sized for four-digit tick labels. A longer label widens it by what
-// it adds, measured off-screen in the axis font.
+// The frequency axis is sized for four-digit tick labels; longer labels widen it by the
+// difference.
 const axisFont = `${deviceStore.getREMSize(1)}px sans-serif`
 const frequencyAxisSizeMin = deviceStore.getREMSize(2.5)
 const textMeasure = document.createElement('canvas').getContext('2d')
@@ -661,7 +614,6 @@ const uOptions: uPlot.Options = {
                 size: 5,
             },
             incrs: incrSteps(10),
-            // values: (_, ticks) => ticks.map((rawValue) => rawValue + '°/%'),
             border: {
                 show: true,
                 width: 1,
@@ -686,7 +638,6 @@ const uOptions: uPlot.Options = {
             // The band has to hold the gap plus the rotated title, or the title
             // spills into whatever axis comes next (the watts axis, when shown).
             labelSize: deviceStore.getREMSize(2.9),
-            // labelFont, unlike font, seems to take rem values properly, and by is 1rem by default:
             labelFont: `sans-serif`,
             stroke: colors.themeColors.text_color,
             size: frequencyAxisSizeOf,
@@ -793,7 +744,6 @@ const uOptions: uPlot.Options = {
                 }
                 return incrSteps(0.1)
             },
-            // values: (_, ticks) => ticks.map((rawValue) => rawValue + ' W'),
             border: {
                 show: true,
                 width: 1,
@@ -851,7 +801,6 @@ const uOptions: uPlot.Options = {
             range: (self, newMin, newMax) => {
                 let curMin = self.scales.x.min
                 let curMax = self.scales.x.max
-                // prevent zooming in too far, < 10 seconds
                 if (newMax - newMin < 10) return [curMin, curMax]
                 return [newMin, newMax]
             },
@@ -867,16 +816,13 @@ const uOptions: uPlot.Options = {
     cursor: {
         show: true,
         x: false,
-        // enable for crosshair on y-axis (in addition to css properties):
         y: false,
         points: {
             show: false,
         },
         drag: {
-            // enable zoom selection of x-axis
             x: true,
             y: false,
-            // distance to cover before starting selection
             dist: 10,
         },
         bind: {
@@ -884,8 +830,8 @@ const uOptions: uPlot.Options = {
             mousedown: (u, targ, handler) => {
                 return (e) => {
                     if (e.button == 0) {
+                        // Ctrl+press is the tooltip plugin's show-all toggle, not a drag.
                         if (e.ctrlKey) {
-                            // no drag-selection when ctrl is pressed
                             return
                         }
                         const pxPerXUnitSecond = u.valToPos(1, 'x') - u.valToPos(0, 'x')
@@ -911,12 +857,9 @@ const uOptions: uPlot.Options = {
                 // The running scroll animation moves the scale every frame; status updates
                 // already schedule stats then.
                 if (key === 'x' && (rafId === null || rafPaused)) scheduleWindowStats()
-                // Only handle user-driven scale changes. Internal uPlot calls during init,
-                // data updates, and rAF-driven setScale are all silenced by the rafPaused guard.
+                // rafPaused filters out init, data-update and rAF-driven calls, leaving user zooms.
                 if (key !== 'x' || !settingsStore.eyeCandy || !rafPaused) return
-                // Compare visible span to the actual data span with 1% tolerance.
-                // This is robust against floating-point drift and the fact that data[0][0]
-                // may be zero-padded at startup.
+                // 1% tolerance absorbs float drift and the zero-padded data[0][0] at startup.
                 const scaleSpan = u.scales.x.max! - u.scales.x.min!
                 const dataSpan = u.data[0][u.data[0].length - 1] - u.data[0][0]
                 if (scaleSpan >= dataSpan * 0.99) {
@@ -925,7 +868,6 @@ const uOptions: uPlot.Options = {
                     initUSeriesData() // re-sync data skipped while zoomed
                     startRaf()
                 } else if (!userZoomed) {
-                    // First scale change that is a real zoom-in (drag or wheel).
                     userZoomed = true
                 }
             },
@@ -933,8 +875,6 @@ const uOptions: uPlot.Options = {
     },
 }
 console.debug('Processed status data for System Overview')
-
-//----------------------------------------------------------------------------------------------------------------------
 
 onMounted(async () => {
     const uChartElement: HTMLElement = document.getElementById('u-plot-chart') ?? new HTMLElement()
@@ -949,8 +889,7 @@ onMounted(async () => {
     })
     resizeObserver.observe(uChartElement)
 
-    // Pause the scroll animation whenever the chart leaves the viewport, and
-    // re-sync the (skipped) data before resuming when it returns.
+    // Status updates skip the data while rAF is stopped, so re-sync before resuming.
     visibilityObserver = new IntersectionObserver(
         (entries) => {
             chartOnScreen = entries[0]?.isIntersecting ?? true
@@ -1020,7 +959,6 @@ onMounted(async () => {
         if (name === 'updateStatus') {
             after((onlyRecentStatus: boolean) => {
                 if (!settingsStore.eyeCandy) {
-                    // Non-animated mode: zoom detection via scale vs data bounds comparison
                     if (
                         chart!.scales.x.min != chart!.data[0][0] ||
                         chart!.scales.x.max != chart!.data[0][chart!.data[0].length - 1]
@@ -1028,21 +966,19 @@ onMounted(async () => {
                         isZoomed = true
                         return
                     } else if (isZoomed) {
-                        // zoom has been reset
                         isZoomed = false
-                        initUSeriesData() // reinit everything
+                        initUSeriesData()
                     }
                 }
                 if (onlyRecentStatus) {
                     if (settingsStore.eyeCandy && rafId === null) {
-                        // eyeCandy with rAF paused (user zoomed): do not shift data,
-                        // as it causes the viewport contents to drift under the
+                        // rAF paused by a zoom: shifting data would drift the view under the
                         // fixed zoom scale.
                         return
                     }
                     updateUSeriesData()
                 } else {
-                    initUSeriesData() // reinit everything
+                    initUSeriesData()
                 }
                 if (!settingsStore.eyeCandy) {
                     chart!.setData(uSeriesData, true)
@@ -1070,7 +1006,6 @@ onMounted(async () => {
     height: var(--time-chart-height, calc(100vh - 5.75rem));
 }
 
-// zoom selection style
 #u-plot-chart :deep(.u-select) {
     background: linear-gradient(
         0deg,
@@ -1080,9 +1015,4 @@ onMounted(async () => {
     position: absolute;
     pointer-events: none;
 }
-/** To add a crosshair to the y-axis:
-.chart :deep(.u-hz .u-cursor-y) {
-    border-bottom: v-bind(yCrosshair);
-}
-*/
 </style>

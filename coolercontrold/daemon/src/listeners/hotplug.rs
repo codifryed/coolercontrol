@@ -30,13 +30,14 @@ use tokio::io::unix::{AsyncFd, AsyncFdReadyGuard};
 use tokio::io::Interest;
 use tokio_util::sync::CancellationToken;
 
+/// One plug event (a USB hub, say) fires several uevents in quick succession, each of which would
+/// trigger a slow liquidctl rescan. 5 s still reacts reasonably fast.
 const DEBOUNCE_DURATION: Duration = Duration::from_secs(5);
 /// Standard kernel uevent buffer size. Messages exceeding this are truncated.
 const UEVENT_BUF_SIZE: usize = 4096;
-/// Maximum uevent messages to drain per readable notification. Prevents
-/// starvation if the kernel produces events faster than we consume them.
+/// Bounds the drain per readable notification: prevents starvation if the kernel
+/// produces events faster than we consume them.
 const MAX_DRAIN_PER_WAKE: usize = 256;
-// Static assertions documenting constant relationships.
 const _: () = assert!(UEVENT_BUF_SIZE >= 1024);
 const _: () = assert!(MAX_DRAIN_PER_WAKE > 0);
 
@@ -45,12 +46,6 @@ pub struct DeviceListener {
 }
 
 impl<'s> DeviceListener {
-    /// Creates a new `DeviceListener` that monitors kernel uevents for device
-    /// additions and removals. When an applicable device change is detected,
-    /// a warning is logged and a desktop notification is sent.
-    ///
-    /// Returns a deaf (inactive) listener if the D-Bus env var is disabled or
-    /// the netlink socket cannot be created.
     pub async fn new(
         config: &Config,
         all_devices: AllDevices,
@@ -119,39 +114,31 @@ impl<'s> DeviceListener {
         Ok(listener)
     }
 
-    /// Returns an inactive listener that never detects device changes.
     pub fn deaf() -> Self {
         Self {
             device_changed: Rc::new(Cell::new(false)),
         }
     }
 
-    /// Returns whether any device change has been detected since startup.
     #[allow(dead_code)]
     pub fn has_device_changed(&self) -> bool {
         self.device_changed.get()
     }
 }
 
-/// The listener is disabled when the device events env var explicitly disables
-/// it (set to "0" or "off"). Enabled by default when unset.
 fn is_listener_disabled() -> bool {
     is_listener_disabled_from(env::var(ENV_DEVICE_EVENTS).ok().as_deref())
 }
 
-/// Resolve a raw `ENV_DEVICE_EVENTS` value, `None` when unset. Split from the read so the
-/// branches are testable without writing to the process environment, which is shared with
-/// every other test running at the same time.
+/// Split from the env read so the branches are testable without writing to the process
+/// environment, which is shared with every other test running at the same time.
 fn is_listener_disabled_from(env_device_events: Option<&str>) -> bool {
     let Some(env_device_events) = env_device_events else {
-        // Not set: listener enabled by default.
         return false;
     };
-    // Numeric check first (e.g. "0" disables, any non-zero enables).
     if let Ok(value) = env_device_events.parse::<u8>() {
         return value == 0;
     }
-    // Fall back to string comparison.
     env_device_events.trim().eq_ignore_ascii_case("off")
 }
 
@@ -168,9 +155,6 @@ fn create_netlink_socket() -> Result<OwnedFd> {
     Ok(fd)
 }
 
-/// Captures the set of hwmon base paths that currently have applicable
-/// devices (with fans, temps, or power channels) and are not blacklisted.
-///
 /// A device whose name gets no answer is left out: the hwmon repository skipped it for the same
 /// reason, so a later scan that reads it reports it as new, which it is to the daemon.
 async fn build_hwmon_baseline(identity: &IdentityReader) -> HashSet<PathBuf> {
@@ -196,7 +180,6 @@ fn is_hwmon_applicable(device_name: &str) -> bool {
     true
 }
 
-/// Captures liquidctl device descriptions from the current device map.
 fn build_liquidctl_baseline(all_devices: &AllDevices) -> HashSet<String> {
     let mut baseline = HashSet::with_capacity(all_devices.len());
     for device_lock in all_devices.values() {
@@ -208,9 +191,7 @@ fn build_liquidctl_baseline(all_devices: &AllDevices) -> HashSet<String> {
     baseline
 }
 
-/// Returns the set of device names the user has marked as disabled in
-/// `CCDeviceSettings`. Used to suppress new-device notifications for devices
-/// the daemon is intentionally not using.
+/// Suppresses new-device notifications for devices the daemon is intentionally not using.
 fn collect_disabled_device_names(config: &Config) -> HashSet<String> {
     config
         .get_all_cc_devices_settings()
@@ -218,8 +199,7 @@ fn collect_disabled_device_names(config: &Config) -> HashSet<String> {
         .unwrap_or_default()
 }
 
-/// Pure helper extracted for unit testing: filters disabled entries from
-/// a settings map and returns their names.
+/// Split from the config read for unit testing.
 fn extract_disabled_device_names(
     all_settings: &HashMap<String, CCDeviceSettings>,
 ) -> HashSet<String> {
@@ -230,8 +210,6 @@ fn extract_disabled_device_names(
         .collect()
 }
 
-/// Main event loop: listens for kernel uevents and performs debounced scans.
-///
 /// Trailing-edge debounce: relevant events set or extend a single deadline
 /// while accumulating which device categories (hwmon / liquidctl) were
 /// affected. When the deadline expires all pending categories are scanned
@@ -297,7 +275,6 @@ async fn run_event_loop(
     }
 }
 
-/// Sleeps until the debounce deadline, or waits forever if no deadline set.
 async fn sleep_until_deadline(deadline: Option<Instant>) {
     match deadline {
         Some(dl) => rt::sleep_until(dl).await,
@@ -305,11 +282,6 @@ async fn sleep_until_deadline(deadline: Option<Instant>) {
     }
 }
 
-/// Drains pending uevent messages (up to `MAX_DRAIN_PER_WAKE`), accumulates
-/// which device categories were affected, and sets or extends the debounce
-/// deadline. Liquidctl events are ignored when `lc_available` is false
-/// (the liqctld service is not running).
-///
 /// Readiness is cleared only when the socket reports it is empty, so messages
 /// left past the drain limit wake the loop again at once.
 fn drain_uevents(
@@ -365,7 +337,6 @@ fn is_overrun(err: &std::io::Error) -> bool {
     err.raw_os_error() == Some(Errno::ENOBUFS as i32)
 }
 
-/// Identifies which scan category a uevent is relevant to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum UeventKind {
     Hwmon,
@@ -373,9 +344,8 @@ enum UeventKind {
     Irrelevant,
 }
 
-/// Tracks which device categories have pending events during a debounce
-/// window. A single physical device can generate both hwmon and usb/hidraw
-/// events, so both flags may be set simultaneously.
+/// A single physical device can generate both hwmon and usb/hidraw events, so both flags
+/// may be set simultaneously.
 #[derive(Default)]
 struct PendingScans {
     hwmon: bool,
@@ -383,21 +353,14 @@ struct PendingScans {
 }
 
 impl PendingScans {
-    /// Returns the current flags and resets them.
     fn take(&mut self) -> Self {
         std::mem::take(self)
     }
 }
 
-/// Classifies a raw uevent message by the device category it affects.
-///
 /// Uevent messages from the kernel are formatted as null-byte separated
 /// key=value pairs. The first line is the event path with action prefix
 /// (e.g., "add@/devices/...").
-///
-/// We filter for:
-/// - ACTION: only "add" or "remove"
-/// - SUBSYSTEM: "hwmon" -> Hwmon, "usb"/"hidraw" -> Liquidctl
 fn classify_uevent(buf: &[u8]) -> UeventKind {
     let mut action_relevant = false;
     let mut subsystem: Option<&str> = None;
@@ -414,7 +377,6 @@ fn classify_uevent(buf: &[u8]) -> UeventKind {
                 subsystem = Some(sub);
             }
         }
-        // Short-circuit once both fields are found.
         if action_relevant && subsystem.is_some() {
             break;
         }
@@ -429,11 +391,10 @@ fn classify_uevent(buf: &[u8]) -> UeventKind {
     }
 }
 
-/// Compares current hwmon devices against the baseline. Updates
-/// the baseline whenever the set changes (including changes that only affect
-/// user-disabled devices) so we do not re-process the same diff next scan.
-/// Returns true only when a notification was emitted for a non-disabled
-/// device, since that is what callers track as a real device change.
+/// The baseline updates on any change, including one that only affects user-disabled
+/// devices, so the same diff is not re-processed next scan. Returns true only when a
+/// notification was emitted for a non-disabled device: that is what callers track as a
+/// real device change.
 async fn scan_hwmon_changes(
     baseline: &mut HashSet<PathBuf>,
     reader: &IdentityReader,
@@ -463,7 +424,6 @@ async fn scan_hwmon_changes(
     }
     let mut detected_real = false;
     let mut baseline_changed = false;
-    // Check for added devices.
     for path in &current_applicable {
         if baseline.contains(path).not() {
             baseline_changed = true;
@@ -480,7 +440,6 @@ async fn scan_hwmon_changes(
             detected_real = true;
         }
     }
-    // Check for removed devices.
     for path in baseline.iter() {
         if current_applicable.contains(path).not() {
             baseline_changed = true;
@@ -499,7 +458,6 @@ async fn scan_hwmon_changes(
     detected_real
 }
 
-/// Gets a device name for a removed device path.
 /// The sysfs name file may no longer exist, so fall back to the path itself.
 async fn device_name_for_removed(path: &Path, reader: &IdentityReader) -> String {
     if let Ok(Some(contents)) = reader.text(&path.join("name")).await {
@@ -511,11 +469,7 @@ async fn device_name_for_removed(path: &Path, reader: &IdentityReader) -> String
     path.display().to_string()
 }
 
-/// Compares current liquidctl devices against the baseline. Updates
-/// the baseline whenever the set changes (including changes that only affect
-/// user-disabled devices) so we do not re-process the same diff next scan.
-/// Returns true only when a notification was emitted for a non-disabled
-/// device, since that is what callers track as a real device change.
+/// Same baseline and return contract as `scan_hwmon_changes`.
 async fn scan_liquidctl_changes(
     baseline: &mut HashSet<String>,
     liquidctl_repo: Option<&Rc<LiquidctlRepo>>,
@@ -540,7 +494,6 @@ async fn scan_liquidctl_changes(
     let current_set: HashSet<&String> = current_descriptions.iter().collect();
     let mut detected_real = false;
     let mut baseline_changed = false;
-    // Check for added devices.
     for desc in &current_descriptions {
         if baseline.contains(desc).not() {
             baseline_changed = true;
@@ -552,7 +505,6 @@ async fn scan_liquidctl_changes(
             detected_real = true;
         }
     }
-    // Check for removed devices.
     for desc in baseline.iter() {
         if current_set.contains(desc).not() {
             baseline_changed = true;
@@ -613,16 +565,12 @@ mod tests {
 
     #[test]
     fn deaf_listener_reports_no_changes() {
-        // A deaf listener must always report no changes.
         let listener = DeviceListener::deaf();
         assert!(listener.has_device_changed().not());
     }
 
-    // --- classify_uevent: hwmon events ---
-
     #[test]
     fn hwmon_add_event_classified_as_hwmon() {
-        // Hwmon add events must trigger a hwmon scan.
         let uevent = b"add@/devices/platform/coretemp.0/hwmon/hwmon3\0\
             ACTION=add\0SUBSYSTEM=hwmon\0DEVPATH=/devices/platform\0";
         assert_eq!(classify_uevent(uevent), UeventKind::Hwmon);
@@ -630,13 +578,10 @@ mod tests {
 
     #[test]
     fn hwmon_remove_event_classified_as_hwmon() {
-        // Hwmon remove events must trigger a hwmon scan.
         let uevent = b"remove@/devices/platform/coretemp.0/hwmon/hwmon3\0\
             ACTION=remove\0SUBSYSTEM=hwmon\0DEVPATH=/devices/platform\0";
         assert_eq!(classify_uevent(uevent), UeventKind::Hwmon);
     }
-
-    // --- classify_uevent: liquidctl events ---
 
     #[test]
     fn usb_add_event_classified_as_liquidctl() {
@@ -648,17 +593,13 @@ mod tests {
 
     #[test]
     fn hidraw_add_event_classified_as_liquidctl() {
-        // Hidraw add events cover direct HID device access.
         let uevent = b"add@/devices/pci0000:00/hidraw/hidraw0\0\
             ACTION=add\0SUBSYSTEM=hidraw\0DEVPATH=/devices/pci\0";
         assert_eq!(classify_uevent(uevent), UeventKind::Liquidctl);
     }
 
-    // --- classify_uevent: irrelevant events ---
-
     #[test]
     fn network_add_event_is_irrelevant() {
-        // Network subsystem events have no cooling devices.
         let uevent = b"add@/devices/virtual/net/eth0\0\
             ACTION=add\0SUBSYSTEM=net\0DEVPATH=/devices/virtual\0";
         assert_eq!(classify_uevent(uevent), UeventKind::Irrelevant);
@@ -666,7 +607,6 @@ mod tests {
 
     #[test]
     fn hwmon_change_event_is_irrelevant() {
-        // Only add/remove trigger scans; change events do not.
         let uevent = b"change@/devices/platform/coretemp.0/hwmon/hwmon3\0\
             ACTION=change\0SUBSYSTEM=hwmon\0DEVPATH=/devices/platform\0";
         assert_eq!(classify_uevent(uevent), UeventKind::Irrelevant);
@@ -674,7 +614,6 @@ mod tests {
 
     #[test]
     fn block_device_event_is_irrelevant() {
-        // Block device events are not cooling-related.
         let uevent = b"add@/devices/pci0000:00/block/sda\0\
             ACTION=add\0SUBSYSTEM=block\0DEVPATH=/devices/pci\0";
         assert_eq!(classify_uevent(uevent), UeventKind::Irrelevant);
@@ -682,13 +621,11 @@ mod tests {
 
     #[test]
     fn empty_buffer_is_irrelevant() {
-        // Empty buffers must be safely rejected.
         assert_eq!(classify_uevent(b""), UeventKind::Irrelevant);
     }
 
     #[test]
     fn malformed_buffer_is_irrelevant() {
-        // Non-null-separated data must be safely rejected.
         assert_eq!(
             classify_uevent(b"garbage data with no null bytes"),
             UeventKind::Irrelevant
@@ -697,21 +634,16 @@ mod tests {
 
     #[test]
     fn action_without_subsystem_is_irrelevant() {
-        // A matching action without a matching subsystem is not enough.
         let uevent = b"add@/devices/something\0ACTION=add\0";
         assert_eq!(classify_uevent(uevent), UeventKind::Irrelevant);
     }
 
     #[test]
     fn subsystem_without_action_is_irrelevant() {
-        // A matching subsystem without a matching action (bind != add/remove)
-        // must be rejected.
         let uevent = b"bind@/devices/something\0\
             ACTION=bind\0SUBSYSTEM=hwmon\0";
         assert_eq!(classify_uevent(uevent), UeventKind::Irrelevant);
     }
-
-    // --- is_hwmon_applicable ---
 
     #[test]
     fn blacklisted_hwmon_device_is_not_applicable() {
@@ -721,55 +653,43 @@ mod tests {
 
     #[test]
     fn normal_hwmon_device_is_applicable() {
-        // Standard sensor chips and drive temp monitors are applicable.
         assert!(is_hwmon_applicable("coretemp"));
         assert!(is_hwmon_applicable("nct6775"));
         assert!(is_hwmon_applicable("drivetemp"));
     }
 
-    // --- is_listener_disabled ---
-
     #[test]
     fn listener_disabled_when_env_is_zero() {
-        // ENV_DEVICE_EVENTS="0" explicitly disables the device change listener.
         assert!(is_listener_disabled_from(Some("0")));
     }
 
     #[test]
     fn listener_disabled_when_env_is_off() {
-        // ENV_DEVICE_EVENTS="off" (case-insensitive) disables the device change listener.
         assert!(is_listener_disabled_from(Some("OFF")));
     }
 
     #[test]
     fn listener_enabled_when_env_is_one() {
-        // ENV_DEVICE_EVENTS="1" keeps the device change listener enabled.
         assert!(is_listener_disabled_from(Some("1")).not());
     }
 
     #[test]
     fn listener_enabled_when_env_is_unset() {
-        // Unset is the ordinary case: the listener runs.
         assert!(is_listener_disabled_from(None).not());
     }
 
-    // --- debounce: single deadline with pending flags ---
-
     #[test]
     fn hwmon_event_marks_only_hwmon_pending() {
-        // A hwmon uevent must mark hwmon pending but not liquidctl.
         let pending = PendingScans {
             hwmon: true,
             ..Default::default()
         };
-        // Simulate classify_uevent returning Hwmon.
         assert!(pending.hwmon);
         assert!(pending.liquidctl.not());
     }
 
     #[test]
     fn liquidctl_event_marks_only_liquidctl_pending() {
-        // A usb/hidraw uevent must mark liquidctl pending but not hwmon.
         let pending = PendingScans {
             liquidctl: true,
             ..Default::default()
@@ -780,7 +700,6 @@ mod tests {
 
     #[test]
     fn mixed_events_mark_both_pending() {
-        // A device generating both hwmon and usb events must mark both.
         let pending = PendingScans {
             hwmon: true,
             liquidctl: true,
@@ -791,8 +710,6 @@ mod tests {
 
     #[test]
     fn take_resets_pending_flags() {
-        // After the debounce fires, take() returns current flags and
-        // resets to default so the next window starts clean.
         let mut pending = PendingScans {
             hwmon: true,
             liquidctl: true,
@@ -806,18 +723,12 @@ mod tests {
 
     #[test]
     fn events_extend_deadline_without_immediate_scan() {
-        // Subsequent events extend the deadline but never trigger an
-        // immediate scan (trailing-edge only).
         let mut deadline: Option<Instant> = Some(Instant::now() + DEBOUNCE_DURATION);
         let old = deadline.unwrap();
-        // Simulate a second relevant event arriving.
         deadline = Some(Instant::now() + DEBOUNCE_DURATION);
-        // Deadline was extended.
         assert!(deadline.unwrap() >= old);
     }
 
-    // --- drain_uevents: socket readiness ---
-    //
     // A nonblocking Unix datagram pair stands in for the netlink socket: same
     // datagram reads, same readiness, no privileges or real uevents needed.
 
@@ -849,7 +760,6 @@ mod tests {
 
     #[test]
     fn drain_reads_queued_uevents_and_clears_readiness() {
-        // One wake reads every queued uevent, then waits for the next one.
         crate::rt::test_runtime(async {
             use futures_util::FutureExt;
             let (sender, receiver) = uevent_socket_pair();
@@ -873,7 +783,6 @@ mod tests {
 
     #[test]
     fn drain_of_irrelevant_uevents_sets_no_deadline() {
-        // Uevents from other subsystems wake the loop but schedule no scan.
         crate::rt::test_runtime(async {
             let (sender, receiver) = uevent_socket_pair();
             send_uevent(&sender, NET_ADD);
@@ -890,7 +799,6 @@ mod tests {
 
     #[test]
     fn drain_past_limit_stays_ready_for_the_rest() {
-        // Uevents left past the drain limit must not wait for a new uevent.
         crate::rt::test_runtime(async {
             use futures_util::FutureExt;
             let (sender, receiver) = uevent_socket_pair();
@@ -914,16 +822,12 @@ mod tests {
 
     #[test]
     fn only_enobufs_is_an_overrun() {
-        // An overrun forces a full scan; other read errors do not.
         assert!(is_overrun(&std::io::Error::from(Errno::ENOBUFS)));
         assert!(is_overrun(&std::io::Error::from(Errno::EAGAIN)).not());
         assert!(is_overrun(&std::io::Error::other("not an errno")).not());
     }
 
-    // --- extract_disabled_device_names ---
-
     fn make_cc_settings(name: &str, disable: bool) -> CCDeviceSettings {
-        // Builds a minimal CCDeviceSettings for tests.
         CCDeviceSettings {
             name: name.to_string(),
             disable,
@@ -933,7 +837,6 @@ mod tests {
 
     #[test]
     fn extract_disabled_returns_only_disabled_device_names() {
-        // Only entries with disable=true should appear in the returned set.
         let mut settings = HashMap::new();
         settings.insert("uid-a".to_string(), make_cc_settings("Kraken X63", false));
         settings.insert("uid-b".to_string(), make_cc_settings("Disabled Pump", true));
@@ -949,7 +852,6 @@ mod tests {
 
     #[test]
     fn extract_disabled_returns_empty_for_no_entries() {
-        // An empty settings map yields an empty disabled set.
         let settings: HashMap<String, CCDeviceSettings> = HashMap::new();
         let disabled = extract_disabled_device_names(&settings);
         assert!(disabled.is_empty());
@@ -957,7 +859,6 @@ mod tests {
 
     #[test]
     fn extract_disabled_returns_empty_when_none_disabled() {
-        // All-enabled settings yield an empty disabled set.
         let mut settings = HashMap::new();
         settings.insert("uid-a".to_string(), make_cc_settings("Device A", false));
         settings.insert("uid-b".to_string(), make_cc_settings("Device B", false));
@@ -965,8 +866,6 @@ mod tests {
         assert!(disabled.is_empty());
     }
 
-    // --- scan filter behavior ---
-    //
     // The scan_*_changes functions touch sysfs and the notification handle, so
     // they cannot be invoked directly from a unit test. These tests cover the
     // pure decision logic (`disabled_names.contains(...)`) that gates whether a
@@ -974,7 +873,6 @@ mod tests {
 
     #[test]
     fn disabled_name_in_set_suppresses_notification() {
-        // If a scanned device's name is in the disabled set, no notification.
         let mut disabled = HashSet::new();
         disabled.insert("Disabled Liquidctl".to_string());
         let scanned = "Disabled Liquidctl";
@@ -983,7 +881,6 @@ mod tests {
 
     #[test]
     fn name_not_in_disabled_set_allows_notification() {
-        // A scanned device not in the disabled set must trigger notification.
         let mut disabled = HashSet::new();
         disabled.insert("Some Other Device".to_string());
         let scanned = "Real New Device";

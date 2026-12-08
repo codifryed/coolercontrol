@@ -38,28 +38,23 @@ const std::string SETTING_GROUP_ACCESS_TOKEN_IDS = "daemonAccessTokenIds";
 // Strings the UI pushes over IPC for Qt-rendered dialogs, cached so a discarded
 // renderer does not have to be asked.
 const std::string SETTING_GROUP_TRANSLATIONS = "translations";
-// Whether the user has been shown the one-time close-to-tray prompt.
 const std::string SETTING_CLOSE_PROMPT_SHOWN = "closePromptShown";
-// Identity and label of the sensors pinned in the UI, pushed over IPC.
 // Pinned sensors belong to one daemon, so they are stored per host:port under this
 // group. The name differs from the legacy key below on purpose: QSettings::remove takes
 // a whole subtree, so sharing the name would wipe every other daemon on each write.
 const std::string SETTING_GROUP_PINNED_SENSORS = "trayPinnedSensors";
 const std::string SETTING_PINNED_SENSORS_LEGACY = "pinnedSensors";
-// Require a normally valid TLS certificate. Off by default, because the daemon ships a
-// self-signed one and the common case is a loopback connection.
+// Off by default: the daemon ships a self-signed certificate and the common case is a
+// loopback connection.
 const std::string SETTING_TLS_STRICT = "tlsStrict";
-// SHA-256 pins accepted by the user for remote daemons, keyed by host:port.
 const std::string SETTING_GROUP_TLS_PINS = "tlsPins";
-// The saved daemon list, as a QSettings array. Which entry is live is not stored here:
-// that stays in the flat address keys above, so older builds keep working and there is
-// no index to repair when the list changes. See connections.h.
+// Which entry is live is not stored here: see connections.h.
 const std::string SETTING_GROUP_CONNECTIONS = "daemonConnections";
 const std::string DEFAULT_DAEMON_ADDRESS = "localhost";
 constexpr int DEFAULT_DAEMON_PORT = 11987;
 constexpr bool DEFAULT_DAEMON_SSL_ENABLED = true;
 constexpr int DEFAULT_CONNECTION_TIMEOUT_MS = 8000;
-// 2s is good at startup, so as not to hit the daemon with lots of requests at once (+UI)
+// Spaced so startup does not hit the daemon with many requests at once alongside the UI.
 constexpr int DEFAULT_CONNECTION_RETRY_INTERVAL_MS = 2000;
 // Backoff for an event stream the daemon answers but refuses. The daemon is reachable,
 // so retrying at the connection interval forever only produces noise.

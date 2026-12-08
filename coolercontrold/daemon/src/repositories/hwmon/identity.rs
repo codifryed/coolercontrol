@@ -30,8 +30,7 @@ const STALLED_DEVICES_MAX: usize = 32;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Stalled;
 
-/// Says a device was skipped because an identity read got no answer. A warning: the device is
-/// missing from the app until the next start.
+/// A warning: the device is missing from the app until the next start.
 pub fn log_skipped(device: &dyn Display, path: &Path) {
     warn!(
         "Skipping {device} at {} for this start: reading its identity got no answer. It is read \
@@ -40,8 +39,7 @@ pub fn log_skipped(device: &dyn Display, path: &Path) {
     );
 }
 
-/// As `log_skipped`, for every device of one driver, when a read they all depend on, named by
-/// `what`, got no answer.
+/// `what` names the read every device of the driver depends on.
 pub fn log_driver_skipped(driver: &str, what: &str) {
     warn!(
         "Skipping every {driver} device for this start: reading {what} got no answer. It is read \
@@ -49,8 +47,6 @@ pub fn log_driver_skipped(driver: &str, what: &str) {
     );
 }
 
-/// Reads identity attributes for one init, or for the hotplug listener, on a worker of its own.
-///
 /// The worker starts on the first read, so an init whose attributes are all cached already (the
 /// `uevent` cache) starts none, and it ends when the reader is dropped.
 ///
@@ -72,8 +68,8 @@ pub struct IdentityReader {
 }
 
 impl IdentityReader {
-    /// A reader whose worker, `ccio-<owner>`, starts on the first read. Without a thread it reads
-    /// inline, as `DeviceIo` does: the isolation is lost, not the devices.
+    /// Without a thread it reads inline, as `DeviceIo` does: the isolation is lost, not the
+    /// devices.
     #[must_use]
     pub fn start(owner: &'static str, reply_timeout: Duration) -> Self {
         Self::over(None, owner, reply_timeout, DeviceIo::isolated_or_inline)
@@ -96,7 +92,6 @@ impl IdentityReader {
         }
     }
 
-    /// Reads on the caller's runtime, for tests.
     #[cfg(test)]
     #[must_use]
     pub fn inline() -> Self {
@@ -105,15 +100,13 @@ impl IdentityReader {
         })
     }
 
-    /// Reads through `io`, and through `restart`'s workers after a stall, for tests.
     #[cfg(test)]
     #[must_use]
     pub fn with_io(io: DeviceIo, restart: fn(&'static str, Duration) -> DeviceIo) -> Self {
         Self::over(Some(io), "test", Duration::from_secs(1), restart)
     }
 
-    /// The current worker, started if there is none. A clone, so no borrow is held across a read:
-    /// a stall drops the worker.
+    /// A clone, so no borrow is held across a read: a stall drops the worker.
     fn io(&self) -> DeviceIo {
         self.io
             .borrow_mut()
@@ -121,8 +114,7 @@ impl IdentityReader {
             .clone()
     }
 
-    /// One attribute as text. `Ok(None)` when it is absent or unreadable, which callers treat as
-    /// they always have.
+    /// `Ok(None)` when the attribute is absent or unreadable.
     ///
     /// # Errors
     ///
@@ -137,7 +129,7 @@ impl IdentityReader {
         }
     }
 
-    /// One attribute as raw bytes, for binary pages such as SCSI VPD. As `text` otherwise.
+    /// For binary pages such as SCSI VPD. As `text` otherwise.
     ///
     /// # Errors
     ///
@@ -152,8 +144,8 @@ impl IdentityReader {
         }
     }
 
-    /// Sorts a failed read into absent or stalled. An absent attribute is the common case and
-    /// stays quiet; the caller names the device a stall skips.
+    /// An absent attribute is the common case and stays quiet; the caller names the device a stall
+    /// skips.
     fn unread<T>(&self, path: &Path, err: &anyhow::Error) -> Result<Option<T>, Stalled> {
         if device_io::is_unanswered(err).not() {
             return Ok(None);
@@ -167,7 +159,6 @@ impl IdentityReader {
         Err(Stalled)
     }
 
-    /// Whether `path` belongs to a device that stalled, or the reader has given up on new ones.
     fn is_stalled(&self, path: &Path) -> bool {
         let stalled = self.stalled.borrow();
         debug_assert!(stalled.len() <= STALLED_DEVICES_MAX);
@@ -178,8 +169,6 @@ impl IdentityReader {
         stalled.iter().any(|stalled| device.starts_with(stalled))
     }
 
-    /// Remembers the device, and drops the worker parked in the kernel so the next read starts a
-    /// fresh one.
     fn record_stall(&self, path: &Path) {
         let mut stalled = self.stalled.borrow_mut();
         // Reads in flight together can each stall past the check in `is_stalled`.
@@ -226,9 +215,6 @@ mod tests {
 
     #[test]
     fn an_answered_read_is_its_contents_and_an_absent_one_is_none() {
-        // Goal: an attribute that is there reads as its contents, and one that is absent or not
-        // text reads as `None`, exactly as callers treated a failed read before. Method: read a
-        // text file, a binary file and a missing one inline.
         crate::rt::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("serial"), "S5GXNX0R\n").unwrap();
@@ -249,8 +235,6 @@ mod tests {
 
     #[test]
     fn a_reader_starts_no_worker_until_its_first_read() {
-        // Goal: an init whose attributes are all cached starts no thread. Method: create a reader,
-        // check it holds no worker, then read once and check it does.
         crate::rt::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("name"), "k10temp\n").unwrap();
@@ -266,9 +250,6 @@ mod tests {
 
     #[test]
     fn a_read_with_no_answer_stalls_and_the_next_device_gets_a_fresh_worker() {
-        // Goal: a stall is reported as one, never as an absent attribute, and does not stall the
-        // devices read after it. Method: read one device through a wedged worker whose
-        // replacement answers, then another device.
         crate::rt::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let other = dir.path().join("hwmon1");
@@ -288,9 +269,7 @@ mod tests {
 
     #[test]
     fn a_device_that_stalled_is_not_read_again() {
-        // Goal: a wedged device costs one worker, not one per read: its later reads stall at
-        // once, its `device` directory included, while another device is still read. Method:
-        // stall one device, then read it again through workers that would answer.
+        // A wedged device must cost one worker, not one per read.
         crate::rt::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let device = dir.path().join("hwmon0");
@@ -314,9 +293,6 @@ mod tests {
 
     #[test]
     fn a_reader_gives_up_once_too_many_devices_stalled() {
-        // Goal: the parked workers are bounded, and once the limit is reached every read stalls
-        // without waiting out another timeout. Method: replace a wedged worker with workers that
-        // never answer, one stall per device up to the limit, then a device that would answer.
         crate::rt::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("name"), "k10temp\n").unwrap();
@@ -335,9 +311,6 @@ mod tests {
 
     #[test]
     fn a_stalled_device_that_left_is_read_again() {
-        // Goal: a long-lived reader forgets a stalled device once its path is gone, so a device
-        // that reappears there is read, while one still present stays skipped. Method: stall two
-        // devices, then forget all but one.
         crate::rt::test_runtime(async {
             let (wedged, _rx) = DeviceIo::wedged_for_test(WEDGE_TIMEOUT);
             let reader = IdentityReader::with_io(wedged, gone);

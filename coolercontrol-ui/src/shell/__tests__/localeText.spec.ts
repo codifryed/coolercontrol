@@ -5,8 +5,7 @@
 // expected, so they are also where a Trojan Source style reordering attack
 // would be least likely to be noticed in review. GitLab's SAST no longer scans
 // them: its BiDi rule reported the Arabic locale purely for being right to
-// left, which is what Arabic is. This checks the actual thing that rule was
-// reaching for, and only that.
+// left.
 
 import { describe, expect, it } from 'vitest'
 
@@ -17,20 +16,16 @@ const localeSources = import.meta.glob('../../i18n/locales/*.ts', {
 }) as Record<string, string>
 
 /**
- * The explicit formatting characters, which open a directional scope that runs
- * until it is popped and so can reorder whole spans of a line (CVE-2021-42574).
- * A translation never needs one: the renderer applies the Unicode bidirectional
- * algorithm on its own.
+ * These open a directional scope that runs until it is popped and so can
+ * reorder whole spans of a line (CVE-2021-42574). A translation never needs
+ * one: the renderer applies the Unicode bidirectional algorithm on its own.
  *
- * The implicit marks (LRM, RLM, ALM) are deliberately absent. They are ordinary
- * typography in a mixed-direction string, where they settle which way the
- * neutral characters around an embedded Latin word lean, and the Arabic locale
- * uses one for exactly that. They open no scope, so they cannot carry the
- * attack this guards against.
+ * The implicit marks (LRM, RLM, ALM) are deliberately absent: they open no
+ * scope, and the Arabic locale uses one to settle which way the neutral
+ * characters around an embedded Latin word lean.
  *
- * Held as code points rather than literals. A literal here is invisible in an
- * editor, and it makes this file itself trip every Trojan Source scanner that
- * looks for the raw characters.
+ * Code points rather than literals: a literal is invisible in an editor and
+ * makes this file trip every Trojan Source scanner.
  */
 const BIDI_FORMATTING: Array<[number, string]> = [
     [0x202a, 'LEFT-TO-RIGHT EMBEDDING'],

@@ -37,8 +37,7 @@ interface Props {
 const props = defineProps<Props>()
 
 const deviceStore = useDeviceStore()
-// We need to use the raw state to watch for changes, as the pinia reactive proxy isn't properly
-// reacting to changes from Vue's shallowRef & triggerRef anymore.
+// Watch the raw state: the pinia proxy does not react to shallowRef and triggerRef changes.
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 const colors = useThemeColorsStore()
@@ -52,7 +51,6 @@ const memberProfiles: Ref<Array<Profile>> = ref(
         .filter((profile) => props.profile.member_profile_uids.includes(profile.uid))
         .flatMap((profile) => {
             if (profile.p_type === ProfileType.Mix) {
-                // Flatten Mix members into their Graph sub-members for display
                 return settingsStore.profiles.filter((p) =>
                     profile.member_profile_uids.includes(p.uid),
                 )
@@ -89,8 +87,7 @@ if (profileTempMax > 50 && currentAxisTempMax > 100) {
 const axisXTempMin: number = currentAxisTempMin
 const axisXTempMax: number = currentAxisTempMax
 
-// Clamp the live temp indicator to the visible axis range so the line and its
-// label stay pinned to the nearest edge instead of disappearing off-chart.
+// Pins the live temp line and its label to the nearest edge instead of leaving the chart.
 const clampTemp = (temp: number): number => Math.min(Math.max(temp, axisXTempMin), axisXTempMax)
 
 interface LineData {
@@ -98,7 +95,7 @@ interface LineData {
 }
 
 const deviceDutyLineData: [LineData, LineData] = [{ value: [] }, { value: [] }]
-// each member profile will have a tempLine and a GraphLine with the same array index
+// Each member profile's tempLine and graphLine share its array index.
 // @ts-ignore
 const tempLineData: [[LineData, LineData]] = []
 const graphLineData: Array<Array<LineData>> = []
@@ -126,16 +123,6 @@ const getTempLineColor = (profileIndex: number): string => {
         colors.themeColors.yellow
     )
 }
-// todo: this could be useful later:
-// const getTempLineColorWithAlpha = (profileIndex: number, hexAlpha: string): string => {
-//     const color: string = getTempLineColor(profileIndex)
-//     if (color.startsWith('rgb(')) {
-//         const decimalAlpha = parseInt(hexAlpha, 16) / 255
-//         return color.replace('rgb', 'rgba').replace(')', `,${decimalAlpha})`)
-//     } else {
-//         return `${color}${hexAlpha}`
-//     }
-// }
 
 const getDuty = (): number => {
     return Number(
@@ -192,14 +179,13 @@ const calcLineShadowSize = (profileIndex: number): number => {
 const profileTitle = (): string => {
     let title = `Applied Profile: ${getProfileDisplayName(props.profile)}`
     if (deviceStore.isSafariWebKit()) {
-        // add some extra length for WebKit to keep default profile text all linkable
+        // Padding keeps the whole title linkable on WebKit.
         title = title + '                      '
     }
     return title
 }
 const option = {
     title: {
-        // probably no longer needed due to the control wizard:
         show: false,
         text: profileTitle(),
         link: props.profile.uid !== '0' ? '' : undefined,
@@ -214,7 +200,6 @@ const option = {
             textShadowBlur: 10,
         },
         triggerEvent: props.profile.uid !== '0',
-        // z: 0,
     },
     grid: {
         show: false,
@@ -278,7 +263,6 @@ const option = {
     animationDurationUpdate: 200,
 }
 
-// series is dynamic and dependent on member profiles
 for (let i = 0; i < memberProfiles.value.length; i++) {
     option.series.push(
         // @ts-ignore
@@ -457,7 +441,6 @@ const handleGraphClick = (params: any): void => {
         if (props.profile.uid == '0') {
             return
         }
-        // handle click on Profile Title in graph:
         router.push({ name: 'profiles', params: { profileUID: props.profile.uid } })
     }
 }

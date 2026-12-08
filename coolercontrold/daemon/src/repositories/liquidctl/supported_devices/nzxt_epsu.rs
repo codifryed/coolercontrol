@@ -10,7 +10,6 @@ use crate::repositories::liquidctl::supported_devices::device_support::DeviceSup
 
 #[derive(Debug)]
 pub struct NzxtEPsuSupport;
-// nzxt_epsu.py
 
 impl NzxtEPsuSupport {
     pub fn new() -> Self {
@@ -24,12 +23,12 @@ impl DeviceSupport for NzxtEPsuSupport {
     }
 
     fn extract_info(&self, device_response: &DeviceResponse) -> DeviceInfo {
-        // fan control currently no supported
+        // liquidctl's nzxt_epsu driver rejects every speed command.
         let channels = HashMap::new();
         DeviceInfo {
             channels,
             lighting_speeds: Vec::new(),
-            temp_min: 20, // device has temp
+            temp_min: 20,
             temp_max: 100,
             driver_info: DriverInfo {
                 drv_type: DriverType::Liquidctl,

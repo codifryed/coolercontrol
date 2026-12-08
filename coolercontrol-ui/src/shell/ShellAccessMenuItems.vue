@@ -3,8 +3,7 @@
   SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-<!-- Access (auth) menu rows, shared by the desktop rail and the mobile header overflow.
-     Render inside a UiDropdownMenu. -->
+<!-- Render inside a UiDropdownMenu. -->
 
 <script setup lang="ts">
 // @ts-ignore

@@ -9,10 +9,8 @@ import { type DeviceLineProperties, tooltipPlugin } from '@/components/u-plot-pl
 // uPlot reads matchMedia at import, which jsdom lacks. The tooltip only needs its types.
 vi.mock('uplot', () => ({ default: {} }))
 
-// The chart tooltip is built as a markup string and assigned to innerHTML. Its line name
-// is a sensor or channel label, which originates from hwmon, a liquidctl device, a service
-// plugin, or the user's own name overrides. None of those are trusted to be markup-free,
-// and the tooltip renders same-origin against a daemon that writes to hardware as root.
+// The tooltip is assigned to innerHTML and renders same-origin against a daemon that writes
+// to hardware as root, so untrusted labels must never become markup.
 describe('chart tooltip escaping', () => {
     it('neutralises markup in a line name', () => {
         expect(escapeHtml('<img src=x onerror="alert(1)">')).toBe(

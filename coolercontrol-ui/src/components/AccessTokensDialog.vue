@@ -131,15 +131,14 @@ function expiryStatus(expiresAt: string | null): { label: string; severity: stri
     return { label: t('auth.active'), severity: 'success' }
 }
 
-// Bridge the Date model to a native datetime-local input (local-time string).
+// datetime-local takes a local-time string, not toISOString's UTC.
 const pad = (n: number): string => String(n).padStart(2, '0')
 const toLocalInput = (date: Date): string =>
     `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 const nowLocal = toLocalInput(new Date())
-// Date-picker locale precedence: the UI language is the ultimate decider; when it
-// carries no region (e.g. plain 'en'/'de'), borrow the region from the OS locale
-// as a fallback. (Chromium only exposes the OS language-locale here, not a
-// separate regional-format setting, so that is the best fallback available.)
+// The UI language decides; when it has no region (plain 'en'), borrow the OS
+// locale's region. Chromium exposes only the OS language-locale, not a separate
+// regional-format setting.
 const dateLocale = computed<string>(() => {
     try {
         const ui = new Intl.Locale(locale.value)
@@ -161,7 +160,6 @@ onMounted(loadTokens)
 </script>
 
 <template>
-    <!-- Created token alert -->
     <div
         v-if="createdToken"
         class="relative mb-4 rounded-lg border-l-4 border-warning bg-warning/10 p-4 pr-10 text-text-color"
@@ -190,7 +188,6 @@ onMounted(loadTokens)
         </div>
     </div>
 
-    <!-- Create form -->
     <div class="mt-6 mb-4 flex items-end gap-3">
         <div class="flex-grow">
             <label for="token-label" class="mb-1 ml-1 block text-sm text-text-color-secondary">{{
@@ -229,7 +226,6 @@ onMounted(loadTokens)
         </UiButton>
     </div>
 
-    <!-- Token list -->
     <UiTable bordered>
         <template #head>
             <tr>

@@ -24,8 +24,6 @@ use crate::paths;
 use crate::setting::{ProfileUID, Setting, SettingKind};
 use crate::{cc_fs, AllDevices};
 
-/// The `ModeController` is responsible for managing mode snapshots of all the device settings and
-/// applying them when appropriate.
 pub struct ModeController {
     config: Rc<Config>,
     all_devices: AllDevices,
@@ -40,7 +38,6 @@ pub struct ModeController {
 }
 
 impl ModeController {
-    /// Initializes the `ModeController` and fills it with data from the Mode configuration file.
     pub async fn init(
         config: Rc<Config>,
         all_devices: AllDevices,
@@ -64,23 +61,16 @@ impl ModeController {
         Ok(mode_controller)
     }
 
-    /// Sets the `ModeHandle` for the `ModeController`.
-    ///
-    /// The `ModeHandle` is used to broadcast notifications when a mode is activated.
     pub fn set_mode_handle(&self, mode_handle: ModeHandle) {
         self.mode_handle.replace(Some(mode_handle));
     }
 
-    /// The `ModeHandle`, once the API has set it. `None` before `start_server` has run.
-    ///
-    /// The handle is `Send` while the controller is not, so this is how off-thread callers such
-    /// as the power profile listener activate a Mode through the actor rather than reaching into
-    /// the controller directly.
+    /// `None` before `start_server` has run. The handle is `Send` while the controller is not, so
+    /// off-thread callers such as the power profile listener activate a Mode through it.
     pub fn mode_handle(&self) -> Option<ModeHandle> {
         self.mode_handle.borrow().clone()
     }
 
-    /// Apply all saved device settings to the devices if the `apply_on_boot` setting is true
     pub async fn handle_settings_at_boot(&self) {
         if self
             .config
@@ -98,11 +88,8 @@ impl ModeController {
         }
     }
 
-    /// Spawns one task per device onto `scope` that applies that device's
-    /// saved settings sequentially. Per-device parallelism: settings on the
-    /// same device serialize at the device's permit, so spawning per channel
-    /// would not gain throughput. The caller awaits its scope, then reads
-    /// `all_successful` to decide whether to clear active modes.
+    /// One task per device: settings on the same device serialize at the device's permit, so
+    /// spawning per channel would not gain throughput.
     pub fn apply_all_saved_device_settings<'s>(
         &'s self,
         scope: &'s Scope<'s, 's, Rc<Cell<bool>>>,
@@ -114,8 +101,7 @@ impl ModeController {
             return all_successful;
         }
         info!("Applying all saved device settings");
-        // we loop through all currently present devices so that we don't apply settings
-        //  to devices that are no longer there.
+        // Only present devices, so settings are not applied to devices that are no longer there.
         for uid in self.all_devices.keys() {
             match self.config.get_device_settings(uid) {
                 Ok(settings) => {
@@ -149,7 +135,6 @@ impl ModeController {
         all_successful
     }
 
-    /// Reads the Mode configuration file and fills the Modes `HashMap` and Mode Order Vec.
     async fn fill_data_from_mode_config_file(&self) -> Result<()> {
         if self.config_file.is_usable().not() {
             warn!("Modes are off: the Modes configuration file is invalid.");
@@ -201,7 +186,6 @@ impl ModeController {
         self.modes.borrow().get(mode_uid).cloned()
     }
 
-    /// Returns the currently active Modes.
     pub fn get_active_modes(&self) -> ActiveModesDto {
         ActiveModesDto {
             current_mode_uid: self.active_modes.borrow().current.clone(),
@@ -209,8 +193,8 @@ impl ModeController {
         }
     }
 
-    /// Clears the active Modes. Nothing is saved or broadcast when none was active, since every
-    /// setting write lands here and each broadcast makes all UIs reload their device settings.
+    /// Nothing is saved or broadcast when none was active: every setting write lands here and
+    /// each broadcast makes all UIs reload their device settings.
     pub async fn clear_active_modes(&self) {
         let active_modes_changed = self.active_modes.borrow_mut().clear();
         if active_modes_changed.not() {
@@ -226,8 +210,6 @@ impl ModeController {
         self.active_modes.borrow_mut().mode_activated(mode_uid);
     }
 
-    /// Takes a Mode UID and applies all it's saved settings, making it the active Mode.
-    /// This method handles several edge cases and unknowns.
     pub async fn activate_mode(&self, mode_uid: &UID) -> Result<()> {
         let Some(mode) = self.modes.borrow().get(mode_uid).cloned() else {
             return Err(CCError::NotFound {
@@ -327,8 +309,7 @@ impl ModeController {
                 .contains_key(saved_setting_channel_name)
                 .not()
             {
-                // There are settings applied to a channel that the Mode doesn't contain.
-                // We reset these settings - as no setting in a Mode == default settings.
+                // No setting in a Mode means defaults, so a channel the Mode lacks is reset.
                 let engine = Rc::clone(&self.engine);
                 let config = Rc::clone(&self.config);
                 let device_uid = device_uid.clone();
@@ -359,14 +340,14 @@ impl ModeController {
     ) {
         for (channel_name, setting) in mode_device_settings {
             if saved_device_settings_map.get(channel_name) == Some(setting) {
-                continue; // no need to apply if the setting is the same
+                continue;
             }
             if channel_is_available(&self.all_devices, device_uid, channel_name).not() {
                 warn!(
                     "This Mode contains a Channel: {channel_name} that the device no longer \
                     offers. Please update your Mode to remove this channel."
                 );
-                continue; // do not attempt to apply a setting for a channel that isn't there
+                continue;
             }
             let engine = Rc::clone(&self.engine);
             let config = Rc::clone(&self.config);
@@ -395,8 +376,6 @@ impl ModeController {
         }
     }
 
-    /// Creates a new Mode with the given name and all current device settings.
-    /// This will also essentially duplicate a currently active Mode.
     pub async fn create_mode(&self, name: String) -> Result<Mode> {
         let all_device_settings = self.get_all_device_settings()?;
         let mode_uid = Uuid::new_v4().to_string();
@@ -406,7 +385,6 @@ impl ModeController {
             all_device_settings,
         };
         {
-            // force a lock release after inserting
             self.modes
                 .borrow_mut()
                 .insert(mode_uid.clone(), mode.clone());
@@ -422,7 +400,6 @@ impl ModeController {
         Ok(mode)
     }
 
-    /// Duplicates a Mode with the given Mode UID.
     pub async fn duplicate_mode(&self, mode_uid_to_dup: &UID) -> Result<Mode> {
         let new_mode = {
             let modes_lock = self.modes.borrow();
@@ -438,7 +415,6 @@ impl ModeController {
             }
         };
         {
-            // force a lock release after inserting
             self.modes
                 .borrow_mut()
                 .insert(new_mode.uid.clone(), new_mode.clone());
@@ -448,7 +424,6 @@ impl ModeController {
         Ok(new_mode)
     }
 
-    /// Returns a Mode-style `HashMap` of all current device settings.
     fn get_all_device_settings(&self) -> Result<HashMap<UID, HashMap<ChannelName, Setting>>> {
         let mut all_device_settings = HashMap::new();
         let all_current_device_settings = self.config.get_all_devices_settings()?;
@@ -462,7 +437,6 @@ impl ModeController {
         Ok(all_device_settings)
     }
 
-    /// Updates the Mode's name (currently)
     pub async fn update_mode(&self, mode_uid: &UID, name: String) -> Result<()> {
         {
             let mut modes_lock = self.modes.borrow_mut();
@@ -477,7 +451,6 @@ impl ModeController {
         Ok(())
     }
 
-    /// Updates the Mode with the given UID with all current device settings.
     pub async fn update_mode_with_current_settings(&self, mode_uid: &UID) -> Result<Mode> {
         let mode = {
             let mut modes_lock = self.modes.borrow_mut();
@@ -499,7 +472,6 @@ impl ModeController {
         Ok(mode)
     }
 
-    /// Updates the Mode order with the given list of Mode UIDs.
     pub async fn update_mode_order(&self, mode_uids: Vec<UID>) -> Result<()> {
         {
             let mut mode_order_lock = self.mode_order.borrow_mut();
@@ -532,7 +504,6 @@ impl ModeController {
         Ok(())
     }
 
-    /// Deletes a mode from the `ModeController` with the given Mode UID.
     pub async fn delete_mode(&self, mode_uid: &UID) -> Result<()> {
         if self.modes.borrow().contains_key(mode_uid).not() {
             return Err(CCError::NotFound {
@@ -565,8 +536,6 @@ impl ModeController {
         Ok(())
     }
 
-    /// Drops any power profile mapping that pointed at the deleted Mode.
-    ///
     /// The API rejects a mapping to a Mode that does not exist, but that only holds at write
     /// time. Without this, deleting a mapped Mode leaves an entry that silently does nothing the
     /// next time the system switches to that profile.
@@ -590,7 +559,6 @@ impl ModeController {
         Ok(())
     }
 
-    /// Saves the current Modes data to the Mode configuration file.
     async fn save_modes_data(&self) -> Result<()> {
         self.config_file.ensure_usable()?;
         let mode_config = ModeConfigFile {
@@ -603,18 +571,6 @@ impl ModeController {
         self.config_file.write(mode_config_json).await
     }
 
-    /// Handles the deletion of a profile by removing references to it from other modes.
-    ///
-    /// This function takes the UID of the deleted profile and removes any settings that reference
-    /// it from all modes.
-    ///
-    /// # Parameters
-    ///
-    /// * `profile_uid`: The `ProfileUID` of the profile that was deleted.
-    ///
-    /// # Returns
-    ///
-    /// A `Result` containing `()`, indicating that the deletion was successful.
     pub async fn profile_deleted(&self, profile_uid: &ProfileUID) -> Result<()> {
         let settings_to_delete = self.search_for_deleted_profile(profile_uid);
         self.remove_affected_settings(settings_to_delete);
@@ -622,22 +578,6 @@ impl ModeController {
         Ok(())
     }
 
-    /// Removes settings that reference a deleted profile from all modes.
-    ///
-    /// This function takes a vector of tuples, where each tuple contains the mode UID, device UID,
-    /// and channel name of a setting that references a deleted profile. It then removes these
-    /// settings from the corresponding modes.
-    ///
-    /// # Parameters
-    ///
-    /// * `settings_to_delete`: A vector of tuples containing the mode UID, device UID, and channel name of settings
-    ///   to remove.
-    ///
-    /// # Behavior
-    ///
-    /// This function iterates over the `settings_to_delete` vector and removes the corresponding
-    /// settings from the modes. If a mode's device settings become empty after removing a setting,
-    /// the device settings are also removed.
     fn remove_affected_settings(&self, settings_to_delete: Vec<(String, String, String)>) {
         let mut modes = self.modes.borrow_mut();
         for (mode_uid, device_uid, channel_name) in settings_to_delete {
@@ -654,24 +594,7 @@ impl ModeController {
         }
     }
 
-    /// Searches for and returns a list of tuples containing the mode UID, device UID,
-    /// and channel name for settings that reference a deleted profile UID.
-    ///
-    /// # Arguments
-    ///
-    /// * `profile_uid` - A reference to the `ProfileUID` that has been deleted.
-    ///
-    /// # Returns
-    ///
-    /// A vector of tuples, where each tuple contains:
-    /// - The UID of the mode.
-    /// - The UID of the device.
-    /// - The name of the channel.
-    ///
-    /// This function traverses all modes and their device settings, looking for any settings that
-    /// reference the given profile UID. When such a setting is found, it adds a tuple containing the
-    /// mode UID, device UID, and channel name to the results. This allows for easy identification and
-    /// removal of settings associated with a deleted profile.
+    /// The mode UID, device UID and channel name of every setting that references the profile.
     fn search_for_deleted_profile(
         &self,
         profile_uid: &ProfileUID,
@@ -696,9 +619,8 @@ impl ModeController {
         settings_to_delete
     }
 
-    /// Drops the LCD settings that show a deleted Custom Sensor from every Mode, as
-    /// `profile_deleted` does for a Profile. Such a channel resets when its Mode is next
-    /// applied, where the kept setting would bring the dead source back into the config.
+    /// A channel whose setting is dropped resets when its Mode is next applied, where the kept
+    /// setting would bring the dead source back into the config.
     pub async fn custom_sensor_deleted(
         &self,
         cs_device_uid: &str,
@@ -742,8 +664,6 @@ impl ModeController {
     }
 }
 
-/// Whether the device currently offers the channel.
-///
 /// A saved setting can name a channel that is not there: the user disabled it, their lm-sensors
 /// configuration ignores it, or the driver stopped reporting it. Such settings are kept in the
 /// config, since the channel can come back, but they cannot be applied while it is gone.
@@ -772,8 +692,7 @@ struct ModeConfigFile {
     previous_active_mode: Option<UID>,
 }
 
-/// Returns the contents of the modes config file, writing the default file when there is none
-/// or it is empty. An unreadable file fails the load and is left as it is.
+/// An unreadable file fails the load and is left as it is.
 async fn read_or_init_mode_config(path: &std::path::Path) -> Result<String> {
     let default_json = serde_json::to_string(&ModeConfigFile {
         modes: Vec::new(),
@@ -784,7 +703,6 @@ async fn read_or_init_mode_config(path: &std::path::Path) -> Result<String> {
     crate::config_health::read_or_init(path, default_json.as_bytes()).await
 }
 
-/// Validates that `contents` parse as a modes config file.
 pub fn validate(contents: &str) -> anyhow::Result<()> {
     use anyhow::Context;
     serde_json::from_str::<ModeConfigFile>(contents)
@@ -845,7 +763,6 @@ mod tests {
     use serial_test::serial;
     use tokio_util::sync::CancellationToken;
 
-    /// One Hwmon device offering exactly `channel_name`.
     fn devices_offering(channel_name: &str) -> (AllDevices, DeviceUID) {
         let mut info = DeviceInfo::default();
         info.channels.insert(
@@ -899,7 +816,6 @@ mod tests {
 
     /// For tests of other modules, which cannot reach the fields.
     impl ModeController {
-        /// A controller whose one Mode holds a single setting: an LCD showing the temp.
         pub fn for_test_showing_on_lcd(
             config: &Rc<Config>,
             temp_device_uid: &str,
@@ -922,7 +838,6 @@ mod tests {
         }
     }
 
-    /// Runs `clear_active_modes` with a subscribed `ModeHandle` and returns what it broadcast.
     async fn clear_and_receive_broadcast(controller: &Rc<ModeController>) -> Option<ActiveMode> {
         let cancel_token = CancellationToken::new();
         let mut received = None;
@@ -967,8 +882,6 @@ mod tests {
         }
     }
 
-    /// Goal: a missing or empty modes.json gets a default that validates. Method: load a
-    /// path that does not exist, then a 0-byte file, and validate what each load returns.
     #[test]
     fn missing_or_empty_mode_config_gets_the_default() {
         let dir = tempfile::tempdir().unwrap();
@@ -981,9 +894,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
     }
 
-    /// Goal: a modes.json that cannot be read or parsed is never overwritten. Method: load
-    /// invalid UTF-8 and check the load fails; load junk text and check it comes back as it
-    /// is and fails validation. Both files must be byte-identical afterwards.
     #[test]
     fn invalid_mode_config_is_kept() {
         let dir = tempfile::tempdir().unwrap();
@@ -998,10 +908,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
     }
 
-    /// Goal: a Mode must not keep an LCD setting that shows a deleted Custom Sensor, or
-    /// applying the Mode would write the dead source back into the config. Everything else
-    /// in the Modes stays, including an LCD showing a same-named temp of another device.
-    /// Methodology: three Modes over one device, delete the sensor, read the Modes back.
     #[test]
     #[serial(modes_file)]
     fn deleting_a_custom_sensor_strips_its_lcd_settings_from_modes() {
@@ -1051,11 +957,6 @@ mod tests {
         });
     }
 
-    /// Goal: deleting a Mode must take its power profile mapping with it, in both the config
-    /// and the live map the listener reads, or the next switch to that profile would silently
-    /// do nothing.
-    /// Methodology: map two profiles, delete the Mode one of them points at, then read both the
-    /// persisted mapping and the shared one back.
     #[test]
     #[serial(modes_file)]
     fn deleting_a_mode_prunes_its_power_profile_mapping() {
@@ -1105,9 +1006,6 @@ mod tests {
         });
     }
 
-    /// Goal: deleting an unmapped Mode must leave the mapping alone, so an unrelated delete
-    /// never rewrites the config.
-    /// Methodology: delete a Mode no profile points at.
     #[test]
     #[serial(modes_file)]
     fn deleting_an_unmapped_mode_leaves_the_mapping_alone() {
@@ -1134,9 +1032,7 @@ mod tests {
         });
     }
 
-    /// Goal: a Mode order that is not a permutation of the Modes is refused, since a saved order
-    /// hides every Mode it leaves out. Method: three Modes, then an order with a duplicate and
-    /// one with an unknown UID, both of the right length.
+    /// A saved order hides every Mode it leaves out, so it must be a permutation.
     #[test]
     #[serial(modes_file)]
     fn update_mode_order_rejects_duplicates_and_unknown_uids() {
@@ -1174,10 +1070,6 @@ mod tests {
         });
     }
 
-    /// Goal: `ActiveModes::clear` reports whether it changed anything, so callers can skip
-    /// saving and broadcasting a no-op.
-    /// Methodology: clear an empty state, then states with only current, only previous, and
-    /// both set, checking the result and that both slots end up empty.
     #[test]
     fn active_modes_clear_reports_whether_anything_changed() {
         let mut active_modes = ActiveModes::new();
@@ -1199,10 +1091,6 @@ mod tests {
         }
     }
 
-    /// Goal: clearing with no active Mode must neither broadcast nor rewrite the Modes file.
-    /// Every setting write clears the Modes, and each broadcast makes all UIs reload.
-    /// Methodology: seed the Modes file with a sentinel, clear with a subscribed handle, then
-    /// check nothing was received and the sentinel is intact.
     #[test]
     #[serial(modes_file)]
     fn clearing_without_an_active_mode_is_silent() {
@@ -1221,9 +1109,6 @@ mod tests {
         });
     }
 
-    /// Goal: an invalid modes.json leaves the controller empty and read-only, and the file
-    /// untouched. Method: point a controller at a junk file with the health the startup
-    /// check reports for it, load, attempt a save, and compare the file bytes.
     #[test]
     fn invalid_mode_config_starts_empty_and_is_never_saved_over() {
         cc_fs::test_runtime(async {
@@ -1248,9 +1133,6 @@ mod tests {
         });
     }
 
-    /// Goal: clearing an active Mode still saves and broadcasts the all-empty state.
-    /// Methodology: activate a Mode in memory, clear with a subscribed handle, then check the
-    /// broadcast and the saved file.
     #[test]
     #[serial(modes_file)]
     fn clearing_an_active_mode_saves_and_broadcasts() {
@@ -1275,7 +1157,6 @@ mod tests {
     }
 
     #[test]
-    /// Goal: the availability check answers for the channel, not the device.
     fn channel_availability_follows_the_device_info() {
         let (all_devices, device_uid) = devices_offering("fan1");
         assert!(channel_is_available(&all_devices, &device_uid, "fan1"));
@@ -1284,9 +1165,8 @@ mod tests {
     }
 
     #[test]
-    /// Goal: a saved setting for a channel the device no longer offers (disabled, ignored by
-    /// the lm-sensors configuration, or gone) is skipped instead of failing, so that boot does
-    /// not log an error and does not clear the active modes.
+    /// Skipped instead of failing, so that boot does not log an error and does not clear the
+    /// active modes.
     fn saved_setting_for_a_missing_channel_is_skipped() {
         cc_fs::test_runtime(async {
             let (all_devices, device_uid) = devices_offering("fan1");
@@ -1303,9 +1183,8 @@ mod tests {
     }
 
     #[test]
-    /// Goal: in safe mode no saved setting is applied. Method: save a setting for an offered
-    /// channel, whose application fails without a repository, mark a control file invalid,
-    /// and check the run reports success because it applied nothing.
+    /// The saved setting would fail to apply without a repository, so success means nothing was
+    /// applied.
     fn safe_mode_applies_no_saved_settings() {
         use crate::config_health::{ConfigHealth, FileClass, FileProblem};
         cc_fs::test_runtime(async {
@@ -1330,8 +1209,6 @@ mod tests {
     }
 
     #[test]
-    /// Goal: the skip is limited to missing channels. An offered channel is still applied, and
-    /// its failure still marks the run unsuccessful.
     fn saved_setting_for_an_offered_channel_is_still_applied() {
         cc_fs::test_runtime(async {
             let (all_devices, device_uid) = devices_offering("fan1");

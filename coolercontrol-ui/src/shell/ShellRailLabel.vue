@@ -6,14 +6,11 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref, watch } from 'vue'
 
-// Rail labels stay on one line and clip with an ellipsis when a translation
-// outgrows the rail. Whether that happened is reported upward, because the
-// tooltip that recovers the full word belongs on the whole rail item: hosting
-// it here would only answer a pointer that is over the text itself.
+// Truncation is reported upward because the tooltip belongs on the whole rail
+// item: hosted here it would only answer a pointer over the text itself.
 const props = defineProps<{
     label: string
-    // Anything that changes the text metrics without changing the label, which
-    // in practice is the interface-font setting swapping the family.
+    // Remeasure trigger: the interface font changes text metrics, not the label.
     fontKey: string
 }>()
 const emit = defineEmits<{ 'update:truncated': [truncated: boolean] }>()

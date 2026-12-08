@@ -37,8 +37,8 @@ const PROFILE_NAME_KEY: &str = "Profile";
 /// listener forever. On timeout we retry rather than run deaf for the rest of the session.
 const DBUS_SETUP_TIMEOUT_S: u64 = 5;
 
-/// How long to wait before looking for a power profile daemon again while none is reachable. One
-/// can be installed, started, or stopped at any time, so absence is never permanent.
+/// A power profile daemon can be installed, started, or stopped at any time, so absence is never
+/// permanent.
 const RECONNECT_DELAY_S: u64 = 30;
 
 /// How long a released bus name may stay unowned before the daemon counts as gone. A restart has
@@ -77,8 +77,7 @@ struct PowerProfileState {
 }
 
 impl PowerProfileState {
-    /// Swaps in a list of offered profiles. True when it differs from the one held, order
-    /// included, since the order is what a client renders.
+    /// Order counts as a difference: the order is what a client renders.
     fn replace_available(&mut self, available: Vec<String>) -> bool {
         debug_assert!(
             available.iter().all(|profile| profile.is_empty().not()),
@@ -92,9 +91,6 @@ impl PowerProfileState {
     }
 }
 
-/// Shared state for the power profile integration: what the listener has observed, plus the
-/// profile to Mode mapping.
-///
 /// Shared rather than owned because the listener runs on the Tokio sidecar while the config and
 /// the API live on the main thread. That also means a mapping edit takes effect immediately
 /// instead of at the next daemon restart.
@@ -134,7 +130,6 @@ impl PowerProfiles {
         self.state.write().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The Mode to activate for `profile`, or `None` when the profile is unmapped.
     pub fn mode_for(&self, profile: &str) -> Option<UID> {
         let mode_uid = self.read_state().modes.get(profile).cloned();
         debug_assert!(
@@ -165,9 +160,9 @@ impl PowerProfiles {
         );
     }
 
-    /// Records what a connect found on the bus. A value that could not be read keeps the one
-    /// already held: a single failed read must not blank the list, which is how a client decides
-    /// to hide the feature. Returns true when the list of offered profiles changed.
+    /// A value that could not be read keeps the one already held: a single failed read must not
+    /// blank the list, which is how a client decides to hide the feature. Returns true when the
+    /// list of offered profiles changed.
     pub fn set_observed(&self, available: Option<Vec<String>>, active: Option<String>) -> bool {
         debug_assert!(
             active
@@ -185,7 +180,7 @@ impl PowerProfiles {
         state.replace_available(available)
     }
 
-    /// Records the profiles the daemon offers now. Returns true when the list changed.
+    /// Returns true when the list changed.
     pub fn set_available(&self, available: Vec<String>) -> bool {
         self.write_state().replace_available(available)
     }
@@ -210,8 +205,6 @@ impl PowerProfiles {
     }
 }
 
-/// Starts watching the system power profile, if dbus is enabled.
-///
 /// Fire and forget, like `SleepListener::new`: the connection and signal loop live on the Tokio
 /// sidecar (zbus needs a Tokio reactor), and every failure degrades to running deaf rather than
 /// failing daemon startup. Nothing is returned because the listener drives the SSE broadcast and
@@ -246,9 +239,8 @@ fn dbus_listener_enabled() -> bool {
     dbus_listener_enabled_from(env::var(ENV_DBUS).ok().as_deref())
 }
 
-/// Resolve a raw `ENV_DBUS` value, `None` when unset. Split from the read so the branches are
-/// testable without writing to the process environment, which is shared with every other test
-/// running at the same time.
+/// Split from the env read so the branches are testable without writing to the process
+/// environment, which is shared with every other test running at the same time.
 fn dbus_listener_enabled_from(env_dbus: Option<&str>) -> bool {
     env_dbus
         .and_then(|env_dbus| {
@@ -261,7 +253,6 @@ fn dbus_listener_enabled_from(env_dbus: Option<&str>) -> bool {
         .unwrap_or(true)
 }
 
-/// What a fresh connection means for the profile we already hold.
 #[derive(Debug, PartialEq, Eq)]
 enum Reconnect {
     /// First connect: record the profile and bring its Mode in line. Not a change, so nothing is
@@ -283,31 +274,25 @@ fn reconnect_action(seeded: bool, current: Option<&str>, observed: Option<&str>)
     }
 }
 
-/// Whether a signalled `ActiveProfile` is one to act on.
-///
 /// A blank name is treated like a failed read, so the profile we hold stays. The property cache
 /// can also replay the value we already hold.
 fn is_new_profile(current: Option<&str>, signalled: &str) -> bool {
     signalled.is_empty().not() && current != Some(signalled)
 }
 
-/// What a read of `ActiveProfile` is worth. A blank name is treated like a failed read here
-/// too, so the profile we hold stays.
+/// A blank name is treated like a failed read, so the profile we hold stays.
 fn named_profile(read: Option<String>) -> Option<String> {
     read.filter(|profile| profile.is_empty().not())
 }
 
-/// Whether a profile change is a ramp down out of `performance`. Only that direction waits:
-/// entering `performance` must raise cooling immediately and the `balanced -> power-saver`
-/// transition is ignored too.
+/// Only this direction waits: entering `performance` must raise cooling immediately and the
+/// `balanced -> power-saver` transition is ignored too.
 fn ramping_down_from_performance(previous: Option<&str>, next: &str) -> bool {
     previous == Some(PERFORMANCE_PROFILE) && next != PERFORMANCE_PROFILE
 }
 
-/// Why `watch` gave up an established connection.
 #[derive(Debug, PartialEq, Eq)]
 enum WatchEnd {
-    /// This daemon is shutting down.
     Shutdown,
     /// A new power profile daemon instance owns the bus name, so everything has to be read again.
     Restarted,
@@ -315,12 +300,10 @@ enum WatchEnd {
     Gone,
 }
 
-/// What became of the bus name of the power profile daemon we are connected to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwnerEvent {
     /// A daemon owns the name: a new instance, or a replacement that took it over.
     Acquired,
-    /// Nobody owns the name any more.
     Released,
     /// A released name stayed unowned for the whole grace period.
     GraceExpired,
@@ -328,7 +311,6 @@ enum OwnerEvent {
     StreamEnded,
 }
 
-/// What `watch` does about an `OwnerEvent`.
 #[derive(Debug, PartialEq, Eq)]
 enum OwnerStep {
     /// Nothing changes, a running grace period included.
@@ -360,7 +342,6 @@ fn owner_step(awaiting_return: bool, event: OwnerEvent) -> OwnerStep {
     }
 }
 
-/// Resolves at `deadline`, and never when there is none.
 async fn until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => sleep_until(deadline).await,
@@ -368,8 +349,6 @@ async fn until(deadline: Option<Instant>) {
     }
 }
 
-/// Runs on the sidecar: keeps a connection to the power profile daemon, reacts to `ActiveProfile`
-/// changes, and keeps the list of offered profiles current, until shutdown.
 struct Listener {
     system_event_handle: SystemEventHandle,
     mode_handle: ModeHandle,
@@ -383,14 +362,14 @@ struct Listener {
     current: Option<String>,
     /// False until the first successful connect has recorded `current`.
     seeded: bool,
-    /// When the hold after leaving `performance` ends. `None` when no ramp down is pending.
-    /// The profile current at that deadline decides which Mode is applied.
+    /// `None` when no ramp down is pending. The profile current at the deadline decides which
+    /// Mode is applied.
     cooldown_until: Option<Instant>,
 }
 
 impl Listener {
-    /// Connects, watches, and reconnects until the daemon shuts down. A power profile daemon that
-    /// is absent, restarting, or installed later is normal, so no outcome is terminal.
+    /// A power profile daemon that is absent, restarting, or installed later is normal, so no
+    /// outcome is terminal.
     async fn run(mut self) {
         let mut outage = OutageLog::default();
         loop {
@@ -424,9 +403,6 @@ impl Listener {
         }
     }
 
-    /// Watches an established connection until it has to be given up: on shutdown, when a new
-    /// daemon instance takes the bus name, or when the daemon stays away.
-    ///
     /// The property streams never end, not even when the daemon behind them is gone, so the
     /// owner of the bus name is the only sign of a restart.
     async fn watch(&mut self, link: &mut Link, returning: bool) -> WatchEnd {
@@ -492,7 +468,6 @@ impl Listener {
         }
     }
 
-    /// Handles a signalled `ActiveProfile`.
     async fn on_active_change(&mut self, change: PropertyChanged<'_, String>) {
         let Ok(profile) = change.get().await else {
             warn!("Failed to read the changed ActiveProfile value.");
@@ -504,7 +479,6 @@ impl Listener {
         self.apply(profile).await;
     }
 
-    /// Handles a signalled `Profiles`: the daemon offers a different set of profiles now.
     async fn refresh_available(&self, proxy: &Proxy<'static>) {
         let Some(available) = available_profiles(proxy).await else {
             return;
@@ -513,7 +487,6 @@ impl Listener {
         self.log_available(changed);
     }
 
-    /// Reconciles what the daemon reports on connect with what we last acted on.
     async fn catch_up(&mut self, observed: Option<String>) {
         let action = reconnect_action(self.seeded, self.current.as_deref(), observed.as_deref());
         match action {
@@ -538,8 +511,7 @@ impl Listener {
         }
     }
 
-    /// Activates the Mode mapped to the profile found on the first connect, since the profile
-    /// may have changed while the daemon was not running. An already active Mode is left as is.
+    /// The profile may have changed while the daemon was not running.
     ///
     /// Waits for the saved settings first: they are applied concurrently at boot and would
     /// overwrite the Mode's channels if they landed after it. There is no timeout because going
@@ -572,9 +544,6 @@ impl Listener {
         }
     }
 
-    /// Records the new profile, broadcasts it, then either activates its mapped Mode or schedules
-    /// the hold after leaving `performance`.
-    ///
     /// The broadcast is unconditional so external consumers see every change even when the user
     /// has mapped no Modes at all.
     async fn apply(&mut self, profile: String) {
@@ -629,8 +598,8 @@ impl Listener {
         }
     }
 
-    /// Applies the Mode belonging to the profile that is current when the cooldown ends. A newer
-    /// profile may have superseded the one that started the cooldown, so resolve it now.
+    /// A newer profile may have superseded the one that started the cooldown, so the Mode is
+    /// resolved now.
     async fn finish_cooldown(&mut self) {
         if self.cooldown_until.take().is_none() {
             return;
@@ -661,8 +630,7 @@ impl Listener {
         );
     }
 
-    /// Says so when the offered profiles changed. Filling the list on the first connect is not a
-    /// change.
+    /// Filling the list on the first connect is not a change.
     fn log_available(&self, changed: bool) {
         if changed.not() {
             return;
@@ -677,11 +645,9 @@ impl Listener {
     }
 }
 
-/// An established connection to the power profile daemon.
 struct Link {
     connection: Connection,
     proxy: Proxy<'static>,
-    /// Owner changes of the bus name the proxy is bound to.
     owner_changes: OwnerChangedStream<'static>,
 }
 
@@ -691,7 +657,6 @@ enum ConnectOutcome {
     NotConnected(NoConnection),
 }
 
-/// Why a connect attempt produced no link.
 enum NoConnection {
     /// No power profile daemon owns either bus name.
     Absent,
@@ -720,18 +685,15 @@ impl NoConnection {
     }
 }
 
-/// Reports an outage once, then stays quiet until the connection is back.
-///
-/// The retry runs every `RECONNECT_DELAY_S` for the life of the daemon, so a line per attempt
-/// would be a line per 30s forever.
+/// One line per outage: the retry runs every `RECONNECT_DELAY_S` for the life of the daemon, so a
+/// line per attempt would be a line per 30s forever.
 #[derive(Default)]
 struct OutageLog {
-    /// True once the current outage has been reported.
     reported: bool,
 }
 
 impl OutageLog {
-    /// Ends the outage. True when it had been reported, which makes its end worth a line too.
+    /// True when the outage had been reported, which makes its end worth a line too.
     fn connected(&mut self) -> bool {
         std::mem::take(&mut self.reported)
     }
@@ -758,7 +720,6 @@ impl OutageLog {
     }
 }
 
-/// Connects and returns a link to whichever bus name is actually served.
 async fn connect() -> ConnectOutcome {
     let setup = async {
         let connection = Connection::system().await?;
@@ -791,8 +752,6 @@ async fn connect() -> ConnectOutcome {
     }
 }
 
-/// Whether `bus_name` answers for the power profile interface.
-///
 /// The bus is asked for an owner first. A call sent to an unowned name makes the bus start the
 /// daemon behind it, and this listener only ever observes. The probe itself reads uncached: the
 /// default lazy cache makes zbus warn about `GetAll` when a name does not serve the interface.
@@ -827,8 +786,8 @@ async fn is_served(
         .is_ok())
 }
 
-/// Reads the profile names the daemon offers, `None` when the list cannot be read. That is not
-/// fatal: the mapping still works, and a client keeps whatever list it had.
+/// `None` when the list cannot be read. That is not fatal: the mapping still works, and a client
+/// keeps whatever list it had.
 async fn available_profiles(proxy: &Proxy<'static>) -> Option<Vec<String>> {
     let Ok(profiles) = proxy
         .get_property::<Vec<HashMap<String, OwnedVariant>>>(PROFILES_PROPERTY)
@@ -840,7 +799,6 @@ async fn available_profiles(proxy: &Proxy<'static>) -> Option<Vec<String>> {
     Some(profile_names(&profiles))
 }
 
-/// Picks the names out of the `Profiles` array of dicts.
 fn profile_names(profiles: &[HashMap<String, OwnedVariant>]) -> Vec<String> {
     let names: Vec<String> = profiles
         .iter()
@@ -874,9 +832,6 @@ mod tests {
     use serial_test::serial;
     use std::rc::Rc;
 
-    /// Goal: an unmapped profile must resolve to nothing, so an unconfigured system never
-    /// activates a Mode by accident.
-    /// Methodology: look up a profile that was never mapped.
     #[test]
     fn unmapped_profile_resolves_to_no_mode() {
         let profiles = PowerProfiles::new(HashMap::from([(
@@ -892,8 +847,6 @@ mod tests {
         assert_eq!(profiles.mode_for(""), None);
     }
 
-    /// Goal: an empty mapping is the default and must resolve nothing rather than panic.
-    /// Methodology: query the default value.
     #[test]
     fn default_profiles_resolve_nothing() {
         let profiles = PowerProfiles::default();
@@ -902,9 +855,6 @@ mod tests {
         assert!(profiles.snapshot().modes.is_empty());
     }
 
-    /// Goal: a mapping edit from the API must be visible to the listener without a restart,
-    /// which is the reason the map is shared rather than moved into the sidecar task.
-    /// Methodology: clone the handle (as the listener does), then replace through the original.
     #[test]
     fn replaced_modes_are_visible_through_an_existing_clone() {
         let profiles = PowerProfiles::default();
@@ -922,11 +872,6 @@ mod tests {
         );
     }
 
-    /// Goal: the first connect must be told apart from a reconnect, since it is not a profile
-    /// change and must not be broadcast as one. Every later connect must still catch a change
-    /// that happened while the listener was disconnected, which is the whole point of
-    /// reconnecting.
-    /// Methodology: run the decision for the seeding connect and for each reconnect case.
     #[test]
     fn the_first_connect_seeds_and_later_ones_catch_up() {
         assert_eq!(
@@ -963,9 +908,6 @@ mod tests {
         );
     }
 
-    /// Goal: only the transition out of `performance` earns the cooldown, so cooling never waits
-    /// when it is being raised and the guarantee costs nothing on unrelated changes.
-    /// Methodology: drive the predicate across leaving, entering, and unrelated transitions.
     #[test]
     fn only_ramping_down_from_performance_cools() {
         assert!(ramping_down_from_performance(
@@ -994,10 +936,6 @@ mod tests {
         );
     }
 
-    /// Goal: leaving `performance` must hold the current Mode, but returning to `performance`
-    /// before the deadline must cancel the hold and raise cooling immediately.
-    /// Methodology: apply the leave and assert nothing switched, then apply `performance` and
-    /// finish the (now cancelled) cooldown to prove it cannot activate the stale profile.
     #[test]
     #[serial(modes_file)]
     fn returning_to_performance_cancels_the_cooldown() {
@@ -1046,10 +984,6 @@ mod tests {
         });
     }
 
-    /// Goal: a profile change during the hold must not restart or end it, and the Mode applied at
-    /// the deadline must be the one mapped to the profile current at that time.
-    /// Methodology: leave performance, change to another non-performance profile, assert the
-    /// deadline is unchanged and nothing switched, then finish the cooldown and read the Mode.
     #[test]
     #[serial(modes_file)]
     fn later_profiles_keep_the_cooldown_and_use_the_latest_mode() {
@@ -1101,10 +1035,6 @@ mod tests {
         });
     }
 
-    /// Goal: a restarted power profile daemon must be read again at once, one that stays away
-    /// must be left to the retry loop, and a repeated release must not stretch the grace period.
-    /// Methodology: run the decision for every owner event, with and without a grace period
-    /// running.
     #[test]
     fn owner_events_decide_between_waiting_reconnecting_and_giving_up() {
         assert_eq!(
@@ -1150,11 +1080,6 @@ mod tests {
         names.iter().map(ToString::to_string).collect()
     }
 
-    /// Goal: one failed read must not blank the list of offered profiles or the active profile.
-    /// A client hides the feature on an empty list, so a read that races a restarting daemon
-    /// would otherwise put an existing mapping out of reach.
-    /// Methodology: record a full observation, then ones where either value could not be read,
-    /// and read the snapshot back after each.
     #[test]
     fn an_unreadable_value_keeps_the_one_already_held() {
         let profiles = PowerProfiles::default();
@@ -1190,10 +1115,6 @@ mod tests {
         );
     }
 
-    /// Goal: a power profile daemon restarted with another set of profiles must replace the list
-    /// held, and only a real difference counts as a change, since that is what gets reported.
-    /// Methodology: record the same list twice, then one more profile, then the same names in
-    /// another order, through both setters, and read the answer and the snapshot back.
     #[test]
     fn only_a_different_list_of_profiles_counts_as_a_change() {
         let two = profile_list(&["power-saver", "balanced"]);
@@ -1227,10 +1148,6 @@ mod tests {
         assert_eq!(profiles.snapshot().available, reordered);
     }
 
-    /// Goal: `Profiles` is an array of dicts of which only the names are wanted, and one entry
-    /// without a usable name must not cost the rest of the list.
-    /// Methodology: decode entries shaped like the ones `power-profiles-daemon` sends, mixed
-    /// with one that has no name, one whose name is not a string, and one whose name is blank.
     #[test]
     fn profile_names_are_decoded_and_unusable_entries_skipped() {
         fn owned(value: zbus::Variant<'_>) -> OwnedVariant {
@@ -1254,9 +1171,6 @@ mod tests {
         assert!(profile_names(&[]).is_empty());
     }
 
-    /// Goal: a blank `ActiveProfile` from the bus must be ignored like a failed read, so the
-    /// profile we hold stays, and a replayed value must not be handled twice.
-    /// Methodology: ask about a blank, a replayed and a new profile, with and without a held one.
     #[test]
     fn only_a_new_named_profile_is_acted_on() {
         assert!(is_new_profile(Some("balanced"), "").not());
@@ -1266,10 +1180,6 @@ mod tests {
         assert!(is_new_profile(None, "performance"));
     }
 
-    /// Goal: a blank `ActiveProfile` read on a connect must count as a failed read. It must not
-    /// replace the profile we hold, nor look like a change to act on and broadcast.
-    /// Methodology: pass a blank, a failed and a named read through, then feed the blank one to
-    /// the reconnect decision and to the shared state, and read both back.
     #[test]
     fn a_blank_profile_read_counts_as_a_failed_read() {
         assert_eq!(named_profile(Some(String::new())), None);
@@ -1297,8 +1207,7 @@ mod tests {
 
     const STARTUP_PROFILE: &str = "performance";
 
-    /// A controller with no devices and two Modes, returned as `(controller, idle, active)`.
-    /// Nothing reaches hardware, so only the choice of active Mode is exercised.
+    /// Returns `(controller, idle, active)`. No devices, so nothing reaches hardware.
     async fn controller_with_two_modes(profiles: &PowerProfiles) -> (Rc<ModeController>, UID, UID) {
         let config = Rc::new(Config::init_default_config().unwrap());
         let all_devices: AllDevices = Rc::new(HashMap::new());
@@ -1354,11 +1263,6 @@ mod tests {
         }
     }
 
-    /// Goal: a profile changed while the daemon was down must still get its Mode, so the first
-    /// connect activates the mapped Mode when another one is active. It is not a change, so
-    /// nothing is broadcast.
-    /// Methodology: map the profile to the idle Mode, run the first connect with the boot
-    /// settings already applied, then read the active Mode and the event channel back.
     #[test]
     #[serial(modes_file)]
     fn the_first_connect_activates_the_mapped_mode() {
@@ -1394,11 +1298,8 @@ mod tests {
         });
     }
 
-    /// Goal: the startup Mode must not be activated while the saved settings are still being
-    /// applied, or they would overwrite its channels afterwards.
-    /// Methodology: start the first connect with no mapping and the boot settings pending, let
-    /// it run, and only then add the mapping and release it. A listener that did not wait has
-    /// already found no mapping and activates nothing.
+    /// The mapping is added only after the listener has run: one that did not wait has already
+    /// found no mapping and activates nothing.
     #[test]
     #[serial(modes_file)]
     fn the_startup_mode_waits_for_the_boot_settings() {
@@ -1442,12 +1343,8 @@ mod tests {
         });
     }
 
-    /// Goal: a shutdown must not be held up by boot settings that never finish applying, and
-    /// must not activate the startup Mode on the way out.
-    /// Methodology: map the profile to the idle Mode, start the first connect with the boot
-    /// settings pending, then cancel the listener's run token and give it a bounded number of
-    /// turns. A flag set once the connect returns is read back instead of awaiting the task, so
-    /// a listener that keeps waiting fails the test rather than hanging it.
+    /// A flag set once the connect returns is read back instead of awaiting the task, so a
+    /// listener that keeps waiting fails the test rather than hanging it.
     #[test]
     #[serial(modes_file)]
     fn a_shutdown_ends_the_wait_for_the_boot_settings() {
@@ -1508,10 +1405,7 @@ mod tests {
         });
     }
 
-    /// Goal: with `apply_on_boot` off the daemon writes nothing at startup, so the first connect
-    /// must leave the active Mode alone while still recording the profile.
-    /// Methodology: map the profile to the idle Mode and run the first connect with no boot
-    /// signal, which is how `apply_on_boot = false` reaches the listener.
+    /// No boot signal is how `apply_on_boot = false` reaches the listener.
     #[test]
     #[serial(modes_file)]
     fn the_first_connect_activates_nothing_without_apply_on_boot() {
@@ -1538,9 +1432,6 @@ mod tests {
         });
     }
 
-    /// Goal: a panic elsewhere must not turn the mapping into a silent "no mapping", which would
-    /// stop Mode switching for the rest of the run with nothing in the log.
-    /// Methodology: poison the lock from a panicking thread, then read and write through it.
     #[test]
     fn a_poisoned_lock_still_reads_and_writes() {
         let profiles = PowerProfiles::new(HashMap::from([(
@@ -1574,11 +1465,9 @@ mod tests {
         assert_eq!(profiles.snapshot().modes.len(), 1);
     }
 
-    /// Goal: prove the real connect path works against a live bus: the bus-name fallback, the
-    /// `ActiveProfile` read, and the `Profiles` decode. None of this is exercised by the pure
-    /// tests, and the decode of the `a{sv}` array is easy to get wrong.
-    /// Methodology: needs a real system bus with power-profiles-daemon or tuned-ppd running, so
-    /// it cannot run in CI. Run with `cargo test -- --ignored power_profile`.
+    /// The pure tests do not cover the bus-name fallback or the `a{sv}` decode. Needs a real
+    /// system bus with power-profiles-daemon or tuned-ppd, so it cannot run in CI. Run with
+    /// `cargo test -- --ignored power_profile`.
     #[test]
     #[ignore = "requires a system D-Bus with a power profile daemon"]
     fn connects_to_a_live_power_profile_daemon() {
@@ -1618,9 +1507,7 @@ mod tests {
         println!("active: {active}, available: {available:?}");
     }
 
-    /// Goal: probing a bus name nobody owns reports it as not served, without an error.
-    /// Methodology: probe a name that cannot exist. Needs a system bus, not a power profile
-    /// daemon; without a bus there is nothing to probe.
+    /// Needs a system bus, not a power profile daemon.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn an_absent_bus_name_is_not_served() {
@@ -1650,13 +1537,6 @@ mod tests {
         );
     }
 
-    /// Goal: the retry runs every 30s for the life of the daemon, so an outage must be reported
-    /// once: it stays marked as reported until the connection is back, however it began. Its end
-    /// is reported only if the outage was, so a restart handled within the grace period leaves
-    /// no line at either end.
-    /// Methodology: drive the outage state through a daemon that was never there, one that
-    /// answered and stayed away, and a connect with no outage before it, and read the mark and
-    /// the answer of `connected` after each step. The log lines themselves are not asserted.
     #[test]
     fn an_outage_stays_reported_until_the_connection_returns() {
         let mut outage = OutageLog::default();
@@ -1696,11 +1576,6 @@ mod tests {
         );
     }
 
-    /// Goal: `CC_DBUS` gates this listener the same way it gates the sleep listener, so one
-    /// switch disables all dbus use.
-    /// Methodology: resolve each documented form and read the gate back. Setting the variable
-    /// for real would write to the process environment while the rest of the suite reads it
-    /// from other threads, so the resolver is driven directly.
     #[test]
     fn dbus_env_var_gates_the_listener() {
         assert_eq!(ENV_DBUS, "CC_DBUS");

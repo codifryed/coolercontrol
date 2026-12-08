@@ -1,9 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The device setting actions save and restart the daemon. A refused save must put the
-// stored setting back, or the next save from any surface would persist it silently.
-
 import 'reflect-metadata'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
@@ -73,7 +70,6 @@ function storedSetting(): CoolerControlDeviceSettingsDTO {
     return state.settings.get(UID) as CoolerControlDeviceSettingsDTO
 }
 
-// The confirm callback is async; let it finish.
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
 beforeEach(() => {

@@ -8,8 +8,8 @@ use std::path::Path;
 
 use crate::cc_fs::ProcFile;
 
-/// Bound on logical CPUs, at the largest `NR_CPUS` distro kernels build with. Prevents unbounded
-/// allocation if /proc/stat is somehow corrupted or pathological.
+/// The largest `NR_CPUS` distro kernels build with. Bounds allocation should /proc/stat be
+/// corrupted.
 pub const MAX_LOGICAL_CPUS: usize = 8192;
 
 /// Bound on /proc/stat. `MAX_LOGICAL_CPUS` cpu lines fill at most a quarter of it, leaving the
@@ -20,15 +20,12 @@ const _: () = assert!(STAT_MAX_BYTES >= 4 * MAX_LOGICAL_CPUS * STAT_CPU_LINE_MAX
 /// Bound on one cpu line: `cpu` and a `u16` id, `MAX_STAT_FIELDS` space-led `u64`s, a newline.
 const STAT_CPU_LINE_MAX_BYTES: usize = 3 + 5 + MAX_STAT_FIELDS * (1 + 20) + 1;
 
-/// Minimum number of /proc/stat fields required per cpu line.
 /// Fields: user nice system idle (iowait irq softirq steal are optional).
 const MIN_STAT_FIELDS: usize = 4;
 
-/// Maximum number of fields per cpu line in /proc/stat.
 /// Fields: user nice system idle iowait irq softirq steal guest `guest_nice`.
 const MAX_STAT_FIELDS: usize = 10;
 
-/// Per-CPU time snapshot from /proc/stat, in kernel jiffies.
 #[derive(Clone)]
 struct CpuTimes {
     /// The logical CPU number, `N` in `cpuN`. /proc/stat lists only online CPUs, so this is what
@@ -38,16 +35,12 @@ struct CpuTimes {
     total_jiffies: u64,
 }
 
-/// A logical CPU's busy percentage since the previous snapshot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CpuPercent {
     pub cpu_id: u16,
     pub percent: f32,
 }
 
-/// Reads /proc/stat and computes per-CPU usage percentages from the
-/// delta between consecutive calls.
-///
 /// Every buffer is sized at init and reused, so a poll allocates nothing unless CPUs come online.
 pub struct CpuPercentCollector {
     stat: ProcFile,
@@ -55,7 +48,7 @@ pub struct CpuPercentCollector {
     prev: RefCell<Vec<CpuTimes>>,
     /// Where the next snapshot is parsed. Swapped with `prev` after each poll.
     next: RefCell<Vec<CpuTimes>>,
-    /// Each CPU's busy percentage between the last two snapshots, ascending by CPU id.
+    /// Ascending by CPU id.
     percents: RefCell<Vec<CpuPercent>>,
 }
 
@@ -64,8 +57,7 @@ impl CpuPercentCollector {
         Self::with_path(Path::new("/proc/stat"))
     }
 
-    /// Creates a collector reading from an arbitrary path.
-    /// Used in tests to inject fixture data.
+    /// The path is a parameter so tests can inject fixture data.
     fn with_path(stat_path: &Path) -> Result<Self> {
         let content = fs::read_to_string(stat_path)
             .with_context(|| format!("reading {}", stat_path.display()))?;
@@ -83,9 +75,6 @@ impl CpuPercentCollector {
         })
     }
 
-    /// Takes a new snapshot and updates `percents` to each CPU's busy percentage (0.0 to 100.0)
-    /// since the last one.
-    ///
     /// Only CPUs online in both snapshots are included: a CPU that came online since has no
     /// baseline yet, and one that went offline has no current reading.
     ///
@@ -112,7 +101,7 @@ impl CpuPercentCollector {
         Ok(())
     }
 
-    /// Each CPU's busy percentage at the latest sample, ascending by CPU id.
+    /// Ascending by CPU id.
     pub fn percents(&self) -> Ref<'_, [CpuPercent]> {
         Ref::map(self.percents.borrow(), Vec::as_slice)
     }
@@ -130,8 +119,6 @@ impl CpuPercentCollector {
     }
 }
 
-/// Computes per-CPU busy percentages from two snapshots into `percents`, pairing each CPU by id.
-///
 /// Pairing by position would compare different CPUs once one goes offline or comes online. Both
 /// snapshots are ascending by CPU id, as /proc/stat prints them, so this is a single merge.
 #[allow(clippy::cast_precision_loss)]
@@ -169,18 +156,15 @@ fn compute_percents(prev: &[CpuTimes], curr: &[CpuTimes], percents: &mut Vec<Cpu
     debug_assert!(percents.len() <= curr.len());
 }
 
-/// Parses /proc/stat content for per-cpu lines (`cpu0`, `cpu1`, …)
-/// and extracts idle and total jiffies for each logical CPU into `cpus`, replacing what it held.
 fn parse_stat_content(content: &str, cpus: &mut Vec<CpuTimes>) {
     cpus.clear();
     for line in content.lines() {
         if !line.starts_with("cpu") {
             // Per-cpu lines are grouped at the top of /proc/stat.
-            // Once we pass them, no more will appear.
             break;
         }
         let name = line.split_ascii_whitespace().next().unwrap_or("");
-        // Skip the aggregate "cpu" line; only parse "cpu0", "cpu1", …
+        // "cpu" alone is the aggregate line.
         if name == "cpu" {
             continue;
         }
@@ -194,11 +178,6 @@ fn parse_stat_content(content: &str, cpus: &mut Vec<CpuTimes>) {
     }
 }
 
-/// Parses a single per-cpu line from /proc/stat into jiffies.
-/// Returns `None` if the line has no `cpuN` id, has fewer than `MIN_STAT_FIELDS` numeric
-/// fields, or contains non-numeric tokens.
-///
-/// Fields: user nice system idle [iowait irq softirq steal guest `guest_nice`]
 fn parse_cpu_line(line: &str) -> Option<CpuTimes> {
     let mut tokens = line.split_ascii_whitespace();
     let cpu_id = tokens.next()?.strip_prefix("cpu")?.parse().ok()?;
@@ -214,7 +193,7 @@ fn parse_cpu_line(line: &str) -> Option<CpuTimes> {
     if field_count < MIN_STAT_FIELDS {
         return None;
     }
-    // idle + iowait (iowait defaults to 0 if absent).
+    // iowait counts as idle: the core runs nothing while a task waits on I/O. Absent, it is 0.
     let idle_jiffies = fields[3] + fields[4];
     let total_jiffies: u64 = fields[..field_count].iter().sum();
     debug_assert!(idle_jiffies <= total_jiffies);
@@ -244,12 +223,8 @@ mod tests {
         percents
     }
 
-    // -- parse_cpu_line tests --
-
     #[test]
     fn parse_cpu_line_full_10_fields() {
-        // Goal: verify a standard 10-field cpu line is parsed correctly
-        // and idle = field[3] + field[4] (idle + iowait).
         let line = "cpu0 126499 1601 47200 4274964 14051 25757 18230 0 0 0";
         let times = parse_cpu_line(line).expect("should parse");
         assert_eq!(times.idle_jiffies, 4_274_964 + 14_051);
@@ -260,17 +235,14 @@ mod tests {
 
     #[test]
     fn parse_cpu_line_minimum_4_fields() {
-        // Goal: verify a legacy 4-field line (no iowait) is accepted
-        // with iowait defaulting to 0.
         let line = "cpu0 100 10 50 1000";
         let times = parse_cpu_line(line).expect("should parse");
-        assert_eq!(times.idle_jiffies, 1000); // idle only, no iowait.
+        assert_eq!(times.idle_jiffies, 1000);
         assert_eq!(times.total_jiffies, 100 + 10 + 50 + 1000);
     }
 
     #[test]
     fn parse_cpu_line_too_few_fields_returns_none() {
-        // Goal: verify lines with fewer than 4 fields are rejected.
         assert!(parse_cpu_line("cpu0 100 10").is_none());
         assert!(parse_cpu_line("cpu0 100").is_none());
         assert!(parse_cpu_line("cpu0").is_none());
@@ -278,40 +250,29 @@ mod tests {
 
     #[test]
     fn parse_cpu_line_non_numeric_field_returns_none() {
-        // Goal: verify that a non-numeric field causes the entire
-        // line to be rejected (no silent partial parsing).
         let line = "cpu0 100 10 abc 1000 20 5 3 0 0 0";
         assert!(parse_cpu_line(line).is_none());
     }
 
     #[test]
     fn parse_cpu_line_extra_fields_beyond_10_are_ignored() {
-        // Goal: verify we cap at MAX_STAT_FIELDS and don't overflow.
         let line = "cpu0 1 2 3 4 5 6 7 8 9 10 11 12 13";
         let times = parse_cpu_line(line).expect("should parse");
-        // Only first 10 fields are summed.
         assert_eq!(times.total_jiffies, 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10);
-        assert_eq!(times.idle_jiffies, 4 + 5); // idle + iowait
+        assert_eq!(times.idle_jiffies, 4 + 5);
     }
-
-    // -- parse_stat_content tests --
 
     #[test]
     fn parse_stat_content_8_cpu_fixture() {
-        // Goal: verify the full 8-cpu fixture produces exactly 8
-        // CpuTimes entries with correct values.
         let content = fs::read_to_string(format!("{TEST_DIR}/8_cpu_normal")).unwrap();
         let cpus = parsed(&content);
         assert_eq!(cpus.len(), 8);
-        // Spot-check cpu0.
         assert_eq!(cpus[0].idle_jiffies, 4_274_964 + 14_051);
-        // Spot-check cpu7.
         assert_eq!(cpus[7].idle_jiffies, 4_253_134 + 35_382);
     }
 
     #[test]
     fn parse_stat_content_single_cpu() {
-        // Goal: verify a single-cpu fixture produces 1 entry.
         let content = fs::read_to_string(format!("{TEST_DIR}/1_cpu_minimal")).unwrap();
         let cpus = parsed(&content);
         assert_eq!(cpus.len(), 1);
@@ -321,7 +282,6 @@ mod tests {
 
     #[test]
     fn parse_stat_content_legacy_4_fields() {
-        // Goal: verify 4-field-only format still parses correctly.
         let content = fs::read_to_string(format!("{TEST_DIR}/4_field_legacy")).unwrap();
         let cpus = parsed(&content);
         assert_eq!(cpus.len(), 2);
@@ -331,8 +291,6 @@ mod tests {
 
     #[test]
     fn parse_stat_content_empty_returns_no_cpus() {
-        // Goal: verify a /proc/stat with no cpu lines returns an
-        // empty vec (caller decides whether that is an error).
         let content = fs::read_to_string(format!("{TEST_DIR}/empty_no_cpus")).unwrap();
         let cpus = parsed(&content);
         assert!(cpus.is_empty());
@@ -340,8 +298,6 @@ mod tests {
 
     #[test]
     fn parse_stat_content_malformed_skips_bad_lines() {
-        // Goal: verify that lines with non-numeric or too-few fields
-        // are skipped, while valid lines are still collected.
         let content = fs::read_to_string(format!("{TEST_DIR}/malformed_fields")).unwrap();
         let cpus = parsed(&content);
         // cpu0 has "abc" → skipped, cpu1 is valid, cpu2 has too few → skipped.
@@ -358,8 +314,6 @@ mod tests {
 
     #[test]
     fn parse_stat_content_accepts_8192_cpus() {
-        // Goal: the largest distro NR_CPUS parses. Method: a generated /proc/stat with
-        // 8192 cpu lines keeps every one, ids intact.
         let cpus = parsed(&stat_with_cpus(8192));
         assert_eq!(cpus.len(), 8192);
         assert_eq!(cpus[8191].cpu_id, 8191);
@@ -368,16 +322,11 @@ mod tests {
     #[test]
     #[should_panic(expected = "/proc/stat reports more than")]
     fn parse_stat_content_panics_past_max_logical_cpus() {
-        // Goal: one cpu line past the bound still trips the assert. Method: a generated
-        // /proc/stat with `MAX_LOGICAL_CPUS + 1` cpu lines must panic.
         let _ = parsed(&stat_with_cpus(MAX_LOGICAL_CPUS + 1));
     }
 
-    // -- compute_percents tests --
-
     #[test]
     fn compute_percents_zero_delta_yields_zero() {
-        // Goal: verify that identical snapshots produce 0% for all CPUs.
         let snapshot = vec![CpuTimes {
             cpu_id: 0,
             idle_jiffies: 500,
@@ -390,7 +339,6 @@ mod tests {
 
     #[test]
     fn compute_percents_full_load() {
-        // Goal: verify that all-busy delta produces 100%.
         let prev = vec![CpuTimes {
             cpu_id: 0,
             idle_jiffies: 500,
@@ -398,7 +346,7 @@ mod tests {
         }];
         let curr = vec![CpuTimes {
             cpu_id: 0,
-            idle_jiffies: 500, // idle did not increase.
+            idle_jiffies: 500,
             total_jiffies: 2000,
         }];
         let percents = percents_between(&prev, &curr);
@@ -407,8 +355,6 @@ mod tests {
 
     #[test]
     fn compute_percents_half_load() {
-        // Goal: verify 50% load is computed when idle grows by half
-        // of the total delta.
         let prev = vec![CpuTimes {
             cpu_id: 0,
             idle_jiffies: 0,
@@ -433,9 +379,7 @@ mod tests {
 
     #[test]
     fn compute_percents_pairs_cpus_by_id_when_one_goes_offline() {
-        // Goal: a CPU going offline must not shift the others onto the wrong baseline, which is
-        // what pairing by position did. Method: cpu1 disappears between snapshots, and cpu2 is
-        // given a distinct load so a positional pairing would compute the wrong value for it.
+        // cpu2 has a distinct load, so a positional pairing would compute the wrong value for it.
         let prev = vec![times(0, 0, 0), times(1, 0, 0), times(2, 500, 1000)];
         let curr = vec![times(0, 500, 1000), times(2, 500, 2000)];
         let percents = percents_between(&prev, &curr);
@@ -456,9 +400,7 @@ mod tests {
 
     #[test]
     fn compute_percents_skips_a_cpu_that_came_online() {
-        // Goal: a CPU with no previous snapshot has no baseline, so it is left out for this
-        // interval rather than measured from boot or reported as 0. Method: cpu1 appears only in
-        // the current snapshot, between two CPUs that were already online.
+        // Left out for this interval rather than measured from boot or reported as 0.
         let prev = vec![times(0, 0, 0), times(2, 0, 0)];
         let curr = vec![times(0, 500, 1000), times(1, 5, 10), times(2, 250, 1000)];
         let percents = percents_between(&prev, &curr);
@@ -469,20 +411,14 @@ mod tests {
 
     #[test]
     fn parse_stat_content_keeps_the_cpu_id() {
-        // Goal: the id comes from the `cpuN` name, not the line position, since /proc/stat
-        // leaves offline CPUs out. Method: a snapshot with cpu1 missing.
         let content = "cpu  3 0 3 3000\ncpu0 1 0 1 1000\ncpu2 2 0 2 2000\nintr 0\n";
         let cpu_ids: Vec<u16> = parsed(content).iter().map(|times| times.cpu_id).collect();
         assert_eq!(cpu_ids, vec![0, 2]);
         assert!(parse_cpu_line("cpux 1 0 1 1000").is_none());
     }
 
-    // -- Integration: from fixture files --
-
     #[test]
     fn percent_from_two_fixtures() {
-        // Goal: verify end-to-end percent calculation using two
-        // fixture files representing a before/after snapshot.
         let content_before = fs::read_to_string(format!("{TEST_DIR}/8_cpu_normal")).unwrap();
         let content_after = fs::read_to_string(format!("{TEST_DIR}/8_cpu_after_load")).unwrap();
         let prev = parsed(&content_before);
@@ -491,8 +427,7 @@ mod tests {
         assert_eq!(curr.len(), 8);
         let percents = percents_between(&prev, &curr);
         assert_eq!(percents.len(), 8);
-        // All CPUs should show some load (the "after" fixture has
-        // higher user+system and slightly higher idle).
+        // The "after" fixture has higher user+system and slightly higher idle on every CPU.
         for (i, pct) in percents.iter().map(|percent| percent.percent).enumerate() {
             assert!(pct > 0.0, "cpu{i} should have nonzero load, got {pct}");
             assert!(pct <= 100.0, "cpu{i} percent out of range: {pct}");
@@ -510,8 +445,6 @@ mod tests {
 
     #[test]
     fn collector_with_path_works_from_fixture() {
-        // Goal: verify CpuPercentCollector::with_path initializes
-        // from a fixture without panicking.
         let path = format!("{TEST_DIR}/8_cpu_normal");
         let collector = CpuPercentCollector::with_path(Path::new(&path));
         assert!(collector.is_ok());
@@ -520,7 +453,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "no per-cpu lines found")]
     fn collector_panics_on_empty_stat() {
-        // Goal: verify the assert fires when /proc/stat has no cpu lines.
         let path = format!("{TEST_DIR}/empty_no_cpus");
         let _ = CpuPercentCollector::with_path(Path::new(&path));
     }
@@ -528,16 +460,12 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn collector_with_nonexistent_path_returns_error() {
-        // Goal: verify a missing file returns an Err, not a panic.
         let result = CpuPercentCollector::with_path(Path::new("/tmp/does_not_exist_proc_stat"));
         assert!(result.is_err());
     }
 
     #[test]
     fn collector_rereads_its_file_each_poll() {
-        // Goal: each poll reads the file as it is now, through the held descriptor, and measures
-        // against the snapshot before it. Method: start from one fixture, rewrite the file with a
-        // later one, poll, read the online CPUs back, then poll again with no time passed.
         crate::rt::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("stat");
@@ -568,8 +496,7 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_poll_allocates_nothing() {
-        // Goal: the read, the parse, the percentages and the swap all reuse buffers sized at
-        // init. Method: count the allocations of two polls, the first one's open included.
+        // Two polls, so the first one's open is counted too.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("stat");
         fs::copy(format!("{TEST_DIR}/8_cpu_normal"), &path).unwrap();
@@ -587,9 +514,7 @@ mod tests {
 
     #[test]
     fn a_failed_read_leaves_no_percentages() {
-        // Goal: a poll that cannot read /proc/stat reports no load rather than the last poll's.
-        // Method: plant percentages, then delete the file before the first poll, whose open then
-        // fails.
+        // The file is deleted before the first poll, whose open then fails.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("stat");
         fs::copy(format!("{TEST_DIR}/8_cpu_normal"), &path).unwrap();

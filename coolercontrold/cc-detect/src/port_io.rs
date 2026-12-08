@@ -1,11 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, megadjc and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! I/O port access abstraction for Super-I/O chip probing.
-//!
-//! Provides the [`PortIo`] trait for reading/writing x86 I/O ports,
-//! with a real implementation using `/dev/port` and a mock for testing.
-
 use std::fmt;
 
 #[cfg(target_arch = "x86_64")]
@@ -13,12 +8,9 @@ use std::fs::{File, OpenOptions};
 #[cfg(target_arch = "x86_64")]
 use std::io::{Read, Seek, SeekFrom, Write};
 
-/// Error type for port I/O operations.
 #[derive(Debug)]
 pub enum PortIoError {
-    /// The `/dev/port` device could not be opened (permission denied, not found, etc.)
     OpenFailed(std::io::Error),
-    /// A seek/read/write operation on the port failed.
     IoFailed(std::io::Error),
 }
 
@@ -35,23 +27,18 @@ impl std::error::Error for PortIoError {}
 
 /// Trait for I/O port access - enables mocking in tests.
 pub trait PortIo {
-    /// Read a byte from the given I/O port.
-    ///
     /// # Errors
     ///
     /// * [`PortIoError::OpenFailed`]: The `/dev/port` device could not be opened.
     /// * [`PortIoError::IoFailed`]: A seek/read/write operation on the port failed.
     fn inb(&mut self, port: u16) -> Result<u8, PortIoError>;
 
-    /// Write a byte to the given I/O port.
-    ///
     /// # Errors
     ///
     /// * [`PortIoError::IoFailed`]: A seek/read/write operation on the port failed.
     fn outb(&mut self, port: u16, value: u8) -> Result<(), PortIoError>;
 }
 
-/// Real implementation using `/dev/port` for raw x86 I/O port access.
 #[cfg(target_arch = "x86_64")]
 pub struct DevPort {
     file: File,
@@ -59,8 +46,6 @@ pub struct DevPort {
 
 #[cfg(target_arch = "x86_64")]
 impl DevPort {
-    /// Open `/dev/port` for reading and writing.
-    ///
     /// # Errors
     ///
     /// * [`PortIoError::OpenFailed`]: The `/dev/port` device could not be opened.
@@ -95,19 +80,15 @@ impl PortIo for DevPort {
     }
 }
 
-/// Mock implementation for testing - records writes and replays pre-configured reads.
 #[cfg(test)]
 pub struct MockPortIo {
-    /// Sequence of values to return for each successive `inb` call.
     read_sequence: Vec<u8>,
     read_index: usize,
-    /// Records all writes: (port, value).
     pub writes: Vec<(u16, u8)>,
 }
 
 #[cfg(test)]
 impl MockPortIo {
-    /// Create a new mock with a sequence of read values returned for each `inb` call.
     #[must_use]
     pub fn new(read_sequence: Vec<u8>) -> Self {
         Self {
@@ -126,6 +107,7 @@ impl PortIo for MockPortIo {
             self.read_index += 1;
             return Ok(value);
         }
+        // Reads as an absent chip, the ID superio's probes treat as "nothing here".
         Ok(0xFF)
     }
 
@@ -144,7 +126,6 @@ mod tests {
         let mut mock = MockPortIo::new(vec![0x87, 0x12]);
         assert_eq!(mock.inb(0x2E).unwrap(), 0x87);
         assert_eq!(mock.inb(0x2F).unwrap(), 0x12);
-        // Past end of sequence returns 0xFF
         assert_eq!(mock.inb(0x2E).unwrap(), 0xFF);
     }
 
@@ -160,10 +141,8 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn test_dev_port_error_handling() {
-        // Without root permissions, opening /dev/port should fail.
-        // This test may pass or fail depending on the test environment.
+        // The result depends on permissions: it only must not panic.
         let result = DevPort::open();
-        // We just verify it doesn't panic - the result depends on permissions
         let _ = result;
     }
 }

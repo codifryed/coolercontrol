@@ -16,7 +16,6 @@ use crate::config_health::{
     self, ConfigHealth, FileClass, FileProblem, Stored, CONFIG_FILES, CONFIG_FILE_COUNT,
 };
 
-/// Config files a check knows how to validate, in display order.
 pub const CONFIG_FILE_NAMES: [&str; CONFIG_FILE_COUNT] = {
     let mut names = [""; CONFIG_FILE_COUNT];
     let mut index = 0;
@@ -27,29 +26,23 @@ pub const CONFIG_FILE_NAMES: [&str; CONFIG_FILE_COUNT] = {
     names
 };
 
-/// The validation outcome for a single file.
 pub struct FileReport {
     pub name: String,
-    /// `None` when valid; the failure message otherwise.
     pub error: Option<String>,
     /// Set at the loader's bar when the file loads but not in full.
     pub notice: Option<String>,
 }
 
-/// Validates every known config file present in `dir`. Missing files are skipped
-/// (absence is valid: the feature simply has no config). An empty file is valid
-/// too: the daemon treats it as missing. Returns one report per present file, in
-/// `CONFIG_FILE_NAMES` order.
+/// Missing files are skipped: absence is valid, the feature has no config. An empty file is valid
+/// too: the daemon treats it as missing.
 pub async fn check_dir(dir: &Path) -> Vec<FileReport> {
     check_dir_to(dir, Bar::Strict).await
 }
 
-/// Like `check_dir`, at the loader's bar: what the next start accepts.
 pub async fn check_dir_loadable(dir: &Path) -> Vec<FileReport> {
     check_dir_to(dir, Bar::Loader).await
 }
 
-/// How strictly a file is judged.
 #[derive(Clone, Copy)]
 enum Bar {
     /// Every entry must parse: the `check` command and restore.
@@ -83,8 +76,7 @@ async fn check_dir_to(dir: &Path, bar: Bar) -> Vec<FileReport> {
     reports
 }
 
-/// What the loader will drop from a file it accepts. Only the calibrations loader
-/// reads entry by entry, so only it can accept a file in part.
+/// Only the calibrations loader reads entry by entry, so only it can accept a file in part.
 fn loader_notice(name: &str, contents: &str, bar: Bar) -> Option<String> {
     let ("calibrations.json", Bar::Loader) = (name, bar) else {
         return None;
@@ -95,7 +87,6 @@ fn loader_notice(name: &str, contents: &str, bar: Bar) -> Option<String> {
     ))
 }
 
-/// Judges the config files in `dir` once, for the daemon start.
 pub async fn check_health(dir: &Path) -> ConfigHealth {
     let reports = check_dir_to(dir, Bar::Loader).await;
     let mut problems = Vec::with_capacity(reports.len());
@@ -120,9 +111,8 @@ pub async fn check_health(dir: &Path) -> ConfigHealth {
     ConfigHealth::new(problems)
 }
 
-/// What keeps the daemon from loading `bytes` as the config file `name`, if
-/// anything. Judged at the loader's bar, like the start: a file it loads only in
-/// part passes. An empty file passes too, as the daemon treats it as missing.
+/// Judged at the loader's bar, like the start: a file it loads only in part passes. An empty
+/// file passes too, as the daemon treats it as missing.
 pub fn loader_error(name: &str, bytes: &[u8]) -> Option<String> {
     let Ok(contents) = std::str::from_utf8(bytes) else {
         return Some("unreadable: not UTF-8 text".to_string());
@@ -135,19 +125,16 @@ pub fn loader_error(name: &str, bytes: &[u8]) -> Option<String> {
         .map(|err| format!("{err:#}"))
 }
 
-/// The files in `reports` that failed, each with why.
 pub fn invalid_reports(reports: Vec<FileReport>) -> impl Iterator<Item = (String, String)> {
     reports
         .into_iter()
         .filter_map(|report| Some((report.name, report.error?)))
 }
 
-/// True when no present file failed validation.
 pub fn all_valid(reports: &[FileReport]) -> bool {
     reports.iter().all(|report| report.error.is_none())
 }
 
-/// Dispatches a file to its owning module's validator by name.
 fn validate_named(name: &str, contents: &str, bar: Bar) -> anyhow::Result<()> {
     // The loader drops entries it cannot read and keeps the rest.
     if let ("calibrations.json", Bar::Loader) = (name, bar) {
@@ -179,8 +166,6 @@ fn validate_well_formed_toml(contents: &str) -> anyhow::Result<()> {
         .map_err(|err| anyhow::anyhow!("Not well-formed TOML: {err}"))
 }
 
-/// Validates the live config directory, printing one line per file. Returns
-/// whether every present file is valid (the process exit status keys off this).
 pub async fn run_check() -> bool {
     let reports = check_dir(crate::paths::config_dir()).await;
     if reports.is_empty() {
@@ -205,21 +190,15 @@ mod tests {
         std::fs::write(dir.join(name), contents).unwrap();
     }
 
-    /// Goal: a directory of valid files reports no errors, and each kind of
-    /// corruption (bad struct data, malformed JSON, malformed TOML) is flagged on
-    /// exactly the offending file while others stay ok. Method: write a mix of
-    /// valid and invalid files and assert per-file outcomes.
     #[test]
     fn check_dir_flags_only_invalid_files() {
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let dir = tmp.path();
-            // Valid files.
             write(dir, "alerts.json", "{\"alerts\":[]}");
             write(dir, "modes.json", "{\"modes\":[],\"order\":[]}");
             write(dir, "overrides.toml", "");
             write(dir, "config-ui.json", "{\"any\":true}");
-            // Invalid files.
             write(dir, "calibrations.json", "{ not json");
             write(dir, "detect.toml", "this is = = not toml");
 
@@ -236,9 +215,6 @@ mod tests {
         });
     }
 
-    /// Goal: an unreadable file is invalid, and an empty one is valid because the
-    /// daemon treats it as missing. Method: write invalid UTF-8 and 0-byte files
-    /// and assert per-file outcomes.
     #[test]
     fn check_dir_flags_unreadable_and_accepts_empty_files() {
         crate::rt::test_runtime(async {
@@ -258,9 +234,6 @@ mod tests {
         });
     }
 
-    /// Goal: the startup health lists only invalid files, with their path and
-    /// class, and enters safe mode only for a control file. Method: check a
-    /// directory with a broken feature file, then add a broken control file.
     #[test]
     fn check_health_reports_problems_with_class_and_path() {
         crate::rt::test_runtime(async {
@@ -288,10 +261,6 @@ mod tests {
         });
     }
 
-    /// Goal: a calibrations file with one unreadable entry is invalid for `check` but
-    /// not for a start, because the loader drops that entry and keeps the rest.
-    /// Method: judge the same file at both bars; then malformed JSON and files
-    /// without a `calibrations` array, which the loader cannot read either.
     #[test]
     fn startup_accepts_calibrations_the_loader_can_read() {
         crate::rt::test_runtime(async {
@@ -305,7 +274,6 @@ mod tests {
             assert!(all_valid(&check_dir(dir).await).not());
             let health = check_health(dir).await;
             assert!(health.safe_mode().not());
-            // The dropped entry is reported, without blocking the file.
             assert_eq!(health.problems().len(), 1);
             assert_eq!(health.problems()[0].class, FileClass::Notice);
             assert!(health.problem_at(&dir.join("calibrations.json")).is_none());
@@ -325,8 +293,6 @@ mod tests {
         });
     }
 
-    /// Goal: files absent from the directory are simply not reported (absence is
-    /// valid). Method: check an empty directory and assert no reports, all valid.
     #[test]
     fn check_dir_skips_missing_files() {
         crate::rt::test_runtime(async {
@@ -337,9 +303,6 @@ mod tests {
         });
     }
 
-    /// Goal: judging one file's bytes agrees with the start's bar. Method: pass a
-    /// valid file, an empty one, a calibration file the loader reads in part, a
-    /// malformed file, and bytes that are not text.
     #[test]
     fn loader_error_judges_bytes_at_the_loader_bar() {
         assert!(loader_error("alerts.json", b"{\"alerts\":[]}").is_none());
@@ -363,7 +326,6 @@ mod tests {
 
         const DEFAULT_CONFIG: &str = include_str!("../resources/config-default.toml");
 
-        /// One hand edit: a character replaced, inserted or removed at some position.
         #[derive(Debug, Clone)]
         enum Edit {
             Replace(usize, char),
@@ -406,7 +368,6 @@ mod tests {
         proptest! {
             #![proptest_config(crate::property::config())]
 
-            /// Goal: every config file's validator answers any bytes without panicking.
             #[test]
             fn any_bytes_are_judged(
                 name in prop::sample::select(CONFIG_FILE_NAMES.to_vec()),
@@ -415,9 +376,6 @@ mod tests {
                 let _ = loader_error(name, &bytes);
             }
 
-            /// Goal: a hand-edited config.toml is judged without panicking, however the edits
-            /// land. Method: a few structural edits to the shipped default config, which reach
-            /// the typed parsing of profiles, functions and settings.
             #[test]
             fn hand_edited_config_is_judged(edits in prop::collection::vec(any_edit(), 1..6)) {
                 let edited = apply(DEFAULT_CONFIG, &edits);

@@ -7,8 +7,7 @@ use std::collections::VecDeque;
 use crate::device::{Duty, Temp};
 use crate::setting::Offset;
 
-/// Sort, cleanup, and set safety levels for the given profile[(temp, duty)].
-/// This will ensure that:
+/// Ensures that:
 ///   - the profile is a monotonically increasing function
 ///   - the profile is sorted
 ///   - a (`critical_temp`, 100%) failsafe is enforced
@@ -34,11 +33,10 @@ pub fn normalize_profile(
     normalized_profile.push(sorted_profile.pop_front().unwrap());
     let (mut previous_temp, mut previous_duty) = normalized_profile[0];
     for (temp, duty) in sorted_profile {
-        // strict comparison should be fine here, as we're comparing its own previous value:
+        // Strict comparison is fine here: it is compared against its own previous value.
         if temp == previous_temp {
-            continue; // skip duplicate temps
+            continue;
         }
-        // Following duties are not allowed to decrease.
         let adjusted_duty = duty.max(previous_duty);
         normalized_profile.push((temp, adjusted_duty));
         if adjusted_duty == max_duty_value {
@@ -69,7 +67,6 @@ pub fn normalize_offset_profile(profile: &[(Duty, Offset)]) -> Vec<(Duty, Offset
             // reverse ordering for offset so that the largest given offset value is used
             duty_a.partial_cmp(duty_b).unwrap_or(Ordering::Equal).then(offset_b.cmp(offset_a)));
     for (_, offset) in &mut sorted_profile {
-        // clamp offsets to limits
         *offset = *(offset.clamp(&mut -100, &mut 100));
     }
     let mut normalized_profile = Vec::with_capacity(sorted_profile.len());
@@ -77,7 +74,7 @@ pub fn normalize_offset_profile(profile: &[(Duty, Offset)]) -> Vec<(Duty, Offset
     let mut previous_duty = normalized_profile[0].0;
     for (duty, offset) in sorted_profile {
         if duty == previous_duty {
-            continue; // skip duplicate duties
+            continue;
         }
         normalized_profile.push((duty, offset));
         if duty == 100 {
@@ -88,19 +85,13 @@ pub fn normalize_offset_profile(profile: &[(Duty, Offset)]) -> Vec<(Duty, Offset
     normalized_profile
 }
 
-/// Interpolate duty for a given temp and profile(temp, duty).
-/// profile must be normalized first for this function to work as expected (Temp always increasing).
-/// Returned duty is rounded to the nearest integer.
-///
-/// This is a custom interpolation function that is designed for our use case.
-/// Uses binary search for O(log n) lookup instead of linear scan.
+/// The profile must be normalized first (Temp always increasing).
 #[allow(
     clippy::float_cmp,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
 pub fn interpolate_profile(normalized_profile: &[(Temp, Duty)], temp: Temp) -> Duty {
-    // Handle edge cases
     if normalized_profile.is_empty() {
         return 0;
     }
@@ -108,12 +99,10 @@ pub fn interpolate_profile(normalized_profile: &[(Temp, Duty)], temp: Temp) -> D
         return normalized_profile[0].1;
     }
 
-    // Binary search for the insertion point
     let idx = normalized_profile
         .binary_search_by(|(t, _)| t.partial_cmp(&temp).unwrap_or(Ordering::Equal))
         .unwrap_or_else(|i| i);
 
-    // Clamp to valid range
     if idx == 0 {
         return normalized_profile[0].1;
     }
@@ -121,12 +110,11 @@ pub fn interpolate_profile(normalized_profile: &[(Temp, Duty)], temp: Temp) -> D
         return normalized_profile.last().unwrap().1;
     }
 
-    // Interpolate between idx-1 and idx
     let (step_below_temp, step_below_duty) = normalized_profile[idx - 1];
     let (step_above_temp, step_above_duty) = normalized_profile[idx];
 
     if step_below_temp == step_above_temp {
-        return step_below_duty; // temp matches exactly, no duty calculation needed
+        return step_below_duty;
     }
 
     let step_below_duty = f64::from(step_below_duty);
@@ -137,15 +125,9 @@ pub fn interpolate_profile(normalized_profile: &[(Temp, Duty)], temp: Temp) -> D
         .round() as u8
 }
 
-/// Interpolate offset for a given duty and profile(duty, offset).
-/// profile must be normalized first for this function to work as expected.
-/// Returned offset is rounded to the nearest integer.
-///
-/// This is a custom interpolation function that is designed for our use case.
-/// Uses binary search for O(log n) lookup instead of linear scan.
+/// The profile must be normalized first.
 #[allow(clippy::cast_possible_truncation)]
 pub fn interpolate_offset_profile(normalized_profile: &[(Duty, Offset)], duty: Duty) -> Offset {
-    // Handle edge cases
     if normalized_profile.is_empty() {
         return 0;
     }
@@ -153,12 +135,10 @@ pub fn interpolate_offset_profile(normalized_profile: &[(Duty, Offset)], duty: D
         return normalized_profile[0].1;
     }
 
-    // Binary search for the insertion point
     let idx = normalized_profile
         .binary_search_by(|(d, _)| d.cmp(&duty))
         .unwrap_or_else(|i| i);
 
-    // Clamp to valid range
     if idx == 0 {
         return normalized_profile[0].1;
     }
@@ -166,12 +146,11 @@ pub fn interpolate_offset_profile(normalized_profile: &[(Duty, Offset)], duty: D
         return normalized_profile.last().unwrap().1;
     }
 
-    // Interpolate between idx-1 and idx
     let (step_below_duty, step_below_offset) = normalized_profile[idx - 1];
     let (step_above_duty, step_above_offset) = normalized_profile[idx];
 
     if step_below_duty == step_above_duty {
-        return step_below_offset; // duty matches exactly, no offset calculation needed
+        return step_below_offset;
     }
 
     let step_below_duty = f64::from(step_below_duty);
@@ -295,7 +274,6 @@ mod tests {
                 vec![(25, 25), (30, 40), (35, 100), (40, 100)],
             ),
             (
-                // make sure offsets are clamped
                 vec![(30, 40), (25, -120), (35, 120), (40, i8::MAX)],
                 vec![(25, -100), (30, 40), (35, 100), (40, 100)],
             ),
@@ -361,9 +339,6 @@ mod tests {
         proptest! {
             #![proptest_config(crate::property::config())]
 
-            /// Goal: whatever the steps, the curve the engine runs is sorted, never lowers the
-            /// duty as temperature rises, never asks more than the device's maximum, and ends at
-            /// that maximum, the failsafe at the critical temperature.
             #[test]
             fn normalized_curves_are_safe(
                 curve in any_curve(),
@@ -382,8 +357,6 @@ mod tests {
                 prop_assert_eq!(normalized.last().map(|&(_, duty)| duty), Some(max_duty));
             }
 
-            /// Goal: the duty for any temperature stays within the curve, and a hotter reading
-            /// never gets a lower duty.
             #[test]
             fn interpolated_duty_is_bounded_and_monotonic(
                 curve in any_curve(),
@@ -407,7 +380,6 @@ mod tests {
                 prop_assert!(cool_duty <= hot_duty, "{cool} C: {cool_duty}, {hot} C: {hot_duty}");
             }
 
-            /// Goal: an Overlay's offset stays within -100 to 100 for any offset curve and duty.
             #[test]
             fn interpolated_offset_is_bounded(
                 curve in prop::collection::vec((any::<u8>(), any::<i8>()), 1..16),
@@ -419,13 +391,4 @@ mod tests {
             }
         }
     }
-
-    // #[bench]
-    // fn bench_interpolate_profile(b: &mut test::Bencher) {
-    //     let given = (
-    //         vec![(20f64, 50u8), (50.0, 70), (60.0, 100)],
-    //         33.,
-    //     );
-    //     b.iter(|| black_box(interpolate_profile(&given.0, given.1)));
-    // }
 }

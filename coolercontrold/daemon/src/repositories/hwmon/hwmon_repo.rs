@@ -6,14 +6,14 @@
 //!
 //! Per-device concurrency model:
 //!
-//! - **`device_permits`** — one `Semaphore(1)` per device serializes
+//! - **`device_permits`**: one `Semaphore(1)` per device serializes
 //!   all sysfs reads and writes. `preload_device_statuses` holds it
 //!   across the whole read pass; the writer task takes it per write.
 //!   FIFO ordering is what gives queued reads/writes their turn.
-//! - **`preload_in_flight`** — per-device flag that coalesces
+//! - **`preload_in_flight`**: per-device flag that coalesces
 //!   overlapping preload ticks (skip-the-tick) so the permit waiter
 //!   list never accumulates more than one preload.
-//! - **`writers` (`WriterMailbox`)** — fan-duty writes from the
+//! - **`writers` (`WriterMailbox`)**: fan-duty writes from the
 //!   engine enqueue here instead of taking the permit directly. A
 //!   per-device writer task drains and coalesces them so a burst of
 //!   targets for the same channel collapses to one sysfs write.
@@ -28,7 +28,7 @@
 //!   pile-up on slow devices. Other apply paths (`reset`,
 //!   `manual_control`, `speed_profile`) take the permit directly;
 //!   FIFO preserves caller-visible order.
-//! - **`duty_cache`** — only for devices flagged slow at init by
+//! - **`duty_cache`**: only for devices flagged slow at init by
 //!   `detect_slow_and_seed_duty_cache`. Caches `last_known` PWM duty
 //!   so the preload can skip the slow PWM read between verifies, and
 //!   the writer can early-return when the target already matches.
@@ -49,7 +49,7 @@
 //! and tick a per-channel staleness counter (see `failsafe.rs`);
 //! after `MISSING_STATUS_THRESHOLD` consecutive misses the failsafe
 //! overlay substitutes safe values. Coalesced ticks do NOT tick
-//! staleness — the wait is itself the read attempt.
+//! staleness: the wait is itself the read attempt.
 //!
 //! Shutdown: `shutdown_token.cancel()` unblocks writer tasks and the
 //! preload entry guard; the per-channel reset-to-default loop then
@@ -108,9 +108,7 @@ use strum::{Display, EnumString};
 use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
 
-/// Init-time slow-device detection threshold as a fraction of
-/// `poll_rate`. 0.7 keeps the historical 350 ms cutoff at the
-/// minimum poll rate.
+/// 0.7 keeps the 350 ms cutoff at the minimum poll rate.
 const SLOW_DEVICE_INIT_RATIO: f64 = 0.7;
 
 fn slow_device_init_threshold_for(poll_rate: f64) -> Duration {
@@ -302,15 +300,12 @@ bitflags! {
         const PWM_MODE = 1 << 3;
         /// The driver's label names a unit other than rpm, e.g. `Pressure [ubar]`.
         const NON_RPM_UNIT = 1 << 4;
-        // Specialities
         const APPLE_SMC = 1 << 15;
         /// An Apple driver exposes a control file for this fan and registered it read-only.
         const APPLE_SMC_READ_ONLY = 1 << 16;
     }
 }
 
-/// Assigns every per-tick attribute a slot and installs the device's read table.
-///
 /// Called once, after detection has settled the channel set. From here the per-tick pass addresses
 /// the table by slot, so no path crosses to the worker again and nothing is hashed.
 ///
@@ -442,7 +437,6 @@ impl HwmonChannelCapabilities {
     }
 }
 
-/// Indicated support for hwmon auto curves (firmware profiles)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AutoCurveInfo {
     None,
@@ -455,7 +449,6 @@ pub struct HwmonDriverInfo {
     pub name: String,
     pub path: PathBuf,
     pub model: Option<String>,
-    /// What else is known of the hardware, for display.
     #[serde(skip)]
     pub details: Vec<DeviceDetail>,
     pub u_id: UID,
@@ -519,7 +512,6 @@ impl WriterMailbox {
     }
 }
 
-/// One empty pending slot per channel.
 fn empty_pending(channel_count: usize) -> Vec<Option<PendingWrite>> {
     std::iter::repeat_with(|| None)
         .take(channel_count)
@@ -669,7 +661,6 @@ impl HwmonRepo {
         }
     }
 
-    /// Attaches the registry that channel verdicts are published to.
     /// Follows the `OverridesController::with_sensors_conf` pattern so the
     /// constructor stays unchanged for the many test call sites.
     #[must_use]
@@ -688,7 +679,6 @@ impl HwmonRepo {
         self
     }
 
-    /// Writes each device's preloaded status into its history, stamped `timestamp`.
     fn store_preloaded_statuses(&self, timestamp: DateTime<Local>) {
         let preloaded_statuses_map = self.preloaded_statuses.borrow();
         for (device, _) in self.devices.values() {
@@ -765,13 +755,11 @@ impl HwmonRepo {
                     )
                 })
                 .collect();
-            let mut profile_max_length = 21; // Default
+            // One point per 5 C over 0 to 100, lowered to the shortest firmware curve below.
+            let mut profile_max_length = 21;
             let mut channels = HashMap::new();
-            let mut thinkpad_fan_control = (
-                driver.name == devices::DEVICE_NAME_THINK_PAD
-                // first check if this is a ThinkPad
-            )
-                .then_some(false);
+            let mut thinkpad_fan_control =
+                (driver.name == devices::DEVICE_NAME_THINK_PAD).then_some(false);
             for channel in &driver.channels {
                 match channel.hwmon_type {
                     HwmonChannelType::Fan => {
@@ -935,13 +923,11 @@ impl HwmonRepo {
         Ok(())
     }
 
-    /// Leaves out a device whose identity read got no answer, for this start.
     fn skip_unanswered(&self, path: &Path, device: &dyn std::fmt::Display) {
         identity::log_skipped(device, path);
         self.record_exclusion(path, HwmonExclusion::Unanswered);
     }
 
-    /// What decides a device's UID, read through the init's identity reader.
     async fn read_identity(
         path: &Path,
         device_name: &str,
@@ -1010,7 +996,6 @@ impl HwmonRepo {
         hardware_support.record_excluded_hwmon(path, reason);
     }
 
-    /// The same, for a single channel of a device that is otherwise present.
     fn record_excluded_channel(&self, path: &Path, channel_name: &str, reason: ChannelExclusion) {
         let Some(hardware_support) = self.hardware_support.as_ref() else {
             return;
@@ -1018,9 +1003,8 @@ impl HwmonRepo {
         hardware_support.record_excluded_channel(path, channel_name, reason);
     }
 
-    /// Resets one device's fan channels to their firmware defaults, recording per-channel
-    /// failures. Continue-on-error: leaving later fans stuck in manual mode is worse than logging
-    /// each failure and reporting an aggregate.
+    /// Continue-on-error: leaving later fans stuck in manual mode is worse than logging each
+    /// failure and reporting an aggregate.
     async fn reset_device_for_shutdown(
         &self,
         device_uid: &UID,
@@ -1079,8 +1063,7 @@ impl HwmonRepo {
         }
     }
 
-    /// Publishes the passive verdict for every fan channel and logs the ones we cannot drive.
-    /// Init only, so each line is written once per boot.
+    /// Init only, so each uncontrollable channel is logged once per boot.
     ///
     /// `firmware_override_observed` is false here by construction: nothing has attempted control
     /// yet, so there has been nothing to reclaim.
@@ -1097,7 +1080,6 @@ impl HwmonRepo {
         }
     }
 
-    /// Gets the info necessary to apply setting to the device channel
     fn get_hwmon_info(
         &self,
         device_uid: &UID,
@@ -1213,8 +1195,8 @@ impl HwmonRepo {
             // small channel count.
             #[allow(clippy::cast_possible_truncation)]
             let start = (tick as usize) % channel_count;
-            // Rotated so the upsert order still varies per tick, as it did when the pass was read
-            // one channel at a time.
+            // Rotated so slow channels cannot use up every poll's time allotment, and all channels
+            // get updated.
             let typed_channels = typed().skip(start).chain(typed().take(start));
             if self.shutdown_token.is_cancelled() {
                 return None;
@@ -1254,7 +1236,7 @@ impl HwmonRepo {
         Some(read_elapsed)
     }
 
-    /// Caller holds the device permit; we just do the read + upsert.
+    /// Caller holds the device permit.
     async fn read_one_channel(
         &self,
         type_index: TypeIndex,
@@ -1322,11 +1304,9 @@ impl HwmonRepo {
         }
     }
 
-    /// Batched counterpart to `read_fan_channel`, keeping its per-channel decision intact.
-    ///
     /// The decision is made first, for every channel, and only then are the chosen attributes
     /// read. A slow device with a fresh cache therefore still pays rpm reads alone, and at most
-    /// one channel's pwm verify falls due per tick, exactly as before.
+    /// one channel's pwm verify falls due per tick.
     async fn read_fan_channels<'a>(
         &self,
         type_index: TypeIndex,
@@ -1386,7 +1366,6 @@ impl HwmonRepo {
                 ..Default::default()
             });
         }
-        // Verify due (or no cache entry yet): real read + refresh.
         let status = read_one_fan_status_for(driver, channel).await?;
         self.refresh_duty_cache(type_index, channel, status.duty);
         Some(ChannelSample::from(&status))
@@ -1411,8 +1390,6 @@ impl HwmonRepo {
         })
     }
 
-    /// Records a freshly read duty and schedules this channel's next verify.
-    ///
     /// Only devices flagged slow at init have a cache, so this is a no-op everywhere else. Each
     /// channel carries its own `next_verify_at`, which is what staggers the expensive pwm reads
     /// across ticks instead of bunching them into one long pass.
@@ -1458,7 +1435,6 @@ impl HwmonRepo {
         }
     }
 
-    /// Marks and stores one power read, if it read.
     fn upsert_watts(
         &self,
         type_index: TypeIndex,
@@ -1474,7 +1450,6 @@ impl HwmonRepo {
         self.upsert_single_channel(type_index, &channel.name, sample);
     }
 
-    /// Marks and stores one temp read, if it read.
     fn upsert_temp(&self, type_index: TypeIndex, channel: &HwmonChannelInfo, temp: Option<Temp>) {
         let Some(temp) = temp else { return };
         self.mark_temp_fresh(type_index, &channel.name);
@@ -1498,7 +1473,6 @@ impl HwmonRepo {
         }
     }
 
-    /// As `upsert_single_channel`, for a temp.
     fn upsert_single_temp(&self, type_index: TypeIndex, name: &str, temp: Temp) {
         let mut preloaded = self.preloaded_statuses.borrow_mut();
         let (_, temps) = preloaded
@@ -1517,8 +1491,6 @@ impl HwmonRepo {
         }
     }
 
-    /// Ticks per-channel staleness and emits one-shot transition logs
-    /// at the failsafe-engage / -recover boundaries.
     fn tick_staleness_and_log(&self, type_index: TypeIndex, driver_name: &str) {
         let mut fsd_map = self.failsafe_statuses.borrow_mut();
         let Some(fsd) = fsd_map.get_mut(&type_index) else {
@@ -1546,8 +1518,8 @@ impl HwmonRepo {
         }
     }
 
-    /// Log form of a device name with the user override applied. Failsafe
-    /// call sites address devices by type index; map back to the UID.
+    /// Failsafe call sites address devices by type index, so this maps back to the UID that the
+    /// user's override is keyed by.
     fn log_device_name(&self, type_index: TypeIndex, driver_name: &str) -> String {
         let device_uid = self
             .devices
@@ -1637,11 +1609,8 @@ impl HwmonRepo {
         migrated
     }
 
-    /// Logging slow devices is triggered once the polling loop overlaps and the
-    /// `DEVICE_READ_PERMIT_TIMEOUT` is reached.
-    /// This only outputs a log on the 2nd occurrence, which then avoids outputting a log during
-    /// initialization where some devices are under extra load, but makes sure to log it if it
-    /// happens during normal polling loop operations.
+    /// Logs only on the 2nd occurrence: the first can be initialization, where some devices are
+    /// under extra load.
     fn log_slow_device(&self, type_index: TypeIndex, driver_name: &str) {
         let slot = self
             .delay_logged
@@ -1748,7 +1717,6 @@ impl HwmonRepo {
 
     /// Detached task that re-acquires the permit and holds it for
     /// the command delay so post-preload waiters observe the gap.
-    /// No-op when `delay_millis == 0`.
     fn spawn_command_delay_holder(&self, type_index: TypeIndex, delay_millis: u16) {
         if delay_millis == 0 {
             return;
@@ -1810,7 +1778,6 @@ impl HwmonRepo {
             .insert(channel_name.to_string());
     }
 
-    /// Reads one channel's attributes under the device permit, or nothing for a sleeping drive.
     async fn channel_attributes_inner(
         &self,
         type_index: TypeIndex,
@@ -1892,8 +1859,6 @@ impl Drop for PreloadInFlightGuard {
     }
 }
 
-/// Per-device parameters captured by `run_writer_task`. Bundled to
-/// keep the spawn site readable; lives only as long as one task.
 struct WriterTask {
     type_index: TypeIndex,
     mailbox: Rc<WriterMailbox>,
@@ -1911,17 +1876,6 @@ struct WriterTask {
     delay_millis: u16,
 }
 
-/// Drains the mailbox until shutdown. Each iteration swaps `pending`
-/// with a reused empty buffer so concurrent enqueues run next round
-/// rather than silently merging into the in-flight drain. After the
-/// swap, multi-entry waves are reordered by per-channel
-/// `last_processed` so never-serviced channels jump ahead of
-/// channels already serviced this run. Without this, a slow device
-/// where each tick spawns a fresh task that walks channels in a
-/// fixed order will keep re-servicing the head channel while the
-/// tail starves; the counter ensures every channel rotates through
-/// the head over successive multi-entry waves.
-/// One fan channel's duty and rpm, through the Apple SMC driver when that is what this device is.
 async fn read_one_fan_status_for(
     driver: &Rc<HwmonDriverInfo>,
     channel: &HwmonChannelInfo,
@@ -1932,8 +1886,8 @@ async fn read_one_fan_status_for(
     }
 }
 
-/// Every fan channel's first status. An Apple device reads through its own driver, so the duty
-/// of its fans is there from the first status on, as it is in every later one.
+/// An Apple device reads through its own driver, so the duty of its fans is there from the first
+/// status on, as it is in every later one.
 async fn extract_initial_fan_statuses(driver: &Rc<HwmonDriverInfo>) -> Vec<ChannelStatus> {
     if driver.apple_fans.is_none() {
         return fans::extract_fan_statuses(driver).await.0;
@@ -1950,7 +1904,6 @@ async fn extract_initial_fan_statuses(driver: &Rc<HwmonDriverInfo>) -> Vec<Chann
     statuses
 }
 
-/// The rpm half of `read_one_fan_status_for`, for a channel whose duty is still cached.
 async fn read_one_fan_rpm_only_for(
     driver: &Rc<HwmonDriverInfo>,
     channel: &HwmonChannelInfo,
@@ -1961,6 +1914,10 @@ async fn read_one_fan_rpm_only_for(
     }
 }
 
+/// Each iteration swaps `pending` with a reused empty buffer so concurrent enqueues run next
+/// round rather than merging into the in-flight drain. Multi-entry waves are then ordered by
+/// per-channel `last_processed`: on a slow device a fixed order would keep re-servicing the head
+/// channel while the tail starves.
 async fn run_writer_task(task: WriterTask) {
     let channel_count = task.driver.channels.len();
     debug_assert_eq!(
@@ -2023,13 +1980,9 @@ fn order_entries_by_starvation(
     });
 }
 
-/// Drops the channels the user's lm-sensors configuration ignores, and reports how many went.
-///
 /// An `ignore` statement is final: it is the user's own file saying to hide the sensor, so we
 /// respect it rather than offering a way around it. Each dropped channel is logged with the chip
 /// and the file that hid it, which is the file to edit to get it back.
-/// Returns the names of the channels it dropped, so the caller can both log a
-/// count and record which ones vanished for the hardware report.
 fn drop_ignored_channels(
     overrides: &OverridesController,
     chip: Option<&ChipName>,
@@ -2098,8 +2051,6 @@ fn sensors_feature_name(channel: &HwmonChannelInfo) -> Cow<'_, str> {
     }
 }
 
-/// Reports a label applied from the user's lm-sensors configuration, naming the file that set it
-/// so it is the file to edit to change or drop the label, mirroring the log for a hidden channel.
 fn log_applied_label(chip: Option<&ChipName>, channel_name: &str, label: &str, source: &Path) {
     // `chip` is Some here: without it there is no configuration to match against.
     let chip_name = chip.map(ToString::to_string).unwrap_or_default();
@@ -2212,7 +2163,6 @@ async fn run_one_pending_write(task: &WriterTask, channel_index: usize, mut pend
     pending.waiter.send(result);
 }
 
-/// Waits for the device's write permit, giving up on shutdown or after the permit timeout.
 async fn acquire_write_permit<'t>(
     task: &'t WriterTask,
     channel_name: &str,
@@ -2258,8 +2208,7 @@ fn take_fresher_pending(
     fresh
 }
 
-/// Records a written duty as the slow device's `last_known`. `next_verify_at` is unchanged,
-/// so writes do not reset the verification clock.
+/// `next_verify_at` is unchanged, so writes do not reset the verification clock.
 fn record_written_duty(task: &WriterTask, channel_name: &str, duty: Duty) {
     debug_assert!(duty <= 100, "only a validated duty is written");
     let Some(cache) = task.duty_cache.as_ref() else {
@@ -2280,11 +2229,6 @@ fn record_written_duty(task: &WriterTask, channel_name: &str, duty: Duty) {
     }
 }
 
-/// Removes and returns whether `channel_name` had the
-/// `force_next_write` anchor flag set on this mailbox. Idempotent:
-/// a subsequent call returns false until
-/// `apply_setting_manual_control` re-arms it. Sync borrow only;
-/// safe to call inside the writer task without yielding.
 fn consume_force_flag(mailbox: &WriterMailbox, channel_name: &str) -> bool {
     mailbox.force_next_write.borrow_mut().remove(channel_name)
 }
@@ -2315,8 +2259,6 @@ fn current_duty_matches_target(task: &WriterTask, channel_name: &str, target_dut
     current_u8 == target_duty
 }
 
-/// Per-driver branch matching what `apply_setting_speed_fixed`
-/// did pre-coalescer.
 async fn apply_pwm_duty_write(
     config: &Rc<Config>,
     driver: &Rc<HwmonDriverInfo>,
@@ -2350,8 +2292,8 @@ async fn apply_pwm_duty_write(
     }
 }
 
-/// Whether the daemon has driven this fan. Only a fan it has driven gets a reset, so one left to
-/// the firmware or to another tool is not overwritten.
+/// Only a fan the daemon has driven gets a reset, so one left to the firmware or to another tool
+/// is not overwritten.
 fn fan_is_taken(driver: &HwmonDriverInfo, channel_info: &HwmonChannelInfo) -> bool {
     match &driver.apple_fans {
         Some(apple_fans) => apple_fans.is_taken(channel_info.number),
@@ -2413,7 +2355,6 @@ impl Repository for HwmonRepo {
         }
         debug!("Detected HWMon device paths: {base_paths:?}");
         let mut hwmon_drivers: Vec<HwmonDriverInfo> = Vec::new();
-        // The libsensors chip identity per device, used for the labels and the summary log.
         let mut chip_names = HashMap::with_capacity(base_paths.len());
         let settings = self.config.get_settings()?;
         // Guards against two devices resolving to the same UID (e.g. two drives whose firmware
@@ -2569,8 +2510,6 @@ impl Repository for HwmonRepo {
                 Some(apple_driver) => Some(apple_driver.fans(&path, &channels, &io).await),
                 None => None,
             };
-            // Detection is done with this device's channel set, so the per-tick pass can stop
-            // sending paths and address the worker's table by slot from here on.
             if let Err(err) = install_read_registry(&path, None, &mut channels, &io).await {
                 error!("Could not install the read table for {device_name}: {err}");
             }
@@ -2693,9 +2632,6 @@ impl Repository for HwmonRepo {
         // Stop accepting writes and unblock pending ones before the
         // reset loop runs.
         self.shutdown_token.cancel();
-        // Continue-on-error: leaving later fans stuck in manual mode
-        // is worse than logging each failure and reporting an
-        // aggregated error.
         let mut failures: Vec<String> = Vec::new();
         for (device_uid, (device_lock, hwmon_driver)) in &self.devices {
             let type_index = device_lock.borrow().type_index;
@@ -3080,7 +3016,6 @@ mod preload_tests {
     use std::path::Path;
 
     const TEST_TYPE_INDEX: TypeIndex = 1;
-    /// A second registered device, for tests that must keep two devices genuinely apart.
     const TEST_TYPE_INDEX_B: TypeIndex = 2;
 
     struct PreloadContext {
@@ -3122,9 +3057,6 @@ mod preload_tests {
     #[allow(clippy::float_cmp)] // exact equality on known test constants is intentional
     #[cfg(feature = "gated-tests")]
     fn a_warm_update_stores_the_preloaded_status_without_allocating() {
-        // Goal: the update pass writes the preloaded values into the history in place,
-        // stamped with the tick's timestamp. Method: one tick warms the stats, then count
-        // the allocations of the next.
         let repo = new_test_repo();
         let channels = vec![ChannelStatus {
             name: "fan1".to_string(),
@@ -3186,8 +3118,6 @@ mod preload_tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_staleness_tick_without_a_transition_allocates_nothing() {
-        // Goal: the per-tick staleness pass builds the device's log name only when it has
-        // something to log. Method: a fresh device ticks once with nothing going stale.
         let repo = new_test_repo();
         let channels = vec![ChannelStatus {
             name: "fan1".to_string(),
@@ -3258,8 +3188,6 @@ mod preload_tests {
         )
     }
 
-    /// Seeds the failsafe map for `type_index` using initial statuses
-    /// as if the device had successfully preloaded at init time.
     fn seed_failsafe(
         repo: &HwmonRepo,
         type_index: TypeIndex,
@@ -3273,13 +3201,8 @@ mod preload_tests {
         }
     }
 
-    /// Goal: every per-tick attribute gets a slot, and each slot addresses the file the channel
-    /// actually means. A slot pointing at the wrong attribute is the one failure this design can
-    /// introduce that the old path-keyed cache could not, because it reads a real value from the
-    /// wrong sensor instead of failing.
-    ///
-    /// Method: one channel of each kind, including the AMD Load channel whose file lives outside
-    /// the hwmon directory, then read every slot back and compare it to the expected path.
+    /// A slot pointing at the wrong attribute reads a real value from the wrong sensor instead of
+    /// failing.
     #[test]
     #[serial]
     fn every_channel_kind_registers_a_slot_for_its_own_file() {
@@ -3330,8 +3253,6 @@ mod preload_tests {
                     .expect("slot is registered")
             };
             assert_eq!(slot_path(channels[0].read_slot.pwm), base.join("pwm1"));
-            // Read only on the auto-mode refusal fallback, but every tick on the drivers that
-            // always refuse, so it is registered rather than read straight off the main runtime.
             assert_eq!(
                 slot_path(channels[0].read_slot.pwm_enable),
                 base.join("pwm1_enable")
@@ -3352,14 +3273,10 @@ mod preload_tests {
                 slot_path(channels[3].read_slot.value),
                 base.join("freq3_input")
             );
-            // Outside the hwmon directory, which is why it is registered separately.
             assert_eq!(slot_path(channels[4].read_slot.value), load_path);
         });
     }
 
-    /// Goal: a channel the filter rejects gets no slot and no table entry, and the rest are
-    /// registered as usual. Method: a temp around a frequency channel, the CPU repo's case, with
-    /// a filter that rejects frequencies; then the table is read past its last expected slot.
     #[test]
     #[serial]
     fn a_filtered_channel_gets_no_slot() {
@@ -3392,14 +3309,6 @@ mod preload_tests {
         });
     }
 
-    /// Goal: the reason this whole mechanism exists. A device that stops answering must not stop
-    /// the daemon: it must leave the per-tick rotation rather than costing a timeout every tick,
-    /// its channels must go stale and fall to the failsafe on the usual schedule, and a healthy
-    /// device sharing the repo must be untouched by any of it.
-    ///
-    /// Method: give one device a worker nobody drains and a second device ordinary inline IO, on
-    /// two separate type indexes so neither can borrow the other's state. Preload the wedged one
-    /// past both thresholds, then assert all four properties.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -3432,8 +3341,6 @@ mod preload_tests {
             seed_failsafe(&repo, TEST_TYPE_INDEX, std::slice::from_ref(&seed), &[]);
             seed_failsafe(&repo, TEST_TYPE_INDEX_B, &[seed], &[]);
 
-            // when: the wedged device is polled past the unreachable threshold, and then past the
-            // failsafe's staleness threshold while it stays unreachable.
             for _ in 0..device_io::UNREACHABLE_AFTER_TIMEOUTS {
                 repo.preload_device_statuses(TEST_TYPE_INDEX, &wedged).await;
             }
@@ -3442,7 +3349,6 @@ mod preload_tests {
                 repo.preload_device_statuses(TEST_TYPE_INDEX, &wedged).await;
             }
 
-            // then: skipping it is cheap, so it costs nothing per tick.
             let started = Instant::now();
             repo.preload_device_statuses(TEST_TYPE_INDEX, &wedged).await;
             assert!(
@@ -3451,7 +3357,6 @@ mod preload_tests {
                 started.elapsed()
             );
 
-            // and: leaving the rotation did not stop its channels going stale and failsafing.
             {
                 let fsd_map = repo.failsafe_statuses.borrow();
                 let fsd = fsd_map
@@ -3466,7 +3371,6 @@ mod preload_tests {
                 assert!(fsd.was_failsafing);
             }
 
-            // and: a healthy device on the same repo is unaffected.
             assert!(healthy.io.is_unreachable().not());
             repo.preload_device_statuses(TEST_TYPE_INDEX_B, &healthy)
                 .await;
@@ -3494,8 +3398,6 @@ mod preload_tests {
     #[test]
     #[serial]
     fn preload_upserts_fresh_channel_in_place() {
-        // Two successive preloads with fresh fan readings must replace
-        // the cache entry in place rather than duplicating it.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
@@ -3510,14 +3412,12 @@ mod preload_tests {
             let repo = new_test_repo();
             seed_failsafe(&repo, TEST_TYPE_INDEX, &[], &[]);
 
-            // when: two consecutive preloads.
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
             cc_fs::write(base.join("fan1_input"), b"1800".to_vec())
                 .await
                 .unwrap();
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
 
-            // then: cache has exactly one entry, with the latest value.
             {
                 let preloaded = repo.preloaded_statuses.borrow();
                 let (channels, _) = preloaded.get(&TEST_TYPE_INDEX).unwrap();
@@ -3531,9 +3431,6 @@ mod preload_tests {
     #[test]
     #[serial]
     fn a_preload_keeps_each_stored_name() {
-        // Goal: a tick writes its values into the stored statuses and keeps their names, so only
-        // a channel's first read allocates one. Method: a fan, a temp and a power channel through
-        // two preloads with new values, comparing each stored name's buffer before and after.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
@@ -3593,13 +3490,9 @@ mod preload_tests {
     #[test]
     #[serial]
     fn preload_preserves_cache_on_single_channel_failure() {
-        // When one of two fan channels fails its PWM read while the
-        // other succeeds, the successful entry updates and the failing
-        // entry keeps its prior last-known-good value.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
-            // both readable in the initial tick
             cc_fs::write(base.join("pwm1"), b"64".to_vec())
                 .await
                 .unwrap();
@@ -3623,16 +3516,13 @@ mod preload_tests {
             let repo = new_test_repo();
             seed_failsafe(&repo, TEST_TYPE_INDEX, &[], &[]);
 
-            // given: first preload populates both entries
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
-            // when: fan1 updates, fan2 now fails (pwm2 removed)
             cc_fs::write(base.join("fan1_input"), b"1200".to_vec())
                 .await
                 .unwrap();
             cc_fs::remove_file(base.join("pwm2")).await.unwrap();
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
 
-            // then: fan1 updated, fan2 preserved at 2500.
             {
                 let preloaded = repo.preloaded_statuses.borrow();
                 let (channels, _) = preloaded.get(&TEST_TYPE_INDEX).unwrap();
@@ -3648,9 +3538,6 @@ mod preload_tests {
     #[test]
     #[serial]
     fn preload_applies_failsafe_only_when_threshold_exceeded() {
-        // Drives the failsafe counter past MISSING_STATUS_THRESHOLD via
-        // repeated failing preloads. Once active, the overlay replaces
-        // the absent channel's cache entry with its failsafe value.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
@@ -3664,7 +3551,6 @@ mod preload_tests {
                 driver_with_channels(base, vec![fan_channel_with_paths(1, "fan1", base)]).await;
             let repo = new_test_repo();
 
-            // given: initial successful read to seed cache + failsafe data.
             let seed_status = ChannelStatus {
                 name: "fan1".to_string(),
                 rpm: Some(1200),
@@ -3674,8 +3560,6 @@ mod preload_tests {
             seed_failsafe(&repo, TEST_TYPE_INDEX, &[seed_status], &[]);
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
 
-            // when: empty pwm1 so every subsequent preload fails, and
-            // drive the counter above MISSING_STATUS_THRESHOLD.
             // Emptying rather than unlinking: an unlinked inode is still
             // readable through the descriptor the fd cache holds, while a
             // removed device is not (its kernfs node returns ENODEV). An
@@ -3685,9 +3569,6 @@ mod preload_tests {
                 repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
             }
 
-            // then: the cache now holds the failsafe values for fan1,
-            // because the overlay substituted them while the threshold
-            // was exceeded and the channel did not report.
             {
                 let preloaded = repo.preloaded_statuses.borrow();
                 let (channels, _) = preloaded.get(&TEST_TYPE_INDEX).unwrap();
@@ -3702,10 +3583,6 @@ mod preload_tests {
     #[test]
     #[serial]
     fn preload_recovery_clears_failsafe_on_success() {
-        // After the per-channel stale counter trips the threshold and
-        // fan1's cache entry is substituted with its failsafe value,
-        // a fully successful preload must reset the counter to 0 and
-        // the fresh read's values must replace the failsafe values.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
@@ -3731,8 +3608,6 @@ mod preload_tests {
             for _ in 0..=MISSING_STATUS_THRESHOLD {
                 repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
             }
-            // Verify failsafe is active for fan1 on the per-channel
-            // path.
             {
                 let fsd_map = repo.failsafe_statuses.borrow();
                 let fsd = fsd_map.get(&TEST_TYPE_INDEX).unwrap();
@@ -3742,7 +3617,6 @@ mod preload_tests {
                 assert!(fan1_state.is_failsafed);
             }
 
-            // when: pwm1 reads a real value again and preload succeeds.
             cc_fs::write(base.join("pwm1"), b"200".to_vec())
                 .await
                 .unwrap();
@@ -3751,8 +3625,6 @@ mod preload_tests {
                 .unwrap();
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
 
-            // then: per-channel counter cleared, not failsafing, and
-            // fresh values in the cache.
             {
                 let fsd_map = repo.failsafe_statuses.borrow();
                 let fsd = fsd_map.get(&TEST_TYPE_INDEX).unwrap();
@@ -3771,11 +3643,6 @@ mod preload_tests {
         });
     }
 
-    // --- per-channel staleness wiring ---
-
-    /// Seeds `fresh_this_tick` flags on the failsafe state for the
-    /// given names, simulating what the streaming sinks would have
-    /// upserted during the current preload attempt.
     fn mark_fresh(
         repo: &HwmonRepo,
         type_index: TypeIndex,
@@ -3796,11 +3663,7 @@ mod preload_tests {
     #[test]
     #[serial]
     fn timeout_arm_respects_fresh_this_tick_flags() {
-        // Simulates a still-running preload that has upserted fan1
-        // but is stuck before fan2 / temp1. Repeated timeout-arm
-        // firings must leave fan1's counter at 0 and its cache value
-        // intact, while fan2 and temp1 tick up and fail over to
-        // their failsafes once the threshold is crossed.
+        // Simulates a preload that upserted fan1 but is stuck before fan2 and temp1.
         let repo = new_test_repo();
         let seed_channels = vec![
             ChannelStatus {
@@ -3825,10 +3688,6 @@ mod preload_tests {
             .borrow_mut()
             .insert(TEST_TYPE_INDEX, (seed_channels, seed_temps));
 
-        // In-flight preload state: only fan1 has been upserted.
-        // Every tick re-applies the fresh flag (sink would fire once
-        // per preload; since we only simulate the timeout-arm side,
-        // the flag persists once set via `mark_channel_fresh`).
         for _ in 0..=MISSING_STATUS_THRESHOLD {
             mark_fresh(&repo, TEST_TYPE_INDEX, &["fan1"], &[]);
             repo.tick_staleness_and_log(TEST_TYPE_INDEX, "test_driver");
@@ -3862,10 +3721,6 @@ mod preload_tests {
     #[test]
     #[serial]
     fn timeout_with_no_fresh_flags_ticks_everything() {
-        // A preload that has not upserted anything (truly hung from
-        // the start) leaves every `fresh_this_tick` flag false.
-        // Every channel's counter must tick up and fail over once
-        // the threshold is crossed.
         let repo = new_test_repo();
         let seed_channels = vec![ChannelStatus {
             name: "fan1".to_string(),
@@ -3881,8 +3736,7 @@ mod preload_tests {
         repo.preloaded_statuses
             .borrow_mut()
             .insert(TEST_TYPE_INDEX, (seed_channels, seed_temps));
-        // No fresh flags set - explicit reset to simulate a fresh
-        // preload attempt that never upserts anything.
+        // Resets the flags, as a preload attempt that never upserts anything would.
         mark_fresh(&repo, TEST_TYPE_INDEX, &[], &[]);
 
         for _ in 0..=MISSING_STATUS_THRESHOLD {
@@ -3911,9 +3765,6 @@ mod preload_tests {
     #[test]
     #[serial]
     fn preload_start_clears_fresh_this_tick_flags() {
-        // The clear-at-start invariant: each preload attempt starts
-        // with `fresh_this_tick` flags cleared, so flags left over
-        // from a prior attempt cannot pretend to be fresh.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
@@ -3933,8 +3784,6 @@ mod preload_tests {
                 ..Default::default()
             };
             seed_failsafe(&repo, TEST_TYPE_INDEX, &[seed_fan], &[]);
-            // Pre-populate the fresh flag for fan1 from a prior
-            // (simulated) preload attempt.
             mark_fresh(&repo, TEST_TYPE_INDEX, &["fan1"], &[]);
 
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
@@ -3954,11 +3803,6 @@ mod preload_tests {
     #[test]
     #[serial]
     fn preload_holds_permit_across_all_channels() {
-        // Goal: whole-pass permit hold. Reads of all channels run
-        // under a single device-permit acquire, so a write or a
-        // racing observer cannot slip in between channels and starve
-        // the read pass mid-flight. After preload_device_statuses
-        // returns the permit must be free again.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
@@ -3981,11 +3825,7 @@ mod preload_tests {
             let repo = new_test_repo();
             seed_failsafe(&repo, TEST_TYPE_INDEX, &[], &[]);
 
-            // Race an observer that tries to acquire the permit
-            // continuously. With per-channel handoff (old behavior)
-            // it would observe the permit free between channels.
-            // With whole-pass hold the observer must never see the
-            // permit free until preload returns.
+            // With a per-channel handoff the observer would see the permit free between channels.
             let sem = Rc::clone(repo.device_permits.get(&TEST_TYPE_INDEX).unwrap());
             let observed_free_during = Rc::new(Cell::new(false));
             let observed_free_during_clone = Rc::clone(&observed_free_during);
@@ -4020,12 +3860,6 @@ mod preload_tests {
     #[test]
     #[serial]
     fn overlapping_preloads_are_coalesced() {
-        // Goal: when preload_device_statuses is invoked while a
-        // previous tick's pass is still running for the same device,
-        // the new call must return immediately without acquiring the
-        // permit, reading sysfs, or upserting into preloaded_statuses.
-        // We simulate the "in-flight" condition by setting the flag
-        // directly so the test stays deterministic.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
@@ -4040,14 +3874,12 @@ mod preload_tests {
             let repo = new_test_repo();
             seed_failsafe(&repo, TEST_TYPE_INDEX, &[], &[]);
 
-            // given: a previous tick's preload is still running.
+            // Set directly, so the in-flight condition is deterministic.
             let flag = Rc::clone(repo.preload_in_flight.get(&TEST_TYPE_INDEX).unwrap());
             flag.set(true);
 
-            // when:
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
 
-            // then: no upsert landed for this type_index.
             {
                 let preloaded = repo.preloaded_statuses.borrow();
                 assert!(
@@ -4057,9 +3889,6 @@ mod preload_tests {
                     "coalesced preload must not upsert any channel/temp"
                 );
             }
-            // and: the flag stays true (the call that found it set
-            // must not clear it; only the holding call's RAII guard
-            // does that).
             assert!(
                 flag.get(),
                 "the coalesced caller must not clear a flag it did not set"
@@ -4070,10 +3899,6 @@ mod preload_tests {
     #[test]
     #[serial]
     fn coalesced_preload_flag_clears_after_completion() {
-        // Goal: the RAII guard inside preload_device_statuses must
-        // clear preload_in_flight on every normal exit, otherwise
-        // every subsequent tick on the same device would coalesce-
-        // skip and never read the device again.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
@@ -4105,9 +3930,6 @@ mod preload_tests {
                     .not(),
                 "RAII guard must clear flag on normal completion"
             );
-            // And a follow-up preload on the same device proceeds
-            // (does NOT coalesce-skip), proving the flag really
-            // cleared.
             cc_fs::write(base.join("fan1_input"), b"1800".to_vec())
                 .await
                 .unwrap();
@@ -4128,11 +3950,6 @@ mod preload_tests {
     #[test]
     #[serial]
     fn preload_permit_timeout_skips_reads_and_ticks_staleness() {
-        // Goal: when the device permit is held externally and the
-        // preload's outer acquire times out, the function must not
-        // upsert any channel, must log slow-device, and must still
-        // tick per-channel staleness so a sustained slow condition
-        // eventually trips the failsafe overlay.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
@@ -4145,10 +3962,7 @@ mod preload_tests {
             let driver =
                 driver_with_channels(base, vec![fan_channel_with_paths(1, "fan1", base)]).await;
             let mut repo = new_test_repo();
-            // Shorten the read permit timeout so the test does not
-            // wait the full poll_rate * MISSING_STATUS_THRESHOLD (8 s
-            // at default poll). Mirrors the pattern in
-            // shutdown_continues_after_permit_timeout_on_earlier_device.
+            // Shortened so the test does not wait poll_rate * MISSING_STATUS_THRESHOLD (8 s).
             repo.device_read_permit_timeout = Duration::from_millis(100);
             // Seed with a fan1 status so failsafe channel_state has
             // an entry to tick on the timeout path.
@@ -4160,14 +3974,11 @@ mod preload_tests {
             };
             seed_failsafe(&repo, TEST_TYPE_INDEX, &[seed_status], &[]);
 
-            // given: hold the permit externally for the entire test.
             let sem = Rc::clone(repo.device_permits.get(&TEST_TYPE_INDEX).unwrap());
             let _holder = sem.try_acquire().expect("permit must start free");
 
-            // when: preload races against a held permit and times out.
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
 
-            // then: no upsert (timeout branch returned without reads).
             {
                 let preloaded = repo.preloaded_statuses.borrow();
                 assert!(
@@ -4177,12 +3988,10 @@ mod preload_tests {
                     "permit-timeout preload must not upsert any channel"
                 );
             }
-            // and: slow-device log counter incremented.
             assert!(
                 repo.delay_logged.get(&TEST_TYPE_INDEX).unwrap().get() >= 1,
                 "permit-timeout must invoke log_slow_device"
             );
-            // and: per-channel staleness was ticked (fan1 stale_ticks > 0).
             {
                 let fsd_map = repo.failsafe_statuses.borrow();
                 let fsd = fsd_map.get(&TEST_TYPE_INDEX).unwrap();
@@ -4191,7 +4000,6 @@ mod preload_tests {
                     "per-channel staleness must tick on permit-timeout"
                 );
             }
-            // and: coalesce flag cleared even on the timeout path.
             assert!(
                 repo.preload_in_flight
                     .get(&TEST_TYPE_INDEX)
@@ -4206,10 +4014,8 @@ mod preload_tests {
     #[test]
     #[serial]
     fn abort_pending_cancels_shutdown_token() {
-        // Verifies the new Repository::abort_pending hook fires the
-        // hwmon shutdown_token. The main loop relies on this so
-        // spawned preload tasks self-bail before its moro scope
-        // drops at shutdown.
+        // The main loop relies on this so spawned preload tasks bail before its moro scope drops
+        // at shutdown.
         cc_fs::test_runtime(async {
             let repo = new_test_repo();
             assert!(
@@ -4227,10 +4033,6 @@ mod preload_tests {
     #[test]
     #[serial]
     fn preload_device_statuses_bails_when_shutdown_cancelled() {
-        // Verifies the entry guard: once the shutdown token has been
-        // cancelled, preload_device_statuses returns without reading
-        // any channel and without upserting into preloaded_statuses.
-        // This is what shortens the moro scope's wait at shutdown.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
@@ -4245,13 +4047,10 @@ mod preload_tests {
             let repo = new_test_repo();
             seed_failsafe(&repo, TEST_TYPE_INDEX, &[], &[]);
 
-            // given: shutdown already in progress.
             repo.abort_pending().await;
 
-            // when:
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
 
-            // then: no upserts landed for this type_index.
             {
                 let preloaded = repo.preloaded_statuses.borrow();
                 assert!(
@@ -4267,9 +4066,7 @@ mod preload_tests {
     #[test]
     #[serial]
     fn preload_device_statuses_reports_a_read_time_only_when_it_read() {
-        // Goal: a poll time is reported for a pass that read the device, and none for a
-        // pass that bailed, so a skipped tick never folds a zero into the device's poll
-        // time. Method: one normal preload, then one after shutdown.
+        // A skipped tick must not fold a zero into the device's poll time.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
@@ -4296,11 +4093,6 @@ mod preload_tests {
     #[test]
     #[serial]
     fn preload_device_statuses_bails_after_seeded_cache_when_cancelled() {
-        // Verifies that once the cache has been seeded by an earlier
-        // tick, a subsequent preload after shutdown_token is
-        // cancelled does NOT overwrite the seeded values, even if
-        // the underlying sysfs files have changed. Confirms the
-        // entry guard short-circuits the read loop entirely.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
@@ -4315,21 +4107,15 @@ mod preload_tests {
             let repo = new_test_repo();
             seed_failsafe(&repo, TEST_TYPE_INDEX, &[], &[]);
 
-            // given: one good preload seeds the cache.
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
-            // change the underlying value so a re-read would update
-            // the cache entry; if the bail-out skips the read, we
-            // expect the original 1200 to remain.
+            // Changed so a re-read would show in the cache.
             cc_fs::write(base.join("fan1_input"), b"3000".to_vec())
                 .await
                 .unwrap();
 
-            // when: shutdown begins, then a preload runs.
             repo.abort_pending().await;
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
 
-            // then: the cached value reflects the first preload, not
-            // the second's would-be reading.
             {
                 let preloaded = repo.preloaded_statuses.borrow();
                 let (channels, _) = preloaded.get(&TEST_TYPE_INDEX).unwrap();
@@ -4351,9 +4137,6 @@ mod permit_timeout_tests {
 
     #[test]
     fn read_permit_timeout_is_symmetric_with_write_permit() {
-        // Coalescing makes a smaller read budget pointless; symmetry
-        // keeps a queued read in FIFO position through any write batch
-        // the writer also tolerates.
         for poll_rate in [0.5_f64, 1.0, 5.0] {
             assert_eq!(
                 device_read_permit_timeout_for(poll_rate),
@@ -4374,15 +4157,11 @@ mod permit_timeout_tests {
 
     #[test]
     fn write_permit_timeout_matches_legacy_at_default_poll_rate() {
-        // Regression: at the default poll_rate = 1.0 s the formula
-        // must reproduce the previous hard-coded 8 s value.
         assert_eq!(device_write_permit_timeout_for(1.0), Duration::from_secs(8));
     }
 
     #[test]
     fn write_permit_timeout_scales_with_poll_rate() {
-        // The write timeout must track the failsafe wall time
-        // exactly, i.e. MISSING_STATUS_THRESHOLD * poll_rate.
         assert_eq!(device_write_permit_timeout_for(0.5), Duration::from_secs(4));
         assert_eq!(
             device_write_permit_timeout_for(5.0),
@@ -4392,9 +4171,6 @@ mod permit_timeout_tests {
 
     #[test]
     fn slow_device_init_threshold_matches_legacy_at_min_poll_rate() {
-        // Regression: at poll_rate = 0.5 s the threshold must
-        // reproduce the previous hard-coded 350 ms value, the
-        // historical heuristic for "slow at init".
         assert_eq!(
             slow_device_init_threshold_for(0.5),
             Duration::from_millis(350)
@@ -4416,10 +4192,7 @@ mod permit_timeout_tests {
 
     #[test]
     fn drivetemp_ioctl_timeout_scales_with_poll_rate() {
-        // The ioctl budget is 0.85 of the read-permit timeout so
-        // HDD spin-up / spin-down can usually complete the ioctl
-        // naturally and avoid the sysfs read entirely. Scales
-        // proportionally with poll_rate at the same fraction.
+        // 0.85 of the read-permit timeout.
         assert_eq!(
             drivetemp_ioctl_timeout_for(0.5),
             Duration::from_millis(3400)
@@ -4433,13 +4206,7 @@ mod permit_timeout_tests {
 
     #[test]
     fn drivetemp_ioctl_timeout_strictly_less_than_read_permit_timeout() {
-        // Load-bearing safety invariant: while the ioctl is in
-        // flight, every subsequent tick increments per-channel
-        // staleness via the preload coalesce guard. If the ioctl
-        // wait reached MISSING_STATUS_THRESHOLD (8) ticks the
-        // failsafe overlay would trip from the ioctl wait alone,
-        // before any sysfs read happened. The 0.85 ratio gives
-        // ~1 tick of headroom at every valid poll rate.
+        // The 0.85 ratio gives about 1 tick of headroom at every valid poll rate.
         for poll_rate in [0.5_f64, 1.0, 5.0] {
             let ioctl = drivetemp_ioctl_timeout_for(poll_rate);
             let permit = device_read_permit_timeout_for(poll_rate);
@@ -4475,9 +4242,7 @@ mod command_delay_handoff_tests {
     #[test]
     #[serial]
     fn delay_holder_is_noop_for_zero_delay() {
-        // With delay_millis == 0 the handoff must not spawn a
-        // delay-holder task. The permit stays free even after a
-        // yield long enough for any spawned task to run.
+        // The sleep is long enough for any spawned task to run.
         cc_fs::test_runtime(async {
             let repo = new_test_repo_with_permit();
             repo.spawn_command_delay_holder(TEST_TYPE_INDEX, 0);
@@ -4494,12 +4259,9 @@ mod command_delay_handoff_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn delay_holder_call_returns_immediately() {
-        // The caller of spawn_command_delay_holder must not stall
-        // on the delay. Verify by measuring wall clock around the
-        // call with a long configured delay. The harness runs the
-        // rest of the suite alongside this one, so a single sample
-        // measures the machine as much as the code. Preemption only
-        // ever adds time, so the fastest attempt is the honest one.
+        // The harness runs the rest of the suite alongside this one, so a single sample measures
+        // the machine as much as the code. Preemption only ever adds time, so the fastest attempt
+        // is the honest one.
         const ATTEMPTS: u32 = 5;
         const _: () = assert!(ATTEMPTS > 0, "best stays unset without an attempt");
         cc_fs::test_runtime(async {
@@ -4523,11 +4285,6 @@ mod command_delay_handoff_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn delay_holder_gates_permit_for_delay_duration() {
-        // Core invariant: after handoff, the permit is held by
-        // the detached task for approximately delay_millis and
-        // then released. Subsequent writes / preloads that
-        // acquire the same permit wait for the holder, but not
-        // beyond.
         cc_fs::test_runtime(async {
             const DELAY_MS: u16 = 100;
             let repo = new_test_repo_with_permit();
@@ -4551,8 +4308,6 @@ mod command_delay_handoff_tests {
     #[test]
     #[serial]
     fn delay_holder_is_noop_for_unknown_type_index() {
-        // When no Semaphore exists for the given type_index, the
-        // handoff must not panic; it should return silently.
         cc_fs::test_runtime(async {
             let repo = new_test_repo_with_permit();
             repo.spawn_command_delay_holder(TEST_TYPE_INDEX + 1, 100);
@@ -4606,9 +4361,6 @@ mod coalescer_tests {
         )
     }
 
-    /// Registers a fake device with permit + writer mailbox in the
-    /// repo, then spawns the writer task. Returns the device UID so
-    /// tests can call `apply_setting_speed_fixed` on it.
     async fn install_device_and_spawn_writer(
         repo: &mut HwmonRepo,
         type_index: TypeIndex,
@@ -4628,7 +4380,6 @@ mod coalescer_tests {
         install_writer(repo, writer).await
     }
 
-    /// One device for `install_writer`.
     struct TestWriter<'n> {
         type_index: TypeIndex,
         name: &'n str,
@@ -4638,7 +4389,6 @@ mod coalescer_tests {
         io: DeviceIo,
     }
 
-    /// `install_device_and_spawn_writer`, with the device's IO chosen by the caller.
     async fn install_writer(repo: &mut HwmonRepo, writer: TestWriter<'_>) -> UID {
         let TestWriter {
             type_index,
@@ -4703,10 +4453,8 @@ mod coalescer_tests {
         uid
     }
 
-    /// Spawns the `apply_setting_speed_fixed` future as a local task
-    /// so it actually drives forward (enqueues into pending and
-    /// awaits rx) before the test inspects state. Without this, an
-    /// async fn returns a lazy future that does nothing until polled.
+    /// Spawned so the write is enqueued before the test inspects state: an async fn does nothing
+    /// until polled.
     #[cfg(feature = "gated-tests")]
     fn enqueue_write(
         repo: &Rc<HwmonRepo>,
@@ -4726,10 +4474,8 @@ mod coalescer_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn a_warm_dispatched_write_allocates_only_the_repository_future() {
-        // Goal: once warm, a duty write from the engine's dispatch to the sysfs file costs the
-        // main thread one allocation, the repository's boxed future. Method: write through a
-        // real worker thread twice to warm the reply channels, then count the main thread's
-        // allocations across a third write, the writer task's included.
+        // The one allocation is the repository's boxed future. Two writes first warm the reply
+        // channels.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let dir = tmp.path().join("dev");
@@ -4770,9 +4516,6 @@ mod coalescer_tests {
     #[test]
     #[serial]
     fn a_status_poll_holds_the_permit_for_the_command_delay() {
-        // Goal: a device's configured command delay follows its status poll too, not only
-        // its writes. Method: poll a device with a long delay, give the holder a moment to
-        // take the permit, and find it taken.
         const DELAY_MS: u16 = 5_000;
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
@@ -4806,12 +4549,6 @@ mod coalescer_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn coalescer_collapses_burst_to_single_write() {
-        // Goal: a burst of writes to the same channel resolves with
-        // the latest target as the final pwm value, and every
-        // caller receives Ok. With the permit released, the
-        // coalescer must produce a final state that matches the
-        // last-written duty regardless of how the burst is sliced
-        // between in-flight and pending.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -4832,7 +4569,6 @@ mod coalescer_tests {
             let permit_sem = Rc::clone(repo.device_permits.get(&1).unwrap());
             let permit_hold = permit_sem.acquire().await.unwrap();
 
-            // Burst five writes; each new value supersedes the prior.
             let mut handles = Vec::with_capacity(5);
             for duty in [10_u8, 20, 30, 40, 50] {
                 handles.push(enqueue_write(&repo, &uid, "fan1", duty));
@@ -4861,9 +4597,8 @@ mod coalescer_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn a_device_waiting_for_its_permit_holds_up_no_other() {
-        // Goal: the repo preloads its devices at the same time. Method: hold one device's read
-        // permit far past the test's budget, then the other's. Read one after another, whichever
-        // device came first would keep the second from landing in one of the two passes.
+        // Both orders: read one after another, whichever device came first would keep the second
+        // from landing in one of the two passes.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let mut repo = empty_repo();
@@ -4906,11 +4641,6 @@ mod coalescer_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn coalescer_pending_supersedes_waiting_per_channel() {
-        // Goal: once the writer is blocked on acquire (in-flight
-        // first write), additional writes to the same channel keep
-        // the mailbox at one pending entry holding the latest target
-        // and exactly one waiter. Older waiters resolve Ok on the
-        // spot since the latest write supplants their intent.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -4936,9 +4666,6 @@ mod coalescer_tests {
             let h0 = enqueue_write(&repo, &uid, "fan1", 10);
             sleep(Duration::from_millis(30)).await;
 
-            // Subsequent writes overwrite the single waiting slot;
-            // the prior waiter resolves Ok immediately so its task
-            // unblocks instead of stacking behind the latest.
             let h1 = enqueue_write(&repo, &uid, "fan1", 20);
             let h2 = enqueue_write(&repo, &uid, "fan1", 30);
             let h3 = enqueue_write(&repo, &uid, "fan1", 40);
@@ -4977,15 +4704,8 @@ mod coalescer_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn coalescer_only_surviving_waiter_sees_write_error() {
-        // Goal: when the hardware write fails, only the final
-        // surviving waiter sees the error. Older callers were
-        // resolved Ok at supersession time, including the entry
-        // already pulled into the writer's local buffer: the post-
-        // permit re-check absorbs the freshest mailbox entry, so
-        // the in-flight value is replaced before it ever hits
-        // hardware. Reporting the failure to a superseded waiter
-        // would be a lie since its target was never attempted, and
-        // would multiply the same error log per channel.
+        // Reporting the failure to a superseded waiter would be a lie since its target was never
+        // attempted, and would multiply the same error log per channel.
         cc_fs::test_runtime(async {
             // Skip seeding pwm1: set_pwm_duty's write fails because
             // the parent path doesn't exist.
@@ -5016,8 +4736,6 @@ mod coalescer_tests {
             let h2 = enqueue_write(&repo, &uid, "fan1", 40);
             let h3 = enqueue_write(&repo, &uid, "fan1", 50);
 
-            // h2 was superseded by h3 before the writer ran; it
-            // resolves Ok without waiting for the hardware.
             assert!(
                 h2.await.unwrap().is_ok(),
                 "superseded waiter must resolve Ok"
@@ -5043,9 +4761,6 @@ mod coalescer_tests {
     #[test]
     #[serial]
     fn coalescer_separate_channels_independent() {
-        // Goal: writes to different channels do not coalesce. With
-        // the permit released, both channel writes complete and
-        // their pwm files reflect the requested values.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -5081,10 +4796,6 @@ mod coalescer_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn coalescer_honors_command_delay() {
-        // Goal: the writer task sleeps for delay_millis between
-        // hardware writes. Sequential writes to two channels under a
-        // 100 ms delay must take at least 100 ms total since the
-        // second write only starts after the first's delay elapses.
         cc_fs::test_runtime(async {
             const DELAY_MS: u16 = 100;
             let tmp = tempfile::tempdir().unwrap();
@@ -5127,10 +4838,6 @@ mod coalescer_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn coalescer_drain_during_inflight_creates_next_pending() {
-        // Goal: a write arriving while the writer is mid-iteration
-        // (during the command delay) lands in the freshly-empty
-        // pending map and runs on the next loop iteration, never
-        // silently merging into the in-flight write.
         cc_fs::test_runtime(async {
             const DELAY_MS: u16 = 100;
             let tmp = tempfile::tempdir().unwrap();
@@ -5150,14 +4857,10 @@ mod coalescer_tests {
             .await;
             let repo = Rc::new(repo);
 
-            // First write: spawn so it actually progresses to rx.await
-            // before we issue the second one.
             let h_first = enqueue_write(&repo, &uid, "fan1", 30);
             // Wait long enough for the writer to drain pending and
             // enter the per-write command delay.
             sleep(Duration::from_millis(30)).await;
-            // Second write must land in a fresh pending entry
-            // because the writer already drained the first one.
             let h_second = enqueue_write(&repo, &uid, "fan1", 70);
 
             h_first.await.unwrap().unwrap();
@@ -5177,9 +4880,6 @@ mod coalescer_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn coalescer_per_device_isolation() {
-        // Goal: a wedged writer on device A must not block writes
-        // to device B, since each device owns its own permit, mailbox
-        // and writer task.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -5235,11 +4935,6 @@ mod coalescer_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn coalescer_pending_capped_at_one_waiter_under_flood() {
-        // Goal: a flood of writes to one channel cannot grow the
-        // pending entry past a single waiter. Each new write
-        // supersedes the previous waiting one, which resolves Ok on
-        // the spot. Bounds the per-channel queue at one in-flight
-        // plus one waiting regardless of caller pressure.
         cc_fs::test_runtime(async {
             const FLOOD: usize = 200;
             let tmp = tempfile::tempdir().unwrap();
@@ -5305,15 +5000,6 @@ mod coalescer_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn writer_swaps_in_freshest_target_before_writing() {
-        // Goal: a value pulled into the writer's local buffer is
-        // replaced by a newer mailbox entry for the same channel
-        // when the permit becomes available, so we never write a
-        // stale duty that the engine has already overridden. On
-        // slow devices this is what keeps the buffer's 1.6s drain
-        // window from manifesting as fans bumping to outdated
-        // values before the next wave catches up. The pwm file
-        // must end at the latest target, with the in-flight
-        // waiter resolved Ok via the re-check supersession.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -5334,11 +5020,8 @@ mod coalescer_tests {
             let permit_sem = Rc::clone(repo.device_permits.get(&1).unwrap());
             let permit_hold = permit_sem.acquire().await.unwrap();
 
-            // Stale value goes into the writer's local frame and
-            // blocks on the held permit. Then a fresh value lands
-            // in the mailbox. After the permit drops the writer
-            // re-checks the mailbox, swaps the fresh value in, and
-            // commits only that fresh write to hardware.
+            // The stale value goes into the writer's local frame and blocks on the held permit,
+            // then a fresh value lands in the mailbox.
             let h_stale = enqueue_write(&repo, &uid, "fan1", 20);
             sleep(Duration::from_millis(30)).await;
             let h_fresh = enqueue_write(&repo, &uid, "fan1", 80);
@@ -5365,11 +5048,9 @@ mod coalescer_tests {
         });
     }
 
-    /// Where the writer test drivers keep `fan1`: their channel list starts with it.
     #[cfg(feature = "gated-tests")]
     const FAN1_INDEX: usize = 0;
 
-    /// How many channels have a write waiting.
     #[cfg(feature = "gated-tests")]
     fn pending_count(pending: &[Option<PendingWrite>]) -> usize {
         pending.iter().filter(|slot| slot.is_some()).count()
@@ -5384,7 +5065,6 @@ mod coalescer_tests {
         }
     }
 
-    /// A writer buffer of `channel_count` slots with a write waiting at each of `indices`.
     fn buffer_with(channel_count: usize, indices: &[usize]) -> Vec<Option<PendingWrite>> {
         let mut buffer = empty_pending(channel_count);
         for &channel_index in indices {
@@ -5395,15 +5075,7 @@ mod coalescer_tests {
 
     #[test]
     fn order_entries_by_starvation_promotes_never_serviced() {
-        // Goal: a never-serviced channel jumps ahead of channels
-        // that have already been serviced this run, regardless of
-        // hash iteration order. This is the core of the fairness
-        // fix: under multi-tick pile-up on a slow device, fan1-fan5
-        // get serviced first by tick 1; fan6/7/8 enter the queue
-        // only after a few waves and must overtake the recurring
-        // tick 2 fan1, fan2 entries.
         let mut entries: Vec<(usize, PendingWrite)> = Vec::with_capacity(8);
-        // Channels 0 and 1 have been serviced; 5 and 6 have not.
         let mut buffer = buffer_with(8, &[0, 1, 5, 6]);
         let mut last_processed = vec![0; 8];
         last_processed[0] = 1;
@@ -5418,9 +5090,6 @@ mod coalescer_tests {
 
     #[test]
     fn order_entries_by_starvation_short_circuits_for_zero_or_one_entry() {
-        // Goal: the single-entry case is the common case; sort must
-        // be a no-op there to keep the writer's per-wave overhead
-        // off the hot path.
         let mut entries: Vec<(usize, PendingWrite)> = Vec::with_capacity(2);
         let mut buffer = empty_pending(2);
         let last_processed = vec![0; 2];
@@ -5434,10 +5103,6 @@ mod coalescer_tests {
 
     #[test]
     fn order_entries_by_starvation_breaks_tie_with_oldest_first() {
-        // Goal: among channels that have all been serviced, the one
-        // serviced longest ago wins the slot. Verifies the ascending
-        // sort key is the counter and not its negation or the
-        // hashing order.
         let mut entries: Vec<(usize, PendingWrite)> = Vec::with_capacity(3);
         let mut buffer = buffer_with(3, &[0, 1, 2]);
         let last_processed = vec![30, 10, 20];
@@ -5450,10 +5115,8 @@ mod coalescer_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn coalescer_cancellation_drops_pending_writes() {
-        // Goal: shutdown must promptly resolve every queued waiter so
-        // callers do not hang past daemon exit. Resolution is Ok(())
-        // (not an error) so the engine's error-log path stays quiet
-        // during shutdown.
+        // Resolution is Ok(()), not an error, so the engine's error-log path stays quiet during
+        // shutdown.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -5496,15 +5159,9 @@ mod coalescer_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn fast_device_no_added_latency() {
-        // Goal: with no contention the writer-task path stays fast
-        // enough that the existing tick budget is not regressed.
-        // 200 sequential calls must average well under 5 ms each.
-        // Method: the harness runs the rest of the suite alongside
-        // this one, and a neighbour holding the CPU (argon2 hashing,
-        // say) inflates a lone sample far past the bound. Preemption
-        // only ever adds time, so measure the run repeatedly and
-        // judge the fastest: that is the one closest to the real
-        // per-call cost.
+        // A neighbour holding the CPU (argon2 hashing, say) inflates a lone sample far past the
+        // bound. Preemption only ever adds time, so the fastest of several runs is the one
+        // closest to the real per-call cost.
         const ITERATIONS: u32 = 200;
         const ATTEMPTS: u32 = 5;
         const _: () = assert!(ATTEMPTS > 0, "best stays unset without an attempt");
@@ -5601,10 +5258,6 @@ mod slow_device_tests {
         )
     }
 
-    /// Inserts a fake device + permit + writer mailbox + slow-flag
-    /// + duty cache. Spawns the writer task. Returns the device UID.
-    /// `slow == true` populates `slow_devices` and seeds `duty_cache`
-    /// with the supplied cached entries; `slow == false` skips both.
     async fn install_device(
         repo: &mut HwmonRepo,
         type_index: TypeIndex,
@@ -5628,7 +5281,6 @@ mod slow_device_tests {
         install_driver(repo, type_index, driver, slow, cached_entries)
     }
 
-    /// `install_device` for a driver the test built itself.
     fn install_driver(
         repo: &mut HwmonRepo,
         type_index: TypeIndex,
@@ -5715,11 +5367,8 @@ mod slow_device_tests {
     #[test]
     #[serial]
     fn round_robin_rotates_fan_start_index_per_tick() {
-        // Goal: successive preloads with N=3 fan channels insert
-        // them into preloaded_statuses in rotated order. The Vec
-        // is cleared between ticks because upsert_single_channel
-        // updates in place; we want to observe the iteration
-        // order, not the long-lived order.
+        // The Vec is cleared between ticks: an upsert updates in place, which would hide the
+        // iteration order.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -5770,12 +5419,8 @@ mod slow_device_tests {
         });
     }
 
-    /// Goal: batching a device's fan set must still decide per channel, or a slow device's pass
-    /// stretches from a few hundred milliseconds to seconds and any queued fan write waits behind
-    /// it.
-    ///
-    /// Method: two fan channels on a slow device, one cached with a future verify and one already
-    /// due. Cached and real duties are deliberately distinguishable.
+    /// Batching must still decide per channel, or a slow device's pass stretches from a few hundred
+    /// milliseconds to seconds and any queued fan write waits behind it.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -5851,9 +5496,6 @@ mod slow_device_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn slow_device_preload_uses_cached_duty_until_verify_due() {
-        // Goal: on a slow device, preload uses the cached duty
-        // (no PWM read) while next_verify_at is in the future,
-        // and triggers a real PWM read once it elapses.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -5877,7 +5519,6 @@ mod slow_device_tests {
             seed_failsafe(&repo, TEST_TYPE_INDEX, &[]);
             let driver = Rc::clone(&repo.devices.values().next().unwrap().1);
 
-            // Cache is fresh: cached duty 50 is used.
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
             let cached_seen = repo
                 .preloaded_statuses
@@ -5888,8 +5529,6 @@ mod slow_device_tests {
                 .duty;
             assert_eq!(cached_seen, Some(50.0), "should use cached duty");
 
-            // Force verify by moving next_verify_at into the past;
-            // next preload reads the real value (100 from pwm=255).
             {
                 let mut entries = repo.duty_cache[&TEST_TYPE_INDEX].borrow_mut();
                 let entry = entries.get_mut("fan1").unwrap();
@@ -5911,8 +5550,7 @@ mod slow_device_tests {
                 Some(100.0),
                 "should refresh from sysfs once verify is due"
             );
-            // Cache also refreshed. Borrow scoped so it drops
-            // before the next await (clippy::await_holding_refcell_ref).
+            // Borrow scoped so it drops before the next await (clippy::await_holding_refcell_ref).
             {
                 let entries = repo.duty_cache[&TEST_TYPE_INDEX].borrow();
                 assert_eq!(entries["fan1"].last_known, 100);
@@ -5925,9 +5563,6 @@ mod slow_device_tests {
     #[test]
     #[serial]
     fn manual_control_invalidates_cache() {
-        // Goal: apply_setting_manual_control removes the cache
-        // entry so the next preload re-reads the real value
-        // rather than serving a stale cached duty.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -5965,9 +5600,6 @@ mod slow_device_tests {
     #[test]
     #[serial]
     fn reset_invalidates_cache() {
-        // Goal: apply_setting_reset removes the cache entry —
-        // device returns to auto mode, so the cached "what we
-        // last set" no longer reflects the live duty.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -6003,10 +5635,8 @@ mod slow_device_tests {
         });
     }
 
-    /// Goal: a write to an Apple Silicon fan is never skipped. Its duty is derived from its
-    /// speed, so a fan held at its minimum reads 0% exactly like one the firmware runs, and
-    /// skipping the 0% write would leave it held. Method: a fake `macsmc_hwmon` fan held at
-    /// its minimum, a preloaded duty of 0, then a 0% write that must reach the target file.
+    /// An Apple Silicon fan's duty is derived from its speed, so a fan held at its minimum reads 0%
+    /// exactly like one the firmware runs, and skipping the 0% write would leave it held.
     #[test]
     #[serial]
     fn an_apple_silicon_write_is_never_skipped() {
@@ -6064,9 +5694,6 @@ mod slow_device_tests {
         });
     }
 
-    /// Goal: a written duty takes a fan on its own, as on a device with no `pwm_enable`, while
-    /// a write skipped because the fan is already there changes nothing and takes nothing.
-    /// Method: preload a duty, send that duty, then send a different one.
     #[test]
     #[serial]
     fn a_written_duty_takes_a_fan_and_a_skipped_one_does_not() {
@@ -6118,11 +5745,6 @@ mod slow_device_tests {
     #[test]
     #[serial]
     fn write_skips_when_preloaded_status_matches_target() {
-        // Goal: when preloaded_statuses already says duty=50 and
-        // the writer task is asked to write 50, the sysfs file
-        // is NOT touched. Observable: write the pwm file with a
-        // sentinel before the test runs; if the writer skips,
-        // the sentinel survives.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -6144,7 +5766,6 @@ mod slow_device_tests {
                 vec![],
             )
             .await;
-            // Seed preloaded_statuses with duty 50 for fan1.
             repo.preloaded_statuses.borrow_mut().insert(
                 TEST_TYPE_INDEX,
                 (
@@ -6159,7 +5780,6 @@ mod slow_device_tests {
             );
             let repo = Rc::new(repo);
 
-            // Target equals current cached duty: should skip.
             enqueue_write(&repo, &uid, "fan1", 50)
                 .await
                 .unwrap()
@@ -6179,14 +5799,8 @@ mod slow_device_tests {
     #[test]
     #[serial]
     fn forces_write_after_manual_control_even_when_preloaded_matches() {
-        // Goal: apply_setting_manual_control arms the per-channel
-        // force_next_write flag, so the next mailbox write for the
-        // same channel reaches sysfs even when preloaded duty
-        // already equals the engine's target. Guards the 4.3.0
-        // regression on boards whose EC reclaims pwm_enable
-        // immediately after we set manual mode. Method: place a
-        // sentinel in pwm1, seed preloaded duty = target = 50; if
-        // the force flag works, the sentinel is overwritten.
+        // Guards the 4.3.0 regression on boards whose EC reclaims pwm_enable immediately after we
+        // set manual mode.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -6220,7 +5834,6 @@ mod slow_device_tests {
                 ),
             );
 
-            // Manual-mode transition arms the anchor flag.
             repo.apply_setting_manual_control(&uid, "fan1")
                 .await
                 .unwrap();
@@ -6233,8 +5846,6 @@ mod slow_device_tests {
             );
             let repo = Rc::new(repo);
 
-            // Target equals preloaded duty: write-skip would
-            // normally fire, but the anchor flag forces the write.
             enqueue_write(&repo, &uid, "fan1", 50)
                 .await
                 .unwrap()
@@ -6262,12 +5873,6 @@ mod slow_device_tests {
     #[test]
     #[serial]
     fn force_flag_consumed_after_one_write() {
-        // Goal: force_next_write is a one-shot anchor. After the
-        // first write forced through, a subsequent write to the
-        // same channel with a matching target falls back to normal
-        // write-skip. Method: do the forced write, restore the
-        // sentinel, enqueue the same duty again, expect sentinel
-        // to survive.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -6306,7 +5911,6 @@ mod slow_device_tests {
                 .unwrap();
             let repo = Rc::new(repo);
 
-            // First write: anchored, must reach sysfs.
             enqueue_write(&repo, &uid, "fan1", 50)
                 .await
                 .unwrap()
@@ -6318,7 +5922,6 @@ mod slow_device_tests {
                 "first write must be forced through"
             );
 
-            // Restore sentinel; second write should now be skipped.
             cc_fs::write(dir.join("pwm1"), b"42".to_vec())
                 .await
                 .unwrap();
@@ -6340,11 +5943,6 @@ mod slow_device_tests {
     #[test]
     #[serial]
     fn force_flag_per_channel_isolated() {
-        // Goal: arming the force flag for one channel must not
-        // affect a sibling channel on the same device. Method:
-        // install two fans, manual_control fan1 only, enqueue a
-        // skip-eligible write to fan2; pwm2 sentinel must survive
-        // because fan2's flag was never armed.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -6389,7 +5987,6 @@ mod slow_device_tests {
                 ),
             );
 
-            // Arm fan1 only.
             repo.apply_setting_manual_control(&uid, "fan1")
                 .await
                 .unwrap();
@@ -6408,7 +6005,6 @@ mod slow_device_tests {
             }
             let repo = Rc::new(repo);
 
-            // fan2 write with matching preloaded duty should skip.
             enqueue_write(&repo, &uid, "fan2", 70)
                 .await
                 .unwrap()
@@ -6427,9 +6023,6 @@ mod slow_device_tests {
     #[test]
     #[serial]
     fn write_proceeds_when_preloaded_status_differs() {
-        // Goal: when preloaded_statuses says 50 and target is 60,
-        // the writer issues a real sysfs write (so pwm1 reflects
-        // duty_to_pwm_value(60), not the sentinel).
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -6479,9 +6072,6 @@ mod slow_device_tests {
     #[test]
     #[serial]
     fn write_proceeds_when_preloaded_status_missing() {
-        // Goal: empty preloaded_statuses is treated as "current
-        // duty unknown"; the writer falls through to the real
-        // sysfs write rather than spuriously skipping.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -6499,7 +6089,6 @@ mod slow_device_tests {
                 vec![],
             )
             .await;
-            // Intentionally do NOT seed preloaded_statuses.
             let repo = Rc::new(repo);
 
             enqueue_write(&repo, &uid, "fan1", 70)
@@ -6517,9 +6106,6 @@ mod slow_device_tests {
     #[test]
     #[serial]
     fn slow_device_duty_cache_updated_on_write() {
-        // Goal: a successful write on a slow device updates the
-        // cache's last_known so the next preload tick can use it
-        // without hitting the slow PWM read again.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -6538,8 +6124,7 @@ mod slow_device_tests {
                 vec![("fan1", 30, future_verify)],
             )
             .await;
-            // preloaded_statuses says 30 (matches cache); ensure
-            // target differs so the write goes through.
+            // The target differs from the preloaded 30 so the write goes through.
             repo.preloaded_statuses.borrow_mut().insert(
                 TEST_TYPE_INDEX,
                 (
@@ -6577,7 +6162,6 @@ mod slow_device_tests {
         });
     }
 
-    /// Polls `future` once, leaving it where it stopped.
     #[cfg(feature = "gated-tests")]
     async fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
         let mut future = Some(future);
@@ -6629,11 +6213,8 @@ mod slow_device_tests {
         (repo, driver, rx, values)
     }
 
-    /// Goal: a duty-cache entry dropped while a batched fan read is in flight must not change
-    /// how the reply is walked. A walk that decides again takes more slots than the batch holds,
-    /// shifting every later channel's values and running off the end of the batch. Method: a
-    /// slow device whose worker is served by hand, two cached channels and one due; drop the
-    /// first channel's entry between dispatch and reply, then check each channel's values.
+    /// A walk that decides again after a mid-read cache drop takes more slots than the batch holds,
+    /// shifting every later channel's values and running off the end of the batch.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -6774,8 +6355,6 @@ mod prepare_for_sleep_tests {
     #[test]
     #[serial]
     fn prepare_for_sleep_writes_auto_value() {
-        // Happy path: a ThinkPad fan with a controllable permit is
-        // switched to auto mode for suspend.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -6808,8 +6387,6 @@ mod prepare_for_sleep_tests {
         });
     }
 
-    /// Goal: going to sleep leaves a ThinkPad fan the daemon never drove as another tool set
-    /// it. Method: a fan held in manual with nothing taken.
     #[test]
     #[serial]
     fn prepare_for_sleep_leaves_a_fan_it_never_took() {
@@ -6831,19 +6408,12 @@ mod prepare_for_sleep_tests {
     #[test]
     #[serial]
     fn prepare_for_sleep_does_not_hang_on_wedged_ec_write() {
-        // Verifies the write-timeout bound: if the pwm_enable write
-        // hangs (simulated with a FIFO whose read side has no
-        // reader, so open(2) for write blocks waiting to be paired),
-        // prepare_for_sleep returns well within the suspend budget
-        // rather than waiting on the kernel indefinitely.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
             let dir = base.join("dev");
             cc_fs::create_dir_all(&dir).await.unwrap();
-            // pwm1_enable is a FIFO — a write-open call on a FIFO
-            // with no reader blocks, so set_pwm_enable hangs inside
-            // the tokio::fs layer.
+            // A write-open on a FIFO with no reader blocks, so set_pwm_enable hangs.
             let fifo_path = dir.join("pwm1_enable");
             let path_c = std::ffi::CString::new(fifo_path.to_str().unwrap()).unwrap();
             // SAFETY: CString is valid; mode is a standard POSIX
@@ -6911,8 +6481,6 @@ mod restore_after_sleep_tests {
 
     const TEMP_ENABLE_FILE: &str = "temp1_enable";
 
-    /// Adds a device with a disabled temperature sensor that reads 0, and returns its enable
-    /// attribute.
     async fn insert_device_with_disabled_sensor(
         repo: &mut HwmonRepo,
         type_index: TypeIndex,
@@ -6939,7 +6507,6 @@ mod restore_after_sleep_tests {
         }
     }
 
-    /// Adds a device with its `temp1` channel.
     fn insert_device(
         repo: &mut HwmonRepo,
         type_index: TypeIndex,
@@ -7002,11 +6569,6 @@ mod restore_after_sleep_tests {
         )
     }
 
-    /// Goal: init switches a `spd5118` sensor back on, as one left off by a failed resume
-    /// stays off across a reboot, keeps the hwmon name and takes the model from the SPD. The
-    /// wake pass then switches the sensor on again.
-    /// Method: init over a fake DIMM whose sensor is disabled and reads 0, then read its enable
-    /// attribute, hwmon name and model. Disable the sensor, wake, and read the attribute again.
     #[test]
     #[serial]
     fn init_reenables_a_spd5118_sensor() {
@@ -7061,9 +6623,6 @@ mod restore_after_sleep_tests {
         });
     }
 
-    /// Goal: one DIMM that does not answer ends the pass, as the others share its bus and
-    /// each would wait out a reply timeout while the watchdog goes unfed.
-    /// Method: two DIMMs that never answer, then count the requests queued for both.
     #[test]
     #[serial]
     fn waking_stops_at_the_first_stalled_dimm() {
@@ -7084,10 +6643,6 @@ mod restore_after_sleep_tests {
         });
     }
 
-    /// Goal: the whole pass ends at its budget, as a reply timeout can outlast the watchdog
-    /// interval and nothing feeds the watchdog meanwhile.
-    /// Method: a DIMM that never answers and whose reply timeout is far past the budget, then
-    /// check the pass returned before that timeout.
     #[test]
     #[serial]
     fn waking_ends_at_its_budget() {
@@ -7110,9 +6665,7 @@ mod restore_after_sleep_tests {
         });
     }
 
-    /// Goal: waking leaves a DIMM's sensor alone when its temp channel is not among the
-    /// device's channels, as when the user disabled it.
-    /// Method: a DIMM without channels whose sensor is disabled and reads 0.
+    /// A disabled channel is absent from the device's channel list, so the fixture has none.
     #[test]
     #[serial]
     fn waking_leaves_a_disabled_temp_channel_alone() {
@@ -7142,8 +6695,6 @@ mod restore_after_sleep_tests {
         });
     }
 
-    /// Goal: waking re-enables the sensor of every `spd5118` device and of no other device.
-    /// Method: two DIMMs and one other device, all with their sensor disabled and reading 0.
     #[test]
     #[serial]
     fn waking_reenables_only_spd5118_sensors() {
@@ -7180,7 +6731,6 @@ mod thinkpad_init_tests {
     use crate::cc_fs;
     use serial_test::serial;
 
-    /// A fan another tool holds in manual, in a device directory at `dir`.
     async fn seed_manual_fan(dir: &Path) -> HwmonChannelInfo {
         cc_fs::create_dir_all(dir).await.unwrap();
         for (file, value) in [
@@ -7204,9 +6754,8 @@ mod thinkpad_init_tests {
         }
     }
 
-    /// Goal: init reports whether a `ThinkPad` allows fan control without writing to `pwm_enable`,
-    /// so a fan another tool holds in manual stays there. Method: a fake device through the init
-    /// mapping with the option on, off and unreadable. The timeout only has to outlast a sandbox.
+    /// Init must not write `pwm_enable`, so a fan another tool holds in manual stays there. The
+    /// timeout only has to outlast a sandbox.
     #[test]
     #[serial]
     fn init_reads_thinkpad_fan_control_without_writing() {
@@ -7280,10 +6829,7 @@ mod shutdown_tests {
         }
     }
 
-    /// Seeds a subdirectory with the files needed for
-    /// `set_pwm_enable_to_default_or_auto` to operate. Initial
-    /// `pwm_enable_initial` should be "1" (manual) so the reset
-    /// path actually writes.
+    /// `pwm_enable_initial` should be "1" (manual) so the reset path actually writes.
     async fn seed_pwm_dir(base: &Path, pwm_enable_initial: &[u8]) {
         cc_fs::create_dir_all(base).await.unwrap();
         cc_fs::write(base.join("pwm1_enable"), pwm_enable_initial.to_vec())
@@ -7297,8 +6843,7 @@ mod shutdown_tests {
             .unwrap();
     }
 
-    /// Skips init machinery for shutdown-loop tests. `u_id` includes
-    /// `type_index` so every fake device hashes to a unique uid.
+    /// `u_id` includes `type_index` so every fake device hashes to a unique uid.
     fn insert_device(
         repo: &mut HwmonRepo,
         type_index: TypeIndex,
@@ -7360,7 +6905,6 @@ mod shutdown_tests {
         uid
     }
 
-    /// A fake `applesmc` device another tool holds in manual, as the daemon would find it.
     #[cfg(feature = "gated-tests")]
     async fn insert_applesmc_device(
         repo: &mut HwmonRepo,
@@ -7403,10 +6947,7 @@ mod shutdown_tests {
         insert_driver(repo, type_index, driver)
     }
 
-    /// Goal: stopping the daemon returns an Apple fan it was driving to automatic with its
-    /// minimum restored, and leaves one it never drove alone. Before, shutdown only reset
-    /// `pwmN_enable`, which these drivers do not have. Method: two fake `applesmc` devices in
-    /// manual, only one taken through the repository.
+    /// Apple drivers have no `pwmN_enable`, so the generic shutdown reset does not cover them.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -7450,9 +6991,6 @@ mod shutdown_tests {
         });
     }
 
-    /// Goal: a reset leaves an Apple fan the daemon never drove as another tool holds it, and
-    /// hands back one it took. Method: two `applesmc` fans held in manual, one of them taken
-    /// through the repository, then a reset of both.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -7482,10 +7020,8 @@ mod shutdown_tests {
         });
     }
 
-    /// Goal: resetting a read-only Apple fan succeeds and writes nothing, since with
-    /// `fan_control` off the driver would refuse the write. Method: a fake `macsmc_hwmon` fan
-    /// with a read-only target holding a value the reset must not replace, marked as taken so
-    /// the reset gets as far as the read-only check.
+    /// With `fan_control` off the driver would refuse the write. The fan is taken first so the
+    /// reset gets as far as the read-only check.
     #[test]
     #[serial]
     fn reset_leaves_a_read_only_apple_fan_alone() {
@@ -7546,10 +7082,6 @@ mod shutdown_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn shutdown_continues_after_permit_timeout_on_earlier_device() {
-        // Verifies M2: when device A's permit is held by another
-        // task, shutdown's acquire times out, logs the failure, and
-        // proceeds to reset device B's channels rather than
-        // bubbling out of the loop.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -7576,9 +7108,7 @@ mod shutdown_tests {
                 vec![fan_channel(1, "fan1", &dir_b, Some(2))],
             );
 
-            // Hold device A's permit so shutdown's acquire times out.
-            // Keep the Rc clone alive as long as the permit to satisfy
-            // the borrow checker; both are dropped at end of test.
+            // The Rc clone outlives the permit to satisfy the borrow checker.
             let sem_a = Rc::clone(repo.device_permits.get(&1).unwrap());
             let permit_a = sem_a.try_acquire().expect("permit A starts free");
 
@@ -7595,12 +7125,8 @@ mod shutdown_tests {
                 err_msg.contains("1 channel failure"),
                 "error should report count: {err_msg}"
             );
-            // dev_a is left at manual (not reset) because the permit
-            // was held throughout its shutdown attempt.
             let a_after = cc_fs::read_sysfs(&dir_a.join("pwm1_enable")).await.unwrap();
             assert_eq!(a_after.trim(), "1", "dev_a should not have been reset");
-            // dev_b is reset to the default (2) — proves the loop
-            // continued past dev_a's failure.
             let b_after = cc_fs::read_sysfs(&dir_b.join("pwm1_enable")).await.unwrap();
             assert_eq!(b_after.trim(), "2", "dev_b should have been reset");
 
@@ -7608,12 +7134,8 @@ mod shutdown_tests {
         });
     }
 
-    /// Goal: shutdown must stay inside its budget when a device has stopped answering, and must
-    /// still reset every device that can be reset. Systemd gives the daemon `TimeoutStopSec=10`;
-    /// exceeding it means SIGKILL with fans left wherever the daemon last put them.
-    ///
-    /// Method: one device whose worker never answers, one ordinary device. Assert shutdown spends
-    /// the wedged device's budget, names it in the error, and still resets the healthy one.
+    /// Systemd gives the daemon `TimeoutStopSec=10`; exceeding it means SIGKILL with fans left
+    /// wherever the daemon last put them.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -7667,7 +7189,6 @@ mod shutdown_tests {
                 "error should name the un-reset device: {err_msg}"
             );
 
-            // The healthy device was reset regardless of the wedged one.
             let healthy_after = cc_fs::read_sysfs(&dir_healthy.join("pwm1_enable"))
                 .await
                 .unwrap();
@@ -7675,13 +7196,9 @@ mod shutdown_tests {
         });
     }
 
-    /// Goal: a device that stops answering must be reportable as its own health state, distinct
-    /// from failsafe. Failsafe means the device is alive with stale readings and safe values
-    /// substituted; unreachable means nothing can be read from or written to it at all, and the UI
-    /// must be able to tell a user which of those is happening.
-    ///
-    /// Method: wedge one device past the threshold, leave a second healthy, and assert only the
-    /// wedged one is reported, carrying the timeout count that condemned it.
+    /// Unreachable is distinct from failsafe: failsafe means the device is alive with stale
+    /// readings and safe values substituted; unreachable means nothing can be read from or
+    /// written to it.
     #[test]
     #[serial]
     fn unreachable_devices_reports_only_the_wedged_one() {
@@ -7711,7 +7228,6 @@ mod shutdown_tests {
                 vec![fan_channel(1, "fan1", &dir_healthy, Some(2))],
             );
 
-            // Nothing is wrong yet, so nothing is reported.
             assert!(repo.unreachable_devices().is_empty());
 
             for _ in 0..device_io::UNREACHABLE_AFTER_TIMEOUTS {
@@ -7732,8 +7248,6 @@ mod shutdown_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn shutdown_returns_ok_on_happy_path() {
-        // Regression: shutdown returns Ok and resets the channel
-        // when no permit is contended and the writes succeed.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -7774,9 +7288,6 @@ mod shutdown_tests {
             .to_owned()
     }
 
-    /// Goal: shutdown leaves a fan the daemon never drove as another tool set it, even though
-    /// it differs from the startup value. Method: a fan held in manual with an automatic
-    /// startup default and nothing taken.
     #[test]
     #[serial]
     fn shutdown_leaves_a_fan_it_never_took() {
@@ -7795,8 +7306,6 @@ mod shutdown_tests {
         });
     }
 
-    /// Goal: taking manual control is what makes shutdown hand a fan back. Method: take the
-    /// fan through the repository, as a profile does, then shut down.
     #[test]
     #[serial]
     fn shutdown_returns_a_fan_taken_by_manual_control() {
@@ -7821,8 +7330,7 @@ mod shutdown_tests {
         });
     }
 
-    /// Goal: a saved Unmanaged setting re-applied at boot or on resume writes nothing to a fan
-    /// the daemon has not driven. Method: reset a fan held in manual with nothing taken.
+    /// The case of a saved Unmanaged setting re-applied at boot or on resume.
     #[test]
     #[serial]
     fn a_reset_leaves_a_fan_it_never_took() {
@@ -7842,9 +7350,8 @@ mod shutdown_tests {
         });
     }
 
-    /// Goal: a Mode moving a driven fan to Unmanaged hands it back once, and reapplying
-    /// Unmanaged overrides nothing another tool has since set. Method: take the fan and reset
-    /// it, play the other tool, then reset again and shut down.
+    /// The case of a Mode moving a driven fan to Unmanaged, then reapplied after another tool has
+    /// set the fan.
     #[test]
     #[serial]
     fn a_fan_is_reset_once_and_then_left_alone() {
@@ -7874,8 +7381,6 @@ mod shutdown_tests {
         });
     }
 
-    /// Goal: a reset that fails leaves the fan taken, so shutdown tries the hand-back again.
-    /// Method: take the fan, hide `pwm1_enable` so the reset cannot read it, then put it back.
     #[test]
     #[serial]
     fn a_failed_reset_is_retried_at_shutdown() {
@@ -7905,9 +7410,8 @@ mod shutdown_tests {
         });
     }
 
-    /// Goal: a hardware curve counts as taking the fan, even one that fails part way, since it
-    /// may already have changed the fan. Method: a curve point file that is a directory, which
-    /// no write can land on.
+    /// A curve that fails part way may already have changed the fan. The curve point file is a
+    /// directory, which no write can land on.
     #[test]
     #[serial]
     fn a_failed_hardware_curve_still_takes_the_fan() {
@@ -7950,9 +7454,6 @@ mod synthesize_initial_statuses_tests {
 
     #[test]
     fn fan_with_pwm_and_rpm_caps_seeds_both_fields() {
-        // A fully-capable fan channel produces a stub with both rpm
-        // and duty set — failsafe::create_failsafe_data preserves
-        // both fields on the resulting failsafe value.
         let channels = vec![HwmonChannelInfo {
             hwmon_type: HwmonChannelType::Fan,
             name: "fan1".to_string(),
@@ -7969,8 +7470,6 @@ mod synthesize_initial_statuses_tests {
 
     #[test]
     fn fan_with_only_rpm_caps_omits_duty_field() {
-        // Field presence on the stub matches caps so the failsafe
-        // value won't claim a duty for a read-only RPM channel.
         let channels = vec![HwmonChannelInfo {
             hwmon_type: HwmonChannelType::Fan,
             name: "fan_rpm_only".to_string(),
@@ -7982,8 +7481,6 @@ mod synthesize_initial_statuses_tests {
         assert_eq!(chans[0].duty, None);
     }
 
-    /// Goal: an Apple fan the daemon can drive gets a duty in its failsafe stub, as its
-    /// statuses carry one, while a read-only Apple fan does not. Method: both channel shapes.
     #[test]
     fn an_apple_fan_seeds_a_duty_only_when_it_is_controllable() {
         let channels = vec![
@@ -8033,8 +7530,6 @@ mod synthesize_initial_statuses_tests {
 
     #[test]
     fn unsupported_channel_types_are_skipped() {
-        // Load / Freq / PowerCap are not preloaded by hwmon's
-        // streaming extractors, so they have no failsafe entry.
         let channels = vec![
             HwmonChannelInfo {
                 hwmon_type: HwmonChannelType::Load,
@@ -8100,8 +7595,6 @@ mod init_timeout_tests {
         )
     }
 
-    /// A fake Apple device taken through detection as the repository does it, with the fans
-    /// and the handler its driver finds in `files`.
     async fn seed_apple_driver(
         name: &str,
         dir: &Path,
@@ -8129,10 +7622,8 @@ mod init_timeout_tests {
         .await
     }
 
-    /// Goal: an Apple fan's duty is in the device's first status and in its failsafe values,
-    /// for every Apple driver. Before, the first status came from the generic reader, which
-    /// only knows `pwmN`, so the duty appeared one poll late and the failsafe never had one.
-    /// Method: a fake device per driver through detection and the init mapping.
+    /// The generic reader only knows `pwmN`, so through it an Apple fan's duty appeared one poll
+    /// late and the failsafe never had one.
     #[test]
     #[serial]
     fn map_into_model_gives_apple_fans_a_duty_from_the_first_status() {
@@ -8211,9 +7702,6 @@ mod init_timeout_tests {
     #[test]
     #[serial]
     fn map_into_model_registers_device_on_happy_path() {
-        // Regression: with readable sysfs files and a generous
-        // timeout, the device is registered normally. Guards against
-        // the timeout machinery breaking the happy path.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -8249,12 +7737,8 @@ mod init_timeout_tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn map_into_model_skips_device_on_hanging_temp_read() {
-        // A wedged sysfs file at init must not stall startup. FIFO at
-        // the temp path blocks open(2) until a writer connects, so
-        // the device's IO thread parks and the per-channel-group
-        // timeout fires. Threaded, because an inline read would hold
-        // the runtime the timer lives on. The test pairs the FIFO
-        // afterward so the parked worker finishes.
+        // A FIFO at the temp path blocks open(2) until a writer connects, so the device's IO thread
+        // parks. Threaded, because an inline read would hold the runtime the timer lives on.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -8346,8 +7830,6 @@ mod init_timeout_tests {
     #[test]
     #[serial]
     fn map_into_model_seeds_failsafe_for_channels_that_failed_to_read() {
-        // A fan whose first read fails at init still gets a
-        // per-channel failsafe entry via the synth-based seed.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -8394,7 +7876,6 @@ mod sensors_conf_tests {
     use crate::repositories::hwmon::chip_name::Bus;
     use crate::sensors_conf::SensorsConf;
 
-    /// A controller carrying the given lm-sensors configuration and no overrides of its own.
     fn overrides_with(conf: SensorsConf) -> OverridesController {
         OverridesController::empty().with_sensors_conf(Rc::new(conf))
     }
@@ -8416,9 +7897,7 @@ mod sensors_conf_tests {
         }
     }
 
-    /// Goal: a label the user wrote must reach the UI exactly as written. Title-casing it would
-    /// turn "CPU Coolant" into "Cpu Coolant", which is the whole reason this bypasses the
-    /// title-caser that driver labels go through.
+    /// Title-casing it, as driver labels are, would turn "CPU Coolant" into "Cpu Coolant".
     #[test]
     fn a_configured_label_is_used_verbatim() {
         let overrides = overrides_with(SensorsConf::from_config_text(
@@ -8432,9 +7911,6 @@ mod sensors_conf_tests {
         );
     }
 
-    /// Goal: nothing changes for the overwhelming majority of users, who have no lm-sensors
-    /// configuration at all. Method: the same channel with an empty configuration, and with one
-    /// that names a different chip or a different feature.
     #[test]
     fn without_a_matching_statement_the_driver_label_stands() {
         let channel = temp_channel("temp1", Some("SYSTIN"));
@@ -8463,7 +7939,6 @@ mod sensors_conf_tests {
         );
     }
 
-    /// Goal: a temp with no driver label must keep falling back to its title-cased channel name.
     #[test]
     fn an_unlabelled_temp_still_falls_back_to_its_name() {
         let channel = temp_channel("temp1", None);
@@ -8477,8 +7952,7 @@ mod sensors_conf_tests {
         );
     }
 
-    /// Goal: fan and power channels take the configured label too, and an absent label must stay
-    /// absent so the UI keeps its own fallback. Method: a fan channel with and without a match.
+    /// An absent label must stay absent so the UI keeps its own fallback.
     #[test]
     fn channel_labels_follow_the_same_rule() {
         let overrides = overrides_with(SensorsConf::from_config_text(
@@ -8506,9 +7980,8 @@ mod sensors_conf_tests {
         );
     }
 
-    /// Goal: a pwm label must not be taken for the merged fan channel. We key a channel on its
-    /// fan feature, so `label pwm2` names something that does not exist for us, and acting on it
-    /// would relabel a channel the user was not talking about.
+    /// We key a channel on its fan feature, so `label pwm2` names something that does not exist for
+    /// us, and acting on it would relabel a channel the user was not talking about.
     #[test]
     fn a_pwm_label_does_not_name_our_fan_channel() {
         let overrides = overrides_with(SensorsConf::from_config_text(
@@ -8547,10 +8020,6 @@ mod sensors_conf_tests {
         }
     }
 
-    /// Goal: `ignore power1` must drop the power channel. A power channel carries the raw
-    /// sysfs file name (`power1_average`), so matching the channel name against the feature
-    /// name never hit and the canonical statement silently did nothing, while the same
-    /// statement worked for fans and temps on the same chip.
     #[test]
     fn an_ignored_power_channel_is_dropped_by_its_feature_name() {
         let overrides = overrides_with(SensorsConf::from_config_text(
@@ -8569,8 +8038,6 @@ mod sensors_conf_tests {
         assert_eq!(names, vec!["power2_input", "fan1"]);
     }
 
-    /// Goal: the same feature-name resolution applies to labels, so a `label power1 "..."`
-    /// reaches the power channel it names.
     #[test]
     fn a_power_channel_label_resolves_by_its_feature_name() {
         let overrides = overrides_with(SensorsConf::from_config_text(
@@ -8584,8 +8051,6 @@ mod sensors_conf_tests {
         );
     }
 
-    /// Goal: an `ignore` statement must remove exactly the channel it names, and say how many it
-    /// removed so the caller can tell an emptied device from one that never had channels.
     #[test]
     fn an_ignored_channel_is_dropped() {
         let overrides = overrides_with(SensorsConf::from_config_text(
@@ -8605,8 +8070,6 @@ mod sensors_conf_tests {
         assert_eq!(names, vec!["fan1"]);
     }
 
-    /// Goal: nothing is dropped when there is nothing to match against, which is the case for
-    /// every machine without an lm-sensors configuration and for chips we could not identify.
     #[test]
     fn nothing_is_dropped_without_a_match() {
         let mut channels = vec![fan_channel("fan2")];
@@ -8620,7 +8083,6 @@ mod sensors_conf_tests {
         assert!(drop_ignored_channels(&ignoring, None, &mut channels).is_empty());
         assert_eq!(channels.len(), 1);
 
-        // So does one whose chip the statement does not name.
         let other_chip = ChipName {
             prefix: "it8686".to_owned(),
             bus: Bus::Isa { addr: 0x0a40 },
@@ -8636,10 +8098,6 @@ mod verdict_publish_tests {
     use crate::diagnostics::support::{ChannelVerdict, HardwareSupportController};
     use serial_test::serial;
 
-    /// Goal: prove the init-time publish path actually reaches the registry
-    /// the API serves from, for a fan channel that reports speed but exposes
-    /// no pwm. Method: attach a controller, publish one driver, read back the
-    /// partitioned verdicts the health snapshot is built from.
     #[test]
     #[serial]
     fn publishes_a_verdict_for_a_pwmless_fan_channel() {
@@ -8672,9 +8130,6 @@ mod verdict_publish_tests {
         });
     }
 
-    /// Goal: an Apple fan its driver locked reaches the registry as read-only, with no pwm
-    /// evidence for the UI to list. Method: publish a `macsmc_hwmon` driver whose fan was
-    /// detected with a read-only control file, and read the verdicts back.
     #[test]
     #[serial]
     fn publishes_a_read_only_verdict_for_a_locked_apple_fan() {
@@ -8720,8 +8175,7 @@ mod uid_migration_tests {
 
     const SHARED_SERIAL: &str = "SHARED-SERIAL";
 
-    /// An hwmon dir inside `dir` whose `device/serial` is the shared serial, so the legacy
-    /// chain resolves to it exactly as it did before the wwid rung existed.
+    /// Its `device/serial` is the shared serial, which is what the legacy chain resolves to.
     async fn seed_device_with_serial(dir: &Path) -> PathBuf {
         let path = dir.join("hwmon/hwmon1");
         cc_fs::create_dir_all(path.join("device")).await.unwrap();
@@ -8750,9 +8204,8 @@ mod uid_migration_tests {
         )
     }
 
-    // Goal: two drives sharing a serial. The incumbent keeps the serial-derived UID while
-    // this one falls back to its wwid, so the legacy UID is NOT ours and its settings must
-    // stay put. Without the guard this moves the incumbent's live settings onto us.
+    // The incumbent keeps the serial-derived UID while this one falls back to its wwid. Without the
+    // guard this moves the incumbent's live settings onto us.
     #[test]
     #[serial]
     fn migration_skips_a_legacy_uid_another_device_claims() {
@@ -8800,8 +8253,6 @@ mod uid_migration_tests {
         });
     }
 
-    // Goal: positive space for the guard. Nobody else claims the legacy UID, so the normal
-    // one-time migration still moves this device's own settings forward.
     #[test]
     #[serial]
     fn migration_moves_settings_when_the_legacy_uid_is_unclaimed() {
@@ -8848,9 +8299,6 @@ mod uid_migration_tests {
         });
     }
 
-    // Goal: an i2c client's settings, saved under the path that carries its bus number, follow
-    // it onto the adapter identity. Method: derive both UIDs from one fixture the way device
-    // detection does, then migrate.
     #[test]
     #[serial]
     fn migration_moves_an_i2c_clients_settings_off_its_bus_number() {
@@ -8906,9 +8354,6 @@ mod uid_migration_tests {
         });
     }
 
-    // Goal: every JSON store that names a device follows it onto the new UID, so no saved
-    // setting is orphaned. Method: seed one store per production entry in a tempdir with the
-    // legacy UID, migrate the i2c fixture, then assert each store names only the new UID.
     #[test]
     fn migration_moves_every_json_store_off_the_legacy_uid() {
         cc_fs::test_runtime(async {
@@ -8969,8 +8414,7 @@ mod uid_migration_tests {
         });
     }
 
-    // Goal: pin the production store list, since the migration test runs on tempdir copies.
-    // Method: compare default_uid_side_stores() with the four crate::paths accessors, in order.
+    // Pins the production store list, since the migration test runs on tempdir copies.
     #[test]
     fn default_uid_side_stores_cover_every_json_store() {
         let expected = [
@@ -8982,9 +8426,6 @@ mod uid_migration_tests {
         assert_eq!(default_uid_side_stores(), expected);
     }
 
-    // Goal: a store that startup found invalid is never rewritten by the UID migration.
-    // Method: seed two stores naming the legacy UID, mark one invalid in the config health,
-    // migrate, then assert the healthy one moved and the invalid one is byte-identical.
     #[test]
     fn migration_skips_a_store_marked_invalid() {
         use crate::config_health::{ConfigHealth, FileClass, FileProblem};
@@ -9060,7 +8501,6 @@ mod channel_attributes_tests {
         tmp
     }
 
-    /// Registers one device with a temp1 and a power1 channel in `base`, skipping init.
     fn insert_device(repo: &mut HwmonRepo, base: &Path, io: DeviceIo) -> UID {
         let driver = HwmonDriverInfo {
             name: "test_chip".to_string(),
@@ -9106,8 +8546,6 @@ mod channel_attributes_tests {
     #[test]
     #[serial]
     fn reads_attributes_for_a_known_channel() {
-        // Goal: the repository resolves the channel and returns its sanitized attributes.
-        // Method: a registered device whose temp1 has one real limit and one placeholder.
         cc_fs::test_runtime(async {
             let tmp = seeded_dir().await;
             let base = tmp.path().to_path_buf();
@@ -9125,9 +8563,8 @@ mod channel_attributes_tests {
     #[test]
     #[serial]
     fn power_channel_resolves_by_its_file_name() {
-        // Goal: a power channel is named after the sysfs file it reads, and that name still
-        // resolves to the channel's `power1_` attributes. Method: query `power1_average`,
-        // then the bare feature name, which is not a channel.
+        // A power channel is named after the sysfs file it reads, so the bare feature name is not
+        // a channel.
         cc_fs::test_runtime(async {
             let tmp = seeded_dir().await;
             let base = tmp.path().to_path_buf();
@@ -9154,8 +8591,6 @@ mod channel_attributes_tests {
     #[test]
     #[serial]
     fn unknown_channel_reports_nothing_and_unknown_device_errors() {
-        // Goal: a channel this driver does not have yields an empty list, while an unknown
-        // device is an error. Method: query both against one registered device.
         cc_fs::test_runtime(async {
             let tmp = seeded_dir().await;
             let base = tmp.path().to_path_buf();
@@ -9173,8 +8608,7 @@ mod channel_attributes_tests {
     #[test]
     #[serial]
     fn held_permit_times_out_with_an_error() {
-        // Goal: a device busy past the permit timeout fails the request instead of blocking
-        // the API actor. Method: hold the permit and shorten the read permit timeout.
+        // A busy device must fail the request instead of blocking the API actor.
         cc_fs::test_runtime(async {
             let tmp = seeded_dir().await;
             let base = tmp.path().to_path_buf();
@@ -9196,9 +8630,7 @@ mod channel_attributes_tests {
     #[test]
     #[serial]
     fn shutdown_during_permit_wait_reports_nothing() {
-        // Goal: shutdown releases a request waiting on a busy device with an empty list
-        // instead of a timeout error. Method: hold the permit, cancel the shutdown token, and
-        // ask for attributes; a permit timeout would surface as an error, not an empty list.
+        // A permit timeout would surface as an error, not an empty list.
         cc_fs::test_runtime(async {
             let tmp = seeded_dir().await;
             let base = tmp.path().to_path_buf();
@@ -9218,9 +8650,8 @@ mod channel_attributes_tests {
     #[test]
     #[serial]
     fn suspended_drive_reports_nothing_without_reading() {
-        // Goal: a sleeping drive yields an empty list and is never read, since a read would
-        // spin it up. Method: a device whose attribute files exist, with its permit held and a
-        // short permit timeout; reaching the read path would fail with a timeout instead.
+        // The permit is held with a short timeout: reaching the read path would fail with a
+        // timeout.
         cc_fs::test_runtime(async {
             let tmp = seeded_dir().await;
             let base = tmp.path().to_path_buf();
@@ -9250,9 +8681,7 @@ mod channel_attributes_tests {
     #[test]
     #[serial]
     fn unreachable_device_errors_without_reading() {
-        // Goal: a device whose driver stopped answering is refused up front rather than
-        // spending a reply budget per attribute. Method: wedge its IO until it is marked
-        // unreachable, then ask for attributes.
+        // Refused up front rather than spending a reply budget per attribute.
         cc_fs::test_runtime(async {
             let tmp = seeded_dir().await;
             let base = tmp.path().to_path_buf();

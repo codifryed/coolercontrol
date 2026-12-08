@@ -284,7 +284,6 @@ impl ModeHandle {
         mode_name: Option<&String>,
         previous_mode_uid: Option<&UID>,
     ) {
-        // only create messages if we have listeners:
         if self.broadcaster.receiver_count() == 0 {
             return;
         }

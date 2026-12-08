@@ -93,13 +93,14 @@ import { useI18n } from 'vue-i18n'
 export const useSettingsStore = defineStore('settings', () => {
     const toast = useToast()
 
-    // The daemon's sparse name overrides document, the source of truth for
-    // user-defined display names. Loaded once at startup; updated locally
-    // on rename so dialogs can pre-fill without a re-fetch.
+    // Source of truth for user-defined display names. Updated locally on rename
+    // so dialogs can pre-fill without a re-fetch.
     const nameOverrides: Ref<NameOverrides> = ref({ devices: {} })
     const { t } = useI18n()
 
-    const deviceStore = useDeviceStore() // using another store internally in this way seems ok, as long as we don't have a circular dependency
+    // DeviceStore uses this store too, so it must call useSettingsStore() only inside its
+    // functions: two stores reading each other at setup time loop (pinia composing-stores).
+    const deviceStore = useDeviceStore()
     const colorStore = useThemeColorsStore()
     const emitter: Emitter<Record<EventType, any>> = inject('emitter')!
     const predefinedColorOptions: Ref<Array<string>> = ref([
@@ -120,8 +121,8 @@ export const useSettingsStore = defineStore('settings', () => {
     const modes: Ref<Array<Mode>> = ref([])
 
     const modeActiveCurrent: Ref<UID | undefined> = ref()
-    // System power profile integration. `powerProfilesAvailable` stays empty when no power
-    // profile daemon is reachable, which is how the UI knows to hide the mapping entirely.
+    // `powerProfilesAvailable` stays empty when no power profile daemon is reachable,
+    // which is how the UI knows to hide the mapping entirely.
     const powerProfilesAvailable: Ref<Array<string>> = ref([])
     const powerProfileActive: Ref<string | undefined> = ref()
     const powerProfileModes: Ref<Record<string, UID>> = ref({})
@@ -161,7 +162,7 @@ export const useSettingsStore = defineStore('settings', () => {
     // The Qt tray badge mirrors the UI's alert state. Silencing/disabling happen in
     // the UI, and the daemon emits nothing on the wire for a steadily-Active alert
     // that becomes silenced or disabled, so push the derived state to Qt over IPC
-    // instead of polling. `enabled` + not-silenced gate out muted alerts.
+    // instead of polling.
     const clearAlertAttention = (alertUID: UID): void => {
         for (const set of [alertsActive, alertsError]) {
             for (let index = set.value.length - 1; index >= 0; index--) {
@@ -197,11 +198,8 @@ export const useSettingsStore = defineStore('settings', () => {
     const healthFirmwareOverrides: Ref<Array<ChannelVerdictRef>> = ref([])
     const healthSystemFindings: Ref<Array<SystemFinding>> = ref([])
 
-    /**
-     * The daemon's verdict for one channel, or undefined when it reported none.
-     * Controllable channels are absent by design: the daemon only publishes
-     * what it cannot drive.
-     */
+    // Controllable channels are absent by design: the daemon only publishes
+    // what it cannot drive.
     function channelVerdict(deviceUID: UID, channelName: string): ChannelVerdictRef | undefined {
         // Not being drivable is no verdict on a flow meter or a pressure gauge.
         if (isUnitSensor(deviceUID, channelName)) return undefined
@@ -288,7 +286,6 @@ export const useSettingsStore = defineStore('settings', () => {
     const customTheme: CustomThemeSettings = reactive({ ...defaultCustomTheme })
     const entityColors: Ref<Array<[string, string]>> = ref([])
     const eyeCandy: Ref<boolean> = ref(false)
-    // The corner each profile's points overlay table was last moved to, by profile UID.
     const pointsOverlayTablePositions: Ref<Array<[UID, OverlayPosition]>> = ref([])
     const pointsTablePosition = (profileUID: UID): OverlayPosition =>
         pointsOverlayTablePositions.value.find(([uid]) => uid === profileUID)?.[1] ?? 'bottom-right'
@@ -303,7 +300,7 @@ export const useSettingsStore = defineStore('settings', () => {
     const sensorStatsPanelVisible: Ref<boolean> = ref(true)
     const sensorStatsPanelPosition: Ref<OverlayPosition> = ref('top-left')
     const statsLegendScope: Ref<StatsLegendScope> = ref('window')
-    // Each dashboard's stats legend height in rem, by dashboard UID. Unset until first resized.
+    // Unset until first resized.
     const statsLegendHeights: Ref<Array<[UID, number]>> = ref([])
     const statsLegendHeightRem = (dashboardUID: UID): number | undefined =>
         statsLegendHeights.value.find(([uid]) => uid === dashboardUID)?.[1]
@@ -338,11 +335,9 @@ export const useSettingsStore = defineStore('settings', () => {
     async function initializeSettings(allDevicesIter: IterableIterator<Device>): Promise<void> {
         await loadCCSettings()
 
-        // set defaults for all devices:
         const allDevices = [...allDevicesIter]
         for (const device of allDevices) {
             const deviceSettings = new DeviceUISettings()
-            // Prepare all base settings:
             for (const temp of device.status.temps) {
                 deviceSettings.sensorsAndChannels.set(temp.name, new SensorAndChannelSettings())
             }
@@ -407,7 +402,6 @@ export const useSettingsStore = defineStore('settings', () => {
             allUIDeviceSettings.value.set(device.uid, deviceSettings)
         }
 
-        // load settings from persisted settings, overwriting those that are set
         const uiSettings = await deviceStore.daemonClient.loadUISettings()
         if (uiSettings.dashboards.length > 0) {
             dashboards.length = 0
@@ -415,7 +409,6 @@ export const useSettingsStore = defineStore('settings', () => {
         }
         homeDashboard.value = uiSettings.homeDashboard
         if (homeDashboard.value == null) {
-            // set home dashboard to first dashboard by default
             homeDashboard.value = dashboards[0].uid
         }
         chartLineScale.value = uiSettings.chartLineScale
@@ -440,7 +433,6 @@ export const useSettingsStore = defineStore('settings', () => {
                 console.error('Failed to get desktop setting: ', err)
             }
         } else {
-            // browser UI
             const colorSchemeQuery = window.matchMedia('(prefers-color-scheme: light)')
             const contrastQuery = window.matchMedia('(prefers-contrast: more)')
             colorSchemeQuery.addEventListener('change', applyThemeMode)
@@ -488,8 +480,6 @@ export const useSettingsStore = defineStore('settings', () => {
                 tags.value.set(name, new TagSettings(name, uiSettings.tagColors[i]))
             }
         }
-        // const layout = useLayout()
-        // layout.setScale(uiSettings.uiScale)
         if (
             uiSettings.devices != null &&
             uiSettings.deviceSettings != null &&
@@ -516,7 +506,6 @@ export const useSettingsStore = defineStore('settings', () => {
                         deviceSettingsDto.sensorAndChannelSettings[i2],
                     )
                 }
-                // merge the saved settings with the defaults:
                 for (const [name, sensorAndChannelSettings] of savedSensorsAndChannels) {
                     if (deviceSettings.sensorsAndChannels.has(name)) {
                         deviceSettings.sensorsAndChannels.set(name, sensorAndChannelSettings)
@@ -555,10 +544,7 @@ export const useSettingsStore = defineStore('settings', () => {
         return undefined
     }
 
-    /**
-     * The device name shown when no user override is set. Takes the model name
-     * if it's available, before the driver name (HWMon especially).
-     */
+    // Prefers the model name over the driver name (HWMon especially).
     function detectedDeviceName(device: Device): string {
         if (device.info?.model != null && device.info.model.length > 0) return device.info.model
         const deviceOverrides = nameOverrides.value.devices[device.uid]
@@ -570,7 +556,6 @@ export const useSettingsStore = defineStore('settings', () => {
         return device.nameShort
     }
 
-    /** The channel label shown when no user override is set. */
     function detectedChannelLabel(device: Device, channelName: string): string | undefined {
         // Same boundary resolution as the device name: an active override is
         // served in place of the detected label, so the hint stands in for it.
@@ -587,7 +572,6 @@ export const useSettingsStore = defineStore('settings', () => {
             }
             if (channelInfo.lighting_modes.length > 0) return deviceStore.toTitleCase(channelName)
             if (channelInfo.lcd_modes.length > 0) return channelName.toUpperCase()
-            // must be Frequency
             return served(channelInfo.label) ?? deviceStore.toTitleCase(channelName)
         }
         // Load channels are only present in the status.
@@ -595,13 +579,11 @@ export const useSettingsStore = defineStore('settings', () => {
         return undefined
     }
 
-    /** The name a device rename field falls back to when it is cleared. */
     function defaultDeviceName(deviceUID: UID): string {
         const device = findDevice(deviceUID)
         return device != null ? detectedDeviceName(device) : deviceUID
     }
 
-    /** The label a channel rename field falls back to when it is cleared. */
     function defaultChannelLabel(deviceUID: UID, channelName: string): string {
         const device = findDevice(deviceUID)
         const label = device != null ? detectedChannelLabel(device, channelName) : undefined
@@ -622,7 +604,6 @@ export const useSettingsStore = defineStore('settings', () => {
         return isUnitSensorOf(findDevice(deviceUID), channelName, channelUnit)
     }
 
-    /** The unit text to show next to a channel's rpm value. */
     function rpmUnit(deviceUID: UID, channelName: string): string {
         return channelUnit(deviceUID, channelName) ?? t('common.rpmAbbr')
     }
@@ -635,7 +616,7 @@ export const useSettingsStore = defineStore('settings', () => {
             const settings = deviceSettings.get(device.uid)!
             const overrides = nameOverrides.value.devices[device.uid]
             settings.displayName = overrides?.name ?? detectedDeviceName(device)
-            // User-defined labels win over every detected label:
+            // User-defined labels win over every detected label.
             for (const [channelName, channelSettings] of settings.sensorsAndChannels) {
                 const detected = detectedChannelLabel(device, channelName)
                 if (detected != null) channelSettings.channelLabel = detected
@@ -645,11 +626,6 @@ export const useSettingsStore = defineStore('settings', () => {
         }
     }
 
-    /**
-     * Persists the user-defined device display name as a daemon name
-     * override and updates local display state. An empty name removes the
-     * override and falls back to the detected name.
-     */
     async function saveDeviceName(deviceUID: UID, newName: string): Promise<boolean> {
         const name = newName.length > 0 ? newName : null
         const result = await deviceStore.daemonClient.saveDeviceNameOverride(deviceUID, name)
@@ -680,11 +656,6 @@ export const useSettingsStore = defineStore('settings', () => {
         return true
     }
 
-    /**
-     * Persists the user-defined channel display label as a daemon name
-     * override and updates local display state. An empty name removes the
-     * override and falls back to the detected label.
-     */
     async function saveChannelName(
         deviceUID: UID,
         channelName: string,
@@ -740,7 +711,6 @@ export const useSettingsStore = defineStore('settings', () => {
     ): Promise<void> {
         // allDevices() is used to handle cases where a device may be hidden and no longer available
         for (const device of deviceStore.allDevices()) {
-            // we could load these in parallel, but it's anyway really fast
             if (deviceUID != null && device.uid !== deviceUID) {
                 continue
             }
@@ -764,10 +734,7 @@ export const useSettingsStore = defineStore('settings', () => {
         }
     }
 
-    /**
-     * Loads all the Functions from the daemon. The default Function must be included.
-     * These should be loaded before Profiles, as Profiles reference associated Functions.
-     */
+    // Load before Profiles, which reference Functions.
     async function loadFunctions(): Promise<void> {
         const functionsDTO = await deviceStore.daemonClient.loadFunctions()
         if (functionsDTO.functions.find((fun: Function) => fun.uid === '0') == null) {
@@ -779,9 +746,7 @@ export const useSettingsStore = defineStore('settings', () => {
         functions.value = functionsDTO.functions
     }
 
-    /**
-     * Saves the Functions order ONLY to the daemon.
-     */
+    // The daemon saves only the order, not the Functions sent with it.
     async function saveFunctionsOrder(): Promise<void> {
         console.debug('Saving Functions Order')
         const functionsDTO = new FunctionsDTO()
@@ -815,9 +780,6 @@ export const useSettingsStore = defineStore('settings', () => {
         await loadProfiles() // need to reload any changes to profiles from the Function removal
     }
 
-    /**
-     * Loads all the Profiles from the daemon. The default Profile must be included.
-     */
     async function loadProfiles(): Promise<void> {
         const profilesDTO = await deviceStore.daemonClient.loadProfiles()
         if (profilesDTO.profiles.find((profile: Profile) => profile.uid === '0') == null) {
@@ -829,9 +791,7 @@ export const useSettingsStore = defineStore('settings', () => {
         profiles.value = profilesDTO.profiles
     }
 
-    /**
-     * Saves the Profiles Order ONLY to the daemon.
-     */
+    // The daemon saves only the order, not the Profiles sent with it.
     async function saveProfilesOrder(): Promise<void> {
         console.debug('Saving Profiles Order')
         const profilesDTO = new ProfilesDTO()
@@ -908,10 +868,8 @@ export const useSettingsStore = defineStore('settings', () => {
         }
     }
 
-    /**
-     * Persists the power profile to Mode mapping. Profiles mapped to nothing are dropped, so
-     * clearing a row removes it rather than storing an empty UID the daemon would reject.
-     */
+    // Profiles mapped to nothing are dropped, so clearing a row removes it rather than
+    // storing an empty UID the daemon would reject.
     async function savePowerProfileModes(modeMapping: Record<string, UID>): Promise<boolean> {
         console.debug('Saving Power Profile Modes')
         const mapped: Record<string, UID> = {}
@@ -925,7 +883,6 @@ export const useSettingsStore = defineStore('settings', () => {
         return saved
     }
 
-    /** Tracks the active profile from the SSE `system` event so the page stays live. */
     function applySystemEvent(event: SystemEventDTO): void {
         if (event.kind !== 'power_profile') return
         powerProfileActive.value = event.value
@@ -1099,7 +1056,6 @@ export const useSettingsStore = defineStore('settings', () => {
     }
 
     async function syncSysTrayModes(): Promise<void> {
-        // This is used to refresh the Modes system tray menu contents: (from CRUD operations)
         if (deviceStore.isQtApp()) {
             const sysTrayModes = modes.value.map((mode) => {
                 return { uid: mode.uid, name: mode.name }
@@ -1114,14 +1070,6 @@ export const useSettingsStore = defineStore('settings', () => {
         return await deviceStore.daemonClient.getCustomSensors()
     }
 
-    /**
-     * The function `getCustomSensor` retrieves a custom sensor object from the device store using a
-     * custom sensor ID, and displays an error toast if the response is an `ErrorResponse`.
-     * @param {string} customSensorID - The customSensorID parameter is a string that represents the
-     * ID of a custom sensor.
-     * @returns a Promise that resolves to either a CustomSensor object or undefined if there
-     * was an error.
-     */
     async function getCustomSensor(customSensorID: string): Promise<CustomSensor | undefined> {
         const response = await deviceStore.daemonClient.getCustomSensor(customSensorID)
         if (response instanceof CustomSensor) {
@@ -1136,12 +1084,6 @@ export const useSettingsStore = defineStore('settings', () => {
         }
     }
 
-    /**
-     * The function saves a custom sensor by calling a method from the deviceStore daemon client.
-     * @param {CustomSensor} newCustomSensor - The parameter `newCustomSensor` is of type
-     * `CustomSensor`.
-     * @returns a Promise<boolean>.
-     */
     async function saveCustomSensor(newCustomSensor: CustomSensor): Promise<boolean> {
         console.debug('Saving Custom Sensor')
         const response = await deviceStore.daemonClient.saveCustomSensor(newCustomSensor)
@@ -1164,13 +1106,6 @@ export const useSettingsStore = defineStore('settings', () => {
         }
     }
 
-    /**
-     * The function `updateCustomSensor` updates a custom sensor and returns a boolean indicating if
-     * the update was successful.
-     * @param {CustomSensor} customSensor - The customSensor parameter is an object that represents a
-     * custom sensor.
-     * @returns a Promise<boolean>.
-     */
     async function updateCustomSensor(customSensor: CustomSensor): Promise<boolean> {
         console.debug('Updating Custom Sensor')
         const response = await deviceStore.daemonClient.updateCustomSensor(customSensor)
@@ -1193,14 +1128,6 @@ export const useSettingsStore = defineStore('settings', () => {
         }
     }
 
-    /**
-     * The function `deleteCustomSensor` is an asynchronous function that deletes a custom sensor
-     * and refreshed the UI if successful.
-     * @param {UID} deviceUID - The deviceUID parameter is the unique identifier of the custom
-     * sensor's device. Used to remove any associated user UI settings as well.
-     * @param {string} customSensorID - The `customSensorID` parameter is a string that represents
-     * the unique identifier of the custom sensor that you want to delete.
-     */
     async function deleteCustomSensor(deviceUID: UID, customSensorID: string): Promise<void> {
         console.debug('Deleting Custom Sensor')
         const response = await deviceStore.daemonClient.deleteCustomSensor(customSensorID)
@@ -1423,9 +1350,8 @@ export const useSettingsStore = defineStore('settings', () => {
         }
     }
 
-    /**
-     * This needs to be called after everything is initialized and setup, then we can sync all UI settings automatically.
-     */
+    // Must run after initialization: some sources capture the loaded objects (`.value`), and
+    // the loading itself must not count as a change to save.
     async function startWatchingToSaveChanges() {
         watch(
             [
@@ -1465,80 +1391,72 @@ export const useSettingsStore = defineStore('settings', () => {
                 startupPage,
                 tags.value,
             ],
-            _.debounce(
-                // we debounce to not continuously save changes
-                async () => {
-                    // An invalid settings file is the user's to repair. The daemon
-                    // refuses the save anyway; this spares the request and its error.
-                    if (deviceStore.daemonClient.uiSettingsInvalid) return
-                    console.debug('Saving UI Settings')
-                    const uiSettings = new UISettingsDTO()
-                    for (const [uid, deviceSettings] of allUIDeviceSettings.value) {
-                        uiSettings.devices?.push(toRaw(uid))
-                        const deviceSettingsDto = new DeviceUISettingsDTO()
-                        deviceSettingsDto.userName = deviceSettings.userName
-                        deviceSettingsDto.userColor = deviceSettings.userColor
-                        deviceSettings.sensorsAndChannels.forEach(
-                            (sensorAndChannelSettings, name) => {
-                                deviceSettingsDto.names.push(name)
-                                deviceSettingsDto.sensorAndChannelSettings.push(
-                                    sensorAndChannelSettings,
-                                )
-                            },
-                        )
-                        uiSettings.deviceSettings?.push(deviceSettingsDto)
-                    }
-                    uiSettings.dashboards = dashboards
-                    uiSettings.homeDashboard = homeDashboard.value
-                    uiSettings.chartLineScale = chartLineScale.value
-                    if (deviceStore.isQtApp()) {
-                        try {
-                            // @ts-ignore
-                            const ipc = window.ipc
-                            await ipc.setStartInTray(startInSystemTray.value)
-                            await ipc.setStartupDelay(desktopStartupDelay.value)
-                            await ipc.setCloseToTray(closeToSystemTray.value)
-                            await ipc.setZoomFactor(uiScale.value / 100)
-                        } catch (e) {
-                            console.error('Failed to set Desktop settings: ', e)
-                        }
-                    }
-                    uiSettings.themeMode = themeMode.value
-                    uiSettings.time24 = time24.value
-                    uiSettings.menuOrder = menuOrder.value
-                    uiSettings.libraryFolderNames = libraryFolderNames.value
-                    uiSettings.expandedMenuIds = expandedMenuIds.value
-                    uiSettings.pinnedIds = pinnedIds.value
-                    uiSettings.collapsedMainMenu = collapsedMainMenu.value
-                    uiSettings.hideMenuCollapseIcon = hideMenuCollapseIcon.value
-                    uiSettings.mainMenuWidthRem = mainMenuWidthRem.value
-                    uiSettings.frequencyPrecision = frequencyPrecision.value
-                    for (const key of THEME_TOKEN_KEYS) {
-                        uiSettings.customTheme[key] = customTheme[key]
-                    }
-                    uiSettings.entityColors = entityColors.value
-                    uiSettings.eyeCandy = eyeCandy.value
-                    uiSettings.pointsOverlayTablePositions = pointsOverlayTablePositions.value
-                    uiSettings.sensorStatsPanelVisible = sensorStatsPanelVisible.value
-                    uiSettings.sensorStatsPanelPosition = sensorStatsPanelPosition.value
-                    uiSettings.statsLegendScope = statsLegendScope.value
-                    uiSettings.statsLegendHeights = statsLegendHeights.value
-                    uiSettings.interfaceFont = interfaceFont.value
-                    uiSettings.language = language.value
-                    uiSettings.showOnboarding = onboardingSeenVersion.value
-                    uiSettings.cpuStressBackend = cpuStressBackend.value
-                    uiSettings.gpuStressBackend = gpuStressBackend.value
-                    uiSettings.ramStressBackend = ramStressBackend.value
-                    uiSettings.driveStressBackend = driveStressBackend.value
-                    uiSettings.startupPage = startupPage.value
-                    tags.value.forEach((tagSettings, name) => {
-                        uiSettings.tagNames.push(name)
-                        uiSettings.tagColors.push(tagSettings.color)
+            _.debounce(async () => {
+                // An invalid settings file is the user's to repair. The daemon
+                // refuses the save anyway; this spares the request and its error.
+                if (deviceStore.daemonClient.uiSettingsInvalid) return
+                console.debug('Saving UI Settings')
+                const uiSettings = new UISettingsDTO()
+                for (const [uid, deviceSettings] of allUIDeviceSettings.value) {
+                    uiSettings.devices?.push(toRaw(uid))
+                    const deviceSettingsDto = new DeviceUISettingsDTO()
+                    deviceSettingsDto.userName = deviceSettings.userName
+                    deviceSettingsDto.userColor = deviceSettings.userColor
+                    deviceSettings.sensorsAndChannels.forEach((sensorAndChannelSettings, name) => {
+                        deviceSettingsDto.names.push(name)
+                        deviceSettingsDto.sensorAndChannelSettings.push(sensorAndChannelSettings)
                     })
-                    await deviceStore.daemonClient.saveUISettings(uiSettings)
-                },
-                750,
-            ),
+                    uiSettings.deviceSettings?.push(deviceSettingsDto)
+                }
+                uiSettings.dashboards = dashboards
+                uiSettings.homeDashboard = homeDashboard.value
+                uiSettings.chartLineScale = chartLineScale.value
+                if (deviceStore.isQtApp()) {
+                    try {
+                        // @ts-ignore
+                        const ipc = window.ipc
+                        await ipc.setStartInTray(startInSystemTray.value)
+                        await ipc.setStartupDelay(desktopStartupDelay.value)
+                        await ipc.setCloseToTray(closeToSystemTray.value)
+                        await ipc.setZoomFactor(uiScale.value / 100)
+                    } catch (e) {
+                        console.error('Failed to set Desktop settings: ', e)
+                    }
+                }
+                uiSettings.themeMode = themeMode.value
+                uiSettings.time24 = time24.value
+                uiSettings.menuOrder = menuOrder.value
+                uiSettings.libraryFolderNames = libraryFolderNames.value
+                uiSettings.expandedMenuIds = expandedMenuIds.value
+                uiSettings.pinnedIds = pinnedIds.value
+                uiSettings.collapsedMainMenu = collapsedMainMenu.value
+                uiSettings.hideMenuCollapseIcon = hideMenuCollapseIcon.value
+                uiSettings.mainMenuWidthRem = mainMenuWidthRem.value
+                uiSettings.frequencyPrecision = frequencyPrecision.value
+                for (const key of THEME_TOKEN_KEYS) {
+                    uiSettings.customTheme[key] = customTheme[key]
+                }
+                uiSettings.entityColors = entityColors.value
+                uiSettings.eyeCandy = eyeCandy.value
+                uiSettings.pointsOverlayTablePositions = pointsOverlayTablePositions.value
+                uiSettings.sensorStatsPanelVisible = sensorStatsPanelVisible.value
+                uiSettings.sensorStatsPanelPosition = sensorStatsPanelPosition.value
+                uiSettings.statsLegendScope = statsLegendScope.value
+                uiSettings.statsLegendHeights = statsLegendHeights.value
+                uiSettings.interfaceFont = interfaceFont.value
+                uiSettings.language = language.value
+                uiSettings.showOnboarding = onboardingSeenVersion.value
+                uiSettings.cpuStressBackend = cpuStressBackend.value
+                uiSettings.gpuStressBackend = gpuStressBackend.value
+                uiSettings.ramStressBackend = ramStressBackend.value
+                uiSettings.driveStressBackend = driveStressBackend.value
+                uiSettings.startupPage = startupPage.value
+                tags.value.forEach((tagSettings, name) => {
+                    uiSettings.tagNames.push(name)
+                    uiSettings.tagColors.push(tagSettings.color)
+                })
+                await deviceStore.daemonClient.saveUISettings(uiSettings)
+            }, 750),
         )
 
         watch(ccSettings.value, async () => {
@@ -1827,7 +1745,6 @@ export const useSettingsStore = defineStore('settings', () => {
 
     function deleteTag(name: string): void {
         tags.value.delete(name)
-        // remove from all channels
         allUIDeviceSettings.value.forEach((deviceSettings) => {
             deviceSettings.sensorsAndChannels.forEach((channelSettings) => {
                 const idx = channelSettings.tags.indexOf(name)

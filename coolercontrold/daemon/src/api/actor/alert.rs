@@ -147,7 +147,6 @@ impl AlertHandle {
     }
 
     pub fn broadcast_alert_state_change(&self, log: AlertLog) {
-        // only create messages if we have listeners:
         if self.broadcaster.receiver_count() == 0 {
             return;
         }

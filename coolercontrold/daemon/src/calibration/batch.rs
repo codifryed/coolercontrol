@@ -1,18 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Single active calibration batch.
-//!
-//! A batch is an ordered queue of channels the daemon calibrates one at
-//! a time. The daemon owning the queue (rather than the UI driving it)
-//! is the whole point: a browser suspend/reload never strands the
-//! remaining fans, since the spawned driver keeps advancing and the UI
-//! just polls status and re-attaches.
-//!
-//! This module is the pure state machine. The engine owns one instance,
-//! the spawned driver mutates phases as it advances, and status polls
-//! read snapshots. All of that happens on the single-threaded runtime,
-//! so interior mutability is a `RefCell` (mirroring `DiagnosisRegistry`).
+//! The daemon owns the queue rather than the UI driving it: a browser
+//! suspend or reload never strands the remaining fans, since the spawned
+//! driver keeps advancing and the UI just polls status and re-attaches.
 
 use super::ChannelKey;
 use crate::device::{ChannelName, DeviceUID};
@@ -21,15 +12,13 @@ use std::cell::RefCell;
 use std::ops::Not;
 use tokio_util::sync::CancellationToken;
 
-/// Upper bound on channels in one batch. A host has far fewer fan
-/// channels than this; the cap turns a malformed request into a clean
-/// rejection instead of unbounded work.
+/// A host has far fewer fan channels than this; the cap turns a malformed
+/// request into a clean rejection instead of unbounded work.
 pub const MAX_BATCH_CHANNELS: usize = 64;
 const _: () = assert!(MAX_BATCH_CHANNELS <= u8::MAX as usize);
 
-/// Where a single channel sits in the batch lifecycle. The driver owns
-/// these transitions, so a status poll never has to disambiguate a
-/// fan's sticky prior calibration from this run.
+/// The driver owns these transitions, so a status poll never has to
+/// disambiguate a fan's sticky prior calibration from this run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatchEntryPhase {
     Queued,
@@ -63,7 +52,6 @@ pub struct BatchEntry {
     pub message: Option<String>,
 }
 
-/// Immutable clone of the batch for the status endpoint.
 #[derive(Debug, Clone)]
 pub struct BatchSnapshot {
     pub active: bool,
@@ -76,12 +64,9 @@ struct Batch {
     cancel_token: CancellationToken,
     started_at: DateTime<Local>,
     active: bool,
-    /// How many sweeps run at once. 1 is sequential; the driver
-    /// processes the queue in groups of this size.
     concurrency: usize,
 }
 
-/// Why a batch could not begin. Mapped to a REST error at the boundary.
 #[derive(Debug, PartialEq, Eq)]
 pub enum BatchBeginError {
     Empty,
@@ -89,7 +74,6 @@ pub enum BatchBeginError {
     AlreadyActive,
 }
 
-/// The single active calibration batch (at most one at a time).
 pub struct CalibrationBatchState {
     inner: RefCell<Option<Batch>>,
 }
@@ -107,11 +91,8 @@ impl CalibrationBatchState {
         }
     }
 
-    /// Validate and install a new batch. `concurrency` is how many sweeps
-    /// run at once (1 = sequential), clamped to `[1, channel count]` so a
-    /// bogus value can never schedule more work than there are fans.
-    /// Rejects an empty or oversized request, or a second batch while one
-    /// is still active. Returns the driver's cancellation token on success.
+    /// `concurrency` is clamped to `[1, channel count]` so a bogus value can
+    /// never schedule more work than there are fans.
     pub fn try_begin(
         &self,
         channels: Vec<ChannelKey>,
@@ -155,8 +136,6 @@ impl CalibrationBatchState {
         Ok(cancel_token)
     }
 
-    /// Ordered channel keys the driver iterates. `None` if no batch is
-    /// installed.
     pub fn entry_keys(&self) -> Option<Vec<ChannelKey>> {
         let slot = self.inner.borrow();
         slot.as_ref().map(|batch| {
@@ -179,15 +158,13 @@ impl CalibrationBatchState {
             .is_some_and(|batch| batch.cancel_token.is_cancelled())
     }
 
-    /// How many sweeps the driver runs at once. 1 (sequential) when no
-    /// batch is installed.
     pub fn concurrency(&self) -> usize {
         let slot = self.inner.borrow();
         slot.as_ref().map_or(1, |batch| batch.concurrency)
     }
 
-    /// Move one entry to `Running`. The index comes from the driver's own
-    /// loop over `entry_keys`, so it is always in range.
+    /// The index comes from the driver's own loop over `entry_keys`, so it is
+    /// always in range.
     pub fn mark_running(&self, index: usize) {
         let mut slot = self.inner.borrow_mut();
         let Some(batch) = slot.as_mut() else {
@@ -197,8 +174,6 @@ impl CalibrationBatchState {
         batch.entries[index].phase = BatchEntryPhase::Running;
     }
 
-    /// Move one entry to a terminal phase with an optional failure
-    /// message.
     pub fn mark_terminal(&self, index: usize, phase: BatchEntryPhase, message: Option<String>) {
         assert!(phase.is_terminal());
         let mut slot = self.inner.borrow_mut();
@@ -210,8 +185,6 @@ impl CalibrationBatchState {
         batch.entries[index].message = message;
     }
 
-    /// Mark every still-pending entry from `index` onward as cancelled,
-    /// so a tripped batch does not run its tail.
     pub fn mark_remaining_cancelled(&self, index: usize) {
         let mut slot = self.inner.borrow_mut();
         let Some(batch) = slot.as_mut() else {
@@ -225,8 +198,7 @@ impl CalibrationBatchState {
         }
     }
 
-    /// Flip the batch inactive once the driver finishes. The entries stay
-    /// readable so a final status poll shows the outcome.
+    /// The entries stay readable so a final status poll shows the outcome.
     pub fn set_inactive(&self) {
         let mut slot = self.inner.borrow_mut();
         if let Some(batch) = slot.as_mut() {
@@ -234,10 +206,8 @@ impl CalibrationBatchState {
         }
     }
 
-    /// Trip the cancel token and report every channel currently running
-    /// (a concurrent group can have several) so the engine can interrupt
-    /// each in-flight sweep. Empty when no batch is active or none is
-    /// running yet (cancel between groups).
+    /// Returns every running channel (a concurrent group can have several) so
+    /// the engine can interrupt each in-flight sweep.
     pub fn cancel(&self) -> Vec<ChannelKey> {
         let slot = self.inner.borrow();
         let Some(batch) = slot.as_ref() else {
@@ -255,8 +225,6 @@ impl CalibrationBatchState {
             .collect()
     }
 
-    /// Clone the current batch for the status endpoint. `None` when no
-    /// batch has started this session.
     pub fn snapshot(&self) -> Option<BatchSnapshot> {
         let slot = self.inner.borrow();
         slot.as_ref().map(|batch| BatchSnapshot {
@@ -277,8 +245,6 @@ mod tests {
 
     #[test]
     fn try_begin_installs_active_batch_with_queued_entries() {
-        // Goal: a valid begin stores an active batch whose entries all
-        // start Queued, ready for the driver to advance.
         let state = CalibrationBatchState::new();
         let token = state
             .try_begin(vec![key("d", "fan1"), key("d", "fan2")], 1)
@@ -295,8 +261,6 @@ mod tests {
 
     #[test]
     fn try_begin_rejects_empty() {
-        // Goal: an empty channel list is malformed and refused before
-        // any state is installed.
         let state = CalibrationBatchState::new();
         assert_eq!(
             state.try_begin(vec![], 1).unwrap_err(),
@@ -307,8 +271,6 @@ mod tests {
 
     #[test]
     fn try_begin_rejects_over_max() {
-        // Goal: a request beyond the hard cap is refused rather than
-        // scheduling unbounded work.
         let state = CalibrationBatchState::new();
         let channels: Vec<ChannelKey> = (0..=MAX_BATCH_CHANNELS)
             .map(|i| key("d", &format!("fan{i}")))
@@ -320,7 +282,6 @@ mod tests {
 
     #[test]
     fn try_begin_rejects_second_while_active() {
-        // Goal: only one batch may be active at a time.
         let state = CalibrationBatchState::new();
         state.try_begin(vec![key("d", "fan1")], 1).expect("first");
         assert_eq!(
@@ -331,7 +292,6 @@ mod tests {
 
     #[test]
     fn try_begin_allowed_after_previous_inactive() {
-        // Goal: once a batch finishes (inactive), a fresh one can begin.
         let state = CalibrationBatchState::new();
         state.try_begin(vec![key("d", "fan1")], 1).expect("first");
         state.set_inactive();
@@ -343,8 +303,6 @@ mod tests {
 
     #[test]
     fn mark_running_then_terminal_records_phase_and_message() {
-        // Goal: the driver's phase transitions land on the right entry
-        // and a failure message is preserved for the UI.
         let state = CalibrationBatchState::new();
         state
             .try_begin(vec![key("d", "fan1"), key("d", "fan2")], 1)
@@ -365,8 +323,6 @@ mod tests {
 
     #[test]
     fn mark_remaining_cancelled_skips_terminal_entries() {
-        // Goal: once cancelled, only still-pending entries flip to
-        // Cancelled; an already-finished entry keeps its outcome.
         let state = CalibrationBatchState::new();
         state
             .try_begin(vec![key("d", "a"), key("d", "b"), key("d", "c")], 1)
@@ -381,9 +337,6 @@ mod tests {
 
     #[test]
     fn cancel_trips_token_and_reports_running_channel() {
-        // Goal: cancelling an active batch trips its token (so the driver
-        // stops) and names the in-flight channel so the engine can
-        // interrupt that sweep.
         let state = CalibrationBatchState::new();
         let token = state
             .try_begin(vec![key("d", "fan1"), key("d", "fan2")], 1)
@@ -397,8 +350,6 @@ mod tests {
 
     #[test]
     fn cancel_without_running_entry_returns_empty_but_trips_token() {
-        // Goal: cancelling between groups (none Running) still trips the
-        // token so the queue tail does not start.
         let state = CalibrationBatchState::new();
         let token = state.try_begin(vec![key("d", "fan1")], 1).expect("begin");
         let running = state.cancel();
@@ -408,9 +359,6 @@ mod tests {
 
     #[test]
     fn try_begin_clamps_concurrency_to_channel_count() {
-        // Goal: concurrency is clamped to [1, channel count]. A 0 (or
-        // omitted) value becomes 1 (sequential); an over-large value
-        // becomes "all selected at once".
         let state = CalibrationBatchState::new();
         state
             .try_begin(vec![key("d", "a"), key("d", "b")], 0)
@@ -425,7 +373,6 @@ mod tests {
 
     #[test]
     fn snapshot_none_before_any_batch() {
-        // Goal: status is absent until the first batch begins.
         let state = CalibrationBatchState::new();
         assert!(state.snapshot().is_none());
         assert!(state.is_active().not());

@@ -39,10 +39,8 @@ describe('themeColors', () => {
         root.removeAttribute('class')
     })
 
-    /// Goal: a chart built after a theme switch draws in that theme's colors.
-    /// Method: the store is created under one theme, as it is at startup, before
-    /// the saved theme is applied. A switch sets the new values and then changes
-    /// the class on the root, which is all that announces it.
+    /// The store is created before the saved theme is applied, as at startup. A class
+    /// change on the root is all that announces a switch.
     it('follows a theme switch', async () => {
         root.style.setProperty('--colors-text-color', '220 225 236')
         root.style.setProperty('--colors-success', '50 200 100')

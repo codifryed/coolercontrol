@@ -3,6 +3,7 @@
 
 import { useI18n } from 'vue-i18n'
 
+// The daemon's default profile_max_length (device/mod.rs); fewer points is a device limit.
 const DEFAULT_PROFILE_MAX_LENGTH = 17
 
 export interface LimitInputs {
@@ -20,6 +21,7 @@ export function useProfileLimitInfo() {
     const { t } = useI18n()
     const getLimitInfo = (input: LimitInputs): LimitInfo | null => {
         if (input.profileMaxLength >= DEFAULT_PROFILE_MAX_LENGTH) return null
+        // The daemon accepts only temp1 as an AMD firmware curve's source (TEMP_FOR_FAN_CURVE).
         const isAmd = input.amdGpuOverdrive === true && input.tempName === 'temp1'
         const messageKey = isAmd
             ? 'views.profiles.curveLimitedByAmdGpu'

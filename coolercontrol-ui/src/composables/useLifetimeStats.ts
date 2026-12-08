@@ -14,15 +14,14 @@ import {
 
 export interface LifetimeStats {
     stats: ShallowRef<StatsResponseDTO>
-    // One line's stats in display units, or null when nothing has been observed.
     displayOf: (line: LineKey) => ChannelStats | null
     refresh: () => Promise<void>
     reset: () => Promise<void>
 }
 
-// The daemon's min/max/avg since it started (or since the last reset), kept current between
-// fetches by folding each new status in the same way the daemon does. Call from a component's
-// setup: the status subscription and the visibility listener end with the component.
+// Kept current between daemon fetches by folding each new status in the same way the daemon
+// does. Call from a component's setup: the status subscription and the visibility listener end
+// with the component.
 export function useLifetimeStats(): LifetimeStats {
     const deviceStore = useDeviceStore()
     const settingsStore = useSettingsStore()

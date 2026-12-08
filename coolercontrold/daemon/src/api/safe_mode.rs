@@ -39,10 +39,8 @@ const ALLOWED_PREFIX: &str = "/tokens/";
 const REFUSAL: &str = "The daemon is in safe mode because a configuration file is invalid. \
     Nothing can be changed until the file is repaired and the daemon restarted.";
 
-/// What ends a gRPC service's route pattern, after its path prefix.
 const GRPC_ROUTE_WILDCARD: &str = "{*method}";
 
-/// The path prefixes of the mounted gRPC services, such as `/package.Service/`.
 static GRPC_PREFIXES: LazyLock<[String; 2]> = LazyLock::new(|| {
     [
         grpc_api::device_service_route(),
@@ -61,9 +59,8 @@ fn grpc_prefix(route: &str) -> String {
     prefix.to_string()
 }
 
-/// Whether safe mode lets the request through. The gRPC surface is read-only as a
-/// whole, and it is all POST. The content type is the client's to choose, so a gRPC
-/// request is one whose path is also on a gRPC service.
+/// The gRPC surface is read-only as a whole, and it is all POST. The content type is the
+/// client's to choose, so a gRPC request is one whose path is also on a gRPC service.
 pub fn allows(method: &Method, path: &str, is_grpc: bool) -> bool {
     if method == Method::GET || method == Method::HEAD || method == Method::OPTIONS {
         return true;
@@ -102,9 +99,6 @@ mod tests {
     use std::ops::Not;
     use tower::ServiceExt;
 
-    /// Goal: reads and the listed routes pass; everything that changes settings or
-    /// drives a device is refused, including routes nobody listed. Method: ask the
-    /// predicate about one request of each kind.
     #[test]
     fn allows_reads_and_listed_routes_only() {
         for method in [Method::GET, Method::HEAD, Method::OPTIONS] {
@@ -136,9 +130,6 @@ mod tests {
         }
     }
 
-    /// Goal: gRPC is let through by its path, never by its content type alone, which
-    /// any client can set on a REST write. Method: ask the predicate about the mounted
-    /// service paths and about REST writes, with and without the gRPC content type.
     #[test]
     fn allows_grpc_by_path_not_by_content_type() {
         let device = grpc_api::device_service_route().replace(GRPC_ROUTE_WILDCARD, "Status");
@@ -163,12 +154,9 @@ mod tests {
         for (method, path) in refused {
             assert!(allows(&method, path, true).not(), "{method} {path}");
         }
-        // The listed routes do not depend on the content type.
         assert!(allows(&Method::POST, "/status", true));
     }
 
-    /// Goal: a refused request never reaches its handler and answers 503; an allowed
-    /// one is served. Method: put the guard on a small router and send both kinds.
     #[test]
     fn guard_refuses_writes_before_the_handler() {
         crate::rt::test_runtime(async {

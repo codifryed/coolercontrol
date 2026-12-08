@@ -28,7 +28,6 @@ class RDNA3LACTTest:
         parser = argparse.ArgumentParser(
             description="A CoolerControl test script for RDNA3 sysfs fan control",
             exit_on_error=False,
-            # formatter_class=argparse.RawTextHelpFormatter,
         )
         parser.add_argument(
             "-v", "--version", action="version", version=f"\n {__VERSION__}"
@@ -89,7 +88,6 @@ class RDNA3LACTTest:
         self.print_fan_rpm()
         self.print_temps()
 
-        #  output the fan_curve contents
         fan_curve_points = self.get_fan_curve()
         log.info(f"Fan Curve Points: {fan_curve_points}")
         self.fan_curve_size = self.determine_fan_curve_size(fan_curve_points)
@@ -181,7 +179,7 @@ class RDNA3LACTTest:
 
     @staticmethod
     def max_1_sec_wait(start_time: float) -> None:
-        wait_time = 1.0 - (time() - start_time)  # test writing every second async
+        wait_time = 1.0 - (time() - start_time)
         if wait_time > 0:
             sleep(wait_time)
 

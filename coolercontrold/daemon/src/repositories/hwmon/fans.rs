@@ -35,7 +35,6 @@ macro_rules! format_pwm { ($($arg:tt)*) => {{ format!("pwm{}", $($arg)*) }}; }
 macro_rules! format_pwm_mode { ($($arg:tt)*) => {{ format!("pwm{}_mode", $($arg)*) }}; }
 macro_rules! format_pwm_enable { ($($arg:tt)*) => {{ format!("pwm{}_enable", $($arg)*) }}; }
 
-/// Initialize all applicable fans
 pub async fn init_fans(
     base_path: &Path,
     device_name: &str,
@@ -59,8 +58,6 @@ pub async fn init_fans(
     Ok(fans)
 }
 
-/// Diagnoses why one fan channel is or is not controllable.
-///
 /// `firmware_override_observed` is reserved for the duty-response probe, which
 /// is the only thing that can establish it without adding reads to the write
 /// path. Passive callers pass `false`.
@@ -87,13 +84,10 @@ pub fn diagnose_fan_channel(
     support::diagnose_channel(evidence, hwmon_name, firmware_override_observed)
 }
 
-/// Logs the reason a channel cannot be driven, replacing the previous bare
-/// "uncontrollable fan found" line. Controllable channels stay silent,
-/// consistent with making no noise for working hardware.
+/// Controllable channels stay silent: no noise for working hardware.
 ///
-/// Called from repository init only. `init_fans` is the wrong home for it: the
-/// hardware report calls that too, so every report request would re-log the
-/// same lines.
+/// Called from repository init only. The hardware report calls `init_fans` too, so logging there
+/// would repeat the same lines on every report request.
 pub fn log_uncontrollable_channel(
     base_path: &Path,
     channel: &HwmonChannelInfo,
@@ -170,7 +164,6 @@ pub fn is_fan_attribute(file_name: &str) -> bool {
     PATTERNS.iter().any(|regex| regex.is_match(file_name))
 }
 
-/// Detects if a fan has pwm capability and pwm-write capabilities.
 async fn detect_pwm(
     base_path: &Path,
     file_name: &str,
@@ -179,7 +172,7 @@ async fn detect_pwm(
 ) -> Result<()> {
     let regex_pwm_file = Regex::new(PATTERN_PWM_FILE_NUMBER)?;
     if regex_pwm_file.is_match(file_name).not() {
-        return Ok(()); // skip if not a pwm file
+        return Ok(());
     }
     let channel_number: u8 = regex_pwm_file
         .captures(file_name)
@@ -198,7 +191,7 @@ async fn detect_pwm(
             .await
             .is_none()
     {
-        return Ok(()); // skip if pwm file isn't readable
+        return Ok(());
     }
     let pwm_writable = determine_pwm_writable(base_path, channel_number);
     let caps = fan_caps
@@ -209,7 +202,6 @@ async fn detect_pwm(
     Ok(())
 }
 
-/// Detects if a fan has rpm display capability.
 pub async fn detect_rpm(
     base_path: &Path,
     file_name: &str,
@@ -218,7 +210,7 @@ pub async fn detect_rpm(
 ) -> Result<()> {
     let regex_fan_input_file = Regex::new(PATTERN_FAN_INPUT_FILE_NUMBER)?;
     if regex_fan_input_file.is_match(file_name).not() {
-        return Ok(()); // skip if not a pwm file
+        return Ok(());
     }
     let channel_number: u8 = regex_fan_input_file
         .captures(file_name)
@@ -241,7 +233,7 @@ pub async fn detect_rpm(
             .await
             .is_none()
     {
-        return Ok(()); // skip if rpm file isn't readable
+        return Ok(());
     }
     fan_caps
         .entry(channel_number)
@@ -250,7 +242,6 @@ pub async fn detect_rpm(
     Ok(())
 }
 
-/// Converts fan capabilities to `HwmonChannelInfo`
 async fn caps_to_hwmon_fans(
     base_path: &Path,
     device_name: &str,
@@ -267,11 +258,6 @@ async fn caps_to_hwmon_fans(
         if label.as_deref().is_some_and(label_names_non_rpm_unit) {
             fan_cap.insert(HwmonChannelCapabilities::NON_RPM_UNIT);
         }
-        // deprecated setting:
-        // determine_pwm_mode_support(base_path, &channel_number).await;
-        // Uncontrollable channels are reported by `log_channel_verdicts` once
-        // the full channel is built, which can name a cause instead of a
-        // symptom.
         let pwm_path = fan_cap
             .has_pwm()
             .then(|| base_path.join(format_pwm!(channel_number)));
@@ -375,7 +361,6 @@ pub async fn read_fan_statuses<'a>(
     );
 }
 
-/// Interprets one channel's share of a batched fan read.
 async fn fan_reading_from(
     driver: &HwmonDriverInfo,
     channel: &HwmonChannelInfo,
@@ -437,7 +422,6 @@ fn fan_slots(channel: &HwmonChannelInfo, want: FanRead) -> [Option<ReadIndex>; 2
     [pwm, channel.read_slot.rpm]
 }
 
-/// Where one channel's pwm value lives.
 fn pwm_path_for(driver: &HwmonDriverInfo, channel: &HwmonChannelInfo) -> PathBuf {
     channel
         .pwm_path
@@ -445,7 +429,6 @@ fn pwm_path_for(driver: &HwmonDriverInfo, channel: &HwmonChannelInfo) -> PathBuf
         .unwrap_or_else(|| driver.path.join(format_pwm!(channel.number)))
 }
 
-/// Where one channel's fan-input value lives.
 fn rpm_path_for(driver: &HwmonDriverInfo, channel: &HwmonChannelInfo) -> PathBuf {
     channel
         .rpm_path
@@ -453,12 +436,8 @@ fn rpm_path_for(driver: &HwmonDriverInfo, channel: &HwmonChannelInfo) -> PathBuf
         .unwrap_or_else(|| driver.path.join(format_fan_input!(channel.number)))
 }
 
-/// Reads pwm-duty and fan-rpm for one channel and returns the
-/// resulting `ChannelStatus`, or `None` if all expected fields
-/// failed. Pulled out so callers that need per-channel permit
-/// handoff (e.g. the preload loop on a slow device) can acquire
-/// the device permit just for the duration of one read instead
-/// of holding it across the whole device's channel set.
+/// Per channel, so the preload loop on a slow device can hold the device permit for one read
+/// instead of across the device's whole channel set.
 pub async fn read_one_fan_status(
     driver: &HwmonDriverInfo,
     channel: &HwmonChannelInfo,
@@ -504,13 +483,9 @@ pub async fn read_one_fan_status(
     })
 }
 
-/// Reads only the RPM portion of a fan channel. Used by the
-/// slow-device preload path: when the duty cache is fresh, we can
-/// skip the slow PWM duty read and just refresh RPM (which is
-/// device-controlled feedback and cannot be cached). Returns
-/// `None` if RPM was expected but the read failed; absent RPM cap
-/// returns `Some(None)` so the caller can synthesize a status
-/// from the cached duty alone.
+/// For the slow-device preload: with a fresh duty cache the slow pwm read is skipped, but rpm is
+/// device feedback and cannot be cached. `None` if an expected rpm did not read; `Some(None)` when
+/// the channel has no rpm, so the caller can build a status from the cached duty alone.
 pub async fn read_one_fan_rpm_only(
     driver: &HwmonDriverInfo,
     channel: &HwmonChannelInfo,
@@ -558,8 +533,8 @@ pub async fn extract_fan_statuses(driver: &HwmonDriverInfo) -> (Vec<ChannelStatu
     (fans, any_failure)
 }
 
+/// Unused: kept as the reference for a concurrent extract design that may return.
 #[allow(dead_code)]
-/// This is the concurrent version of the `extract_fan_statuses` function.
 pub async fn extract_fan_statuses_concurrently(driver: &HwmonDriverInfo) -> Vec<ChannelStatus> {
     let mut fan_tasks = vec![];
     moro_local::async_scope!(|scope| {
@@ -776,16 +751,14 @@ fn interpret_fan_rpm(
         .ok()
 }
 
-/// Not all drivers have `pwm_enable` for their fans. In that case there is no "automatic" mode available.
-///  Example `pwm_enable` setting options: (1 and 2 are the most common)
-///  - 0 : full speed / off (not used/recommended)
-///  - 1 : manual control (setting pwm* will adjust fan speed)
-///  - 2 : automatic (primarily used by on-board/chip fan control, like laptops or mobos without smart fan control)
-///  - 3 : "Fan Speed Cruise" mode (?)
-///  - 4 : "Smart Fan III" mode (NCT6775F only)
-///  - 5 : "Smart Fan IV" mode (modern `MoBo`'s with build-in smart fan control probably use this)
-/// Reads `pwmN_enable`. `None` when the driver exposes no such file, which
-/// means there is no auto mode to hand control back to.
+/// `None` when the driver exposes no `pwmN_enable`, which means there is no auto mode to hand
+/// control back to. Values, per the kernel hwmon sysfs interface and nct6775 docs:
+///  - 0: no control, full speed
+///  - 1: manual control through `pwmN`
+///  - 2 and up: automatic; on nct6775, 2 is Thermal Cruise
+///  - 3: Fan Speed Cruise (nct6775)
+///  - 4: Smart Fan III (NCT6775F only)
+///  - 5: Smart Fan IV (nct6775)
 async fn current_pwm_enable(
     io: &DeviceIo,
     base_path: &Path,
@@ -869,15 +842,12 @@ fn determine_pwm_writable(base_path: &Path, channel_number: u8) -> bool {
     pwm_writable
 }
 
-/// We save the existing `pwm_enable` setting and applying the Default Profile/shutting down the
-/// service will then revert to that setting - which is usually 'auto' set by the bios on boot -
-/// but not necessarily and not all devices support an auto setting.
+/// The `pwm_enable` found at startup is what Unmanaged and shutdown restore. It is usually the
+/// BIOS's auto mode, but not always, and not every driver has one, so auto cannot be applied
+/// indiscriminately.
 ///
-/// This means we can not safely apply 'auto' to `pwm_enable` indiscriminately and therefor we use
-/// whatever the initial setting was as the Default.
-///
-/// Note: Some drivers should have an automatic fallback for safety reasons,
-/// regardless of the current value.
+/// Laptop drivers always restore auto: the EC must regain control or the laptop can overheat
+/// once the daemon stops.
 fn adjusted_pwm_default(current_pwm_enable: Option<u8>, device_name: &str) -> Option<u8> {
     current_pwm_enable.map(|original_value| {
         if devices::device_needs_pwm_fallback(device_name) {
@@ -888,20 +858,6 @@ fn adjusted_pwm_default(current_pwm_enable: Option<u8>, device_name: &str) -> Op
     })
 }
 
-/// Reads the contents of the fan?_label file specified by `base_path` and
-/// `channel_number`, trims any leading or trailing whitespace, and returns the resulting string if it
-/// is not empty.
-///
-/// Arguments:
-///
-/// * `base_path`: A `PathBuf` object representing the base path where the file `fan{}_label` is
-///   located.
-/// * `channel_number`: The `channel_number` parameter is an unsigned 8-bit integer that represents
-///   the channel number. It is used to construct the file path for reading the label.
-///
-/// Returns:
-///
-/// an `Option<String>`.
 pub async fn get_fan_channel_label(
     base_path: &Path,
     channel_number: &u8,
@@ -925,24 +881,12 @@ pub async fn get_fan_channel_label(
         })
 }
 
-/// Returns a string that represents a unique channel name/ID.
-///
-/// Arguments:
-///
-/// * `channel_number`: The `channel_number` parameter is a reference to an unsigned 8-bit integer
-///   (`&u8`).
-///
-/// Returns:
-///
-/// * A `String` that represents a unique channel name/ID.
 pub fn get_fan_channel_name(channel_number: u8) -> String {
     format!("fan{channel_number}")
 }
 
-/// This sets `pwm_enable` to the default value,
-/// unless it's currently set to "auto-mode" (>1), then it will be left on auto mode.
-/// This is mostly used when shutting down the service to revert to the default value,
-/// but not necessarily and not all devices support an auto setting.
+/// A channel already in an auto mode (>1) is left there, so an applied firmware profile keeps
+/// running after shutdown.
 pub async fn set_pwm_enable_to_default_or_auto(
     base_path: &Path,
     channel_info: &HwmonChannelInfo,
@@ -968,9 +912,9 @@ pub async fn set_pwm_enable_to_default_or_auto(
     Ok(())
 }
 
-/// This sets `pwm_enable` to the desired value. Unlike other operations,
-/// it will not check if it's already set to the desired value.
-/// See also `current_pwm_enable`.
+/// Always writes, unlike `set_pwm_enable_if_not_already`: firmware curves need the enable
+/// rewritten to take effect, and on manual control it reclaims the channel from other software
+/// that changed it.
 pub async fn set_pwm_enable(
     pwm_enable_value: u8,
     base_path: &Path,
@@ -981,6 +925,7 @@ pub async fn set_pwm_enable(
         // not all devices have pwm_enable available
         return Ok(());
     }
+    // 5 is nct6775's top mode (Smart Fan IV).
     if pwm_enable_value > 5 {
         return Err(anyhow!(
             "pwm_enable value must be between 0 and 5 (inclusive)"
@@ -990,8 +935,6 @@ pub async fn set_pwm_enable(
     write_pwm_enable(&path_pwm_enable, pwm_enable_value, io).await
 }
 
-/// This sets `pwm_enable` to the desired value if it's not already set to the desired value.
-/// See also `current_pwm_enable`.
 pub async fn set_pwm_enable_if_not_already(
     pwm_enable_value: u8,
     base_path: &Path,
@@ -1060,12 +1003,10 @@ pub async fn set_pwm_duty(
         })
 }
 
-/// Converts a pwm value (0-255) to a duty value (0-100%)
 pub fn pwm_value_to_duty(pwm_value: u8) -> f64 {
     ((f64::from(pwm_value) / 0.255).round() / 10.0).round()
 }
 
-/// Converts a duty value (0-100%) to a pwm value (0-255)
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn duty_to_pwm_value(speed_duty: u8) -> u8 {
     let clamped_duty = f64::from(speed_duty.clamp(0, 100));
@@ -1073,7 +1014,6 @@ pub fn duty_to_pwm_value(speed_duty: u8) -> u8 {
     ((clamped_duty * 25.5).round() / 10.0).round() as u8
 }
 
-/// Tests
 #[cfg(test)]
 #[allow(clippy::float_cmp)]
 mod tests {
@@ -1103,14 +1043,11 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     fn find_fan_dir_not_exist() {
         cc_fs::test_runtime(async {
-            // given:
             let test_base_path = Path::new("/tmp/does_not_exist").to_path_buf();
             let device_name = "Test Driver".to_string();
 
-            // when:
             let fans_result = init_fans(&test_base_path, &device_name, &DeviceIo::default()).await;
 
-            // then:
             assert!(fans_result.is_err());
             assert!(fans_result
                 .map_err(|err| err.to_string().contains("No such file or directory"))
@@ -1123,27 +1060,17 @@ mod tests {
     fn find_fan() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
-            cc_fs::write(
-                test_base_path.join("pwm1"),
-                b"127".to_vec(), // duty
-            )
-            .await
-            .unwrap();
-            cc_fs::write(
-                test_base_path.join("fan1_input"),
-                b"3000".to_vec(), // rpm
-            )
-            .await
-            .unwrap();
+            cc_fs::write(test_base_path.join("pwm1"), b"127".to_vec())
+                .await
+                .unwrap();
+            cc_fs::write(test_base_path.join("fan1_input"), b"3000".to_vec())
+                .await
+                .unwrap();
             let device_name = "Test Driver".to_string();
 
-            // when:
             let fans_result = init_fans(test_base_path, &device_name, &DeviceIo::default()).await;
 
-            // then:
-            // println!("RESULT: {:?}", fans_result);
             assert!(fans_result.is_ok());
             let fans = fans_result.unwrap();
             assert_eq!(fans.len(), 1);
@@ -1161,20 +1088,14 @@ mod tests {
     fn find_fan_pwm_only() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
-            cc_fs::write(
-                test_base_path.join("pwm1"),
-                b"127".to_vec(), // duty
-            )
-            .await
-            .unwrap();
+            cc_fs::write(test_base_path.join("pwm1"), b"127".to_vec())
+                .await
+                .unwrap();
             let device_name = "Test Driver".to_string();
 
-            // when:
             let fans_result = init_fans(test_base_path, &device_name, &DeviceIo::default()).await;
 
-            // then:
             assert!(fans_result.is_ok());
             let fans = fans_result.unwrap();
             assert_eq!(fans.len(), 1);
@@ -1188,8 +1109,7 @@ mod tests {
     }
 
     /// Detection is quiet, so the start-up warning has to find by itself the speeds detection
-    /// could not read. Detects a device with a readable speed, unreadable ones with and
-    /// without a pwm, and files that only look like a speed, then asks which are unread.
+    /// could not read.
     #[test]
     #[serial]
     fn only_a_speed_detection_could_not_read_is_unread() {
@@ -1227,7 +1147,7 @@ mod tests {
     }
 
     /// A device that is gone has nothing to warn about, and must not fail the start-up that
-    /// asks. Asks about a directory that does not exist.
+    /// asks.
     #[test]
     #[serial]
     fn a_missing_device_has_no_unread_speeds() {
@@ -1247,21 +1167,14 @@ mod tests {
     fn find_fan_rpm_only() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
-            cc_fs::write(
-                test_base_path.join("fan1_input"),
-                b"3000".to_vec(), // rpm
-            )
-            .await
-            .unwrap();
+            cc_fs::write(test_base_path.join("fan1_input"), b"3000".to_vec())
+                .await
+                .unwrap();
             let device_name = "Test Driver".to_string();
 
-            // when:
             let fans_result = init_fans(test_base_path, &device_name, &DeviceIo::default()).await;
 
-            // then:
-            // println!("RESULT: {:?}", fans_result);
             assert!(fans_result.is_ok());
             let fans = fans_result.unwrap();
             assert_eq!(fans.len(), 1);
@@ -1279,7 +1192,6 @@ mod tests {
     fn test_set_pwm_enable_to_default() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("pwm1_enable"), b"1".to_vec())
                 .await
@@ -1298,7 +1210,6 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
 
-            // when:
             let result = set_pwm_enable_to_default_or_auto(
                 test_base_path,
                 &channel_info,
@@ -1306,7 +1217,6 @@ mod tests {
             )
             .await;
 
-            // then:
             let current_pwm_enable = cc_fs::read_sysfs(&test_base_path.join("pwm1_enable"))
                 .await
                 .unwrap();
@@ -1320,7 +1230,6 @@ mod tests {
     fn test_set_pwm_enable_to_default_doesnt_exist() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             let channel_info = HwmonChannelInfo {
                 hwmon_type: HwmonChannelType::Fan,
@@ -1336,7 +1245,6 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
 
-            // when:
             let result = set_pwm_enable_to_default_or_auto(
                 test_base_path,
                 &channel_info,
@@ -1344,7 +1252,6 @@ mod tests {
             )
             .await;
 
-            // then:
             let pwm_enable_doesnt_exist = cc_fs::read_sysfs(&test_base_path.join("pwm1_enable"))
                 .await
                 .is_err();
@@ -1358,13 +1265,10 @@ mod tests {
     fn test_set_pwm_enable_to_default_auto() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
-            // current value is already auto (2)
             cc_fs::write(test_base_path.join("pwm1_enable"), b"2".to_vec())
                 .await
                 .unwrap();
-            // default is manual (1) but should not override auto
             let channel_info = HwmonChannelInfo {
                 hwmon_type: HwmonChannelType::Fan,
                 number: 1,
@@ -1379,7 +1283,6 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
 
-            // when:
             let result = set_pwm_enable_to_default_or_auto(
                 test_base_path,
                 &channel_info,
@@ -1387,12 +1290,10 @@ mod tests {
             )
             .await;
 
-            // then:
             let current_pwm_enable = cc_fs::read_sysfs(&test_base_path.join("pwm1_enable"))
                 .await
                 .unwrap();
             assert!(result.is_ok());
-            // remains on auto (2)
             assert_eq!(current_pwm_enable, "2");
         });
     }
@@ -1402,7 +1303,6 @@ mod tests {
     fn test_set_pwm_enable() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("pwm1_enable"), b"2".to_vec())
                 .await
@@ -1421,7 +1321,6 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
 
-            // when:
             let result = set_pwm_enable(
                 PWM_ENABLE_MANUAL_VALUE,
                 test_base_path,
@@ -1430,7 +1329,6 @@ mod tests {
             )
             .await;
 
-            // then:
             let current_pwm_enable = cc_fs::read_sysfs(&test_base_path.join("pwm1_enable"))
                 .await
                 .unwrap();
@@ -1442,10 +1340,8 @@ mod tests {
     #[test]
     #[serial]
     fn test_set_pwm_enable_doesnt_exist() {
-        // test to make sure we don't return an Err if pwm_enable doesn't exist
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             let channel_info = HwmonChannelInfo {
                 hwmon_type: HwmonChannelType::Fan,
@@ -1461,7 +1357,6 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
 
-            // when:
             let result = set_pwm_enable(
                 PWM_ENABLE_MANUAL_VALUE,
                 test_base_path,
@@ -1470,7 +1365,6 @@ mod tests {
             )
             .await;
 
-            // then:
             let pwm_enable_doesnt_exist = cc_fs::read_sysfs(&test_base_path.join("pwm1_enable"))
                 .await
                 .is_err();
@@ -1484,7 +1378,6 @@ mod tests {
     fn test_set_pwm_enable_if_not_already_set() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("pwm1_enable"), b"0".to_vec())
                 .await
@@ -1503,7 +1396,6 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
 
-            // when:
             let result = set_pwm_enable_if_not_already(
                 PWM_ENABLE_MANUAL_VALUE,
                 test_base_path,
@@ -1512,7 +1404,6 @@ mod tests {
             )
             .await;
 
-            // then:
             let current_pwm_enable = cc_fs::read_sysfs(&test_base_path.join("pwm1_enable"))
                 .await
                 .unwrap();
@@ -1526,7 +1417,6 @@ mod tests {
     fn test_set_pwm_duty() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("pwm1"), b"255".to_vec())
                 .await
@@ -1545,11 +1435,9 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
 
-            // when:
             let result =
                 set_pwm_duty(test_base_path, &channel_info, 50, &DeviceIo::default()).await;
 
-            // then:
             let current_duty = cc_fs::read_sysfs_value(&test_base_path.join("pwm1"))
                 .await
                 .and_then(check_parsing_8)
@@ -1565,7 +1453,6 @@ mod tests {
     fn test_set_pwm_duty_using_path() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("pwm1"), b"255".to_vec())
                 .await
@@ -1584,11 +1471,9 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
 
-            // when:
             let result =
                 set_pwm_duty(test_base_path, &channel_info, 50, &DeviceIo::default()).await;
 
-            // then:
             let current_duty = cc_fs::read_sysfs_value(&test_base_path.join("pwm1"))
                 .await
                 .and_then(check_parsing_8)
@@ -1604,7 +1489,6 @@ mod tests {
     fn test_set_pwm_duty_no_pwm_enable() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("pwm1"), b"255".to_vec())
                 .await
@@ -1623,11 +1507,9 @@ mod tests {
                 read_slot: ChannelReadSlots::default(),
             };
 
-            // when:
             let result =
                 set_pwm_duty(test_base_path, &channel_info, 50, &DeviceIo::default()).await;
 
-            // then:
             let current_duty = cc_fs::read_sysfs_value(&test_base_path.join("pwm1"))
                 .await
                 .and_then(check_parsing_8)
@@ -1641,16 +1523,12 @@ mod tests {
     #[test]
     #[serial]
     fn get_pwm_duty_returns_duty_when_file_valid() {
-        // Verifies the happy path: a readable pwm file with a valid u8 value is converted to
-        // a duty percentage and returned as Some.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: pwm1 = 255 (full speed)
             cc_fs::write(ctx.test_base_path.join("pwm1"), b"255".to_vec())
                 .await
                 .unwrap();
 
-            // when:
             let result = get_pwm_duty(
                 &DeviceIo::default(),
                 &ctx.test_base_path,
@@ -1661,7 +1539,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert_eq!(result, Some(100.0));
         });
     }
@@ -1669,13 +1546,9 @@ mod tests {
     #[test]
     #[serial]
     fn get_pwm_duty_returns_none_when_file_missing() {
-        // Verifies the negative space: when the pwm sysfs file does not exist (ENOENT),
-        // the function returns None without panicking.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: no pwm1 file exists
 
-            // when:
             let result = get_pwm_duty(
                 &DeviceIo::default(),
                 &ctx.test_base_path,
@@ -1686,7 +1559,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert_eq!(result, None);
         });
     }
@@ -1694,16 +1566,12 @@ mod tests {
     #[test]
     #[serial]
     fn get_pwm_duty_returns_none_when_file_has_invalid_content() {
-        // Verifies that a pwm file containing non-numeric content (parse error) returns None
-        // rather than propagating the error upward.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: pwm1 contains text that cannot be parsed as u8
             cc_fs::write(ctx.test_base_path.join("pwm1"), b"not_a_number".to_vec())
                 .await
                 .unwrap();
 
-            // when:
             let result = get_pwm_duty(
                 &DeviceIo::default(),
                 &ctx.test_base_path,
@@ -1714,16 +1582,13 @@ mod tests {
             )
             .await;
 
-            // then:
             assert_eq!(result, None);
         });
     }
 
-    /// Goal: a transient errno must never be answered with a fabricated 100% duty. Before this,
-    /// `is_kernel_refusal` accepted every errno but ENOENT, so an `EINTR` from an interrupted
-    /// sysfs read on a driver with `pwmN_enable >= 2` reported a full-speed fan that was never
-    /// read. Method: classify one error per errno; a real EINTR cannot be produced from a
-    /// regular file, so the predicate is exercised directly.
+    /// An `EINTR` from an interrupted sysfs read on a driver with `pwmN_enable >= 2` must not
+    /// report a full-speed fan that was never read. A real EINTR cannot be produced from a regular
+    /// file, so the predicate is exercised directly.
     #[test]
     fn transient_errnos_are_not_kernel_refusals() {
         for errno in [
@@ -1740,10 +1605,9 @@ mod tests {
         }
     }
 
-    /// Goal: the fallback the gpd_fan and dell_smm channels depend on must survive the change,
-    /// including for an errno we have never seen, since drivers agree on no standard here.
-    /// ENOENT stays excluded: a missing pwm file means no channel, not a refusal. Method:
-    /// classify one error per errno.
+    /// Drivers agree on no standard here, so an errno we have never seen keeps the fallback the
+    /// gpd_fan and dell_smm channels depend on. ENOENT stays excluded: a missing pwm file means no
+    /// channel, not a refusal.
     #[test]
     fn refusal_errnos_still_reach_the_auto_mode_fallback() {
         for errno in [
@@ -1764,11 +1628,8 @@ mod tests {
     #[test]
     #[serial]
     fn get_pwm_duty_pwm_readable_in_auto_mode() {
-        // Verifies the happy path: when pwm is readable in auto mode, the normal duty value
-        // is returned without triggering the fallback.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: pwm1 = 128, pwm1_enable = 2 (auto)
             cc_fs::write(ctx.test_base_path.join("pwm1"), b"128".to_vec())
                 .await
                 .unwrap();
@@ -1776,7 +1637,6 @@ mod tests {
                 .await
                 .unwrap();
 
-            // when:
             let result = get_pwm_duty(
                 &DeviceIo::default(),
                 &ctx.test_base_path,
@@ -1787,7 +1647,6 @@ mod tests {
             )
             .await;
 
-            // then: normal read succeeds, no fallback needed
             assert_eq!(result, Some(pwm_value_to_duty(128)));
         });
     }
@@ -1795,16 +1654,13 @@ mod tests {
     #[test]
     #[serial]
     fn get_pwm_duty_none_when_file_missing_with_auto_mode() {
-        // Verifies that ENOENT (file missing) is excluded from the auto-mode fallback.
         // A missing pwm file means the channel doesn't exist, not a driver refusal.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: no pwm1 file, but pwm1_enable = 2 (auto)
             cc_fs::write(ctx.test_base_path.join("pwm1_enable"), b"2".to_vec())
                 .await
                 .unwrap();
 
-            // when:
             let result = get_pwm_duty(
                 &DeviceIo::default(),
                 &ctx.test_base_path,
@@ -1815,7 +1671,6 @@ mod tests {
             )
             .await;
 
-            // then: ENOENT is not a kernel refusal — must return None
             assert_eq!(result, None);
         });
     }
@@ -1823,12 +1678,9 @@ mod tests {
     #[test]
     #[serial]
     fn get_pwm_duty_none_when_file_missing_no_pwm_enable() {
-        // Verifies that ENOENT returns None even when pwm_enable doesn't exist.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: no pwm1 file, no pwm1_enable file
 
-            // when:
             let result = get_pwm_duty(
                 &DeviceIo::default(),
                 &ctx.test_base_path,
@@ -1839,7 +1691,6 @@ mod tests {
             )
             .await;
 
-            // then:
             assert_eq!(result, None);
         });
     }
@@ -1847,11 +1698,9 @@ mod tests {
     #[test]
     #[serial]
     fn get_pwm_duty_none_when_parse_error_and_auto_mode() {
-        // Verifies that parse errors (InvalidData) are excluded from the auto-mode fallback.
         // A garbled file is not a kernel driver refusal.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: pwm1 has non-numeric content, pwm1_enable = 2 (auto)
             cc_fs::write(ctx.test_base_path.join("pwm1"), b"bad".to_vec())
                 .await
                 .unwrap();
@@ -1859,7 +1708,6 @@ mod tests {
                 .await
                 .unwrap();
 
-            // when:
             let result = get_pwm_duty(
                 &DeviceIo::default(),
                 &ctx.test_base_path,
@@ -1870,7 +1718,6 @@ mod tests {
             )
             .await;
 
-            // then: parse error has no raw_os_error — must return None
             assert_eq!(result, None);
         });
     }
@@ -1878,10 +1725,8 @@ mod tests {
     #[test]
     #[serial]
     fn get_pwm_duty_none_when_parse_error_and_manual_mode() {
-        // Verifies that parse errors return None regardless of pwm_enable value.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: pwm1 has non-numeric content, pwm1_enable = 1 (manual)
             cc_fs::write(ctx.test_base_path.join("pwm1"), b"bad".to_vec())
                 .await
                 .unwrap();
@@ -1889,7 +1734,6 @@ mod tests {
                 .await
                 .unwrap();
 
-            // when:
             let result = get_pwm_duty(
                 &DeviceIo::default(),
                 &ctx.test_base_path,
@@ -1900,12 +1744,10 @@ mod tests {
             )
             .await;
 
-            // then: parse error + manual mode = no fallback
             assert_eq!(result, None);
         });
     }
 
-    // --- extract_fan_statuses: failure indicator ---
     async fn make_driver(base_path: &Path, channels: Vec<HwmonChannelInfo>) -> HwmonDriverInfo {
         HwmonDriverInfo {
             name: "test_driver".to_string(),
@@ -1941,11 +1783,8 @@ mod tests {
     #[test]
     #[serial]
     fn extract_fan_statuses_no_failure_when_all_reads_succeed() {
-        // Verifies that when all fan channels read successfully, the failure
-        // indicator is false and values are populated.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: pwm1 and fan1_input exist with valid values.
             cc_fs::write(ctx.test_base_path.join("pwm1"), b"128".to_vec())
                 .await
                 .unwrap();
@@ -1955,10 +1794,8 @@ mod tests {
             let caps = HwmonChannelCapabilities::PWM | HwmonChannelCapabilities::RPM;
             let driver = make_driver(&ctx.test_base_path, vec![fan_channel(1, caps)]).await;
 
-            // when:
             let (statuses, any_failure) = extract_fan_statuses(&driver).await;
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(statuses.len(), 1);
             assert!(statuses[0].duty.is_some());
@@ -1969,22 +1806,17 @@ mod tests {
     #[test]
     #[serial]
     fn extract_fan_statuses_failure_when_pwm_missing() {
-        // Verifies that a channel with PWM capability but no pwm file
-        // triggers a failure and is omitted from the returned statuses
-        // so the upstream failsafe overlay can substitute safe values.
+        // Omitted so the upstream failsafe overlay can substitute safe values.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: fan1_input exists, but no pwm1.
             cc_fs::write(ctx.test_base_path.join("fan1_input"), b"1200".to_vec())
                 .await
                 .unwrap();
             let caps = HwmonChannelCapabilities::PWM | HwmonChannelCapabilities::RPM;
             let driver = make_driver(&ctx.test_base_path, vec![fan_channel(1, caps)]).await;
 
-            // when:
             let (statuses, any_failure) = extract_fan_statuses(&driver).await;
 
-            // then:
             assert!(any_failure);
             assert!(statuses.is_empty());
         });
@@ -1993,22 +1825,16 @@ mod tests {
     #[test]
     #[serial]
     fn extract_fan_statuses_failure_when_rpm_missing() {
-        // Verifies that a channel with RPM capability but no fan_input
-        // file triggers a failure and is omitted from the returned
-        // statuses, for the same reason as the PWM-missing case.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: pwm1 exists, but no fan1_input.
             cc_fs::write(ctx.test_base_path.join("pwm1"), b"128".to_vec())
                 .await
                 .unwrap();
             let caps = HwmonChannelCapabilities::PWM | HwmonChannelCapabilities::RPM;
             let driver = make_driver(&ctx.test_base_path, vec![fan_channel(1, caps)]).await;
 
-            // when:
             let (statuses, any_failure) = extract_fan_statuses(&driver).await;
 
-            // then:
             assert!(any_failure);
             assert!(statuses.is_empty());
         });
@@ -2017,21 +1843,15 @@ mod tests {
     #[test]
     #[serial]
     fn extract_fan_statuses_failure_when_both_pwm_and_rpm_missing() {
-        // Regression: when both expected reads fail, the fan channel
-        // must be omitted entirely. Previously an all-`None` entry was
-        // pushed, which blocked the failsafe overlay from substituting
-        // the configured failsafe values and the channel disappeared
-        // from downstream status views.
+        // An all-`None` entry would block the failsafe overlay from substituting the configured
+        // failsafe values.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: neither pwm1 nor fan1_input exist.
             let caps = HwmonChannelCapabilities::PWM | HwmonChannelCapabilities::RPM;
             let driver = make_driver(&ctx.test_base_path, vec![fan_channel(1, caps)]).await;
 
-            // when:
             let (statuses, any_failure) = extract_fan_statuses(&driver).await;
 
-            // then:
             assert!(any_failure);
             assert!(statuses.is_empty());
         });
@@ -2040,21 +1860,16 @@ mod tests {
     #[test]
     #[serial]
     fn extract_fan_statuses_no_failure_for_rpm_only_channel_without_pwm_cap() {
-        // Verifies that a channel without PWM capability does not trigger
-        // a failure when pwm returns None (that is expected).
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: fan1_input exists, no pwm1, and channel only has RPM cap.
             cc_fs::write(ctx.test_base_path.join("fan1_input"), b"900".to_vec())
                 .await
                 .unwrap();
             let caps = HwmonChannelCapabilities::RPM;
             let driver = make_driver(&ctx.test_base_path, vec![fan_channel(1, caps)]).await;
 
-            // when:
             let (statuses, any_failure) = extract_fan_statuses(&driver).await;
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(statuses.len(), 1);
             assert!(statuses[0].duty.is_none());
@@ -2062,16 +1877,11 @@ mod tests {
         });
     }
 
-    // --- extract_fan_statuses: ordering and failures ---
     #[test]
     #[serial]
     fn extract_fan_statuses_preserves_channel_order() {
-        // Verifies the streaming variant invokes the sink once per
-        // successful channel in channel-number order, matching the
-        // buffered version's Vec order.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: three successive fan channels, all readable.
             for number in 1u8..=3 {
                 cc_fs::write(
                     ctx.test_base_path.join(format!("pwm{number}")),
@@ -2097,11 +1907,9 @@ mod tests {
             )
             .await;
 
-            // when: collect invocations in order.
             let (statuses, any_failure) = extract_fan_statuses(&driver).await;
             let received: Vec<String> = statuses.into_iter().map(|s| s.name).collect();
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(received, vec!["fan1", "fan2", "fan3"]);
         });
@@ -2110,11 +1918,8 @@ mod tests {
     #[test]
     #[serial]
     fn extract_fan_statuses_skips_failed_channels() {
-        // Verifies the sink is not invoked for a channel whose
-        // expected read fails, and any_failure reflects it.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: fan1 readable, fan2 missing its pwm file.
             cc_fs::write(ctx.test_base_path.join("pwm1"), b"128".to_vec())
                 .await
                 .unwrap();
@@ -2124,7 +1929,6 @@ mod tests {
             cc_fs::write(ctx.test_base_path.join("fan2_input"), b"900".to_vec())
                 .await
                 .unwrap();
-            // no pwm2 file, but fan2 has PWM cap -> expected-field failure
             let caps = HwmonChannelCapabilities::PWM | HwmonChannelCapabilities::RPM;
             let driver = make_driver(
                 &ctx.test_base_path,
@@ -2132,11 +1936,9 @@ mod tests {
             )
             .await;
 
-            // when:
             let (statuses, any_failure) = extract_fan_statuses(&driver).await;
             let received: Vec<String> = statuses.into_iter().map(|s| s.name).collect();
 
-            // then:
             assert!(any_failure);
             assert_eq!(received, vec!["fan1"]);
         });
@@ -2145,8 +1947,6 @@ mod tests {
     #[test]
     #[serial]
     fn extract_fan_statuses_empty_when_no_channels() {
-        // Verifies the sink is never invoked for a driver with no
-        // fan channels, and any_failure is false.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let driver = make_driver(&ctx.test_base_path, vec![]).await;
@@ -2161,28 +1961,19 @@ mod tests {
     #[test]
     #[serial]
     fn extract_fan_statuses_no_failure_when_no_fan_channels() {
-        // Verifies that an empty channel list produces no statuses
-        // and no failure.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: driver with no channels.
             let driver = make_driver(&ctx.test_base_path, vec![]).await;
 
-            // when:
             let (statuses, any_failure) = extract_fan_statuses(&driver).await;
 
-            // then:
             assert!(any_failure.not());
             assert!(statuses.is_empty());
         });
     }
 
-    // --- rpm guard ---
-
     #[test]
     fn guard_fan_rpm_zeroes_values_at_or_above_u16_max() {
-        // Goal: the guard passes real speeds and zeroes the spin-up value and overflow garbage.
-        // Method: check both sides of the u16::MAX boundary and a count-based overflow value.
         let caps = HwmonChannelCapabilities::RPM;
         assert_eq!(guard_fan_rpm(0, &caps), 0);
         assert_eq!(guard_fan_rpm(1200, &caps), 1200);
@@ -2193,8 +1984,7 @@ mod tests {
 
     #[test]
     fn guard_fan_rpm_passes_labelled_non_rpm_units() {
-        // Goal: an input whose driver label names another unit is never zeroed.
-        // Method: Leakshield-sized pressures and the u16::MAX value pass through unchanged.
+        // Leakshield-sized pressures.
         let caps = HwmonChannelCapabilities::RPM | HwmonChannelCapabilities::NON_RPM_UNIT;
         assert_eq!(guard_fan_rpm(438_300, &caps), 438_300);
         assert_eq!(guard_fan_rpm(3_276_700, &caps), 3_276_700);
@@ -2204,8 +1994,6 @@ mod tests {
 
     #[test]
     fn label_unit_reads_short_trailing_brackets() {
-        // Goal: only a short, space-free trailing bracket is a unit.
-        // Method: aquacomputer labels, rpm in any case, plain labels and descriptive brackets.
         assert_eq!(label_unit("Pressure [ubar]"), Some("ubar"));
         assert_eq!(label_unit("Flow speed [dL/h]"), Some("dL/h"));
         assert_eq!(label_unit("Conductivity [nS/cm] "), Some("nS/cm"));
@@ -2227,11 +2015,8 @@ mod tests {
     #[test]
     #[serial]
     fn find_fan_flags_non_rpm_unit_from_driver_label() {
-        // Goal: detection marks an input as non-rpm only when its driver label names a unit.
-        // Method: a Leakshield-style pressure channel next to a plainly labelled fan.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: fan1 is a pressure in ubar, fan2 a real fan.
             let base = &ctx.test_base_path;
             cc_fs::write(base.join("fan1_input"), b"438300".to_vec())
                 .await
@@ -2246,10 +2031,8 @@ mod tests {
                 .await
                 .unwrap();
 
-            // when:
             let fans = init_fans(base, "leakshield", &DeviceIo::default()).await;
 
-            // then:
             let fans = fans.unwrap();
             assert_eq!(fans.len(), 2);
             assert!(fans[0].caps.has_rpm());
@@ -2262,21 +2045,16 @@ mod tests {
     #[test]
     #[serial]
     fn extract_fan_statuses_passes_labelled_non_rpm_values() {
-        // Goal: the batched read keeps a labelled pressure intact instead of zeroing it.
-        // Method: a NON_RPM_UNIT channel holding a Leakshield-sized pressure.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             cc_fs::write(ctx.test_base_path.join("fan1_input"), b"438300".to_vec())
                 .await
                 .unwrap();
             let caps = HwmonChannelCapabilities::RPM | HwmonChannelCapabilities::NON_RPM_UNIT;
             let driver = make_driver(&ctx.test_base_path, vec![fan_channel(1, caps)]).await;
 
-            // when:
             let (statuses, any_failure) = extract_fan_statuses(&driver).await;
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(statuses.len(), 1);
             assert_eq!(statuses[0].rpm, Some(438_300));
@@ -2286,21 +2064,16 @@ mod tests {
     #[test]
     #[serial]
     fn read_one_fan_status_passes_labelled_non_rpm_values() {
-        // Goal: the single-channel read keeps a labelled pressure intact, matching the batch.
-        // Method: read a Leakshield-sized pressure through `read_one_fan_status`.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             cc_fs::write(ctx.test_base_path.join("fan1_input"), b"438300".to_vec())
                 .await
                 .unwrap();
             let caps = HwmonChannelCapabilities::RPM | HwmonChannelCapabilities::NON_RPM_UNIT;
             let driver = make_driver(&ctx.test_base_path, vec![fan_channel(1, caps)]).await;
 
-            // when:
             let status = read_one_fan_status(&driver, &driver.channels[0]).await;
 
-            // then:
             assert_eq!(status.and_then(|status| status.rpm), Some(438_300));
         });
     }
@@ -2308,21 +2081,16 @@ mod tests {
     #[test]
     #[serial]
     fn extract_fan_statuses_zeroes_rpm_at_or_above_u16_max() {
-        // Goal: the per-tick batched read applies the same rpm guard as the single-channel read.
-        // Method: a fan input holding a count-based overflow value must come back as 0 rpm.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: fan1_input holds 1350000, a value no fan can spin at.
             cc_fs::write(ctx.test_base_path.join("fan1_input"), b"1350000".to_vec())
                 .await
                 .unwrap();
             let caps = HwmonChannelCapabilities::RPM;
             let driver = make_driver(&ctx.test_base_path, vec![fan_channel(1, caps)]).await;
 
-            // when:
             let (statuses, any_failure) = extract_fan_statuses(&driver).await;
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(statuses.len(), 1);
             assert_eq!(statuses[0].rpm, Some(0));
@@ -2332,21 +2100,16 @@ mod tests {
     #[test]
     #[serial]
     fn read_one_fan_status_zeroes_rpm_at_or_above_u16_max() {
-        // Goal: the single-channel read keeps the rpm guard, matching the batched read.
-        // Method: read the spin-up value u16::MAX through `read_one_fan_status`.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: fan1_input holds the spin-up value.
             cc_fs::write(ctx.test_base_path.join("fan1_input"), b"65535".to_vec())
                 .await
                 .unwrap();
             let caps = HwmonChannelCapabilities::RPM;
             let driver = make_driver(&ctx.test_base_path, vec![fan_channel(1, caps)]).await;
 
-            // when:
             let status = read_one_fan_status(&driver, &driver.channels[0]).await;
 
-            // then:
             assert_eq!(status.and_then(|status| status.rpm), Some(0));
         });
     }
@@ -2354,21 +2117,16 @@ mod tests {
     #[test]
     #[serial]
     fn read_one_fan_rpm_only_passes_labelled_non_rpm_values() {
-        // Goal: the slow-device rpm-only read keeps a labelled pressure intact.
-        // Method: read a Leakshield-sized pressure through `read_one_fan_rpm_only`.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             cc_fs::write(ctx.test_base_path.join("fan1_input"), b"438300".to_vec())
                 .await
                 .unwrap();
             let caps = HwmonChannelCapabilities::RPM | HwmonChannelCapabilities::NON_RPM_UNIT;
             let driver = make_driver(&ctx.test_base_path, vec![fan_channel(1, caps)]).await;
 
-            // when:
             let rpm = read_one_fan_rpm_only(&driver, &driver.channels[0]).await;
 
-            // then:
             assert_eq!(rpm, Some(Some(438_300)));
         });
     }
@@ -2376,30 +2134,22 @@ mod tests {
     #[test]
     #[serial]
     fn read_one_fan_rpm_only_zeroes_rpm_at_or_above_u16_max() {
-        // Goal: the slow-device rpm-only read keeps the rpm guard.
-        // Method: read the spin-up value u16::MAX through `read_one_fan_rpm_only`.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: fan1_input holds the spin-up value.
             cc_fs::write(ctx.test_base_path.join("fan1_input"), b"65535".to_vec())
                 .await
                 .unwrap();
             let caps = HwmonChannelCapabilities::RPM;
             let driver = make_driver(&ctx.test_base_path, vec![fan_channel(1, caps)]).await;
 
-            // when:
             let rpm = read_one_fan_rpm_only(&driver, &driver.channels[0]).await;
 
-            // then:
             assert_eq!(rpm, Some(Some(0)));
         });
     }
 
-    /// Goal: an Apple SMC fan is driven through `fanN_output` and never has a
-    /// `pwmN`, so the pwm-shaped evidence must not condemn it. Method: build
-    /// the capability set `AppleSmcLegacy::detect_apple_smc_fans` produces and
-    /// check the verdict, which in a debug build also exercises the assertion
-    /// that a writable pwm implies a pwm.
+    /// An Apple SMC fan is driven through `fanN_output` and never has a `pwmN`. In a debug build
+    /// this also exercises the assertion that a writable pwm implies a pwm.
     #[test]
     fn apple_smc_fan_without_pwm_is_controllable() {
         let channel = HwmonChannelInfo {
@@ -2419,9 +2169,7 @@ mod tests {
         assert!(diagnosis.evidence.is_none());
     }
 
-    /// Goal: an Apple fan that cannot be driven is not blamed on a missing `pwmN`, a file its
-    /// driver never has. Method: a fan whose control file is read-only and one with no control
-    /// at all, under an Apple name.
+    /// `pwmN` is a file the Apple drivers never have, so a missing one is not the cause.
     #[test]
     fn an_uncontrollable_apple_fan_is_not_judged_by_pwm() {
         let read_only = HwmonChannelInfo {
@@ -2448,9 +2196,7 @@ mod tests {
         assert!(speed_only_diagnosis.evidence.is_none());
     }
 
-    /// Goal: the negative space of the case above. A fan that only reports
-    /// speed is still `NoPwm`, so the Apple branch cannot swallow a genuinely
-    /// uncontrollable channel.
+    /// The Apple branch must not swallow a genuinely uncontrollable channel.
     #[test]
     fn rpm_only_fan_is_still_condemned() {
         let channel = HwmonChannelInfo {
@@ -2467,10 +2213,7 @@ mod tests {
         assert!(diagnosis.evidence.is_some());
     }
 
-    /// Goal: a fan read builds its path only for a log line, since every tick reads every fan and
-    /// the path is a heap allocation. Method: with warnings enabled, interpret a failed read that
-    /// is not logged, a good read, then a failed read that is logged, through a path builder that
-    /// counts its calls.
+    /// Every tick reads every fan and the path is a heap allocation.
     #[test]
     #[serial]
     fn a_fan_read_builds_its_path_only_to_log() {
@@ -2494,10 +2237,8 @@ mod tests {
         assert_eq!(built.get(), 1);
     }
 
-    /// Goal: an rpm-only channel between two full ones adds one slot to the batch, not two, so
-    /// every channel after it must still read its own pwm and rpm. A shifted reply would report a
-    /// neighbour's speed under this channel's name. Method: give each attribute a distinct value,
-    /// ask for full, rpm-only, full, and check each reading.
+    /// An rpm-only channel adds one slot to the batch, not two. A shifted reply would report a
+    /// neighbour's speed under this channel's name.
     #[test]
     #[serial]
     fn mixed_fan_decisions_keep_each_channel_its_own_values() {

@@ -48,7 +48,6 @@ const { currentDeviceStatus } = storeToRefs(deviceStore)
 const settingsStore = useSettingsStore()
 const colorStore = useThemeColorsStore()
 
-// One flat drag-sortable list; the device type shows as a row suffix.
 const devicesList = ref<Device[]>([])
 watchEffect(() => {
     devicesList.value = hardwareDevices(deviceStore.allDevices())
@@ -60,7 +59,6 @@ const persistDeviceOrder = (): void => {
     deviceStore.reSortDevicesByMenuOrder()
 }
 
-// Custom sensor children are drag-sortable too.
 const sensorNamesByDevice = ref<Map<UID, string[]>>(new Map())
 watchEffect(() => {
     const map = new Map<UID, string[]>()
@@ -89,9 +87,7 @@ const deviceLabel = (deviceUID: UID): string =>
 const deviceColor = (deviceUID: UID): string =>
     settingsStore.allUIDeviceSettings.get(deviceUID)?.userColor ?? ''
 
-// Devices without a custom color fall back to the theme text color. The dot
-// can use the CSS variable directly; the picker needs a concrete color value
-// (its conversion helpers cannot parse var() strings).
+// The picker needs a concrete color: its conversion helpers cannot parse var() strings.
 const dotColor = (deviceUID: UID): string =>
     deviceColor(deviceUID) || 'rgb(var(--colors-text-color))'
 const pickerColor = (deviceUID: UID): string =>
@@ -129,7 +125,6 @@ const setSensorColor = (deviceUID: UID, channelName: string, newColor: Color): v
 const sensorDefaultColor = (deviceUID: UID, channelName: string): Color | undefined =>
     settingsStore.allUIDeviceSettings.get(deviceUID)?.sensorsAndChannels.get(channelName)
         ?.defaultColor
-// Reset clears the user override so the non-user-defined color applies again.
 const resetSensorColor = (deviceUID: UID, channelName: string): void => {
     const setting = settingsStore.allUIDeviceSettings
         .get(deviceUID)
@@ -153,12 +148,10 @@ const onTagOpen = (rowKey: string, open: boolean): void => {
     openTagRow.value = open ? rowKey : null
 }
 
-// The row wrapper needs the same target its link uses, so both read it here.
 const deviceTarget = (deviceUID: UID): RouteLocationRaw => ({
     name: 'devices-device',
     params: { deviceUID },
 })
-// A custom sensor shows the icon of what it measures.
 const sensorIcon = (device: Device, sensorName: string): string =>
     channelKindIcon(
         channelKind(

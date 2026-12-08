@@ -22,19 +22,14 @@ use tower_sessions::{ExpiredDeletion, SessionStore};
 const SESSION_DIR_PERMISSIONS: u32 = 0o700;
 const SESSION_FILE_PERMISSIONS: u32 = 0o600;
 
-/// In-memory LRU session cache with expiry-based eviction.
+/// The back of the `IndexMap` is the most recently used entry; the front is evicted first.
 ///
-/// Uses an `IndexMap` to maintain insertion/access order — the back is the most-recently-used
-/// entry, the front is eviction candidates. Expired entries are lazily pruned on `load`.
-///
-/// `delete()` clears all entries because `CoolerControl` is a single-user
-/// system; any session deletion (e.g., password change) must invalidate
-/// every cached session.
+/// `delete()` clears all entries: `CoolerControl` is single-user, so any session deletion
+/// (e.g. a password change) must invalidate every cached session.
 #[derive(Debug, Clone)]
 pub struct MemorySessionStore {
-    // Mutex satisfies the Send + Sync requirement of SessionStore.
-    // The API servers run on a single-threaded tokio runtime, so there
-    // is no actual lock contention.
+    // Mutex satisfies the Send + Sync requirement of SessionStore. The API servers run on a
+    // single-threaded tokio runtime, so there is no lock contention.
     entries: std::sync::Arc<Mutex<IndexMap<Id, Record>>>,
     max_capacity: usize,
 }
@@ -48,14 +43,12 @@ impl MemorySessionStore {
         }
     }
 
-    /// Moves `id` to the back (most-recently-used position) if present.
     fn touch(map: &mut IndexMap<Id, Record>, id: &Id) {
         if let Some(index) = map.get_index_of(id) {
             map.move_index(index, map.len().saturating_sub(1));
         }
     }
 
-    /// Evicts the least-recently-used entry (front) when at capacity.
     fn evict_lru_if_full(map: &mut IndexMap<Id, Record>, max_capacity: usize) {
         debug_assert!(max_capacity > 0);
         while map.len() > max_capacity {
@@ -68,7 +61,6 @@ impl MemorySessionStore {
 impl SessionStore for MemorySessionStore {
     async fn create(&self, record: &mut Record) -> session_store::Result<()> {
         let mut map = self.entries.lock().expect("session cache lock poisoned");
-        // Avoid ID collision by generating a new ID until unique.
         while map.contains_key(&record.id) {
             record.id = Id::default();
         }
@@ -80,7 +72,6 @@ impl SessionStore for MemorySessionStore {
     async fn save(&self, record: &Record) -> session_store::Result<()> {
         let mut map = self.entries.lock().expect("session cache lock poisoned");
         map.insert(record.id, record.clone());
-        // Move to back so the updated entry is treated as most-recently-used.
         Self::touch(&mut map, &record.id);
         Self::evict_lru_if_full(&mut map, self.max_capacity);
         Ok(())
@@ -91,7 +82,6 @@ impl SessionStore for MemorySessionStore {
         let Some(record) = map.get(session_id).cloned() else {
             return Ok(None);
         };
-        // Lazily evict expired entries on access.
         if record.expiry_date <= OffsetDateTime::now_utc() {
             map.shift_remove(session_id);
             return Ok(None);
@@ -101,22 +91,14 @@ impl SessionStore for MemorySessionStore {
     }
 
     async fn delete(&self, _session_id: &Id) -> session_store::Result<()> {
-        // Since CoolerControl has only a single user, deleting any session
-        // invalidates all cached sessions. This ensures that on password change,
-        // all sessions are cleared from the cache layer.
         let mut map = self.entries.lock().expect("session cache lock poisoned");
         map.clear();
         Ok(())
     }
 }
 
-/// A custom file-based session store that persists sessions as JSON files.
-///
-/// Similar to the upstream `tower-sessions-file-store`, but simplified for our
-/// single-user use case:
-/// - `delete()` removes all session files (not just the target session)
-/// - No `minimum_expiry_date` filtering in `delete_expired()`
-/// - No `Cow` path wrapper
+/// Unlike upstream `tower-sessions-file-store`, `delete()` removes every session file:
+/// `CoolerControl` is single-user, so e.g. a password change must end all sessions.
 #[derive(Debug, Clone)]
 pub struct FileSessionStore {
     folder: PathBuf,
@@ -127,7 +109,6 @@ impl FileSessionStore {
         Self { folder }
     }
 
-    /// Deletes all session files from the sessions directory.
     async fn delete_all_files(&self) {
         admin::clear_session_files(&self.folder).await;
     }
@@ -186,9 +167,6 @@ impl SessionStore for FileSessionStore {
     }
 
     async fn delete(&self, _session_id: &Id) -> session_store::Result<()> {
-        // Since CoolerControl has only a single user, deleting any session
-        // removes all persisted session files. This ensures that on password
-        // change, all sessions are cleared from the file-store layer.
         self.delete_all_files().await;
         Ok(())
     }
@@ -257,11 +235,8 @@ mod tests {
         }
     }
 
-    // MemorySessionStore tests
-
     #[tokio::test]
     async fn test_memory_create_and_load() {
-        // Goal: verify that a created session can be loaded back.
         let store = MemorySessionStore::new(100);
         let id = Id::default();
         let mut record = create_test_record(id);
@@ -274,7 +249,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_memory_save_and_load() {
-        // Goal: verify that save inserts an entry that can be loaded.
         let store = MemorySessionStore::new(100);
         let id = Id::default();
         let record = create_test_record(id);
@@ -286,7 +260,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_memory_load_nonexistent() {
-        // Goal: verify that loading a missing ID returns None.
         let store = MemorySessionStore::new(100);
         let loaded = store.load(&Id::default()).await.unwrap();
         assert!(loaded.is_none());
@@ -294,8 +267,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_memory_delete_clears_all_entries() {
-        // Goal: verify that delete() clears all entries, not just the
-        // target session — matches single-user semantics.
         let store = MemorySessionStore::new(100);
 
         let mut record1 = create_test_record(Id::default());
@@ -313,8 +284,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_memory_create_avoids_id_collision() {
-        // Goal: verify that create() generates a new ID when the
-        // original ID is already in use.
         let store = MemorySessionStore::new(100);
         let id = Id::default();
         let mut record1 = create_test_record(id);
@@ -328,8 +297,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_memory_lru_eviction() {
-        // Goal: verify that when max_capacity is reached, the least
-        // recently used entry (front of IndexMap) is evicted.
         let store = MemorySessionStore::new(2);
 
         let mut r1 = create_test_record(Id::default());
@@ -337,7 +304,6 @@ mod tests {
         let mut r3 = create_test_record(Id::default());
         store.create(&mut r1).await.unwrap();
         store.create(&mut r2).await.unwrap();
-        // r1 is LRU, should be evicted when r3 is inserted.
         store.create(&mut r3).await.unwrap();
 
         assert!(
@@ -350,8 +316,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_memory_lru_touch_on_load() {
-        // Goal: verify that loading an entry moves it to the back,
-        // protecting it from LRU eviction.
         let store = MemorySessionStore::new(2);
 
         let mut r1 = create_test_record(Id::default());
@@ -359,7 +323,6 @@ mod tests {
         store.create(&mut r1).await.unwrap();
         store.create(&mut r2).await.unwrap();
 
-        // Touch r1, making r2 the new LRU.
         store.load(&r1.id).await.unwrap();
 
         let mut r3 = create_test_record(Id::default());
@@ -377,8 +340,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_memory_lru_touch_on_save() {
-        // Goal: verify that save() moves the entry to the back,
-        // protecting it from LRU eviction.
         let store = MemorySessionStore::new(2);
 
         let mut r1 = create_test_record(Id::default());
@@ -386,7 +347,6 @@ mod tests {
         store.create(&mut r1).await.unwrap();
         store.create(&mut r2).await.unwrap();
 
-        // Save r1 again, making r2 the LRU.
         store.save(&r1).await.unwrap();
 
         let mut r3 = create_test_record(Id::default());
@@ -404,7 +364,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_memory_expired_entry_not_loaded() {
-        // Goal: verify that expired entries are lazily pruned on load.
         let store = MemorySessionStore::new(100);
         let id = Id::default();
         let mut record = create_expired_record(id);
@@ -413,7 +372,6 @@ mod tests {
         let loaded = store.load(&record.id).await.unwrap();
         assert!(loaded.is_none(), "Expired entry should return None.");
 
-        // Also verify the entry was removed from the map.
         let map = store.entries.lock().unwrap();
         assert!(
             !map.contains_key(&record.id),
@@ -423,13 +381,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_memory_save_overwrites_existing() {
-        // Goal: verify that save() updates an existing entry's data.
         let store = MemorySessionStore::new(100);
         let id = Id::default();
         let mut record = create_test_record(id);
         store.create(&mut record).await.unwrap();
 
-        // Modify the record and save.
         record
             .data
             .insert("key".to_string(), serde_json::json!("value"));
@@ -446,11 +402,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "Session cache capacity must be > 0")]
     fn test_memory_zero_capacity_panics() {
-        // Goal: verify the TigerStyle assertion rejects zero capacity.
         let _ = MemorySessionStore::new(0);
     }
-
-    // FileSessionStore tests
 
     #[tokio::test]
     async fn test_file_create_and_load() {
@@ -473,7 +426,6 @@ mod tests {
         let mut record = create_test_record(id);
         store.create(&mut record).await.unwrap();
 
-        // Update the record via save
         store.save(&record).await.unwrap();
 
         let loaded = store.load(&id).await.unwrap();
@@ -490,7 +442,6 @@ mod tests {
         store.create(&mut record1).await.unwrap();
         store.create(&mut record2).await.unwrap();
 
-        // Delete using only one session ID — should clear all files
         store.delete(&record1.id).await.unwrap();
 
         let loaded1 = store.load(&record1.id).await.unwrap();
@@ -512,7 +463,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = FileSessionStore::new(dir.path().to_path_buf());
 
-        // Create one expired and one valid session
         let mut expired = create_expired_record(Id::default());
         let mut valid = create_test_record(Id::default());
         store.create(&mut expired).await.unwrap();
@@ -538,7 +488,6 @@ mod tests {
         let mut record = create_test_record(Id::default());
         store.create(&mut record).await.unwrap();
 
-        // Directory should have 700 permissions
         let dir_perms = std::fs::metadata(&session_dir).unwrap().permissions();
         assert_eq!(
             dir_perms.mode() & 0o777,
@@ -546,7 +495,6 @@ mod tests {
             "Session directory should have 700 permissions"
         );
 
-        // File should have 600 permissions
         let file_path = session_dir.join(record.id.to_string());
         let file_perms = std::fs::metadata(&file_path).unwrap().permissions();
         assert_eq!(
@@ -555,7 +503,6 @@ mod tests {
             "Session file should have 600 permissions"
         );
 
-        // Permissions should be maintained after save
         store.save(&record).await.unwrap();
         let file_perms = std::fs::metadata(&file_path).unwrap().permissions();
         assert_eq!(

@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Configuration backup, rotation, and restore.
-//!
 //! A backup is a timestamped directory under `<config_dir>/backups/` holding a
 //! byte-for-byte copy of the daemon's on-disk config files plus a
 //! `manifest.toml`. Byte copies (not re-serialization) keep the exact bytes and
@@ -40,30 +38,24 @@ use crate::config_validate::CONFIG_FILE_NAMES;
 use crate::paths;
 use manifest::{Manifest, MANIFEST_FILE_NAME};
 
-/// Number of timestamped backups retained by default when `--keep` is not given.
 pub const DEFAULT_KEEP: u32 = 10;
 
 /// `strftime` pattern for backup directory names. Colon-free so it is a valid,
 /// tidy path segment, and fixed-width so a reverse lexical sort is newest-first.
 const STAMP_FORMAT: &str = "%Y-%m-%dT%H-%M-%S";
 
-/// Prefix for the in-progress staging directory, hidden and skipped by rotation.
+/// Hidden, so rotation skips an in-progress staging directory.
 const STAGING_PREFIX: &str = ".staging-";
 
-/// Directory under the backups directory that holds the automatic backups.
 const AUTO_DIR_NAME: &str = "auto";
 
-/// Upper bound on backups sharing the same one-second timestamp.
 const MAX_SAME_SECOND_BACKUPS: u32 = 99;
 
 pub struct BackupOptions {
-    /// Number of timestamped backups to retain; older ones are pruned.
     pub keep: u32,
-    /// Include the `.passwd` / `.tokens` credential files.
     pub include_secrets: bool,
-    /// Also emit a portable `.tar.gz` of the backup.
     pub archive: bool,
-    /// Destination for the archive; the current directory is used when `None`.
+    /// `None` means the current directory.
     pub output: Option<PathBuf>,
 }
 
@@ -78,43 +70,36 @@ impl Default for BackupOptions {
     }
 }
 
-/// The artifacts produced by a backup.
 pub struct BackupOutput {
-    /// The rotated backup directory under `<config_dir>/backups/`.
     pub dir: PathBuf,
-    /// The portable archive, when one was requested.
     pub archive: Option<PathBuf>,
 }
 
-/// A source file to capture and the name it takes inside the backup.
 struct SourceFile {
     path: PathBuf,
     name: String,
 }
 
-/// A source file as read for a backup.
 struct CapturedFile {
     name: String,
     bytes: Vec<u8>,
 }
 
-/// Backs up the live configuration to a new rotated directory under
-/// `<config_dir>/backups/`, optionally also emitting a portable archive.
 pub async fn run_backup(opts: &BackupOptions) -> Result<BackupOutput> {
     let sources = default_sources(opts.include_secrets);
     create_backup(paths::backups_dir(), &sources, opts).await
 }
 
-/// A manual backup of the config in `config_dir`, as `coolercontrold backup` takes
-/// it by default: no credentials, the default keep. Returns its directory.
+/// As `coolercontrold backup` takes it by default: no credentials, the default
+/// keep.
 pub async fn back_up_now(config_dir: &Path, backups_dir: &Path) -> Result<PathBuf> {
     let files = read_sources(&config_sources(config_dir)).await?;
     let now = chrono::Local::now();
     publish(backups_dir, files, Reason::Manual, false, DEFAULT_KEEP, now).await
 }
 
-/// Core backup logic, parameterized on the backups directory and source list so
-/// it is testable without touching the global config paths.
+/// Parameterized on the backups directory and source list so it is testable
+/// without touching the global config paths.
 async fn create_backup(
     backups_dir: &Path,
     sources: &[SourceFile],
@@ -134,8 +119,6 @@ async fn create_backup(
     Ok(BackupOutput { dir, archive })
 }
 
-/// Writes `files` as a new backup in `rotation_dir`, named and dated `now`, then
-/// prunes that rotation to the newest `keep`.
 async fn publish(
     rotation_dir: &Path,
     files: Vec<CapturedFile>,
@@ -172,8 +155,8 @@ async fn publish(
     Ok(final_dir)
 }
 
-/// Writes the portable archive when requested, using the backup's unique
-/// directory name so distinct backups never collide on the same destination.
+/// Named by the backup's unique directory name so distinct backups never collide
+/// on the same destination.
 fn maybe_archive(final_dir: &Path, opts: &BackupOptions) -> Result<Option<PathBuf>> {
     if !opts.archive {
         return Ok(None);
@@ -191,8 +174,6 @@ fn maybe_archive(final_dir: &Path, opts: &BackupOptions) -> Result<Option<PathBu
     Ok(Some(path))
 }
 
-/// The config files a backup captures, in a stable order. Credential files are
-/// appended only when opted in.
 fn default_sources(include_secrets: bool) -> Vec<SourceFile> {
     let mut sources = config_sources(paths::config_dir());
     if include_secrets {
@@ -202,7 +183,6 @@ fn default_sources(include_secrets: bool) -> Vec<SourceFile> {
     sources
 }
 
-/// The daemon's config files in `config_dir`, without credentials.
 fn config_sources(config_dir: &Path) -> Vec<SourceFile> {
     // Room for the two credential files a manual backup may add.
     let mut sources = Vec::with_capacity(CONFIG_FILE_NAMES.len() + 2);
@@ -237,7 +217,7 @@ async fn prepare_backups_dir(backups_dir: &Path) -> Result<()> {
 }
 
 async fn reset_staging_dir(staging: &Path) -> Result<()> {
-    // Clear a staging directory left behind by a crashed run before reusing it.
+    // A crashed run may have left one behind.
     if cc_fs::exists(staging) {
         cc_fs::remove_dir_all(staging)
             .await
@@ -248,8 +228,8 @@ async fn reset_staging_dir(staging: &Path) -> Result<()> {
         .with_context(|| format!("Creating staging dir {}", staging.display()))
 }
 
-/// Reads each existing source. Missing files are skipped so a fresh install with
-/// no alerts/modes still backs up.
+/// Missing files are skipped so a fresh install with no alerts/modes still backs
+/// up.
 async fn read_sources(sources: &[SourceFile]) -> Result<Vec<CapturedFile>> {
     let mut files = Vec::with_capacity(sources.len());
     for source in sources {
@@ -283,8 +263,8 @@ fn unique_dir(backups_dir: &Path, stamp: &str) -> PathBuf {
     }
 }
 
-/// Removes the oldest backups beyond `keep`. Pruning failures are logged, not
-/// fatal: a fresh backup already succeeded by this point.
+/// Failures are logged, not fatal: a fresh backup already succeeded by this
+/// point.
 async fn prune_backups(backups_dir: &Path, keep: u32) {
     let mut dirs = valid_backup_dirs(backups_dir);
     let keep = keep as usize;
@@ -298,8 +278,8 @@ async fn prune_backups(backups_dir: &Path, keep: u32) {
     }
 }
 
-/// Backup directories (those containing a manifest) sorted newest-first. A staging
-/// directory is hidden and skipped, even when a crash left it with a manifest.
+/// Only a directory containing a manifest is a backup. A staging directory is
+/// hidden and skipped, even when a crash left it with a manifest.
 fn valid_backup_dirs(backups_dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = cc_fs::read_dir(backups_dir) else {
         return Vec::new();
@@ -314,13 +294,12 @@ fn valid_backup_dirs(backups_dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// The automatic backups' own rotation directory. It holds no manifest at its root,
-/// so the manual rotation, and daemons from before automatic backups, skip it.
+/// It holds no manifest at its root, so the manual rotation, and daemons from
+/// before automatic backups, skip it.
 fn auto_dir(backups_dir: &Path) -> PathBuf {
     backups_dir.join(AUTO_DIR_NAME)
 }
 
-/// Manual and automatic backups together, newest first.
 fn all_backup_dirs(backups_dir: &Path) -> Vec<PathBuf> {
     let mut dirs = valid_backup_dirs(backups_dir);
     dirs.extend(valid_backup_dirs(&auto_dir(backups_dir)));
@@ -354,10 +333,6 @@ mod tests {
         std::fs::write(dir.join(MANIFEST_FILE_NAME), "format_version = 1\n").unwrap();
     }
 
-    /// Goal: a backup must copy every present source verbatim, skip missing ones,
-    /// write a manifest listing exactly what was captured, and leave no staging
-    /// directory behind. Method: stage a source dir with two of three files, run
-    /// `create_backup`, then assert the published directory's contents and manifest.
     #[test]
     fn create_backup_captures_present_files_and_skips_missing() {
         crate::rt::test_runtime(async {
@@ -404,7 +379,6 @@ mod tests {
             assert!(!manifest.includes_secrets);
             assert_eq!(manifest.daemon_version, crate::VERSION);
 
-            // No staging directory should remain after a clean publish.
             let leftover_staging = std::fs::read_dir(&backups)
                 .unwrap()
                 .flatten()
@@ -413,9 +387,6 @@ mod tests {
         });
     }
 
-    /// Goal: a name within one second sorts after every backup of that second, even
-    /// past ten and after a prune freed an older name. Method: name backups one by
-    /// one, remove the oldest, and check each new name sorts last.
     #[test]
     fn unique_dir_names_sort_after_the_same_second() {
         let tmp = tempfile::tempdir().unwrap();
@@ -443,9 +414,6 @@ mod tests {
         );
     }
 
-    /// Goal: rotation must retain exactly the newest `keep` backups and delete the
-    /// oldest. Method: create twelve timestamp-named backup dirs, prune to ten,
-    /// and assert the two oldest are gone and the newest survive.
     #[test]
     fn rotation_keeps_newest_n() {
         crate::rt::test_runtime(async {
@@ -471,10 +439,6 @@ mod tests {
         });
     }
 
-    /// Goal: only real backups (directories with a manifest) are counted for
-    /// rotation, never stray files or half-written directories. Method: populate a
-    /// backups dir with one valid backup, a manifest-less directory, and a loose
-    /// file, then assert only the valid one is returned.
     #[test]
     fn valid_backup_dirs_ignores_non_backups() {
         let tmp = tempfile::tempdir().unwrap();
@@ -495,9 +459,6 @@ mod tests {
         assert_eq!(dirs[0].file_name().unwrap(), "2026-07-12T10-00-00");
     }
 
-    /// Goal: manual and automatic backups list together, newest first, and each
-    /// rotation sees only its own. Method: interleave timestamps across both
-    /// directories and check the merged order and each directory's own list.
     #[test]
     fn all_backup_dirs_merges_both_rotations_newest_first() {
         let tmp = tempfile::tempdir().unwrap();
@@ -522,9 +483,6 @@ mod tests {
         assert!(all_backup_dirs(&tmp.path().join("missing")).is_empty());
     }
 
-    /// Goal: credential files are captured only when secrets are opted in. Method:
-    /// build the default source list both ways and assert `.passwd`/`.tokens`
-    /// appear only with the flag.
     #[test]
     fn default_sources_adds_secrets_only_when_opted_in() {
         let paths: Vec<PathBuf> = default_sources(false).into_iter().map(|s| s.path).collect();
@@ -556,10 +514,6 @@ mod tests {
         assert!(with.iter().any(|n| n == ".tokens"));
     }
 
-    /// Goal: an opted-in backup captures secrets, records the flag, and its
-    /// archive extracts to the same files (secrets included) nested under the
-    /// backup name. Method: run `create_backup` with secrets + archive, inspect
-    /// the directory and manifest, then unpack the archive.
     #[test]
     fn create_backup_with_secrets_and_archive() {
         crate::rt::test_runtime(async {

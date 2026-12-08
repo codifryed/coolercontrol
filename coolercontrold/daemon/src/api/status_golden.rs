@@ -227,7 +227,6 @@ fn gpu_statuses() -> (Status, Vec<Status>) {
     (init, pushes)
 }
 
-/// A GPU tick reporting `load` and `freq`, and `power` when `watts` is given.
 fn gpu_status(at_utc: &str, load: f64, freq: u32, watts: Option<f64>) -> Status {
     let mut channels = Vec::with_capacity(3);
     channels.push(duty("load", load));
@@ -277,7 +276,6 @@ pub fn fixture() -> Fixture {
     }
 }
 
-/// What `/devices` reports for the fixture, for the Prometheus labels.
 pub fn device_dtos(fixture: &Fixture) -> Vec<DeviceDto> {
     fixture
         .all_devices
@@ -286,7 +284,6 @@ pub fn device_dtos(fixture: &Fixture) -> Vec<DeviceDto> {
         .collect()
 }
 
-/// Every status query the API offers, answered by a real status actor over the fixture.
 pub struct Responses {
     #[cfg(feature = "gated-tests")]
     pub all: Vec<DeviceStatusDto>,
@@ -355,12 +352,7 @@ pub fn responses(fixture: &Fixture) -> Responses {
     answered.into_inner().expect("every query was answered")
 }
 
-// ---------------------------------------------------------------------------------------------
-// Expected bytes
-// ---------------------------------------------------------------------------------------------
-
-/// Today's rendering of an instant: chrono's serialization of the `DateTime<Local>` the
-/// repositories stamp.
+/// Chrono's serialization of the `DateTime<Local>` the repositories stamp.
 #[cfg(feature = "gated-tests")]
 fn timestamp_json(at: DateTime<Local>) -> String {
     serde_json::to_string(&at).expect("timestamps serialize")
@@ -510,8 +502,7 @@ fn to_json<T: serde::Serialize>(value: &T) -> String {
     serde_json::to_string(value).expect("status DTOs serialize")
 }
 
-/// Whether the actor answered with the hwmon device first. `AllDevices` iteration order is not
-/// part of the contract, so the expected response follows it.
+/// `AllDevices` iteration order is not part of the contract, so the expected response follows it.
 #[cfg(feature = "gated-tests")]
 fn hwmon_first(devices: &[DeviceStatusDto], fixture: &Fixture) -> bool {
     assert_eq!(devices.len(), 2, "one answer per fixture device");
@@ -547,9 +538,7 @@ fn assert_response(
 #[test]
 #[cfg(feature = "gated-tests")]
 fn fixture_timestamps_cover_every_precision() {
-    // Goal: the fixture really exercises every timestamp shape chrono can print, so the
-    // golden tests below pin all of them. Method: count the fraction digits of each expected
-    // timestamp string; the offset suffix is zone dependent and is left out.
+    // The offset suffix is zone dependent, so only the fraction digits are counted.
     let fraction_digits = |utc: &str| {
         let rendered = timestamp_json(at(utc));
         let seconds_end = rendered.find(':').unwrap() + 6;
@@ -568,8 +557,6 @@ fn fixture_timestamps_cover_every_precision() {
 #[test]
 #[cfg(feature = "gated-tests")]
 fn rest_all_is_golden() {
-    // Goal: `{all: true}` returns every entry of every device byte for byte. Method: compare
-    // the response with the expected JSON in both device orders.
     let fixture = fixture();
     let responses = responses(&fixture);
     let hwmon = device_json("Hwmon", &fixture.hwmon_uid, &hwmon_entries());
@@ -580,9 +567,8 @@ fn rest_all_is_golden() {
 #[test]
 #[cfg(feature = "gated-tests")]
 fn rest_since_keeps_entries_strictly_after_the_margin() {
-    // Goal: `since` keeps exactly the entries stamped after `since + 200 ms`, judged entry by
-    // entry, so `T6` (a wall clock step back) is dropped even though a later entry passes.
-    // Method: `since + 200 ms` equals `T4`, which must be excluded too.
+    // Judged entry by entry: `T6` (a wall clock step back) is dropped even though a later entry
+    // passes. `since + 200 ms` equals `T4`, which must be excluded too.
     let fixture = fixture();
     let responses = responses(&fixture);
     let hwmon = device_json(
@@ -597,7 +583,6 @@ fn rest_since_keeps_entries_strictly_after_the_margin() {
 #[test]
 #[cfg(feature = "gated-tests")]
 fn rest_recent_is_golden() {
-    // Goal: the default query returns only each device's newest entry. Method: compare bytes.
     let fixture = fixture();
     let responses = responses(&fixture);
     let hwmon = device_json("Hwmon", &fixture.hwmon_uid, &[entry_json(at(T7), HWMON_T7)]);
@@ -608,8 +593,6 @@ fn rest_recent_is_golden() {
 #[test]
 #[cfg(feature = "gated-tests")]
 fn rest_device_all_and_recent_are_golden() {
-    // Goal: the per-device routes return the same entries as the all-device ones. Method:
-    // compare bytes for the hwmon device.
     let fixture = fixture();
     let responses = responses(&fixture);
     assert_same_bytes(
@@ -622,7 +605,6 @@ fn rest_device_all_and_recent_are_golden() {
         &device_json("Hwmon", &fixture.hwmon_uid, &[entry_json(at(T7), HWMON_T7)]),
         "device recent",
     );
-    // The all-device answer agrees with the per-device one.
     assert_same_bytes(
         &to_json(by_uid(&responses.all, &fixture.hwmon_uid)),
         &to_json(&responses.hwmon_all),
@@ -633,10 +615,6 @@ fn rest_device_all_and_recent_are_golden() {
 #[test]
 #[cfg(feature = "gated-tests")]
 fn rest_channel_all_and_recent_are_golden() {
-    // Goal: the per-channel routes keep every entry's timestamp and only the named temp or
-    // channel, which is omitted where it was not reported. An unknown name keeps bare
-    // timestamps. Method: compare bytes for a channel, a temp, the newest entry and an
-    // unknown name.
     let fixture = fixture();
     let responses = responses(&fixture);
 
@@ -698,8 +676,6 @@ fn rest_channel_all_and_recent_are_golden() {
 #[test]
 #[cfg(feature = "gated-tests")]
 fn sse_status_frame_is_golden() {
-    // Goal: the SSE `status` frame carries the recent response unchanged. Method: render the
-    // frame through axum's SSE body and compare the wire bytes in both device orders.
     let fixture = fixture();
     let responses = responses(&fixture);
     let hwmon_first = hwmon_first(&responses.recent, &fixture);
@@ -727,9 +703,7 @@ fn sse_status_frame_is_golden() {
 
 #[test]
 fn grpc_status_is_golden() {
-    // Goal: gRPC `Status` lists the newest entry's temps then channels in entry order, and picks
-    // one metric per channel: speed if duty or rpm is present, else watts, else MHz, else none.
-    // Method: compare the Debug rendering, which also matches NaN.
+    // Compared by Debug rendering, which also matches NaN.
     let fixture = fixture();
     let responses = responses(&fixture);
     let actual: Vec<models::v1::Status> = responses.hwmon_recent.into();

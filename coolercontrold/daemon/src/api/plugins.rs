@@ -25,7 +25,6 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use tower_serve_static::include_file;
 
-/// Content-Security-Policy for plugin UI responses.
 /// `connect-src 'none'` forces plugins to use the pluginFetch relay for all network access.
 /// `sandbox allow-scripts` keeps a plugin page out of the daemon's origin however it is
 /// loaded, not only inside the UI's sandboxed frame.
@@ -208,6 +207,7 @@ pub async fn get_ui_files(
         axum::http::HeaderName::from_static("content-security-policy"),
         frame_policy.plugin_csp,
     );
+    // A cached page would keep its old policy, so the HTML revalidates.
     if is_html {
         headers.insert(
             axum::http::header::CACHE_CONTROL,
@@ -218,15 +218,14 @@ pub async fn get_ui_files(
 }
 
 /// The spec's `pattern` for what [`sanitize_file_path`] accepts: relative, no `.` or `..`
-/// segment, no NUL, and a last segment with an extension. Stricter only on empty segments,
-/// which the sanitizer drops. No lookaheads, so every client's regex engine reads it.
+/// segment, no NUL, and a last segment with an extension. Stricter only on empty and inner `.`
+/// segments, which `Path::components` drops. No lookaheads, so every client's regex engine
+/// reads it.
 pub const PLUGIN_FILE_PATH_PATTERN: &str = concat!(
     r"^(([^/\x00.][^/\x00]*|\.[^/\x00.][^/\x00]*|\.\.[^/\x00]+)/)*",
     r"([^/\x00.][^/\x00]*\.[^/\x00]*|\.\.[^/\x00]+|\.[^/\x00.][^/\x00]*\.[^/\x00]*)$",
 );
 
-/// Sanitize a relative file path for safe use in serving plugin UI files.
-/// Rejects absolute paths, directory traversal, null bytes, and paths without extensions.
 fn sanitize_file_path(file_path: &str) -> Result<PathBuf, CCError> {
     if file_path.contains('\0') {
         return Err(invalid_file_path());
@@ -235,7 +234,6 @@ fn sanitize_file_path(file_path: &str) -> Result<PathBuf, CCError> {
     if path.is_absolute() {
         return Err(invalid_file_path());
     }
-    // Rebuild the path, rejecting any component that is not a normal file/directory name.
     let mut safe_path = PathBuf::new();
     for component in path.components() {
         match component {
@@ -249,7 +247,8 @@ fn sanitize_file_path(file_path: &str) -> Result<PathBuf, CCError> {
     if safe_path.as_os_str().is_empty() {
         return Err(invalid_file_path());
     }
-    // The final component must have a file extension.
+    // ServeFile picks the MIME type from the extension, and this keeps directories and
+    // extensionless files out.
     if safe_path.extension().is_none() {
         return Err(invalid_file_path());
     }
@@ -262,20 +261,17 @@ fn invalid_file_path() -> CCError {
     }
 }
 
-/// Max proxy response body: 10 MB.
 const PROXY_MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
-/// Max proxy request body: 1 MB.
 const PROXY_MAX_REQUEST_BYTES: usize = 1024 * 1024;
-/// Proxy operation timeout in seconds.
 const PROXY_TIMEOUT_SECS: u64 = 30;
 
-// Compile-time validation of proxy limit invariants.
 const _: () = assert!(PROXY_MAX_REQUEST_BYTES > 0);
 const _: () = assert!(PROXY_MAX_RESPONSE_BYTES > 0);
 const _: () = assert!(PROXY_MAX_REQUEST_BYTES <= PROXY_MAX_RESPONSE_BYTES);
 const _: () = assert!(PROXY_TIMEOUT_SECS > 0);
 
-/// Safe response headers to forward from plugin proxy upstream responses.
+/// An allowlist, so a plugin's upstream cannot set cookies, redirect, or open CORS on the
+/// daemon's origin.
 const PROXY_ALLOWED_RESPONSE_HEADERS: &[&str] = &[
     "content-type",
     "content-length",
@@ -285,9 +281,6 @@ const PROXY_ALLOWED_RESPONSE_HEADERS: &[&str] = &[
     "last-modified",
 ];
 
-/// Reverse-proxy a request to a plugin's local HTTP server.
-/// Maps `/plugins/{plugin_id}/data/{*data_path}` to `http://127.0.0.1:{port}/{data_path}`.
-/// The plugin must declare `[proxy] enabled = true` and `port = N` in its manifest.
 pub async fn proxy_plugin_data(
     Path(path): Path<PluginDataPath>,
     State(AppState { plugin_handle, .. }): State<AppState>,
@@ -310,7 +303,6 @@ pub async fn proxy_plugin_data(
             msg: format!("Plugin '{}' has no proxy configured", path.plugin_id),
         })?;
 
-    // Build the upstream path, preserving query string from the original request.
     let upstream_path = {
         let query = request
             .uri()
@@ -327,7 +319,6 @@ pub async fn proxy_plugin_data(
         .cloned();
     let body_bytes = collect_proxy_body(ProxyBody::Request, request.into_body()).await?;
 
-    // The upstream connection and response are wrapped in a timeout.
     tokio::time::timeout(
         Duration::from_secs(PROXY_TIMEOUT_SECS),
         proxy_upstream(port, &upstream_path, method, auth_header, body_bytes),
@@ -338,7 +329,6 @@ pub async fn proxy_plugin_data(
     })?
 }
 
-/// Execute the upstream proxy connection, send the request, and build the response.
 async fn proxy_upstream(
     port: u16,
     upstream_path: &str,
@@ -357,8 +347,7 @@ async fn proxy_upstream(
         .map_err(|e| CCError::ExternalError {
             msg: format!("Plugin proxy handshake failed: {e}"),
         })?;
-    // Drive the connection in the background.
-    // Uses tokio::spawn (not spawn_local) because axum handlers run outside a LocalSet.
+    // tokio::spawn, not spawn_local: axum handlers run outside a LocalSet.
     tokio::spawn(async move {
         let _ = conn.await;
     });
@@ -530,9 +519,8 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     use tokio_util::sync::CancellationToken;
 
-    /// Goal: a failed start has to say why, since the message is all the UI can show.
-    /// Method: an error built the way the controller builds one, and one that carries an
-    /// API error, which must keep its own status rather than become an internal error.
+    /// The message is all the UI can show. An API error must keep its own status rather than
+    /// become an internal error.
     #[test]
     fn lifecycle_errors_keep_their_cause() {
         use anyhow::Context;
@@ -556,7 +544,6 @@ mod tests {
         );
     }
 
-    /// The spec's file path pattern against the sanitizer the route runs.
     // Random inputs differ per run, so these run in CI only, not in distro builds.
     #[cfg(feature = "gated-tests")]
     mod file_path_pattern_properties {
@@ -571,7 +558,6 @@ mod tests {
         proptest! {
             #![proptest_config(crate::property::config())]
 
-            /// Goal: the spec never promises a path the route refuses.
             #[test]
             fn pattern_accepts_only_sanitized_paths(path in "[a./\\x00]{0,12}") {
                 if PATTERN.is_match(&path) {
@@ -579,8 +565,8 @@ mod tests {
                 }
             }
 
-            /// Goal: without empty or `.` segments, which the sanitizer silently drops, the
-            /// pattern and the route accept the same paths.
+            /// Empty and `.` segments are left out: the sanitizer silently drops them, so the
+            /// pattern is stricter there.
             #[test]
             fn pattern_matches_the_sanitizer(
                 segments in prop::collection::vec("[a.\\x00]{1,4}", 1..4),
@@ -600,7 +586,6 @@ mod tests {
 
     #[test]
     fn test_sanitize_file_path_valid_simple() {
-        // A simple file at the root of the ui directory.
         let result = sanitize_file_path("index.html");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), PathBuf::from("index.html"));
@@ -608,7 +593,6 @@ mod tests {
 
     #[test]
     fn test_sanitize_file_path_valid_with_multiple_dots() {
-        // Files with multiple dots in the name are valid.
         let result = sanitize_file_path("app.bundle.js");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), PathBuf::from("app.bundle.js"));
@@ -616,7 +600,6 @@ mod tests {
 
     #[test]
     fn test_sanitize_file_path_valid_nested() {
-        // Nested paths inside the ui directory are now supported.
         let result = sanitize_file_path("assets/app.js");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), PathBuf::from("assets/app.js"));
@@ -624,7 +607,6 @@ mod tests {
 
     #[test]
     fn test_sanitize_file_path_valid_deeply_nested() {
-        // Multiple levels of nesting are valid.
         let result = sanitize_file_path("assets/css/style.css");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), PathBuf::from("assets/css/style.css"));
@@ -632,34 +614,31 @@ mod tests {
 
     #[test]
     fn test_sanitize_file_path_rejects_absolute() {
-        // Absolute paths must be rejected to prevent serving arbitrary files.
         assert!(sanitize_file_path("/etc/passwd").is_err());
         assert!(sanitize_file_path("/home/user/file.txt").is_err());
     }
 
     #[test]
     fn test_sanitize_file_path_rejects_traversal() {
-        // Directory traversal must be rejected entirely (not stripped).
+        // Rejected, not stripped.
         assert!(sanitize_file_path("../../../etc/passwd.txt").is_err());
         assert!(sanitize_file_path("assets/../../../etc/shadow.txt").is_err());
     }
 
     #[test]
     fn test_sanitize_file_path_rejects_dot_segment() {
-        // Current directory segments are rejected to keep paths canonical.
+        // Only a leading `.` survives `Path::components`; inner ones are dropped, not refused.
         assert!(sanitize_file_path("./index.html").is_err());
     }
 
     #[test]
     fn test_sanitize_file_path_rejects_no_extension() {
-        // Files without extensions are rejected for safety.
         assert!(sanitize_file_path("noextension").is_err());
         assert!(sanitize_file_path("Makefile").is_err());
     }
 
     #[test]
     fn test_sanitize_file_path_rejects_empty() {
-        // An empty path is invalid.
         assert!(sanitize_file_path("").is_err());
     }
 
@@ -671,7 +650,7 @@ mod tests {
 
     #[test]
     fn test_sanitize_file_path_hidden_file_with_extension() {
-        // Hidden files with extensions are valid (some build tools produce these).
+        // Some build tools produce hidden files with extensions.
         let result = sanitize_file_path(".hidden.txt");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), PathBuf::from(".hidden.txt"));
@@ -689,14 +668,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_proxy_body_size_under_limit() {
-        // Body within limit should succeed.
         let bytes = collect_proxy_body(ProxyBody::Response, body_of_len(1024)).await;
         assert_eq!(bytes.unwrap().len(), 1024);
     }
 
     #[tokio::test]
     async fn test_proxy_body_size_at_limit() {
-        // Body exactly at limit should succeed.
         let body = body_of_len(PROXY_MAX_RESPONSE_BYTES);
         let bytes = collect_proxy_body(ProxyBody::Response, body).await;
         assert_eq!(bytes.unwrap().len(), PROXY_MAX_RESPONSE_BYTES);
@@ -704,7 +681,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_proxy_body_size_over_limit() {
-        // A response past the limit is the plugin's failure: 502.
         let body = body_of_len(PROXY_MAX_RESPONSE_BYTES + 1);
         let result = collect_proxy_body(ProxyBody::Response, body).await;
         assert!(matches!(result, Err(CCError::ExternalError { .. })));
@@ -712,7 +688,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_proxy_request_body_size_limit() {
-        // A request past the tighter request limit is the client's mistake: 400.
         let body = body_of_len(PROXY_MAX_REQUEST_BYTES + 1);
         assert!(matches!(
             collect_proxy_body(ProxyBody::Request, body).await,
@@ -723,9 +698,8 @@ mod tests {
         assert_eq!(bytes.unwrap().len(), PROXY_MAX_REQUEST_BYTES);
     }
 
-    /// Goal: a plugin streaming past the response cap is cut off as it streams, not buffered
-    /// until it stops. Method: a loopback upstream sends a chunked body past the cap, then
-    /// stalls without ending it; the proxy must answer 502 well inside the guard.
+    /// The upstream stalls without ending its body, so only a cap enforced while streaming
+    /// answers inside the guard.
     #[cfg(feature = "gated-tests")]
     #[tokio::test]
     async fn proxy_rejects_a_streaming_response_over_the_cap() {
@@ -760,7 +734,6 @@ mod tests {
 
     #[test]
     fn test_proxy_response_header_filtering() {
-        // Verify that only allowlisted headers pass through the proxy filter.
         use axum::http::header::HeaderName;
         use axum::http::HeaderMap;
 
@@ -790,7 +763,6 @@ mod tests {
 
     #[test]
     fn test_plugin_csp_contains_required_directives() {
-        // Verify all security-critical CSP directives are present.
         assert!(PLUGIN_CONTENT_SECURITY_POLICY.contains("default-src 'none'"));
         assert!(PLUGIN_CONTENT_SECURITY_POLICY.contains("script-src 'self'"));
         assert!(PLUGIN_CONTENT_SECURITY_POLICY.contains("connect-src 'none'"));
@@ -800,9 +772,8 @@ mod tests {
         assert!(PLUGIN_CONTENT_SECURITY_POLICY.contains("base-uri 'none'"));
     }
 
-    /// Goal: a plugin page never runs in the daemon's origin, where it would hold the user's
-    /// session, and cannot open a window or leave its frame. Method: the policy sandboxes
-    /// with scripts allowed and nothing else.
+    /// A plugin page in the daemon's origin would hold the user's session. The sandbox also
+    /// keeps it from opening a window or leaving its frame.
     #[test]
     fn plugin_csp_sandboxes_with_scripts_only() {
         let sandbox = PLUGIN_CONTENT_SECURITY_POLICY
@@ -811,9 +782,8 @@ mod tests {
         assert_eq!(sandbox, Some("sandbox allow-scripts"));
     }
 
-    /// What the real handler answers each of a plugin's UI `files` with. Runs on the
-    /// sidecar, as the servers do, since the file service needs its reactor. Nothing is
-    /// asserted there: a panic would take the shared test sidecar down with it.
+    /// Runs on the sidecar, as the servers do, since the file service needs its reactor.
+    /// Nothing is asserted there: a panic would take the shared test sidecar down with it.
     #[cfg(feature = "gated-tests")]
     async fn ui_file_responses(
         state: AppState,
@@ -844,7 +814,6 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     const PLUGIN_ID: &str = "test-plugin";
 
-    /// A plugin with a UI under `plugin_dir`, known to a controller that manages no services.
     #[cfg(feature = "gated-tests")]
     fn controller_with_ui(plugin_dir: &std::path::Path) -> PluginController {
         let ui_dir = plugin_dir.join("ui");
@@ -872,10 +841,8 @@ mod tests {
         controller
     }
 
-    /// Goal: the UI frames a plugin page, and a browser checks every ancestor, so once the UI
-    /// is embedded the page must admit the same ancestors or it renders blank. Method: the
-    /// real handler over a plugin on disk, with and without a configured ancestor. Without
-    /// one the policy is the baseline, byte for byte.
+    /// A browser checks every ancestor, so once the UI is embedded the plugin page must admit
+    /// the same ancestors or it renders blank.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -918,10 +885,7 @@ mod tests {
         });
     }
 
-    /// Goal: a browser renders more than HTML as a document, SVG among them, and one served
-    /// without the policy would run its scripts in the daemon's origin. Method: the real
-    /// handler over a plugin on disk, with and without a configured ancestor, since the
-    /// policy differs between the two. Every file carries the page's policy.
+    /// With and without a configured ancestor, since the policy differs between the two.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -964,9 +928,6 @@ mod tests {
         });
     }
 
-    /// Goal: a plugin page revalidates on every load, so a plugin update shows at once.
-    /// Method: the real handler over a plugin on disk; the page carries exactly `no-cache`,
-    /// and a script carries no cache policy of its own.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -996,9 +957,6 @@ mod tests {
         });
     }
 
-    /// Goal: the plugin library revalidates for the cost of a 304 instead of being
-    /// heuristically cached across an upgrade. Method: fetch it, require the validator and
-    /// `no-cache`, then send the validator back and require an empty 304 that keeps both.
     #[tokio::test]
     async fn test_plugin_lib_revalidates() {
         use axum::http::header::{IF_MODIFIED_SINCE, LAST_MODIFIED};

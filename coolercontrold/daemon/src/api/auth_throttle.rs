@@ -19,8 +19,7 @@ use std::ops::Not;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Failures a peer may accumulate before backoff begins. Generous enough that a human
-/// mistyping a password never notices it.
+/// Generous enough that a human mistyping a password never notices it.
 pub const FAILURE_THRESHOLD: u32 = 5;
 const BASE_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
@@ -49,7 +48,6 @@ static REMOTE_BREAKER: LazyLock<RemoteBreaker> = LazyLock::new(RemoteBreaker::ne
 #[derive(Debug)]
 struct PeerFailures {
     count: u32,
-    /// When the current backoff expires. `None` while still under the threshold.
     blocked_until: Option<Instant>,
     last_seen: Instant,
 }
@@ -68,21 +66,16 @@ impl AuthThrottle {
         }
     }
 
-    /// Remaining backoff for `peer`, or `None` if it may attempt authentication now.
-    ///
     /// A backoff that expires exactly at `now` counts as lapsed: reporting zero
     /// remaining would reject the request while telling the caller to retry immediately.
     pub fn blocked_for(&self, peer: PeerKey, now: Instant) -> Option<Duration> {
         Self::remaining(&self.lock(), peer, now)
     }
 
-    /// Admits an attempt and charges it as a failure at once, or refuses it with the
-    /// backoff remaining.
-    ///
     /// Charging on arrival rather than on the verdict closes two gaps. Concurrent requests
     /// would all pass a check made before any of them finished, and a request whose future
     /// is dropped, by a client reset or the timeout layer, never reaches a verdict at all
-    /// while its hash still runs. The returned `Attempt` settles the charge.
+    /// while its hash still runs.
     pub fn admit(&self, peer: PeerKey, now: Instant) -> Result<Attempt<'_>, Duration> {
         let mut peers = self.lock();
         if let Some(remaining) = Self::remaining(&peers, peer, now) {
@@ -103,8 +96,6 @@ impl AuthThrottle {
         self.lock().remove(&peer);
     }
 
-    /// Takes back one charge for an attempt that reached no verdict.
-    ///
     /// Never extends a block: the refunded charge may be the one that set it, and its
     /// replacement deadline is measured from now rather than from the charge.
     fn refund(&self, peer: PeerKey, now: Instant) {
@@ -159,7 +150,7 @@ impl AuthThrottle {
     /// Reclaims space only under capacity pressure, leaving room for one insert.
     ///
     /// Expired entries are harmless until then: `blocked_for` already reads a lapsed
-    /// backoff as unblocked, and `record_failure` resets a stale streak before counting.
+    /// backoff as unblocked, and `charge` resets a stale streak before counting.
     fn evict(peers: &mut HashMap<PeerKey, PeerFailures>, now: Instant) {
         if peers.len() < MAX_TRACKED_PEERS {
             return;
@@ -192,8 +183,8 @@ impl Default for AuthThrottle {
     }
 }
 
-/// A charged attempt, settled once its verdict is known. Dropping it unsettled keeps the
-/// charge: a request abandoned mid-flight still spent a hash.
+/// Dropping it unsettled keeps the charge: a request abandoned mid-flight still spent a
+/// hash.
 #[derive(Debug)]
 #[must_use]
 pub struct Attempt<'a> {
@@ -202,8 +193,6 @@ pub struct Attempt<'a> {
 }
 
 impl Attempt<'_> {
-    /// A rejection keeps the charge already taken, a success clears the streak, and no
-    /// verdict at all refunds it.
     pub fn settle(self, outcome: Option<CredentialOutcome>, now: Instant) {
         match outcome {
             Some(CredentialOutcome::Rejected) => {}
@@ -213,9 +202,7 @@ impl Attempt<'_> {
     }
 }
 
-/// Backoff owed after `count` consecutive failures, or `None` while under the threshold.
-/// Doubles per failure past the threshold and saturates at `MAX_BACKOFF`. `const` so the
-/// breaker can size its threshold against it at compile time.
+/// `const` so the breaker can size its threshold against it at compile time.
 const fn backoff_for(count: u32) -> Option<Duration> {
     let Some(over_threshold) = count.checked_sub(FAILURE_THRESHOLD) else {
         return None;
@@ -239,7 +226,7 @@ const fn backoff_for(count: u32) -> Option<Duration> {
 }
 
 /// The most rejected attempts one key fits in `window`, retrying the moment each backoff
-/// lapses. Bounded: past the threshold every attempt adds at least `BASE_BACKOFF`.
+/// lapses.
 pub const fn max_attempts_within(window: Duration) -> u32 {
     let mut elapsed = Duration::ZERO;
     let mut attempts = 0_u32;
@@ -252,8 +239,6 @@ pub const fn max_attempts_within(window: Duration) -> u32 {
     attempts
 }
 
-/// The client, keyed by network. See `PeerKey`.
-///
 /// `X-Forwarded-For` is honoured only through `ClientAddr`, which reads it solely from a
 /// configured trusted proxy: from anyone else it is attacker-controlled, and would let one
 /// peer spend another's budget. Behind an unlisted proxy this collapses to the proxy's own
@@ -294,7 +279,6 @@ pub enum CredentialOutcome {
     Rejected,
 }
 
-/// Records a verdict on the response, for the throttle to read once it unwinds.
 pub fn mark(mut response: Response, outcome: CredentialOutcome) -> Response {
     response.extensions_mut().insert(outcome);
     response
@@ -313,10 +297,7 @@ fn outcome_for(status: StatusCode) -> Option<CredentialOutcome> {
     }
 }
 
-/// Throttles a route whose handler checks the admin password: `/login`, and `/set-passwd`
-/// inside its session check.
-///
-/// Scoped to these routes rather than to the `Basic` scheme. A reverse proxy doing HTTP
+/// Scoped to the password routes rather than to the `Basic` scheme. A reverse proxy doing HTTP
 /// Basic auth forwards `Authorization: Basic` on every request, and none of those guess
 /// the daemon's password. A request with no `Authorization` at all is refused by the
 /// extractor before any hashing, so it is not an attempt either.
@@ -337,8 +318,6 @@ pub async fn password_throttle_middleware(request: Request, next: Next) -> Respo
     response
 }
 
-/// Everything a password attempt is charged to: its peer's budget, and the remote breaker
-/// unless it comes from this host or from a key that recently proved the password.
 #[derive(Debug)]
 #[must_use]
 pub struct PasswordAdmission<'a> {
@@ -384,7 +363,6 @@ impl<'a> PasswordAdmission<'a> {
         }
     }
 
-    /// Loopback never enters the breaker, and a known-good key bypasses it.
     fn skips_breaker(breaker: &RemoteBreaker, peer: PeerKey, now: Instant) -> bool {
         if peer == PeerKey::Loopback {
             return true;
@@ -392,7 +370,6 @@ impl<'a> PasswordAdmission<'a> {
         breaker.is_known_good(peer, now)
     }
 
-    /// A remote success also makes its key known-good.
     pub fn settle(self, outcome: Option<CredentialOutcome>, now: Instant) {
         if self.breaker_charge.is_some() {
             debug_assert!(self.peer != PeerKey::Loopback, "loopback skips the breaker");
@@ -410,9 +387,6 @@ impl<'a> PasswordAdmission<'a> {
     }
 }
 
-/// Charges a legacy token check to `peer` as it arrives, or refuses it while the peer is in
-/// token backoff.
-///
 /// Only the argon2 pass is charged up front. Its waiter slots are shared by every peer, so
 /// a request dropped mid-hash would otherwise hold one without ever reaching a verdict. The
 /// digest pass stays check-then-record, so a burst of valid tokens is never refused.
@@ -424,9 +398,7 @@ pub fn admit_legacy_token_check(peer: PeerKey, now: Instant) -> Result<Attempt<'
         .map_err(too_many_attempts_error)
 }
 
-/// Rejects peers in token backoff before validation runs, then records the verdict the
-/// auth layers marked on the response. A legacy check is settled by the auth layer itself
-/// and left unmarked.
+/// A legacy check is settled by the auth layer itself and left unmarked.
 pub async fn token_throttle_middleware(request: Request, next: Next) -> Response {
     if presents_bearer_token(&request).not() {
         return next.run(request).await;
@@ -442,22 +414,20 @@ pub async fn token_throttle_middleware(request: Request, next: Next) -> Response
     response
 }
 
-/// Password failures on record for `peer`, for tests of the router's wiring.
 #[cfg(test)]
 pub fn password_failures(peer: std::net::IpAddr) -> Option<u32> {
     let key = PeerKey::from_ip(peer);
     PASSWORD_THROTTLE.lock().get(&key).map(|entry| entry.count)
 }
 
-/// Token failures on record for `peer`, for tests of the auth layers.
 #[cfg(test)]
 pub fn token_failures(peer: std::net::IpAddr) -> Option<u32> {
     let key = PeerKey::from_ip(peer);
     TOKEN_THROTTLE.lock().get(&key).map(|entry| entry.count)
 }
 
-/// Applies a response's verdict, if it carries one, to the peer that produced it. Never the
-/// status: `/handshake` answers 200 with any token, which would let a guesser clear its streak.
+/// Reads the mark, never the status: `/handshake` answers 200 with any token, which would let
+/// a guesser clear its streak.
 fn record(throttle: &AuthThrottle, peer: PeerKey, response: &Response, now: Instant) {
     match response.extensions().get::<CredentialOutcome>() {
         Some(CredentialOutcome::Rejected) => throttle.record_failure(peer, now),
@@ -509,8 +479,6 @@ mod tests {
         request
     }
 
-    /// Goal: only requests that actually present credentials are throttled, so a UI
-    /// polling with an expired session cookie cannot lock its own user out.
     #[test]
     fn only_credentialed_requests_are_throttled() {
         assert!(presents_credentials(&request_with(
@@ -521,8 +489,6 @@ mod tests {
         assert!(presents_credentials(&request_with(None, None)).not());
     }
 
-    /// Goal: the token budget gates exactly the requests that reach token validation. A
-    /// `Basic` header is not a token, whatever route it lands on.
     #[test]
     fn only_bearer_requests_are_token_throttled() {
         assert!(presents_bearer_token(&request_with(
@@ -534,8 +500,6 @@ mod tests {
         assert!(presents_bearer_token(&request_with(None, None)).not());
     }
 
-    /// Both middlewares wired as the router wires them, around stub handlers standing in for
-    /// a password route and for routes whose auth layer marks a token verdict.
     fn wired_app() -> axum::Router {
         use axum::middleware::from_fn;
         use axum::routing::{get, post};
@@ -594,8 +558,6 @@ mod tests {
         throttle.lock().get(&key).map(|entry| entry.count)
     }
 
-    /// Goal: password failures block further password attempts but never a valid token from
-    /// the same peer, and that token's success leaves the password streak intact.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn password_failures_leave_token_requests_alone() {
@@ -622,8 +584,6 @@ mod tests {
         assert_eq!(failures(&TOKEN_THROTTLE, peer), None);
     }
 
-    /// Goal: token failures are throttled on their own budget, which leaves the peer free to
-    /// log in with a password.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn token_failures_leave_password_attempts_alone() {
@@ -645,8 +605,6 @@ mod tests {
         assert_eq!(failures(&PASSWORD_THROTTLE, peer), Some(1));
     }
 
-    /// Goal: a `Basic` header on a route that checks no password is neither counted nor
-    /// blocked, so a proxy doing HTTP Basic auth cannot throttle the UI behind it.
     #[tokio::test]
     async fn basic_on_other_routes_is_not_a_password_attempt() {
         let peer = wired_peer(12);
@@ -660,8 +618,6 @@ mod tests {
         assert_eq!(failures(&TOKEN_THROTTLE, peer), None);
     }
 
-    /// Goal: a password route called with no credentials at all is not an attempt, since the
-    /// extractor refuses it before any hashing.
     #[tokio::test]
     async fn password_route_without_credentials_is_not_counted() {
         let peer = wired_peer(13);
@@ -674,8 +630,6 @@ mod tests {
         assert_eq!(failures(&PASSWORD_THROTTLE, peer), None);
     }
 
-    /// Goal: the peer key comes from the kernel-reported address, and is absent rather
-    /// than guessed when the server was built without connect info.
     #[test]
     fn peer_key_reads_connect_info_only() {
         let address = SocketAddr::from(([192, 168, 1, 50], 40000));
@@ -686,8 +640,6 @@ mod tests {
         assert_eq!(peer_key(&request_with(Some("Bearer cc_x"), None)), None);
     }
 
-    /// Goal: a client resolved behind a trusted proxy is the key, not the proxy the TCP
-    /// connection came from.
     #[test]
     fn resolved_client_address_is_the_key() {
         let proxy = SocketAddr::from(([127, 0, 0, 1], 40000));
@@ -697,8 +649,7 @@ mod tests {
         assert_eq!(peer_key(&request), Some(PeerKey::from_ip(client)));
     }
 
-    /// Goal: two addresses in one IPv6 /64 spend one budget, so a host cannot dodge its
-    /// backoff by walking its own prefix.
+    /// One /64 is one key, so a host cannot dodge its backoff by walking its own prefix.
     #[test]
     fn one_ipv6_network_shares_a_budget() {
         let throttle = AuthThrottle::new();
@@ -711,8 +662,6 @@ mod tests {
         assert_eq!(throttle.blocked_for(second, now), Some(BASE_BACKOFF));
     }
 
-    /// Goal: `X-Forwarded-For` must never become the key, since a peer could then spend
-    /// another client's budget or dodge its own.
     #[test]
     fn forwarded_for_header_is_ignored() {
         let address = SocketAddr::from(([10, 0, 0, 1], 40000));
@@ -726,8 +675,6 @@ mod tests {
         );
     }
 
-    /// Goal: on a credential-consuming route, a rejection and an acceptance are both
-    /// recognised, and a server fault counts as neither.
     #[test]
     fn credential_route_outcomes_follow_the_status() {
         assert_eq!(
@@ -745,17 +692,12 @@ mod tests {
         assert_eq!(outcome_for(StatusCode::INTERNAL_SERVER_ERROR), None);
     }
 
-    /// Goal: a 429 is no verdict. No handler produces one any more, and one arriving from
-    /// elsewhere says nothing about the password.
     #[test]
     fn too_many_requests_is_not_a_verdict() {
         assert_eq!(outcome_for(StatusCode::TOO_MANY_REQUESTS), None);
         assert_eq!(outcome_for(StatusCode::BAD_REQUEST), None);
     }
 
-    /// Goal: an unmarked response never moves the counter. `/handshake` answers 200
-    /// whatever the `Authorization` header holds, so reading its status as an acceptance
-    /// would let an attacker clear their streak between guesses.
     #[test]
     fn unmarked_responses_are_not_counted() {
         let ok = StatusCode::OK.into_response();
@@ -768,8 +710,6 @@ mod tests {
         );
     }
 
-    /// Goal: a 403 for an under-scoped but valid token clears the streak rather than
-    /// counting, since the credential itself authenticated.
     #[test]
     fn insufficient_scope_is_an_acceptance() {
         let response = mark(
@@ -786,8 +726,6 @@ mod tests {
         );
     }
 
-    /// Goal: the first `FAILURE_THRESHOLD` failures are free, so an honest client that
-    /// mistypes a password a few times is never delayed.
     #[test]
     fn failures_under_the_threshold_do_not_block() {
         let throttle = AuthThrottle::new();
@@ -798,7 +736,6 @@ mod tests {
         assert_eq!(throttle.blocked_for(peer(1), now), None);
     }
 
-    /// Goal: the failure past the threshold starts backoff at the base duration.
     #[test]
     fn first_failure_past_the_threshold_blocks() {
         let throttle = AuthThrottle::new();
@@ -809,8 +746,6 @@ mod tests {
         assert_eq!(throttle.blocked_for(peer(1), now), Some(BASE_BACKOFF));
     }
 
-    /// Goal: backoff doubles per further failure and saturates, so a persistent guesser
-    /// is silenced quickly without the duration ever overflowing.
     #[test]
     fn backoff_doubles_then_saturates() {
         assert_eq!(backoff_for(FAILURE_THRESHOLD), None);
@@ -821,8 +756,6 @@ mod tests {
         assert!(backoff_for(0).is_none());
     }
 
-    /// Goal: the block lapses on its own, so a throttled peer is never locked out
-    /// permanently.
     #[test]
     fn block_expires_after_its_backoff() {
         let throttle = AuthThrottle::new();
@@ -834,7 +767,6 @@ mod tests {
         assert_eq!(throttle.blocked_for(peer(1), now + BASE_BACKOFF), None);
     }
 
-    /// Goal: authenticating successfully clears the streak immediately.
     #[test]
     fn success_clears_the_streak() {
         let throttle = AuthThrottle::new();
@@ -846,8 +778,6 @@ mod tests {
         assert_eq!(throttle.blocked_for(peer(1), now), None);
     }
 
-    /// Goal: one peer's failures never throttle another, which is the whole reason this
-    /// is keyed per peer rather than global.
     #[test]
     fn peers_are_tracked_independently() {
         let throttle = AuthThrottle::new();
@@ -859,8 +789,6 @@ mod tests {
         assert_eq!(throttle.blocked_for(peer(2), now), None);
     }
 
-    /// Goal: a stale streak does not resume days later and block an honest client on its
-    /// first attempt.
     #[test]
     fn stale_streak_resets_after_the_entry_ttl() {
         let throttle = AuthThrottle::new();
@@ -873,8 +801,6 @@ mod tests {
         assert_eq!(throttle.blocked_for(peer(1), later), None);
     }
 
-    /// Goal: the map stays bounded no matter how many distinct peers attack, so the
-    /// throttle cannot be turned into the memory vector it guards against.
     #[test]
     fn tracked_peers_stay_bounded() {
         let throttle = AuthThrottle::new();
@@ -885,8 +811,8 @@ mod tests {
         assert!(throttle.lock().len() <= MAX_TRACKED_PEERS);
     }
 
-    /// Goal: eviction under pressure never drops the peer being recorded, so an attacker
-    /// cannot clear their own streak by flooding the map with fresh addresses.
+    /// Otherwise an attacker could clear their own streak by flooding the map with fresh
+    /// addresses.
     #[test]
     fn eviction_keeps_the_peer_being_recorded() {
         let throttle = AuthThrottle::new();
@@ -898,9 +824,6 @@ mod tests {
         assert!(throttle.lock().contains_key(&last));
     }
 
-    /// Goal: an open route cannot be used to clear a streak. `/handshake` answers 200
-    /// whatever the `Authorization` header holds, so a peer mid-backoff must stay blocked
-    /// across any number of them.
     #[test]
     fn unadjudicated_success_does_not_clear_the_streak() {
         let throttle = AuthThrottle::new();
@@ -917,8 +840,6 @@ mod tests {
         assert_eq!(throttle.blocked_for(peer(1), now), blocked);
     }
 
-    /// Goal: an adjudicated success still clears the streak, so the guard above does not
-    /// leave an honest client throttled after it authenticates.
     #[test]
     fn adjudicated_success_clears_the_streak() {
         let throttle = AuthThrottle::new();
@@ -933,8 +854,6 @@ mod tests {
         assert_eq!(throttle.blocked_for(peer(1), now), None);
     }
 
-    /// Goal: a rejection recorded through the same seam still counts, so the backoff is
-    /// driven by the marker rather than by the status the throttle used to read.
     #[test]
     fn adjudicated_rejection_counts() {
         let throttle = AuthThrottle::new();
@@ -949,9 +868,7 @@ mod tests {
         assert_eq!(throttle.blocked_for(peer(1), now), Some(BASE_BACKOFF));
     }
 
-    /// Goal: concurrent attempts are charged as they arrive, so a burst gets exactly the
-    /// free allowance plus the one that trips the backoff, however many are in flight.
-    /// Method: admissions held unsettled, as they would be while their hashes run.
+    /// Admissions are held unsettled, as they would be while their hashes run.
     #[test]
     fn unsettled_admissions_are_capped() {
         let throttle = AuthThrottle::new();
@@ -962,8 +879,6 @@ mod tests {
         assert!(attempts.last().unwrap().is_err());
     }
 
-    /// Goal: an attempt dropped before its verdict, as by a client reset or the timeout
-    /// layer, stays charged.
     #[test]
     fn dropped_attempt_stays_charged() {
         let throttle = AuthThrottle::new();
@@ -975,8 +890,6 @@ mod tests {
         );
     }
 
-    /// Goal: a rejection keeps its charge, so settled failures accumulate into a backoff
-    /// exactly as recorded failures do.
     #[test]
     fn rejected_attempts_build_the_backoff() {
         let throttle = AuthThrottle::new();
@@ -988,7 +901,7 @@ mod tests {
         assert_eq!(throttle.blocked_for(peer(1), now), Some(BASE_BACKOFF));
     }
 
-    /// Goal: an accepted attempt clears the streak, including charges still in flight.
+    /// A charge still in flight when the streak clears must not revive it.
     #[test]
     fn accepted_attempt_clears_the_streak() {
         let throttle = AuthThrottle::new();
@@ -1009,8 +922,6 @@ mod tests {
         assert!(throttle.lock().get(&peer(1)).is_none());
     }
 
-    /// Goal: an attempt with no verdict, such as an internal error, gives its charge back,
-    /// and the refund lifts a block that charge had set.
     #[test]
     fn refund_returns_the_charge() {
         let throttle = AuthThrottle::new();
@@ -1028,8 +939,6 @@ mod tests {
         );
     }
 
-    /// Goal: a refund never lengthens a block that is already running, even though its
-    /// deadline is recomputed from a later moment.
     #[test]
     fn refund_never_extends_a_block() {
         let throttle = AuthThrottle::new();
@@ -1049,8 +958,6 @@ mod tests {
         assert!(until <= now + blocked + backoff_for(FAILURE_THRESHOLD + 4).unwrap());
     }
 
-    /// Goal: a lone refund leaves nothing behind, so a peer that only ever hit internal
-    /// errors is not tracked at all.
     #[test]
     fn refunding_the_only_charge_forgets_the_peer() {
         let throttle = AuthThrottle::new();
@@ -1059,8 +966,6 @@ mod tests {
         assert!(throttle.lock().get(&peer(1)).is_none());
     }
 
-    /// Goal: the check-then-record race is closed end to end. Concurrent `/login` requests
-    /// through the real middleware, all in flight at once, admit only the allowance.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn concurrent_logins_are_capped_through_the_middleware() {
@@ -1077,10 +982,8 @@ mod tests {
         );
     }
 
-    /// Goal: `SINGLE_KEY_MAX_ATTEMPTS_PER_WINDOW` is what one key really reaches under this
-    /// backoff, so the breaker's threshold keeps a single attacker from tripping it.
-    /// Method: one key retries the moment each backoff lapses for a whole window, every
-    /// attempt rejected, charged to a breaker as the middleware charges it.
+    /// Pins `SINGLE_KEY_MAX_ATTEMPTS_PER_WINDOW` to what one key really reaches, retrying the
+    /// moment each backoff lapses for a whole window.
     #[test]
     fn one_key_through_its_backoff_never_trips_the_breaker() {
         let throttle = AuthThrottle::new();
@@ -1101,7 +1004,6 @@ mod tests {
         assert!(breaker.admit(now).is_ok());
     }
 
-    /// Admissions from distinct remote keys until the breaker refuses one.
     fn trip(throttle: &AuthThrottle, breaker: &RemoteBreaker, now: Instant) {
         for index in 0..1000 {
             let admitted = PasswordAdmission::admit(throttle, breaker, key_for(index + 1), now);
@@ -1113,8 +1015,6 @@ mod tests {
         panic!("the breaker never tripped");
     }
 
-    /// Goal: while the breaker is tripped, this host can still log in and a fresh remote
-    /// key cannot.
     #[test]
     fn loopback_is_admitted_while_the_breaker_is_tripped() {
         let throttle = AuthThrottle::new();
@@ -1125,8 +1025,6 @@ mod tests {
         assert!(PasswordAdmission::admit(&throttle, &breaker, peer(200), now).is_err());
     }
 
-    /// Goal: a remote key that proved the password is admitted while the breaker is
-    /// tripped, and a key that never did is not.
     #[test]
     fn known_good_key_is_admitted_while_the_breaker_is_tripped() {
         let throttle = AuthThrottle::new();
@@ -1140,8 +1038,6 @@ mod tests {
         assert!(PasswordAdmission::admit(&throttle, &breaker, peer(8), now).is_err());
     }
 
-    /// Goal: only a password success makes a key known-good. A rejection or a non-verdict
-    /// does not, and loopback is never recorded since it never needs to be.
     #[test]
     fn only_a_remote_password_success_is_remembered() {
         let throttle = AuthThrottle::new();
@@ -1159,8 +1055,7 @@ mod tests {
         assert!(breaker.is_known_good(PeerKey::Loopback, now).not());
     }
 
-    /// Goal: a valid bearer token never makes its key known-good: tokens can belong to less
-    /// trusted clients than the admin. Method: a token success through the real middleware.
+    /// Tokens can belong to less trusted clients than the admin.
     #[tokio::test]
     async fn token_success_is_not_remembered() {
         let peer = wired_peer(15);
@@ -1172,8 +1067,6 @@ mod tests {
         assert!(REMOTE_BREAKER.is_known_good(key, Instant::now()).not());
     }
 
-    /// Goal: a breaker refusal does not count against the refused peer's own budget, since
-    /// no password was checked.
     #[test]
     fn breaker_refusal_refunds_the_peer() {
         let throttle = AuthThrottle::new();
@@ -1186,8 +1079,6 @@ mod tests {
         assert!(throttle.lock().get(&peer(200)).is_none());
     }
 
-    /// Goal: a peer already in its own backoff is refused before it reaches the breaker,
-    /// so it cannot spend the shared budget.
     #[test]
     fn peer_backoff_is_checked_before_the_breaker() {
         let throttle = AuthThrottle::new();
@@ -1207,8 +1098,6 @@ mod tests {
         }
     }
 
-    /// Goal: a poisoned mutex degrades to "throttle still works" rather than taking
-    /// every subsequent authentication down with it.
     #[test]
     fn poisoned_lock_still_serves() {
         let throttle = AuthThrottle::new();

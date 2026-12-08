@@ -17,10 +17,9 @@ use mime::Mime;
 /// canvas of gigabytes from a few bytes of file.
 const MAX_SOURCE_DIMENSION: u32 = 8192;
 
-/// The most a decoder may allocate for one upload.
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
 
-/// The most frames a GIF may have. Each one is resized and re-encoded while the client waits.
+/// Each frame is resized and re-encoded while the client waits.
 const MAX_GIF_FRAMES: usize = 1000;
 
 /// Browsers play a frame delay at or under this as [`DEFAULT_GIF_FRAME_DELAY_MS`], and GIFs made
@@ -28,7 +27,6 @@ const MAX_GIF_FRAMES: usize = 1000;
 const MIN_GIF_FRAME_DELAY_MS: f64 = 10.;
 const DEFAULT_GIF_FRAME_DELAY_MS: f64 = 100.;
 
-/// How long a frame shows, in seconds, as a browser would play it.
 fn frame_delay_seconds(delay: image::Delay) -> f64 {
     let (numer, denom) = delay.numer_denom_ms();
     let delay_ms = f64::from(numer) / f64::from(denom);
@@ -39,12 +37,11 @@ fn frame_delay_seconds(delay: image::Delay) -> f64 {
     }
 }
 
-/// The most canvas pixels a GIF may decode in total. Every frame decodes to the full canvas, so
-/// frames times canvas size is the work: 517 frames at 1920x1080, 16 at the 8192 square limit.
+/// Every frame decodes to the full canvas, so frames times canvas size is the work: 517 frames
+/// at 1920x1080, 16 at the 8192 square limit.
 /// A GIF past this would not fit a screen's memory after processing anyway.
 const MAX_GIF_DECODED_PIXELS: u64 = 1 << 30;
 
-/// The most frames a GIF with this canvas may have.
 fn max_gif_frames(width: u32, height: u32) -> usize {
     let canvas_pixels = u64::from(width) * u64::from(height);
     let within_budget = MAX_GIF_DECODED_PIXELS / canvas_pixels.max(1);
@@ -53,12 +50,9 @@ fn max_gif_frames(width: u32, height: u32) -> usize {
         .min(MAX_GIF_FRAMES)
 }
 
-/// The most pixels `resize_to_fill` may scale an image to before it crops: what a decode may
-/// allocate, at 4 bytes a pixel.
+/// What a decode may allocate, at 4 bytes a pixel.
 const MAX_FILL_PIXELS: u32 = 64 * 1024 * 1024;
 
-/// Scales an image to cover the screen and crops the overflow, from the center.
-///
 /// `resize_to_fill` scales the whole image before it crops, so a thin image grows huge: 8192x1
 /// covers a 640 square screen at 5,242,880x640, about 13 GB. Such an image is cropped to the
 /// screen's aspect ratio first, which frames it the same but can sample a fraction of a pixel
@@ -85,7 +79,6 @@ fn fill_screen(
         .resize_exact(screen_width, screen_height, filter))
 }
 
-/// Whether covering the screen scales the whole image to at most [`MAX_FILL_PIXELS`].
 fn fill_scales_within_limit(
     width: u32,
     height: u32,
@@ -100,8 +93,7 @@ fn fill_scales_within_limit(
     scaled_pixels <= f64::from(MAX_FILL_PIXELS)
 }
 
-/// The centered part of a `width` by `height` image with the screen's aspect ratio, as
-/// `(x, y, width, height)`. All sizes are at least 1.
+/// Returns `(x, y, width, height)`. All sizes are at least 1.
 fn fill_crop(
     width: u32,
     height: u32,
@@ -110,7 +102,6 @@ fn fill_crop(
 ) -> (u32, u32, u32, u32) {
     let (w, h) = (u64::from(width), u64::from(height));
     let (sw, sh) = (u64::from(screen_width), u64::from(screen_height));
-    // Rounded to the nearest pixel, and never more than the image has.
     let narrow =
         |side: u64, num: u64, den: u64, limit: u64| ((side * num + den / 2) / den).clamp(1, limit);
     if w * sh > h * sw {
@@ -138,12 +129,10 @@ fn upload_limits() -> Limits {
     limits
 }
 
-/// Returns the supported image MIME types for LCD screen uploads.
 // MIME string literals are valid by construction; unwrap cannot fail.
 #[allow(clippy::missing_panics_doc)]
 #[must_use]
 pub fn supported_image_types() -> [Mime; 5] {
-    // Constant string literal, so parsing cannot fail.
     let image_tiff: Mime = Mime::from_str("image/tiff").unwrap();
     [
         mime::IMAGE_PNG,
@@ -154,9 +143,6 @@ pub fn supported_image_types() -> [Mime; 5] {
     ]
 }
 
-/// Takes uploaded image data and processes it for the LCD/Screen.
-/// Ensures images are properly sized, cropped, and standardized.
-///
 /// CPU-bound and blocking (GIFs use worker threads internally), and runtime-agnostic. Callers on an
 /// async runtime should run it on a blocking thread so it does not stall the executor.
 ///
@@ -176,7 +162,6 @@ pub fn process_image(
     }
 }
 
-/// Our customized GIF processing implementation
 fn process_gif(
     file_data: Vec<u8>,
     screen_width: u32,
@@ -211,7 +196,8 @@ fn process_gif(
                 &image::DynamicImage::from(frame.into_buffer()),
                 screen_width,
                 screen_height,
-                // Unfortunately the better filters have issues with the actual Kraken LCD:
+                // Other filters leave artifacts in GIFs on the Kraken LCD (a firmware limitation).
+                // Stills are not affected.
                 FilterType::Nearest,
             )?
             .to_rgba8();
@@ -260,13 +246,12 @@ fn process_static_image(
         FilterType::Lanczos3,
     )?
     .to_rgba8();
+    // Alpha colors over the LCD background render wrong unless a base background color is set.
     let rgb = flatten_alpha_to_black(&rgba);
     image::DynamicImage::ImageRgb8(rgb).write_to(&mut image_output, image::ImageFormat::Png)?;
     Ok((mime::IMAGE_PNG, image_output.into_inner()))
 }
 
-/// Composites an RGBA image onto a black background, producing an RGB image.
-/// Uses standard alpha blending: `channel_out = channel * alpha / 255`.
 #[allow(clippy::cast_possible_truncation)]
 fn flatten_alpha_to_black(rgba: &image::RgbaImage) -> image::RgbImage {
     let (width, height) = rgba.dimensions();
@@ -287,8 +272,6 @@ mod tests {
     use super::*;
     use std::ops::Not;
 
-    /// Goal: a static image is decoded, resized to the target dimensions, and re-encoded as PNG,
-    /// synchronously and without any async runtime.
     #[test]
     fn process_static_image_resizes_and_encodes_png() {
         let mut src = Cursor::new(Vec::new());
@@ -314,8 +297,7 @@ mod tests {
         )
     }
 
-    /// Goal: a GIF whose header claims a huge canvas is refused before its canvas is allocated.
-    /// Method: the input the fuzzer found, a two frame 6x4 GIF whose screen size was mutated to
+    /// The input the fuzzer found: a two frame 6x4 GIF whose screen size was mutated to
     /// 30214x30326, which made the frame iterator ask for 3.6 GB.
     #[test]
     fn gif_with_a_huge_canvas_is_refused() {
@@ -336,8 +318,7 @@ mod tests {
         assert!(is_limit_error(&err), "{err:#}");
     }
 
-    /// Goal: a GIF with zero frame delays, common in the wild, plays as browsers play it.
-    /// Method: two zero delay frames, which tripped gifski's increasing timestamp assertion.
+    /// Zero delay frames, common in the wild, tripped gifski's increasing timestamp assertion.
     #[test]
     fn gif_with_zero_frame_delays_is_processed() {
         let mut src = Cursor::new(Vec::new());
@@ -360,8 +341,6 @@ mod tests {
         assert_eq!(frames[0].delay().numer_denom_ms(), (100, 1));
     }
 
-    /// Goal: the frames a GIF may decode shrink as its canvas grows, so the work is bounded.
-    /// Method: the cap at the frame limit, at 1080p, at the canvas limit, and past the budget.
     #[test]
     fn gif_frames_are_bounded_by_decoded_pixels() {
         assert_eq!(max_gif_frames(320, 320), MAX_GIF_FRAMES);
@@ -377,8 +356,6 @@ mod tests {
         }
     }
 
-    /// Goal: a GIF past its frame cap is refused, with the cap in the message.
-    /// Method: one more 8x8 frame than the cap allows.
     #[test]
     fn gif_past_its_frame_cap_is_refused() {
         let mut src = Cursor::new(Vec::new());
@@ -398,9 +375,6 @@ mod tests {
         assert!(err.to_string().contains(&expected), "{err:#}");
     }
 
-    /// Goal: filling the screen crops the source to the screen's shape, centered, before it
-    /// scales, so no buffer outgrows the source or the screen.
-    /// Method: wide, tall, same shape and thin sources against a square and a wide screen.
     #[test]
     fn fill_crop_keeps_the_centered_screen_shape() {
         assert_eq!(fill_crop(100, 50, 64, 64), (25, 0, 50, 50));
@@ -411,10 +385,6 @@ mod tests {
         assert_eq!(fill_crop(100, 100, 320, 240), (0, 12, 100, 75));
     }
 
-    /// Goal: images of any usual shape keep `resize_to_fill`, and so its exact output; only
-    /// freak shapes take the crop first path.
-    /// Method: photo, phone, ultrawide, panorama and limit sized sources on the largest screen,
-    /// then the thin shapes that would scale past the limit.
     #[test]
     fn only_thin_images_skip_resize_to_fill() {
         let usual = [
@@ -439,8 +409,6 @@ mod tests {
         }
     }
 
-    /// Goal: below the limit the output is `resize_to_fill`'s, pixel for pixel.
-    /// Method: a wide source on a square screen with each filter.
     #[test]
     fn usual_images_fill_as_resize_to_fill_does() {
         let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(100, 60, |x, y| {
@@ -452,9 +420,6 @@ mod tests {
         }
     }
 
-    /// Goal: a thin image fills a screen without scaling the whole image first.
-    /// Method: an 8192x1 PNG on a 640 square screen, which `resize_to_fill` grew to about
-    /// 13 GB.
     #[test]
     fn a_thin_image_fills_the_screen() {
         let mut src = Cursor::new(Vec::new());
@@ -472,16 +437,13 @@ mod tests {
         assert_eq!((decoded.width(), decoded.height()), (640, 640));
     }
 
-    /// Goal: an image with no pixels is refused, not scaled without bound.
-    /// Method: a 0x5 image, whose fill ratio is infinite.
+    /// The fill ratio of a 0x5 image is infinite.
     #[test]
     fn an_image_without_pixels_is_refused() {
         let empty = image::DynamicImage::new_rgba8(0, 5);
         assert!(fill_screen(&empty, 64, 64, FilterType::Nearest).is_err());
     }
 
-    /// Goal: the static path is bounded the same way. Method: a BMP header for a 20000 square
-    /// image, with no pixel data.
     #[test]
     fn static_image_with_huge_dimensions_is_refused() {
         let side: i32 = 20_000;
@@ -500,8 +462,6 @@ mod tests {
         assert!(is_limit_error(&err), "{err:#}");
     }
 
-    /// Goal: GIF processing runs the gifski collector and writer on their own threads (the path that
-    /// previously required a Tokio runtime) and returns a decodable GIF.
     #[test]
     fn process_gif_runs_worker_threads_and_encodes_gif() {
         let mut src = Cursor::new(Vec::new());
@@ -520,7 +480,6 @@ mod tests {
 
         assert_eq!(mime_out, mime::IMAGE_GIF);
         assert!(data.is_empty().not());
-        // Output must be a valid GIF.
         GifDecoder::new(Cursor::new(data)).unwrap();
     }
 }

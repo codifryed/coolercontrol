@@ -7,15 +7,13 @@ import { isSameTarget } from '../routeActive.ts'
 const at = (name: string, params: Record<string, string> = {}) => ({ name, params })
 
 describe('isSameTarget', () => {
-    /// Goal: the row the user opened is the row that highlights.
     it('matches the same record and params', () => {
         const target = at('cooling-channel', { deviceUID: 'dev-1', channelName: 'fan1' })
         expect(isSameTarget(target, target)).toBe(true)
     })
 
-    /// Goal: sibling rows do not all light up. Two channels on one device
-    /// share a route record and differ only in a param, which is the case a
-    /// name-only check would get wrong.
+    // Two channels on one device share a route record and differ only in a
+    // param, which a name-only check would get wrong.
     it('separates rows that differ only by a param', () => {
         expect(
             isSameTarget(
@@ -31,7 +29,6 @@ describe('isSameTarget', () => {
         ).toBe(false)
     })
 
-    /// Goal: a different page never highlights a row.
     it('rejects a different route record', () => {
         expect(
             isSameTarget(
@@ -41,24 +38,23 @@ describe('isSameTarget', () => {
         ).toBe(false)
     })
 
-    /// Goal: a nameless target cannot match anything, so a row with no route
-    /// stays unhighlighted rather than matching the first nameless page.
+    // A row with no route must stay unhighlighted rather than match the first
+    // nameless page.
     it('rejects a target with no name', () => {
         expect(isSameTarget(at('cooling-channel'), { params: {} })).toBe(false)
         expect(isSameTarget(at('cooling-channel'), { name: null, params: {} })).toBe(false)
     })
 
-    /// Goal: query-only differences still count as the same page, matching what
-    /// vue-router's exact-active does, so a row keeps its highlight when a page
-    /// writes state into the query.
+    // As vue-router's exact-active does, so a row keeps its highlight when a
+    // page writes state into the query.
     it('ignores query, matching exact-active semantics', () => {
         const current = { name: 'monitoring-sensor', params: { deviceUID: 'dev-1' } }
         const target = { name: 'monitoring-sensor', params: { deviceUID: 'dev-1' } }
         expect(isSameTarget(current, target)).toBe(true)
     })
 
-    /// Goal: params arriving as numbers from a route resolve still compare
-    /// equal to the strings a row builds them from.
+    // A route resolve can hand params back as numbers, while rows build them
+    // from strings.
     it('compares params by value, not type', () => {
         expect(
             isSameTarget(

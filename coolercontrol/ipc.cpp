@@ -12,6 +12,8 @@ IPC::IPC(QObject* parent)
     : QObject(parent),
       m_settings(new QSettings(this)),
       m_mainWindow(qobject_cast<MainWindow*>(parent)) {
+  // Queued so each slot runs after the page's QWebChannel call returns; direct calls from
+  // inside it led to recursive calls.
   connect(m_mainWindow, &MainWindow::setZoomFactorSignal, m_mainWindow, &MainWindow::setZoomFactor,
           Qt::QueuedConnection);
   connect(m_mainWindow, &MainWindow::setFullScreenSignal, m_mainWindow, &MainWindow::setFullScreen,
@@ -110,12 +112,6 @@ void IPC::setPinnedSensors(const QString& sensorsJson) const {
 
 void IPC::syncSettings() const { m_settings->sync(); }
 
-void IPC::forceQuit() const {
-  // this is only called when open from the UI currently
-  emit m_mainWindow->forceQuitSignal();
-}
+void IPC::forceQuit() const { emit m_mainWindow->forceQuitSignal(); }
 
-void IPC::forceRefresh() const {
-  // Called from the UI to force a complete refresh of the Desktop UI
-  emit m_mainWindow->forceRefreshSignal();
-}
+void IPC::forceRefresh() const { emit m_mainWindow->forceRefreshSignal(); }

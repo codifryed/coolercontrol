@@ -45,13 +45,11 @@ impl HotspotReader for NvApi {
     }
 }
 
-/// One hotspot read of the GPU on `pci_bus`.
 struct Request {
     pci_bus: u32,
     reply: oneshot::Sender<Option<f64>>,
 }
 
-/// The main-thread half of the nvapi thread.
 pub struct NvApiIo {
     tx: mpsc::Sender<Request>,
     reply_timeout: Duration,
@@ -61,8 +59,6 @@ pub struct NvApiIo {
 }
 
 impl NvApiIo {
-    /// Starts the nvapi thread, which loads and initializes the library before serving reads.
-    ///
     /// `register_hotspot_buses` holds the PCI buses of GPUs that keep hotspot out of the thermals
     /// array. None when nvapi is unavailable, failed to initialize, has no GPU with a hotspot, or
     /// did not finish within `INIT_TIMEOUT`.
@@ -74,7 +70,6 @@ impl NvApiIo {
         Self::start_with(init, INIT_TIMEOUT, reply_timeout).await
     }
 
-    /// nvapi served by `reader` instead of the library, for tests.
     #[cfg(test)]
     pub async fn start_for_test<R>(reader: R, reply_timeout: Duration) -> Option<Self>
     where
@@ -131,8 +126,6 @@ impl NvApiIo {
         }
     }
 
-    /// The hotspot of the GPU on `pci_bus`, read on the nvapi thread. None when nvapi has no
-    /// hotspot for it, answered an impossible one, did not answer in time, or is not answering.
     pub async fn hotspot_temp(&self, pci_bus: u32) -> Option<f64> {
         debug_assert!(self.reply_timeout > Duration::ZERO);
         // A thread that is not answering gets no new request until its next probe is due, or
@@ -172,7 +165,6 @@ impl NvApiIo {
         }
     }
 
-    /// Whether `temp` is finite, latching an impossible one per bus so it is logged only once.
     fn record_finite(&self, pci_bus: u32, temp: f64) -> bool {
         let mut non_finite_buses = self.non_finite_buses.borrow_mut();
         if temp.is_finite() {
@@ -219,8 +211,6 @@ impl NvApiIo {
     }
 }
 
-/// The thread body: initialize, report whether that worked, then serve one read at a time until
-/// the queue closes.
 fn run_worker<R, I>(init: I, ready: oneshot::Sender<bool>, mut rx: mpsc::Receiver<Request>)
 where
     R: HotspotReader,
@@ -255,8 +245,6 @@ mod tests {
 
     const REPLY_TIMEOUT: Duration = Duration::from_millis(50);
 
-    /// Answers a fixed hotspot for bus 1, an impossible one for bus 3, and records the thread
-    /// each read runs on.
     struct FakeNvApi {
         threads: Arc<Mutex<Vec<String>>>,
     }
@@ -273,7 +261,6 @@ mod tests {
         }
     }
 
-    /// Answers whatever hotspot the test last set, for every bus.
     struct SettableNvApi {
         temp: Arc<Mutex<f64>>,
     }
@@ -284,7 +271,6 @@ mod tests {
         }
     }
 
-    /// Blocks every read until the test lets it go, like a driver call that does not return.
     #[cfg(feature = "gated-tests")]
     struct StalledNvApi {
         release: std_mpsc::Receiver<()>,
@@ -300,8 +286,6 @@ mod tests {
 
     #[test]
     fn a_failed_init_leaves_nvapi_off() {
-        // Goal: nvapi that cannot load or initialize is simply off, with no handle to read
-        // through. Method: an init that reports failure.
         crate::rt::test_runtime(async {
             let io = NvApiIo::start_with(|| None::<FakeNvApi>, INIT_TIMEOUT, REPLY_TIMEOUT).await;
 
@@ -311,9 +295,6 @@ mod tests {
 
     #[test]
     fn hotspots_are_read_on_the_nvapi_thread() {
-        // Goal: init and every read run on the nvapi thread, and a GPU nvapi has no hotspot for,
-        // or an impossible one, reads as none. Method: a fake library that records the thread of
-        // its init and of each read.
         crate::rt::test_runtime(async {
             let threads = Arc::new(Mutex::new(Vec::new()));
             let reader_threads = Arc::clone(&threads);
@@ -338,8 +319,6 @@ mod tests {
 
     #[test]
     fn an_impossible_hotspot_latches_until_a_valid_one() {
-        // Goal: an impossible hotspot is omitted and latched per bus, so it is logged once, and a
-        // valid reading re-arms the latch. Method: a fake whose answer the test switches.
         crate::rt::test_runtime(async {
             let temp = Arc::new(Mutex::new(f64::NAN));
             let reader_temp = Arc::clone(&temp);
@@ -363,9 +342,7 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_stalled_read_times_out_and_omits_the_hotspot() {
-        // Goal: a read the driver never returns from costs one reply budget and no hotspot, and
-        // enough of them stop dispatch until the probe. Method: a fake library that blocks every
-        // read until released. Gated: it bounds a real-time wait from above.
+        // Gated: it bounds a real-time wait from above.
         crate::rt::test_runtime(async {
             let (release_tx, release_rx) = std_mpsc::channel();
             let init = move || {
@@ -397,8 +374,6 @@ mod tests {
 
     #[test]
     fn an_init_past_its_budget_leaves_nvapi_off() {
-        // Goal: a library that hangs while initializing cannot hold startup past its budget.
-        // Method: an init that blocks until released, with a short budget.
         crate::rt::test_runtime(async {
             let (release_tx, release_rx) = std_mpsc::channel::<()>();
             let init = move || {

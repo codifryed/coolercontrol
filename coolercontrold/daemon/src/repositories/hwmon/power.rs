@@ -18,8 +18,7 @@ const POWER_AVERAGE_SUFFIX: &str = "average";
 const PATTERN_POWER_FILE_NUMBER: &str = r"^power(?P<number>\d+)_(average|input)$";
 macro_rules! format_power_label { ($($arg:tt)*) => {{ format!("power{}_label", $($arg)*) }}; }
 
-/// This initializes the `powerN` hwmon sysfs files. These are used to
-/// measure power usage in microWatts.
+/// `powerN` files report microWatts.
 /// See [kernel docs](https://docs.kernel.org/gpu/amdgpu/thermal.html)
 pub async fn init_power(base_path: &PathBuf, io: &DeviceIo) -> Result<Vec<HwmonChannelInfo>> {
     let mut powers = vec![];
@@ -41,7 +40,6 @@ pub async fn init_power(base_path: &PathBuf, io: &DeviceIo) -> Result<Vec<HwmonC
     }
     for (channel_number, power_input) in power_inputs {
         if preferred_powers.contains_key(&channel_number) {
-            // already contains a preferred power average metric for this channel_number
             continue;
         }
         preferred_powers.insert(channel_number, power_input);
@@ -72,7 +70,7 @@ async fn insert_power_metrics(
 ) -> Result<()> {
     let regex_power_file = Regex::new(PATTERN_POWER_FILE_NUMBER)?;
     if regex_power_file.is_match(file_name).not() {
-        return Ok(()); // skip if not a power file
+        return Ok(());
     }
     let channel_number: u8 = regex_power_file
         .captures(file_name)
@@ -82,10 +80,11 @@ async fn insert_power_metrics(
         .as_str()
         .parse()?;
     if sensor_is_not_usable(base_path, file_name, io).await {
-        return Ok(()); // skip if pwm file isn't readable
+        return Ok(());
     }
     if file_name.ends_with(POWER_AVERAGE_SUFFIX) {
-        // average metric is preferred to input and no need to display both
+        // Preferred over input, which is too noisy on AMD GPUs, is a different quantity, and is
+        // missing on older amdgpu. Average also matches what other tools show.
         preferred_powers.insert(channel_number, file_name.to_string());
     } else {
         power_inputs.push((channel_number, file_name.to_string()));
@@ -138,8 +137,8 @@ pub async fn read_watts<'a>(
     }
 }
 
-/// Turns one raw power read into watts. Shared by the batched pass and the single-channel path so
-/// both log and discard failures identically.
+/// Shared by the batched pass and the single-channel path so both log and discard failures
+/// identically.
 fn watts_from(
     driver: &HwmonDriverInfo,
     channel: &HwmonChannelInfo,
@@ -163,8 +162,7 @@ fn watts_from(
         .ok()
 }
 
-/// Reads the power-input file for one channel and returns its watts, or `None` if the read failed.
-/// Pulled out so the preload loop can acquire the device permit per channel and avoid holding it
+/// Per channel so the preload loop can acquire the device permit per channel and not hold it
 /// across the whole device's power-channel set.
 pub async fn read_one_watts(driver: &HwmonDriverInfo, channel: &HwmonChannelInfo) -> Option<Watts> {
     debug_assert_eq!(channel.hwmon_type, HwmonChannelType::Power);
@@ -196,7 +194,6 @@ pub async fn extract_power_status(driver: &HwmonDriverInfo) -> (Vec<ChannelStatu
     (powers, any_failure)
 }
 
-/// Check if the power channel is usable
 async fn sensor_is_not_usable(base_path: &Path, file_name: &str, io: &DeviceIo) -> bool {
     let power_path = base_path.join(file_name);
     // Detection is one-shot, so a transient failure earns a re-read before the channel is lost
@@ -208,8 +205,8 @@ async fn sensor_is_not_usable(base_path: &Path, file_name: &str, io: &DeviceIo) 
     .is_err()
 }
 
-/// One power read in watts, error intact. Detection needs the errno to tell a transient failure
-/// from a sensor that is simply not readable.
+/// Error intact: detection needs the errno to tell a transient failure from a sensor that is
+/// simply not readable.
 async fn read_power_watts(io: &DeviceIo, power_path: &Path) -> Result<f64> {
     io.read_value(power_path)
         .await
@@ -223,18 +220,15 @@ async fn read_power_watts(io: &DeviceIo, power_path: &Path) -> Result<f64> {
         })
 }
 
-/// Converts microWatts to Watts
 fn convert_micro_watts_to_watts(micro_watts: f64) -> Watts {
     (micro_watts / 1_000_000.) as Watts
 }
 
 #[allow(clippy::needless_pass_by_value)]
-/// Check and parse the content to f64
 fn check_parsing_64(value: cc_fs::SysfsValue) -> Result<f64> {
     value.parse()
 }
 
-/// Read the power label
 async fn get_power_channel_label(
     base_path: &Path,
     channel_number: u8,
@@ -258,7 +252,6 @@ async fn get_power_channel_label(
         })
 }
 
-/// Tests
 #[cfg(test)]
 mod tests {
     use crate::repositories::hwmon::hwmon_repo::HwmonDriverInfo;
@@ -289,14 +282,11 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     fn init_no_power() {
         cc_fs::test_runtime(async {
-            // given:
             let test_base_path = Path::new("/tmp/does_not_exist").to_path_buf();
 
-            // when:
             let power_result = init_power(&test_base_path, &DeviceIo::default()).await;
 
-            // then:
-            assert!(power_result.is_err()); // does not currently error no matter what
+            assert!(power_result.is_err());
             assert!(power_result
                 .map_err(|err| err.to_string().contains("No such file or directory"))
                 .unwrap_err());
@@ -308,7 +298,6 @@ mod tests {
     fn init_power_average() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("power1_average"), b"1000000".to_vec())
                 .await
@@ -320,10 +309,8 @@ mod tests {
             .await
             .unwrap();
 
-            // when:
             let power_result = init_power(test_base_path, &DeviceIo::default()).await;
 
-            // then:
             assert!(power_result.is_ok());
             let powers = power_result.unwrap();
             assert_eq!(1, powers.len());
@@ -339,7 +326,6 @@ mod tests {
     fn init_power_input() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("power1_input"), b"1000000".to_vec())
                 .await
@@ -351,10 +337,8 @@ mod tests {
             .await
             .unwrap();
 
-            // when:
             let power_result = init_power(test_base_path, &DeviceIo::default()).await;
 
-            // then:
             assert!(power_result.is_ok());
             let powers = power_result.unwrap();
             assert_eq!(1, powers.len());
@@ -370,19 +354,16 @@ mod tests {
     fn init_power_not_usable() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
-            cc_fs::write(test_base_path.join("power1_average"), b"ABC".to_vec()) // wrong format
+            cc_fs::write(test_base_path.join("power1_average"), b"ABC".to_vec())
                 .await
                 .unwrap();
             cc_fs::write(test_base_path.join("power1_label"), b"Power1".to_vec())
                 .await
                 .unwrap();
 
-            // when:
             let power_result = init_power(test_base_path, &DeviceIo::default()).await;
 
-            // then:
             assert!(power_result.is_ok());
             println!("{power_result:?}");
             assert!(power_result.unwrap().is_empty());
@@ -392,10 +373,8 @@ mod tests {
     #[test]
     #[serial]
     fn init_only_power_average() {
-        // test that given both powerN_average and powerN_input, that we prefer & use only _average
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("power1_average"), b"1000000".to_vec())
                 .await
@@ -410,10 +389,8 @@ mod tests {
             .await
             .unwrap();
 
-            // when:
             let power_result = init_power(test_base_path, &DeviceIo::default()).await;
 
-            // then:
             assert!(power_result.is_ok());
             let powers = power_result.unwrap();
             assert_eq!(1, powers.len());
@@ -429,7 +406,6 @@ mod tests {
     fn init_multiple_powers() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("power1_average"), b"1000000".to_vec())
                 .await
@@ -451,10 +427,8 @@ mod tests {
                 .await
                 .unwrap();
 
-            // when:
             let power_result = init_power(test_base_path, &DeviceIo::default()).await;
 
-            // then:
             assert!(power_result.is_ok());
             let powers = power_result.unwrap();
             assert_eq!(3, powers.len());
@@ -478,14 +452,10 @@ mod tests {
     fn extract_power_average_status() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
-            cc_fs::write(
-                test_base_path.join("power1_average"),
-                b"36000000".to_vec(), // 36 watts (microwatts)
-            )
-            .await
-            .unwrap();
+            cc_fs::write(test_base_path.join("power1_average"), b"36000000".to_vec())
+                .await
+                .unwrap();
             let driver_info = HwmonDriverInfo {
                 path: test_base_path.to_owned(),
                 channels: vec![HwmonChannelInfo {
@@ -498,10 +468,8 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (power_result, any_failure) = extract_power_status(&driver_info).await;
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(1, power_result.len());
             assert_eq!(Some(36.), power_result[0].watts);
@@ -513,14 +481,10 @@ mod tests {
     fn extract_power_input_status() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
-            cc_fs::write(
-                test_base_path.join("power1_input"),
-                b"6123456".to_vec(), // 6.123456 watts (microwatts)
-            )
-            .await
-            .unwrap();
+            cc_fs::write(test_base_path.join("power1_input"), b"6123456".to_vec())
+                .await
+                .unwrap();
             let driver_info = HwmonDriverInfo {
                 path: test_base_path.to_owned(),
                 channels: vec![HwmonChannelInfo {
@@ -533,10 +497,8 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (power_result, any_failure) = extract_power_status(&driver_info).await;
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(1, power_result.len());
             assert_eq!(Some(6.123_456), power_result[0].watts);
@@ -548,7 +510,6 @@ mod tests {
     fn extract_no_power_channels() {
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given:
             let test_base_path = &ctx.test_base_path;
             let driver_info = HwmonDriverInfo {
                 path: test_base_path.to_owned(),
@@ -557,10 +518,8 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (power_result, any_failure) = extract_power_status(&driver_info).await;
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(0, power_result.len());
         });
@@ -569,13 +528,10 @@ mod tests {
     #[test]
     #[serial]
     fn extract_status_skips_failed_reads_and_signals_failure() {
-        // Verifies that when the sysfs file is missing, the channel is
-        // omitted from the result and the failure indicator is set.
-        // Fabricating a 0.0 watts entry would lie to downstream; the
-        // upstream failsafe merge handles the missing entry.
+        // Fabricating a 0.0 watts entry would lie to downstream; the upstream failsafe merge
+        // handles the missing entry.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: power channel exists but sysfs file does not.
             let test_base_path = &ctx.test_base_path;
             let driver_info = HwmonDriverInfo {
                 path: test_base_path.to_owned(),
@@ -589,25 +545,18 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (power_result, any_failure) = extract_power_status(&driver_info).await;
 
-            // then:
             assert!(any_failure);
             assert_eq!(0, power_result.len());
         });
     }
 
-    // --- extract_power_status: ordering and failures ---
-
     #[test]
     #[serial]
     fn extract_power_status_preserves_channel_order() {
-        // Verifies the streaming variant invokes the sink once per
-        // successful channel in the order channels are defined.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: three power channels, all readable.
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("power1_input"), b"1000000".to_vec())
                 .await
@@ -642,11 +591,9 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (statuses, any_failure) = extract_power_status(&driver_info).await;
             let received: Vec<String> = statuses.into_iter().map(|s| s.name).collect();
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(
                 received,
@@ -658,12 +605,8 @@ mod tests {
     #[test]
     #[serial]
     fn extract_power_status_skips_failed_channels() {
-        // Verifies the sink is not invoked for a channel whose sysfs
-        // read fails; any_failure is set and the successful channel
-        // alone is streamed.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: power1 readable, power2 missing.
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("power1_input"), b"4000000".to_vec())
                 .await
@@ -687,11 +630,9 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (statuses, any_failure) = extract_power_status(&driver_info).await;
             let received: Vec<String> = statuses.into_iter().map(|s| s.name).collect();
 
-            // then:
             assert!(any_failure);
             assert_eq!(received, vec!["power1_input"]);
         });
@@ -700,8 +641,6 @@ mod tests {
     #[test]
     #[serial]
     fn extract_power_status_empty_when_no_channels() {
-        // Verifies the sink is never invoked for a driver with no
-        // power channels, and any_failure is false.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let driver_info = HwmonDriverInfo {
@@ -721,19 +660,12 @@ mod tests {
     #[test]
     #[serial]
     fn extract_status_partial_failure_skips_only_failing_channels() {
-        // Verifies that when one power channel reads successfully and
-        // another fails, only the successful one is returned and
-        // any_failure is set.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: two power channels, one readable, one not.
             let test_base_path = &ctx.test_base_path;
-            cc_fs::write(
-                test_base_path.join("power1_input"),
-                b"5000000".to_vec(), // 5.0 W in microwatts
-            )
-            .await
-            .unwrap();
+            cc_fs::write(test_base_path.join("power1_input"), b"5000000".to_vec())
+                .await
+                .unwrap();
             let driver_info = HwmonDriverInfo {
                 path: test_base_path.to_owned(),
                 channels: vec![
@@ -753,10 +685,8 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (power_result, any_failure) = extract_power_status(&driver_info).await;
 
-            // then:
             assert!(any_failure);
             assert_eq!(1, power_result.len());
             assert_eq!("power1_input", power_result[0].name);

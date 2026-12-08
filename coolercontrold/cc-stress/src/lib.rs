@@ -32,7 +32,7 @@
 //!   standard `Vec` cannot guarantee the 32-byte (SIMD) or 4096-byte
 //!   (`O_DIRECT` page) alignment these workloads require.
 //! - AVX2/FMA SIMD intrinsics, which are inherently unsafe in Rust.
-//! - Linux syscalls (`nice`, `ioctl`, `pread`) that have no safe
+//! - Linux syscalls (`ioctl`, `pread`) that have no safe
 //!   wrapper in the `nix` crate at the version we use.
 
 use std::alloc;
@@ -44,21 +44,18 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 
-/// Default scheduling priority. Nice 0 ensures the kernel's schedutil
-/// governor sees full PELT (Per-Entity Load Tracking) weight, driving
-/// maximum P-state and clock speed. This matches the priority that
-/// stress-ng children inherit from the daemon, keeping both backends
-/// consistent.
-const NICE_LEVEL: i32 = 0;
+// No nice is applied: the inherited nice 0 ensures the kernel's schedutil
+// governor sees full PELT (Per-Entity Load Tracking) weight, driving maximum
+// P-state and clock speed. It is also what stress-ng children inherit from the
+// daemon, so both backends match.
 
 /// Independent FMA chains per CPU stress thread. FMA latency is ~4 cycles
 /// on 2 ports, so 8 chains saturate a core; 12 leaves headroom and still
 /// fits the 16 AVX2 registers.
 const CPU_STRESS_CHAINS: usize = 12;
-/// Widest vector the CPU kernels use (AVX2: 4 f64). AVX-512 measured no
-/// hotter than AVX2 on Zen 5, so it is not used.
+/// Widest vector the CPU kernels use (AVX2: 4 f64). See `CpuKernel::detect`
+/// for why not AVX-512.
 const CPU_STRESS_MAX_LANES: usize = 4;
-/// Accumulator state, sized for the widest kernel.
 const CPU_STRESS_ACC_F64S: usize = CPU_STRESS_CHAINS * CPU_STRESS_MAX_LANES;
 /// Input buffer: 16 widest steps, 6 KiB. Stays in L1 even with two SMT
 /// threads sharing a 32 KiB L1D, so loads never stall the FMA chains.
@@ -73,20 +70,15 @@ const MAT_SIZE: usize = 128;
 /// 32 bytes = 256 bits, matching AVX2 register width. Required for
 /// `_mm256_load_pd`/`_mm256_store_pd` which fault on unaligned addresses.
 const SIMD_ALIGN: usize = 32;
-/// Number of f64 values packed in one AVX2 256-bit register.
 #[cfg(target_arch = "x86_64")]
 const F64S_PER_AVX2: usize = 4;
 
 /// Fraction of `MemAvailable` to allocate for RAM stress.
 pub const RAM_STRESS_ALLOC_FRACTION: f64 = 0.8;
 
-/// Per-buffer size for discrete GPUs (256 MiB, total ring = 2 GiB).
 const MEM_STRESS_BUF_DISCRETE: u64 = 256 * 1024 * 1024;
-/// Per-buffer size for integrated GPUs (16 MiB, total ring = 128 MiB).
 const MEM_STRESS_BUF_INTEGRATED: u64 = 16 * 1024 * 1024;
-/// Number of buffers forming the ring.
 const MEM_STRESS_RING_SIZE: usize = 8;
-/// Workgroup size for the streaming shader.
 const MEM_STRESS_WORKGROUP: u32 = 256;
 /// Compute iterations per element in the streaming shader, which sets the
 /// shader's arithmetic intensity. Peak power sits where compute and memory
@@ -102,33 +94,28 @@ const MEM_STRESS_COMPUTE_ITERS: u32 = 48;
 // test, which draws markedly less power.
 const _: () = assert!(MEM_STRESS_COMPUTE_ITERS >= 16);
 
-/// Per-read block size for drive stress (4 KiB). Small random reads
-/// maximize IOPS (I/O operations per second), which stresses the drive
-/// controller harder than fewer large reads. 4 KiB matches the typical
-/// logical sector size and OS page size, ensuring each read is a
-/// distinct command to the drive controller.
+/// Small random reads maximize IOPS, which stresses the drive controller
+/// harder than fewer large reads. 4 KiB matches the typical logical
+/// sector size and OS page size, so each read is a distinct command to
+/// the drive controller.
 const DRIVE_STRESS_BLOCK_SIZE: usize = 4 * 1024;
 /// Page alignment required for `O_DIRECT` buffers.
 const DRIVE_STRESS_ALIGNMENT: usize = 4096;
-/// Default number of I/O threads for drive stress. Each thread issues
-/// synchronous `pread()` calls, so the thread count equals the maximum
-/// I/O queue depth. Modern `NVMe` drives generate the most heat at high
-/// queue depth; 16 threads provide a reasonable default without
+/// Each thread issues synchronous `pread()` calls, so the thread count
+/// equals the maximum I/O queue depth. Modern `NVMe` drives generate the
+/// most heat at high queue depth; 16 threads do that without
 /// overwhelming the system's thread scheduler.
 pub const DRIVE_STRESS_DEFAULT_THREADS: u16 = 16;
-/// Number of reads between deadline checks. With 4 KiB blocks, each
-/// pread completes in ~10-50us on `NVMe`, so 2048 reads takes ~20-100 ms
-/// between time checks.
+/// With 4 KiB blocks, each pread completes in ~10-50us on `NVMe`, so 2048
+/// reads takes ~20-100 ms between time checks.
 const READS_PER_DEADLINE_CHECK: u32 = 2048;
 
-/// Returns the number of logical processors by counting entries in /proc/cpuinfo.
-/// This is not restricted by CPU affinity or cgroup limits
-/// (unlike `available_parallelism`).
+/// Counts /proc/cpuinfo entries: not restricted by CPU affinity or cgroup
+/// limits (unlike `available_parallelism`).
 #[must_use]
 pub fn online_cpu_count() -> u16 {
     std::fs::read_to_string("/proc/cpuinfo")
         .map_or(1, |content| {
-            // CPU count safely capped at u16::MAX (65535 cores).
             u16::try_from(
                 content
                     .lines()
@@ -140,8 +127,6 @@ pub fn online_cpu_count() -> u16 {
         .max(1)
 }
 
-/// Returns available system memory in bytes from /proc/meminfo.
-///
 /// # Errors
 ///
 /// Returns an error if /proc/meminfo cannot be read or parsed.
@@ -160,7 +145,6 @@ pub fn available_memory_bytes() -> Result<u64> {
     Err(anyhow!("MemAvailable not found in /proc/meminfo"))
 }
 
-/// Reset CPU affinity to all online CPUs.
 /// The daemon may be restricted to a single CPU by systemd, and child
 /// processes inherit that mask. We need full access for stress testing.
 ///
@@ -177,7 +161,7 @@ pub fn reset_cpu_affinity() -> Result<()> {
         .map_err(|e| anyhow!("Failed to reset CPU affinity: {e}"))
 }
 
-/// Affinity mask with every bit set. Built on the stack.
+/// Built on the stack: `reset_cpu_affinity` must not allocate.
 fn full_cpu_mask() -> Result<nix::sched::CpuSet> {
     let mut cpu_set = nix::sched::CpuSet::new();
     for i in 0..nix::sched::CpuSet::count() {
@@ -188,37 +172,14 @@ fn full_cpu_mask() -> Result<nix::sched::CpuSet> {
     Ok(cpu_set)
 }
 
-/// Lower this process's scheduling priority so stress workloads do not
-/// starve the daemon or desktop. Uses `libc::nice()` directly because
-/// `nix` 0.31 does not provide a safe wrapper for it.
-fn set_nice_level() -> Result<()> {
-    // SAFETY: nice() is always safe to call. It cannot corrupt memory;
-    // it only asks the kernel to adjust this process's scheduling
-    // priority. No pointers, no shared state, no invariants to uphold.
-    let result = unsafe { libc::nice(NICE_LEVEL) };
-    // nice() returns -1 on error, but -1 is also a valid new priority.
-    // The only way to distinguish: clear errno before the call (libc
-    // does this), then check errno after. If errno is 0, the call
-    // succeeded even though the return value is -1.
-    if result == -1 {
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() != Some(0) {
-            return Err(anyhow!("Failed to set nice level: {err}"));
-        }
-    }
-    Ok(())
-}
-
-/// Heap buffer with guaranteed 32-byte alignment for AVX2 SIMD loads/stores.
-///
 /// Standard `Vec<f64>` only guarantees 8-byte alignment (f64's natural
 /// alignment). AVX2 aligned instructions (`_mm256_load_pd`,
 /// `_mm256_store_pd`) require 32-byte alignment and will segfault on
 /// unaligned addresses. Manual allocation via `alloc::alloc` lets us
 /// specify the exact alignment the hardware needs.
 ///
-/// Owns its allocation and frees it on drop. Not `Send` by default
-/// (raw pointer), but only used within the thread that creates it.
+/// Not `Send` (raw pointer), but only used within the thread that
+/// creates it.
 struct AlignedBuffer {
     ptr: *mut f64,
     layout: alloc::Layout,
@@ -244,9 +205,8 @@ impl AlignedBuffer {
         // `count * size_of::<f64>()` bytes. Casting to `*mut f64` and
         // building a slice of `count` elements is in bounds.
         let init_slice = unsafe { std::slice::from_raw_parts_mut(ptr, count) };
-        // Initialize to small positive values (1.0 + epsilon). Values
-        // near zero risk becoming IEEE 754 denormals, which modern CPUs
-        // handle in microcode at 50-100x penalty per operation. That
+        // Values near zero risk becoming IEEE 754 denormals, which modern
+        // CPUs handle in microcode at 50-100x penalty per operation. That
         // would throttle the stress loop instead of maximizing heat.
         for (i, elem) in init_slice.iter_mut().enumerate() {
             // Precision loss is intentional; exact init values do not matter.
@@ -262,20 +222,17 @@ impl AlignedBuffer {
         }
     }
 
-    /// Raw pointer access for AVX2 intrinsics that require `*mut f64`.
     #[cfg(target_arch = "x86_64")]
     fn as_mut_ptr(&mut self) -> *mut f64 {
         self.ptr
     }
 
-    /// Safe read-only slice view.
     fn as_slice(&self) -> &[f64] {
         // SAFETY: ptr points to self.len initialized f64 elements that
         // remain valid until drop. The slice borrows &self.
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 
-    /// Safe slice view for scalar (non-SIMD) code paths.
     fn as_mut_slice(&mut self) -> &mut [f64] {
         // SAFETY: ptr points to self.len initialized f64 elements that
         // remain valid and exclusively owned until drop. The slice
@@ -293,7 +250,6 @@ impl Drop for AlignedBuffer {
     }
 }
 
-/// CPU stress kernel, picked once per run by runtime feature detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CpuKernel {
     #[cfg(target_arch = "x86_64")]
@@ -302,8 +258,7 @@ enum CpuKernel {
 }
 
 impl CpuKernel {
-    /// The widest kernel this CPU can run. AVX-512 measured no hotter
-    /// than AVX2 on Zen 5, so it is not used.
+    /// AVX-512 measured no hotter than AVX2 on Zen 5, so it is not used.
     fn detect() -> Self {
         #[cfg(target_arch = "x86_64")]
         {
@@ -322,7 +277,6 @@ impl CpuKernel {
         }
     }
 
-    /// One matrix product, carrying the vector chains in `acc`.
     fn multiply<const N: usize>(
         self,
         buf: &AlignedBuffer,
@@ -341,8 +295,6 @@ impl CpuKernel {
     }
 }
 
-/// Run CPU stress test on N threads.
-///
 /// Each thread computes C = A x B with a scalar multiply-add chain and,
 /// before every multiply-add, advances `CPU_STRESS_CHAINS` independent
 /// vector FMA chains fed from L1. The out-of-order engine overlaps the two,
@@ -352,10 +304,9 @@ impl CpuKernel {
 ///
 /// # Errors
 ///
-/// Returns an error if CPU affinity or nice level cannot be set.
+/// Returns an error if CPU affinity cannot be set.
 pub fn run_cpu_stress(threads: Option<u16>, timeout_secs: u16) -> Result<()> {
     reset_cpu_affinity()?;
-    set_nice_level()?;
 
     let num_threads = threads.unwrap_or_else(online_cpu_count);
     let kernel = CpuKernel::detect();
@@ -392,8 +343,8 @@ fn cpu_stress_thread(kernel: CpuKernel, seed: u64, deadline: Instant) {
     std::hint::black_box(&acc);
 }
 
-/// Fills the input buffer with random values in [0.5, 1.5). Varied bits
-/// toggle more transistors per FMA than a near-constant pattern.
+/// Random values in [0.5, 1.5): varied bits toggle more transistors per
+/// FMA than a near-constant pattern.
 fn cpu_stress_buffer(seed: u64) -> AlignedBuffer {
     let mut buf = AlignedBuffer::new(CPU_STRESS_BUF_F64S);
     let mut rng = XorShift64::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -407,7 +358,6 @@ fn cpu_stress_buffer(seed: u64) -> AlignedBuffer {
     buf
 }
 
-/// Row-major N x N matrices for the scalar half of CPU stress.
 struct Matrices<const N: usize> {
     a: Vec<f64>,
     b: Vec<f64>,
@@ -430,8 +380,7 @@ impl<const N: usize> Matrices<N> {
         }
     }
 
-    /// C = A x B, calling `step(k)` before every multiply-add, then A = C so
-    /// the next product depends on this one.
+    /// A = C afterwards, so the next product depends on this one.
     // Inlined so the step closure compiles inside each kernel's target features.
     #[allow(clippy::inline_always)]
     #[inline(always)]
@@ -502,7 +451,6 @@ fn cpu_multiply_scalar<const N: usize>(
     acc[..CPU_STRESS_CHAINS].copy_from_slice(&chains);
 }
 
-/// AVX2 kernel: 12 ymm chains, each FMA taking its addend from L1.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 // buf is SIMD_ALIGN aligned with CPU_STRESS_BUF_F64S elements, so every
@@ -543,15 +491,11 @@ unsafe fn cpu_multiply_avx2<const N: usize>(
     }
 }
 
-/// Run RAM stress test by streaming read-modify-write across a large allocation.
-/// Stresses DIMMs and the CPU's memory controller for maximum memory heat.
-///
 /// # Errors
 ///
-/// Returns an error if CPU affinity or nice level cannot be set.
+/// Returns an error if CPU affinity cannot be set.
 pub fn run_ram_stress(alloc_bytes: u64, timeout_secs: u16) -> Result<()> {
     reset_cpu_affinity()?;
-    set_nice_level()?;
 
     let num_threads = online_cpu_count();
     let per_thread_f64s = (alloc_bytes / u64::from(num_threads) / 8) as usize;
@@ -586,8 +530,6 @@ pub fn run_ram_stress(alloc_bytes: u64, timeout_secs: u16) -> Result<()> {
     Ok(())
 }
 
-/// Scalar RAM stress: 4x-unrolled sequential read-modify-write.
-///
 /// Sequential access is intentional: it lets the hardware prefetcher
 /// run at full speed, maximizing sustained memory bandwidth (and thus
 /// DIMM and memory controller heat). Random access would bottleneck on
@@ -601,7 +543,6 @@ fn ram_stress_loop_scalar(buf: &mut [f64], deadline: Instant) {
     let len = buf.len();
     let unrolled = len / 4 * 4;
     while Instant::now() < deadline {
-        // Unrolled sequential sweep for maximum hardware prefetcher utilization.
         let mut i = 0;
         while i < unrolled {
             buf[i] = buf[i].mul_add(multiplier, addend);
@@ -643,7 +584,6 @@ unsafe fn ram_stress_loop_avx2(buf: *mut f64, len: usize, deadline: Instant) {
     let vmul = _mm256_set1_pd(1.000_000_000_1);
     let vadd = _mm256_set1_pd(0.999_999_999_9);
     let chunks = len / F64S_PER_AVX2;
-    // Process 4 consecutive 32-byte vectors (128 bytes) per iteration.
     let unrolled = chunks / 4 * 4;
 
     while Instant::now() < deadline {
@@ -668,7 +608,6 @@ unsafe fn ram_stress_loop_avx2(buf: *mut f64, len: usize, deadline: Instant) {
 
             i += 4;
         }
-        // Handle remaining chunks.
         for j in unrolled..chunks {
             let p = buf.add(j * F64S_PER_AVX2);
             let v = _mm256_load_pd(p);
@@ -678,8 +617,6 @@ unsafe fn ram_stress_loop_avx2(buf: *mut f64, len: usize, deadline: Instant) {
     }
 }
 
-/// Xorshift64 PRNG for generating random block device read offsets.
-///
 /// Not cryptographically secure, but that is irrelevant here. We only
 /// need a fast, uniform-ish distribution of offsets to prevent the
 /// drive's read cache from absorbing all the I/O. The xorshift family
@@ -705,8 +642,6 @@ impl XorShift64 {
     }
 }
 
-/// Page-aligned (4096-byte) heap buffer for `O_DIRECT` reads.
-///
 /// Linux `O_DIRECT` requires the user-space buffer to be aligned to the
 /// block device's logical sector size (typically 512 or 4096 bytes).
 /// Standard `Vec<u8>` only guarantees 1-byte alignment. Manual
@@ -736,12 +671,10 @@ impl DirectIoBuffer {
         Self { ptr, layout }
     }
 
-    /// Raw pointer for `libc::pread`, which requires `*mut c_void`.
     fn as_mut_ptr(&mut self) -> *mut u8 {
         self.ptr
     }
 
-    /// Safe read-only view, used for `black_box` at loop end.
     fn as_slice(&self) -> &[u8] {
         // SAFETY: ptr points to self.layout.size() allocated bytes that
         // remain valid until drop. The shared borrow of &self prevents
@@ -771,8 +704,6 @@ impl Drop for DirectIoBuffer {
 #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 const BLKGETSIZE64: libc::Ioctl = 0x8008_1272_u32 as i32 as libc::Ioctl;
 
-/// Returns the size of a block device in bytes via the BLKGETSIZE64
-/// ioctl. Used to compute the valid offset range for random reads.
 fn block_device_size(path: &str) -> Result<u64> {
     let file = std::fs::File::open(path)
         .map_err(|e| anyhow!("Failed to open block device {path}: {e}"))?;
@@ -794,17 +725,14 @@ fn block_device_size(path: &str) -> Result<u64> {
     Ok(size)
 }
 
-/// Run drive stress test with random read-only I/O using `O_DIRECT`.
-/// Performs random reads on the specified block device to generate heat
-/// without causing any drive wear (reads only, no writes).
+/// Reads only, so it generates heat without drive wear.
 ///
 /// # Errors
 ///
 /// Returns an error if the device path is not a block device, is too
-/// small, or if CPU affinity/nice level cannot be set.
+/// small, or if CPU affinity cannot be set.
 pub fn run_drive_stress(device_path: &str, threads: u16, timeout_secs: u16) -> Result<()> {
     reset_cpu_affinity()?;
-    set_nice_level()?;
 
     let metadata =
         std::fs::metadata(device_path).map_err(|e| anyhow!("Failed to stat {device_path}: {e}"))?;
@@ -846,8 +774,6 @@ pub fn run_drive_stress(device_path: &str, threads: u16, timeout_secs: u16) -> R
     Ok(())
 }
 
-/// Per-thread drive stress worker.
-///
 /// Opens the block device with `O_DIRECT` to bypass the kernel page
 /// cache. Without `O_DIRECT`, repeated reads would be served from RAM
 /// after the first pass, generating zero drive activity. `O_DIRECT`
@@ -909,8 +835,6 @@ fn drive_stress_thread(path: &str, thread_idx: u16, max_offset: u64, deadline: I
             // Transient I/O errors are expected on some drives; ignore.
         }
     }
-    // Prevent the compiler from optimizing away the read loop by
-    // marking the buffer content as observable.
     std::hint::black_box(buf.as_slice()[0]);
 }
 
@@ -974,7 +898,6 @@ impl std::fmt::Display for GpuPciId {
     }
 }
 
-/// One enumerated GPU, as the daemon needs to describe it to the user.
 #[derive(Debug, Clone)]
 pub struct GpuAdapterInfo {
     pub pci_id: GpuPciId,
@@ -985,14 +908,12 @@ pub struct GpuAdapterInfo {
     pub discrete: bool,
 }
 
-/// Backends considered for GPU stress. See `unique_gpu_adapters` for why
-/// Vulkan takes precedence over GL rather than joining it.
+/// See `distinct_adapter_indices` for why Vulkan takes precedence over GL
+/// rather than joining it.
 fn gpu_backends() -> wgpu::Backends {
     wgpu::Backends::VULKAN | wgpu::Backends::GL
 }
 
-/// List the GPUs available for stress testing, one per physical device.
-///
 /// This is the authoritative source for the daemon's GPU picker: it reports
 /// exactly the adapters `run_gpu_stress` can drive, and it is the only place
 /// discrete and integrated can be told apart reliably. sysfs cannot:
@@ -1078,7 +999,6 @@ fn distinct_adapter_indices(infos: &[wgpu::AdapterInfo]) -> Vec<usize> {
         .collect()
 }
 
-/// Enumerate hardware GPU adapters, one per physical device.
 fn unique_gpu_adapters(backends: wgpu::Backends) -> Result<Vec<wgpu::Adapter>> {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
         backends,
@@ -1107,8 +1027,6 @@ fn unique_gpu_adapters(backends: wgpu::Backends) -> Result<Vec<wgpu::Adapter>> {
     Ok(unique)
 }
 
-/// Narrow the enumerated adapters to the requested one, or keep them all
-/// when no selection is given.
 fn select_gpu_adapters(
     mut adapters: Vec<wgpu::Adapter>,
     selection: Option<GpuSelection>,
@@ -1124,10 +1042,8 @@ fn select_gpu_adapters(
         ));
     }
     let adapter = adapters.swap_remove(selection.index);
-    // Two identical cards are indistinguishable by PCI ID, so the index is
-    // what picks between them. The ID is the guard: if the enumeration
-    // shifted since the list was read, this catches it instead of quietly
-    // loading a different card.
+    // The ID is the guard: if the enumeration shifted since the list was
+    // read, this catches it instead of quietly loading a different card.
     if selection.pci_id.matches(&adapter.get_info()).not() {
         return Err(anyhow!(
             "The GPU list changed since it was read: expected {} at position {}, \
@@ -1140,22 +1056,17 @@ fn select_gpu_adapters(
     Ok(vec![adapter])
 }
 
-/// Run GPU stress test using wgpu compute shaders. Stresses every available
-/// GPU adapter in parallel, one OS thread each, or only the selected adapter
-/// when a selection is given.
-///
-/// Synchronous by design, like the CPU, RAM, and drive entry points. An
-/// earlier version drove each adapter from a `tokio` task, which both
-/// required an ambient Tokio runtime and serialized the adapters:
-/// `device.poll(Wait)` blocks, so on a
-/// single-threaded runtime one adapter's wait stalled every other adapter.
-/// A machine with an iGPU alongside a dGPU therefore loaded neither fully.
+/// Synchronous, one OS thread per adapter. Driving each adapter from a
+/// `tokio` task required an ambient Tokio runtime and serialized the
+/// adapters: `device.poll(Wait)` blocks, so on a single-threaded runtime
+/// one adapter's wait stalled every other adapter. A machine with an iGPU
+/// alongside a dGPU therefore loaded neither fully.
 ///
 /// # Errors
 ///
 /// Returns an error if no hardware GPU adapter is found, if `selection` does
 /// not resolve to one of them, if all adapters fail to initialize, or if CPU
-/// affinity/nice level cannot be set.
+/// affinity cannot be set.
 ///
 /// # Panics
 ///
@@ -1163,7 +1074,6 @@ fn select_gpu_adapters(
 /// here rather than a hardware or driver condition.
 pub fn run_gpu_stress(timeout_secs: u16, selection: Option<GpuSelection>) -> Result<()> {
     reset_cpu_affinity()?;
-    set_nice_level()?;
 
     let duration = Duration::from_secs(u64::from(timeout_secs));
     let adapters = select_gpu_adapters(unique_gpu_adapters(gpu_backends())?, selection)?;
@@ -1219,10 +1129,6 @@ pub fn run_gpu_stress(timeout_secs: u16, selection: Option<GpuSelection>) -> Res
 /// When the total workgroup count exceeds this, we split across X and Y.
 const MAX_WORKGROUPS_PER_DIM: u32 = 65535;
 
-/// Holds all GPU objects needed for the stress loop. Kept as a struct so
-/// `stress_adapter` can reference them without passing 6 arguments.
-/// `_buffers` is kept alive to prevent deallocation while bind groups
-/// reference them.
 struct GpuStressResources {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -1255,7 +1161,6 @@ fn storage_bgl_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntr
     }
 }
 
-/// Creates ring-buffer resources for GPU stress.
 async fn create_gpu_stress_resources(adapter: wgpu::Adapter) -> Result<GpuStressResources> {
     let info = adapter.get_info();
     let label = format!("{} ({:?})", info.name, info.backend);
@@ -1366,8 +1271,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     )
 }
 
-/// Creates the compute pipeline and ring bind groups for the streaming
-/// shader. Ring bind groups rotate src/dst so each submission reads what the
+/// Ring bind groups rotate src/dst so each submission reads what the
 /// previous one wrote, keeping the data "hot" in VRAM.
 fn create_stress_pipeline_and_bindings(
     device: &wgpu::Device,
@@ -1424,11 +1328,6 @@ fn create_stress_pipeline_and_bindings(
     (pipeline, bind_groups)
 }
 
-/// Main GPU stress loop: submits one ring traversal and syncs with
-/// `device.poll(Wait)` after each. The tight while loop keeps the GPU
-/// continuously busy by submitting the next batch immediately after the
-/// previous one completes.
-///
 /// One traversal per submission keeps each submission short (measured at
 /// roughly 14 ms on RDNA2), which leaves the desktop responsive. Batching
 /// several traversals lengthened submissions without raising power.
@@ -1466,7 +1365,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn cpu_stress_runs_briefly() {
-        // Just verify it doesn't panic with a 1-second run
         run_cpu_stress(Some(1), 1).unwrap();
     }
 
@@ -1493,7 +1391,6 @@ mod tests {
 
     #[test]
     fn aligned_buffer_is_simd_aligned() {
-        // Aligned AVX2 loads fault otherwise: check the pointer and length.
         let buf = AlignedBuffer::new(1024);
         assert_eq!(buf.ptr as usize % SIMD_ALIGN, 0);
         assert_eq!(buf.len, 1024);
@@ -1501,20 +1398,17 @@ mod tests {
 
     /// Every CPU kernel this host can run, with its f64 lanes per chain.
     fn host_cpu_kernels() -> Vec<(CpuKernel, usize)> {
-        let mut kernels = vec![(CpuKernel::Scalar, 1)];
+        let scalar = (CpuKernel::Scalar, 1);
         #[cfg(target_arch = "x86_64")]
-        {
-            if CpuKernel::detect() == CpuKernel::Avx2 {
-                kernels.push((CpuKernel::Avx2, F64S_PER_AVX2));
-            }
+        if CpuKernel::detect() == CpuKernel::Avx2 {
+            return vec![scalar, (CpuKernel::Avx2, F64S_PER_AVX2)];
         }
-        kernels
+        vec![scalar]
     }
 
     #[test]
     #[cfg(feature = "gated-tests")]
     fn cpu_stress_thread_stops_at_deadline() {
-        // A short deadline must end every kernel loop well within bounds.
         for (kernel, _) in host_cpu_kernels() {
             let start = Instant::now();
             cpu_stress_thread(kernel, 7, start + Duration::from_millis(200));
@@ -1528,7 +1422,6 @@ mod tests {
 
     #[test]
     fn cpu_kernels_match_a_plain_reference() {
-        // Catches indexing bugs and computation the compiler dropped.
         // Above every kernel's step count, so the step index wraps.
         const N: usize = 72;
         let buf = cpu_stress_buffer(11);
@@ -1571,7 +1464,6 @@ mod tests {
 
     #[test]
     fn cpu_kernels_keep_values_normal() {
-        // Long runs must not overflow or drift into denormals.
         const N: usize = 32;
         let buf = cpu_stress_buffer(3);
         for (kernel, lanes) in host_cpu_kernels() {
@@ -1598,7 +1490,6 @@ mod tests {
 
     #[test]
     fn cpu_stress_buffer_stays_in_half_open_range() {
-        // Inputs near 1 keep the chains bounded: check every element.
         let buf = cpu_stress_buffer(5);
         assert!(buf.as_slice().iter().all(|v| (0.5..1.5).contains(v)));
     }
@@ -1629,7 +1520,6 @@ mod tests {
         for _ in 0..1000 {
             values.insert(rng.next());
         }
-        // With 1000 iterations, we should get at least 990 unique values.
         assert!(values.len() > 990, "PRNG produced too few unique values");
     }
 
@@ -1653,13 +1543,11 @@ mod tests {
 
     #[test]
     fn stress_shader_has_no_loop_invariant_transcendentals() {
-        // Regression guard for the defect that made this test suite necessary:
-        // a shader whose sin/cos/exp/sqrt arguments all derived from the loop
-        // counter, which every shader compiler constant-folds away. The
-        // compiled result did no transcendental work at all, so the GPU drew
-        // far less power than the code claimed. Any transcendental reintroduced
-        // here must take an argument that depends on loaded data; assert their
-        // absence rather than try to prove data-dependence from text.
+        // Shader compilers constant-fold transcendentals whose arguments derive
+        // from the loop counter, so the GPU does no such work and draws far
+        // less power. Any reintroduced here must take an argument that depends
+        // on loaded data; assert their absence rather than try to prove
+        // data-dependence from text.
         let src = stress_shader_source(1024, 256);
         for call in ["sin(", "cos(", "exp(", "sqrt(", "inverseSqrt("] {
             assert!(
@@ -1672,23 +1560,17 @@ mod tests {
 
     #[test]
     fn stress_shader_chains_are_seeded_from_memory() {
-        // Each accumulator must derive from the loaded value. Seeding from
-        // constants alone lets the compiler fold the whole loop, which is how
-        // the previous shader lost its work.
+        // Seeding from constants alone lets the compiler fold the whole loop.
         let src = stress_shader_source(1024, 256);
         assert!(src.contains("let s = src[idx];"));
         for chain in ["a0", "a1", "a2", "a3"] {
             assert!(src.contains(&format!("var {chain} = s")));
-            // And each chain must be advanced inside the loop.
             assert!(src.contains(&format!("{chain} = fma({chain}, k, c);")));
         }
     }
 
     #[test]
     fn stress_shader_embeds_configured_dimensions() {
-        // The dispatch geometry and iteration count are baked into the source,
-        // so a mismatch here silently changes how much work each invocation
-        // does. Pin the substitution.
         let src = stress_shader_source(4096, 512);
         assert!(src.contains("const N: u32 = 4096u;"));
         assert!(src.contains("const STRIDE: u32 = 512u;"));
@@ -1745,7 +1627,6 @@ mod tests {
 
     #[test]
     fn gpu_pci_id_matches_only_its_own_adapter() {
-        // Selection compares against wgpu's report; both halves must agree.
         let target = GpuPciId {
             vendor: 0x1002,
             device: 0x73df,
@@ -1839,12 +1720,10 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn gpu_stress_runs_without_an_async_runtime() {
-        // The daemon calls this outside any runtime, and an earlier version
-        // panicked there because it called `tokio::spawn`. Calling from a
-        // plain test thread reproduces that environment. A zero timeout
-        // exercises setup and teardown without heating anything. Either
-        // outcome is fine on a machine with no GPU; what must not happen is
-        // a panic.
+        // The daemon calls this outside any runtime, where `tokio::spawn`
+        // panics. A zero timeout exercises setup and teardown without heating
+        // anything. Either outcome is fine on a machine with no GPU; what
+        // must not happen is a panic.
         let result = run_gpu_stress(0, None);
         if let Err(e) = result {
             let msg = e.to_string();

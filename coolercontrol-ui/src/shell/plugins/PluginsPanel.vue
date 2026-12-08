@@ -36,7 +36,6 @@ interface PluginRow {
     restart_required: boolean
 }
 
-// Plugins get their own order group; no overlap with device/entity orders.
 const pluginRows = ref<PluginRow[]>([])
 watchEffect(() => {
     pluginRows.value = orderedByGroup(
@@ -58,12 +57,10 @@ const persistPluginOrder = (): void => {
     )
 }
 
-// Live statuses drive the row dot and the start/stop/restart hover actions.
 const statusOf = (pluginId: string): PluginStatus | undefined =>
     pluginActions.statuses.value.get(pluginId)?.status
 onMounted(pluginActions.refreshStatuses)
 
-// Same colors as the state tag on the plugin pages.
 const dotClasses: Record<PluginTagSeverity, string> = {
     success: 'bg-success',
     danger: 'bg-error',
@@ -89,7 +86,6 @@ const actionButtonClasses =
     'rounded p-1 text-text-color-secondary outline-none hover:text-text-color ' +
     'focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-50'
 
-// The row wrapper needs the same target its link uses, so both read it here.
 const pluginTarget = (pluginId: string): RouteLocationRaw => ({
     name: 'plugin-page',
     params: { pluginId },
@@ -113,8 +109,8 @@ const isRouteActive = useRouteActive()
             {{ t('layout.plugins.overview') }}
         </RouterLink>
 
-        <!-- Every plugin links to its page: it doubles as the info/status
-          page; the iframe UI only renders there when the plugin provides one. -->
+        <!-- Every plugin links to its page: it doubles as the status page for
+          plugins without an iframe UI. -->
         <VueDraggable
             :force-auto-scroll-fallback="true"
             v-model="pluginRows"

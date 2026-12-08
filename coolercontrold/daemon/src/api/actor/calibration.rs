@@ -20,12 +20,9 @@ use std::rc::Rc;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-/// Bounded queue depth for the calibration actor mailbox. Sized for
-/// the worst expected pile-up of concurrent REST handlers (one start,
-/// one cancel, the UI poll for in-progress / status, plus a couple of
-/// `get_all` calls during a multi-tab reload) with margin. When full,
-/// `Sender::send` awaits and the request thread's response slows
-/// rather than dropping the message.
+/// Sized for the worst pile-up of concurrent REST handlers (start, cancel,
+/// UI status polls, a few `get_all` calls on a multi-tab reload) with margin.
+/// A full queue slows the response rather than dropping the message.
 const CALIBRATION_ACTOR_QUEUE_DEPTH: usize = 16;
 
 /// Per-channel status of the latest calibration attempt. The UI polls
@@ -78,7 +75,6 @@ impl CalibrationStatus {
 }
 
 impl CalibrationStatus {
-    /// Construct an `InProgress` entry from a diagnoser progress event.
     pub fn from_progress(progress: DiagnosisProgress) -> Self {
         Self::InProgress {
             device_uid: progress.device_uid,
@@ -91,7 +87,6 @@ impl CalibrationStatus {
         }
     }
 
-    /// Construct a `Completed` entry from a successful sweep result.
     pub fn from_completion(
         device_uid: DeviceUID,
         channel_name: ChannelName,
@@ -105,7 +100,6 @@ impl CalibrationStatus {
         }
     }
 
-    /// Construct a `Failed` entry from a sweep failure.
     pub fn from_failure(
         device_uid: DeviceUID,
         channel_name: ChannelName,
@@ -400,7 +394,6 @@ impl ApiActor<CalibrationMessage> for CalibrationActor {
     }
 }
 
-/// External handle to the calibration actor.
 #[derive(Clone)]
 pub struct CalibrationHandle {
     sender: mpsc::Sender<CalibrationMessage>,
@@ -434,10 +427,8 @@ impl CalibrationHandle {
         rx.await?
     }
 
-    /// Returns `true` if a sweep was actively in flight and was
-    /// cancelled. Returns `false` if no sweep was running or if the
-    /// actor task is gone (transport failure): both render the same
-    /// "nothing to cancel" outcome to the caller.
+    /// `false` also when the actor task is gone: both render as
+    /// "nothing to cancel".
     pub async fn cancel(&self, device_uid: DeviceUID, channel_name: ChannelName) -> bool {
         let (tx, rx) = oneshot::channel();
         let _ = self
@@ -468,12 +459,8 @@ impl CalibrationHandle {
         rx.await.ok().flatten()
     }
 
-    /// Snapshot every persisted calibration. Used by the bulk
-    /// `GET /calibrations` route so the UI can mark calibrated channels
-    /// in the tree at app load without a request per channel. Returns
-    /// an empty `Vec` on transport failure rather than `Option` so
-    /// callers don't have to distinguish "no calibrations" from "actor
-    /// is gone" -- both render the same in the UI.
+    /// An empty `Vec` on transport failure rather than `Option`: "no
+    /// calibrations" and "actor is gone" render the same in the UI.
     pub async fn get_all(&self) -> Vec<CalibrationEntry> {
         let (tx, rx) = oneshot::channel();
         let _ = self
@@ -496,8 +483,7 @@ impl CalibrationHandle {
         rx.await?
     }
 
-    /// Replace the override fields on the stored calibration. `Ok(None)`
-    /// when no calibration exists for the channel (handler maps to 404).
+    /// `Ok(None)` when no calibration exists for the channel.
     pub async fn set_overrides(
         &self,
         device_uid: DeviceUID,
@@ -521,10 +507,8 @@ impl CalibrationHandle {
         rx.await?
     }
 
-    /// Returns `false` on transport failure (actor task gone) as well
-    /// as the literal "no sweep is in flight" answer. Callers should
-    /// not distinguish the two: a missing actor will surface elsewhere
-    /// as a request failure, so this returning `false` is safe.
+    /// `false` also on transport failure: a missing actor surfaces
+    /// elsewhere as a request failure.
     pub async fn in_progress(&self, device_uid: DeviceUID, channel_name: ChannelName) -> bool {
         let (tx, rx) = oneshot::channel();
         let _ = self
@@ -538,10 +522,7 @@ impl CalibrationHandle {
         rx.await.unwrap_or(false)
     }
 
-    /// Fetch the current per-channel status. Returns `None` only on
-    /// a transport-level failure (actor task dropped the channel);
-    /// otherwise the status itself encodes the "nothing yet" state
-    /// as `NotStarted` and never round-trips an absent value.
+    /// `None` only on a transport failure; "nothing yet" is `NotStarted`.
     pub async fn status(
         &self,
         device_uid: DeviceUID,
@@ -559,9 +540,6 @@ impl CalibrationHandle {
         rx.await.ok()
     }
 
-    /// Begin a calibration batch, `concurrency` sweeps at a time (1 =
-    /// sequential). `Err` when one is already active or the request is
-    /// invalid (the handler maps it to 409).
     pub async fn start_batch(&self, channels: Vec<ChannelKey>, concurrency: usize) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         let _ = self
@@ -575,8 +553,7 @@ impl CalibrationHandle {
         rx.await?
     }
 
-    /// Cancel the active batch. `false` when none is active (or the
-    /// actor task is gone): both render as "nothing to cancel".
+    /// `false` also when the actor task is gone: both render as "nothing to cancel".
     pub async fn cancel_batch(&self) -> bool {
         let (tx, rx) = oneshot::channel();
         let _ = self
@@ -586,8 +563,7 @@ impl CalibrationHandle {
         rx.await.unwrap_or(false)
     }
 
-    /// Snapshot the active or most recent batch. `None` when no batch
-    /// has run this session, or on a transport failure.
+    /// `None` when no batch has run this session, or on a transport failure.
     pub async fn batch_status(&self) -> Option<CalibrationBatchStatus> {
         let (tx, rx) = oneshot::channel();
         let _ = self
@@ -623,11 +599,7 @@ mod tests {
 
     #[test]
     fn preflight_temp_failure_message_names_the_offending_sensor() {
-        // Goal: a pre-flight temp block carries the offending sensor's
-        // identity into the UI message, reports how many other sensors
-        // are over the limit, and appends the disable/cool hint, so the
-        // user sees what to address rather than just a number. The reason
-        // code stays stable for the UI to key on.
+        // The UI keys on the reason code, so it must stay stable.
         let failure = DiagnosisFailure::PreflightTempTooHigh {
             observed: 86.0,
             limit: 75.0,
@@ -653,8 +625,6 @@ mod tests {
 
     #[test]
     fn temp_abort_message_names_the_offending_sensor() {
-        // Goal: same guarantee for a mid-sweep abort; a lone hot sensor
-        // omits the "other sensors" clause but still gets the hint.
         let failure = DiagnosisFailure::TempAbortedAt {
             observed: 90.0,
             limit: 85.0,

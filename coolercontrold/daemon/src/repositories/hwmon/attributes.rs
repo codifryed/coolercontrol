@@ -19,9 +19,6 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 /// which serves no other request while it waits.
 const ATTRIBUTE_PERMIT_TIMEOUT_MAX: Duration = Duration::from_secs(2);
 
-/// Waits for the device permit, no longer than the device's read timeout or
-/// `ATTRIBUTE_PERMIT_TIMEOUT_MAX`. `device_label` names the device and channel in the timeout
-/// error.
 pub async fn acquire_permit<'a>(
     semaphore: &'a Semaphore,
     read_permit_timeout: Duration,
@@ -123,9 +120,6 @@ const _: () = assert!(FAN_NON_RPM_UNIT_MAX <= F64_EXACT_INTEGER_MAX);
 const _: () = assert!(FAN_RPM_MAX < FAN_NON_RPM_UNIT_MAX);
 const _: () = assert!(MICROWATTS_MAX <= F64_EXACT_INTEGER_MAX);
 
-/// Reads every attribute file the channel has. Absent files are skipped without driver IO;
-/// unreadable, unparseable and unset values are left out.
-///
 /// The caller owns device serialization (the hwmon permit). This makes at most one read per
 /// table entry, and only for files that exist.
 pub async fn read_channel_attributes(
@@ -165,7 +159,6 @@ pub async fn read_channel_attributes(
     attributes
 }
 
-/// The highest fan min, max or target the channel can really report.
 fn fan_limit_max(channel: &HwmonChannelInfo) -> i64 {
     if channel.caps.has_non_rpm_unit() {
         FAN_NON_RPM_UNIT_MAX
@@ -174,9 +167,8 @@ fn fan_limit_max(channel: &HwmonChannelInfo) -> i64 {
     }
 }
 
-/// Converts a raw attribute to its unit, or `None` for a placeholder that means "not set".
-///
-/// The bounds are wide on purpose: they only reject values no real sensor reports.
+/// `None` for a placeholder that means "not set". The bounds are wide on purpose: they only
+/// reject values no real sensor reports.
 pub fn sanitize_attribute(kind: ChannelAttributeKind, raw: i64, fan_limit_max: i64) -> Option<f64> {
     use ChannelAttributeKind as K;
     debug_assert!(fan_limit_max <= F64_EXACT_INTEGER_MAX);
@@ -227,9 +219,8 @@ pub fn sanitize_attribute(kind: ChannelAttributeKind, raw: i64, fan_limit_max: i
     Some(value)
 }
 
-/// `None` when the file is absent or its value cannot be read or parsed. Failures are logged at
-/// debug only: the values are informational, and some drivers expose files that always error
-/// on chips without the feature.
+/// Failures are logged at debug only: the values are informational, and some drivers expose
+/// files that always error on chips without the feature.
 async fn read_raw(driver: &HwmonDriverInfo, name: &str) -> Option<i64> {
     let path = driver.path.join(name);
     // sysfs answers a stat itself, so an absent attribute costs no driver IO.
@@ -283,7 +274,6 @@ mod tests {
         }
     }
 
-    /// A fan input whose driver label names a unit other than rpm, e.g. `Pressure [ubar]`.
     fn unit_labelled_fan(number: u8) -> HwmonChannelInfo {
         HwmonChannelInfo {
             caps: HwmonChannelCapabilities::RPM | HwmonChannelCapabilities::NON_RPM_UNIT,
@@ -297,8 +287,6 @@ mod tests {
 
     #[test]
     fn temp_limits_convert_and_reject_placeholders() {
-        // Goal: real limits convert from millidegrees; the unset markers seen on nvme and amdgpu
-        // are rejected. Method: boundaries on both sides of the accepted range.
         let k = ChannelAttributeKind::TempCrit;
         assert_eq!(sanitize_attribute(k, 94_850, FAN_RPM_MAX), Some(94.85));
         assert_eq!(sanitize_attribute(k, -5_150, FAN_RPM_MAX), Some(-5.15));
@@ -313,8 +301,7 @@ mod tests {
 
     #[test]
     fn hysteresis_is_an_absolute_temperature() {
-        // Goal: hysteresis values use the absolute-temperature bounds, so the amdgpu
-        // `crit_hyst=-273150` marker is dropped. Method: the marker and one real value.
+        // amdgpu reports `crit_hyst=-273150` for an unset hysteresis.
         let k = ChannelAttributeKind::TempCritHyst;
         assert_eq!(sanitize_attribute(k, -273_150, FAN_RPM_MAX), None);
         assert_eq!(sanitize_attribute(k, 105_000, FAN_RPM_MAX), Some(105.0));
@@ -322,8 +309,6 @@ mod tests {
 
     #[test]
     fn offset_type_and_fan_values_use_their_own_bounds() {
-        // Goal: each non-limit kind accepts its real range and nothing else. Method: the
-        // accepted edges and the first rejected value past each.
         use ChannelAttributeKind as K;
         assert_eq!(sanitize_attribute(K::TempOffset, 0, FAN_RPM_MAX), Some(0.0));
         assert_eq!(
@@ -354,8 +339,6 @@ mod tests {
 
     #[test]
     fn rated_temps_are_absolute_temperatures() {
-        // Goal: the rated range converts like any other limit and drops the unset markers.
-        // Method: a real pair, then both placeholders.
         use ChannelAttributeKind as K;
         assert_eq!(
             sanitize_attribute(K::TempRatedMin, -40_000, FAN_RPM_MAX),
@@ -377,9 +360,7 @@ mod tests {
 
     #[test]
     fn power_limits_convert_from_microwatts() {
-        // Goal: power limits convert to watts across the whole accepted range, including
-        // values past i32, and nothing outside it passes. Method: the amdgpu cap from real
-        // hardware, a 3 kW supply, and both edges with the first rejected value past each.
+        // The amdgpu cap is from real hardware. A 3 kW supply is past i32 in microwatts.
         use ChannelAttributeKind as K;
         assert_eq!(
             sanitize_attribute(K::PowerCap, 230_000_000, FAN_RPM_MAX),
@@ -415,9 +396,7 @@ mod tests {
 
     #[test]
     fn unit_labelled_fan_limits_use_the_reading_range() {
-        // Goal: a fan input whose driver label names another unit accepts limits up to what a
-        // reading can hold, and every other fan keeps the rpm bound. Method: the Leakshield
-        // pressures from issue #613 and the edges of each range.
+        // The Leakshield pressures from issue #613.
         use ChannelAttributeKind as K;
         let unit_max = fan_limit_max(&unit_labelled_fan(1));
         assert_eq!(unit_max, i64::from(u32::MAX));
@@ -448,8 +427,7 @@ mod tests {
     #[test]
     #[serial]
     fn nvme_like_temp_keeps_only_set_limits() {
-        // Goal: a channel reports only the limits that are really set, in display order.
-        // Method: the nvme layout from real hardware, where temp2 has only placeholders.
+        // The nvme layout from real hardware, where temp2 has only placeholders.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -482,8 +460,6 @@ mod tests {
     #[test]
     #[serial]
     fn amdgpu_like_fan_keeps_zero_min_and_drops_zero_divisor() {
-        // Goal: fan attributes read in table order; a zero minimum is real, a zero divisor is
-        // not. Method: an amdgpu-style fan with one invalid divisor added.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -516,9 +492,8 @@ mod tests {
     #[test]
     #[serial]
     fn unit_labelled_fan_limits_are_kept() {
-        // Goal: the channel's unit capability, not the driver name, selects the wide range
-        // when reading files. Method: the Leakshield layout from issue #613 on a driver with
-        // another name, read once with the capability and once without.
+        // The Leakshield layout from issue #613 on a driver with another name: the channel's
+        // unit capability, not the driver name, selects the wide range.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -546,9 +521,7 @@ mod tests {
     #[test]
     #[serial]
     fn amdgpu_like_power_reads_the_cap_and_its_range() {
-        // Goal: a power channel reads its own attribute files, in table order, and nothing
-        // the table does not name. Method: the amdgpu layout from real hardware, whose
-        // `cap_default` is not in the hwmon ABI, next to another channel's files.
+        // The amdgpu layout from real hardware, whose `cap_default` is not in the hwmon ABI.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -582,8 +555,6 @@ mod tests {
     #[test]
     #[serial]
     fn rated_range_follows_the_recorded_extremes() {
-        // Goal: a temp channel reports its rated range after the limits and extremes and
-        // before the sensor details. Method: a PMBus-style temp with one of each group.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -622,8 +593,6 @@ mod tests {
     #[test]
     #[serial]
     fn unparseable_values_are_left_out() {
-        // Goal: a garbage or empty file does not fail the whole read, and is not reported.
-        // Method: one good attribute next to two bad ones.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -648,9 +617,7 @@ mod tests {
     #[test]
     #[serial]
     fn other_channel_types_and_missing_dirs_report_nothing() {
-        // Goal: only temp, fan and power channels have attribute tables, and a vanished device
-        // dir yields an empty list rather than an error. Method: a load channel whose number
-        // collides with real temp files, then a path that does not exist.
+        // The load channel's number collides with real temp files.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();

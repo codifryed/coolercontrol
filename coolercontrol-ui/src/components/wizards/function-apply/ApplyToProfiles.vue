@@ -47,7 +47,7 @@ const functionName =
 
 const fillProfileOptions = (): void => {
     profileOptions.value = settingsStore.profiles
-        // exclude default Profile & only allow Graph Profiles - which actually use Functions
+        // Only Graph profiles use a Function.
         .filter((profile) => profile.uid !== '0' && profile.p_type === ProfileType.Graph)
         .map((profile) => {
             return {
@@ -85,7 +85,8 @@ const chosenProfileUids = computed<string[]>({
 
 const applyFunctionToProfiles = async (): Promise<void> => {
     for (const profile of chosenProfiles.value) {
-        // we route away from profiles currently open to avoid UI conflicts
+        // The open editor would overwrite the change on its next save, and the page would show
+        // stale data or raise the unsaved-changes prompt.
         if (route.params != null && route.params.profileUID === profile.profileUID) {
             await router.push({ name: 'startup-page' })
         }

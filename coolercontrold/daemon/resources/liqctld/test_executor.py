@@ -6,18 +6,6 @@
 These exercise `submit_write`'s cap-at-1 supersession against a stub
 `fn` that records calls; no liquidctl drivers or HTTP layer are
 involved.
-
-Run from anywhere; the test inserts its own directory into `sys.path`
-so `import main` works regardless of CWD. Three invocations all work:
-
-    # from this directory:
-    python3 -m unittest test_executor
-
-    # from anywhere via the script entry point:
-    python3 coolercontrold/daemon/resources/liqctld/test_executor.py
-
-    # from anywhere via unittest discover:
-    python3 -m unittest discover -s coolercontrold/daemon/resources/liqctld
 """
 
 import concurrent.futures
@@ -27,8 +15,6 @@ import threading
 import time
 import unittest
 
-# `main.py` lives next to this test; make it importable regardless of
-# the caller's CWD or PYTHONPATH so the test runs from anywhere.
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
@@ -40,22 +26,13 @@ from main import (  # noqa: E402  (sys.path mutation above)
 
 
 class _CallRecorder:
-    """Thread-safe call log; the stub `fn` we hand to the executor.
-
-    Each invocation appends `kwargs` to `calls`. A `gate` threading
-    Event lets a test hold the worker mid-job to control timing.
-    """
-
     def __init__(self):
         self.calls = []
         self.gate = threading.Event()
-        self.gate.set()  # default: no blocking
+        self.gate.set()
         self._lock = threading.Lock()
 
     def __call__(self, **kwargs):
-        # Block here if the test has cleared the gate; lets us drive
-        # the worker into a controlled "busy" state to exercise the
-        # supersession path before the marker is consumed.
         self.gate.wait()
         with self._lock:
             self.calls.append(kwargs)
@@ -82,12 +59,6 @@ class DeviceExecutorCoalescerTests(unittest.TestCase):
         self.executor.shutdown()
 
     def test_submit_write_coalesces_same_key(self):
-        """Goal: three submissions for the same (device, dedup_key)
-        with the worker held busy collapse to a single call against
-        the stub fn. The first two futures resolve `None` via
-        supersession (no kwargs ever reach fn); only the latest
-        target is applied.
-        """
         recorder = _CallRecorder()
         recorder.block()
 
@@ -100,7 +71,6 @@ class DeviceExecutorCoalescerTests(unittest.TestCase):
         # Wait briefly for the worker to pick up the primer.
         time.sleep(0.05)
 
-        # Three submissions, same dedup_key, latest wins.
         f1 = self.executor.submit_write(
             self.device_id, "speed:fan1", recorder, channel="fan1", duty=10
         )
@@ -111,12 +81,10 @@ class DeviceExecutorCoalescerTests(unittest.TestCase):
             self.device_id, "speed:fan1", recorder, channel="fan1", duty=30
         )
 
-        # f1 and f2 resolve immediately on supersession (no I/O).
         self.assertIsNone(f1.result(timeout=1.0))
         self.assertIsNone(f2.result(timeout=1.0))
         self.assertFalse(f3.done(), "latest waiter must still be pending")
 
-        # Release the primer + the latest write to drain.
         primer_recorder.release()
         recorder.release()
         primer.result(timeout=1.0)
@@ -129,9 +97,6 @@ class DeviceExecutorCoalescerTests(unittest.TestCase):
         )
 
     def test_submit_write_independent_keys_run_separately(self):
-        """Goal: writes with different dedup_keys do not supersede
-        each other. Both run, both record their call.
-        """
         recorder = _CallRecorder()
         f_speed = self.executor.submit_write(
             self.device_id, "speed:fan1", recorder, channel="fan1", duty=50
@@ -152,14 +117,7 @@ class DeviceExecutorCoalescerTests(unittest.TestCase):
         )
 
     def test_submit_fifo_path_unaffected_by_coalescer(self):
-        """Goal: plain `submit` (no dedup_key) keeps its FIFO
-        semantics — every call runs exactly once even when
-        interleaved with `submit_write` for the same device.
-        """
         recorder = _CallRecorder()
-        # Three FIFO jobs interleaved with two coalescable writes.
-        # FIFO jobs must all run; the two coalescable writes
-        # collapse to one (latest wins).
         f_fifo_a = self.executor.submit(self.device_id, recorder, tag="fifo_a")
         f_write_a = self.executor.submit_write(
             self.device_id, "speed:fan2", recorder, channel="fan2", duty=11
@@ -173,9 +131,7 @@ class DeviceExecutorCoalescerTests(unittest.TestCase):
         f_fifo_a.result(timeout=1.0)
         f_fifo_b.result(timeout=1.0)
         f_fifo_c.result(timeout=1.0)
-        # f_write_a was superseded; resolves None without running fn.
         self.assertIsNone(f_write_a.result(timeout=1.0))
-        # f_write_b is the surviving latest write.
         f_write_b.result(timeout=1.0)
 
         tags = [c.get("tag") for c in recorder.calls if "tag" in c]
@@ -188,10 +144,6 @@ class DeviceExecutorCoalescerTests(unittest.TestCase):
         )
 
     def test_device_queue_empty_reflects_pending_writes(self):
-        """Goal: device_queue_empty returns False while a coalesced
-        write is queued or held; True only when both the FIFO queue
-        and the per-device pending_writes map are empty.
-        """
         recorder = _CallRecorder()
         recorder.block()
 
@@ -211,8 +163,7 @@ class DeviceExecutorCoalescerTests(unittest.TestCase):
         recorder.release()
         f_busy.result(timeout=1.0)
         f_write.result(timeout=1.0)
-        # After both drain, no pending writes and the FIFO queue is empty.
-        # Allow a brief moment for the worker to settle after run().
+        # The worker needs a moment to settle after run().
         for _ in range(20):
             if self.executor.device_queue_empty(self.device_id):
                 break
@@ -230,15 +181,6 @@ class DeviceExecutorWedgeTests(unittest.TestCase):
         self.executor.shutdown()
 
     def test_wedged_worker_rejects_then_recovers(self):
-        """Goal: once a worker has been stuck on a job past
-        WEDGE_THRESHOLD_SECS, new submits for that device fail fast
-        with a TimeoutError instead of piling up, and resume normally
-        once the worker is free again. Method: hold the worker on a
-        blocked primer, backdate its job-start time past the threshold
-        (so the test needs no real multi-second wait), assert
-        submit/submit_write reject immediately and never reach fn, then
-        release and assert a fresh submit runs.
-        """
         held = _CallRecorder()
         held.block()
         primer = self.executor.submit(self.device_id, held, tag="primer")
@@ -265,7 +207,6 @@ class DeviceExecutorWedgeTests(unittest.TestCase):
             f_write.result(timeout=1.0)
         self.assertEqual(rejected.call_count, 0, "rejected work must never reach fn")
 
-        # Releasing the primer clears the wedge; new submits run again.
         held.release()
         primer.result(timeout=1.0)
         recovered = _CallRecorder()

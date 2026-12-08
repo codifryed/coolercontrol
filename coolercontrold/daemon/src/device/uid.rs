@@ -3,10 +3,8 @@
 
 //! Device UID derivation.
 //!
-//! A Device UID is the stable identifier used as the key for all of a device's persisted settings,
-//! so this logic is high-stakes and rarely changed: altering it re-keys existing configs. The
-//! functions are associated with [`Device`] (call them as `Device::create_uid_from` /
-//! `Device::assign_unique`), but their logic lives in this module so the reasoning is in one place.
+//! A Device UID keys all of a device's persisted settings, so altering this logic re-keys existing
+//! configs.
 //!
 //! `create_uid_from` produces the UID as a sha256 hex hash of the `DeviceType` combined with a
 //! caller-provided identifier:
@@ -70,12 +68,6 @@ pub async fn migrate_uid_in_file(path: &Path, legacy: &UID, current: &UID) -> Re
 }
 
 impl Device {
-    /// Returns a sha256 hash string of an attempted unique identifier for a device.
-    ///
-    /// Unique in the sense that we try to follow the same device even if, for example:
-    ///   - another device has been removed and the order has changed.
-    ///   - the device has been swapped with another device plugged into the system.
-    ///
     /// See the module docs for how `device_id` and the `None` fallback are chosen.
     pub fn create_uid_from(
         name: &str,
@@ -86,19 +78,14 @@ impl Device {
         let mut hasher = Sha256::new();
         hasher.update(d_type.clone().to_string());
         if let Some(d_id) = device_id {
-            // this should be pretty unique to the device itself, such as a serial or device path
             hasher.update(d_id);
         } else {
-            // non-optimal fallback if needed:
             hasher.update(name);
             hasher.update([type_index]);
         }
         crate::hashutil::to_lower_hex(&hasher.finalize())
     }
 
-    /// Assigns a device a UID that is unique within a detection batch, so a device is never silently
-    /// dropped by colliding with another in a uid-keyed map.
-    ///
     /// `distinguishers` are fallbacks in descending strength, tried only on a collision; the last
     /// is salted with an ordinal, so it must be one the caller can always supply (a sysfs path).
     /// Order matters for stability, not just uniqueness: a hardware identifier follows the device
@@ -154,13 +141,11 @@ impl Device {
 mod tests {
     use super::*;
 
-    // -- create_uid_from: the hashing contract -----------------------------------------------
-
     #[test]
     fn create_uid_from_matches_a_known_sha256_vector() {
-        // Goal: pin the exact UID bytes. UIDs key every persisted setting, so a change in the
-        // hashing crate or in what gets fed to it would silently orphan a user's whole config.
-        // Method: compare against a sha256 of "Hwmon" + the device id, computed independently.
+        // UIDs key every persisted setting: a change in the hashing crate or its input would orphan
+        // a user's whole config. Expected: sha256 of "Hwmon" + the device id, computed
+        // independently.
         let device_id = "/sys/devices/platform/test/hwmon/hwmon0".to_owned();
         let uid = Device::create_uid_from("ignored", DeviceType::Hwmon, 0, Some(&device_id));
         assert_eq!(
@@ -171,8 +156,6 @@ mod tests {
 
     #[test]
     fn create_uid_from_produces_64_char_lower_hex() {
-        // Goal: the UID is always a 64-char lowercase sha256 hex string, and derivation is
-        // deterministic. Method: hash the same inputs twice and inspect the output shape.
         let uid = Device::create_uid_from("dev", DeviceType::Hwmon, 1, Some(&"serial".to_owned()));
         assert_eq!(uid.len(), 64);
         assert!(uid
@@ -186,8 +169,6 @@ mod tests {
 
     #[test]
     fn create_uid_from_some_ignores_name_and_type_index() {
-        // Goal: with a device_id present, the name and type_index do not affect the UID, so a device
-        // is followed across renames and reordering. Method: vary name and type_index, keep the id.
         let a = Device::create_uid_from(
             "name-one",
             DeviceType::Hwmon,
@@ -205,8 +186,6 @@ mod tests {
 
     #[test]
     fn create_uid_from_none_varies_with_name_and_type_index() {
-        // Goal: the None fallback folds in name and type_index, so it is order-dependent.
-        // Method: change name, then type_index, and assert each yields a different UID.
         let base = Device::create_uid_from("dev", DeviceType::Hwmon, 0, None);
         assert_ne!(
             base,
@@ -220,9 +199,7 @@ mod tests {
 
     #[test]
     fn create_uid_from_empty_identifier_collides_across_names() {
-        // Goal: two different devices with an empty identifier hash to the same UID (DeviceType
-        // only). This is exactly the collision the dedup guard exists to catch.
-        // Method: hash an empty id under two different names/indexes and assert equality.
+        // DeviceType is the only input left: the collision `assign_unique` exists to catch.
         let a = Device::create_uid_from("device-a", DeviceType::Hwmon, 0, Some(&String::new()));
         let b = Device::create_uid_from("device-b", DeviceType::Hwmon, 3, Some(&String::new()));
         assert_eq!(a, b);
@@ -230,8 +207,6 @@ mod tests {
 
     #[test]
     fn create_uid_from_device_type_distinguishes() {
-        // Goal: the same identifier under a different DeviceType yields a different UID, so the same
-        // physical device seen via two subsystems keeps two identities. Method: hash id across types.
         let hwmon = Device::create_uid_from("dev", DeviceType::Hwmon, 0, Some(&"id".to_owned()));
         let gpu = Device::create_uid_from("dev", DeviceType::GPU, 0, Some(&"id".to_owned()));
         assert_ne!(hwmon, gpu);
@@ -239,21 +214,15 @@ mod tests {
 
     #[test]
     fn blank_hwmon_uid_matches_historical_constant() {
-        // Goal: lock the exact historical UID of a blank-identifier hwmon device, so the guard-only
-        // fix stays backward compatible (a lone serial-less hwmon device keeps this UID and its
-        // settings). Method: assert the known sha256("Hwmon") value.
+        // A lone serial-less hwmon device must keep this UID and its settings: sha256("Hwmon").
         assert_eq!(
             Device::create_uid_from("poweradjust3", DeviceType::Hwmon, 0, Some(&String::new())),
             "94c00dd53c8b0eb972b101a6a22c7d9e0f62270af245638a7b6cfda4be6d2c8e"
         );
     }
 
-    // -- assign_unique: the dedup guard ------------------------------------------------------
-
     #[test]
     fn single_device_keeps_its_identifier() {
-        // Goal: with no collision, the identifier and its natural UID pass through unchanged.
-        // Method: assign one device and assert the returned identifier and UID.
         let mut assigned = HashSet::new();
         let (id, uid) = Device::assign_unique(
             &mut assigned,
@@ -272,9 +241,8 @@ mod tests {
 
     #[test]
     fn lone_blank_identifier_keeps_natural_uid() {
-        // Goal: a single device with no usable identifier keeps its natural (blank-derived) UID; the
-        // distinguisher is consulted only on collision. This is the compat guarantee for a lone
-        // serial-less device. Method: assign one blank-identifier device with a path present.
+        // The distinguisher is consulted only on collision, so a lone serial-less device keeps its
+        // UID.
         let mut assigned = HashSet::new();
         let (id, uid) = Device::assign_unique(
             &mut assigned,
@@ -292,8 +260,6 @@ mod tests {
 
     #[test]
     fn distinct_identifiers_keep_natural_uids() {
-        // Goal: two devices with different identifiers each keep their natural UID unchanged.
-        // Method: assign two distinct serials and assert the identifiers and UIDs pass through.
         let mut assigned = HashSet::new();
         let (id_a, uid_a) =
             Device::assign_unique(&mut assigned, DeviceType::Hwmon, "dev", "serial-a", &["/a"]);
@@ -311,9 +277,7 @@ mod tests {
 
     #[test]
     fn colliding_identifier_disambiguates_by_distinguisher() {
-        // Goal: the reported case, two devices with the same (blank) identifier. The first keeps the
-        // natural UID and its settings; the second is disambiguated by its distinct sysfs path.
-        // Method: assign two blank-identifier devices with different paths.
+        // The incumbent keeps the natural UID, and with it its settings.
         let mut assigned = HashSet::new();
         let (id_a, uid_a) = Device::assign_unique(
             &mut assigned,
@@ -330,22 +294,19 @@ mod tests {
             &["/sys/hwmon3"],
         );
 
-        // the incumbent keeps the natural blank-identifier UID:
         assert_eq!(id_a, "");
         assert_eq!(
             uid_a,
             Device::create_uid_from("poweradjust3", DeviceType::Hwmon, 0, Some(&String::new()))
         );
-        // the second is given its path as its identity, producing a distinct UID:
         assert_eq!(id_b, "/sys/hwmon3");
         assert_ne!(uid_a, uid_b);
     }
 
     #[test]
     fn returned_identifier_reproduces_uid_regardless_of_type_index() {
-        // Goal: the returned identifier must reproduce the same UID when fed back through
-        // create_uid_from by Device::new, which passes the real type_index (ignored for the Some
-        // branch). Method: assign a colliding pair and re-derive both UIDs with arbitrary indexes.
+        // `Device::new` feeds the returned identifier back through `create_uid_from` with the real
+        // type_index.
         let mut assigned = HashSet::new();
         let (id_a, uid_a) =
             Device::assign_unique(&mut assigned, DeviceType::Hwmon, "dev", "shared", &["/a"]);
@@ -365,10 +326,8 @@ mod tests {
         assert_ne!(uid_a, uid_b);
     }
 
-    // Goal: two drives whose firmware reports the same wwid must still both get a STABLE
-    // identity when their serials differ. Before the serial rung existed the second fell
-    // straight to its sysfs path, which is reassigned in probe order on exactly the
-    // hardware this matters for, so its UID would churn every boot.
+    // A sysfs path is reassigned in probe order on the hardware that shares wwids, so a UID from it
+    // would churn every boot.
     #[test]
     fn colliding_wwid_falls_back_to_serial_not_location() {
         let mut assigned = HashSet::new();
@@ -401,13 +360,11 @@ mod tests {
             "the collider takes its serial, not its path"
         );
         assert_ne!(uid_a, uid_b);
-        // Neither UID may be derived from a sysfs path.
         assert!(id_b.starts_with("/sys").not());
     }
 
-    // Goal: negative space for the rung. A blank serial carries no identity, so it must be
-    // skipped rather than claimed, otherwise every serial-less duplicate would collapse
-    // onto one UID and a device would be silently dropped from a uid-keyed map.
+    // A blank serial claimed as an identity would collapse every serial-less duplicate onto one
+    // UID.
     #[test]
     fn blank_serial_rung_is_skipped_for_the_path() {
         let mut assigned = HashSet::new();
@@ -436,8 +393,7 @@ mod tests {
         );
     }
 
-    // Goal: when every rung is shared (a bridge reporting one canned identity for all its
-    // units) the salt still guarantees distinct UIDs, so no device is silently dropped.
+    // A bridge can report one canned identity for all its units.
     #[test]
     fn every_rung_shared_still_yields_distinct_uids() {
         let mut assigned = HashSet::new();
@@ -459,9 +415,6 @@ mod tests {
 
     #[test]
     fn indistinguishable_devices_salt_with_ordinal() {
-        // Goal: even devices sharing BOTH identifier and distinguisher (truly indistinguishable)
-        // still get distinct UIDs via an ordinal salt, never a collision.
-        // Method: assign three devices all with empty identifier and empty distinguisher.
         let mut assigned = HashSet::new();
         let (_, uid_a) = Device::assign_unique(&mut assigned, DeviceType::Hwmon, "dev", "", &[""]);
         let (_, uid_b) = Device::assign_unique(&mut assigned, DeviceType::Hwmon, "dev", "", &[""]);
@@ -475,9 +428,7 @@ mod tests {
 
     #[test]
     fn processing_order_determines_uid_keeper() {
-        // Goal: which colliding device keeps the natural UID depends on processing order, so callers
-        // sort by a stable key (e.g. sysfs path) for a stable result.
-        // Method: assign the same two blank devices in both orders and inspect who kept the natural.
+        // Callers sort by a stable key (e.g. sysfs path) so the keeper is stable.
         let mut forward = HashSet::new();
         let kept_forward =
             Device::assign_unique(&mut forward, DeviceType::Hwmon, "dev", "", &["/a"]).0;
@@ -497,8 +448,6 @@ mod tests {
 
     #[test]
     fn batch_of_colliding_devices_all_get_distinct_uids() {
-        // Goal: a batch mixing blank-identifier and shared-generic-serial devices yields all-distinct
-        // UIDs and never drops one. Method: assign several colliding groups and count distinct UIDs.
         let mut assigned = HashSet::new();
         let mut uids = Vec::new();
         for i in 0..5 {
@@ -526,8 +475,6 @@ mod tests {
         assert_eq!(assigned.len(), uids.len());
     }
 
-    // -- migrate_uid_in_file: the JSON store re-key ------------------------------------------
-
     const LEGACY_UID: &str = "8ef08515338cc1f7727415a1d6bc45e84d5a818e94bd2072ac34b9d8d87f4210";
     const CURRENT_UID: &str = "67ada747f6820bb2e4a9b5b639657e0971998a6f5ca5f50480ecf36b46c7ec29";
 
@@ -545,9 +492,8 @@ mod tests {
             .unwrap()
     }
 
-    // Goal: an alert watching a device follows it onto its new UID.
-    // Method: write a realistic alerts file naming the legacy UID in both the
-    // downgrade-compat `channel_source` and the `channel_sources` array, then migrate.
+    // The alerts file names the UID in both the downgrade-compat `channel_source` and the
+    // `channel_sources` array.
     #[test]
     #[serial_test::serial]
     fn migrate_uid_in_file_repoints_every_reference() {
@@ -568,9 +514,8 @@ mod tests {
         });
     }
 
-    // Goal: modes.json keys a device's settings by its UID, so the re-key must reach map keys
-    // and leave a file the real type still loads. Method: serialize a Mode holding a setting
-    // under the legacy UID, migrate, then deserialize it again.
+    // modes.json keys a device's settings by its UID, so the re-key must reach map keys and leave a
+    // file the real type still loads.
     #[test]
     #[serial_test::serial]
     fn migrate_uid_in_file_repoints_a_uid_used_as_a_map_key() {
@@ -613,9 +558,6 @@ mod tests {
         });
     }
 
-    // Goal: negative space. A file that already names the new UID is left untouched, so a
-    // half-applied migration is never merged into an ambiguous state. Method: seed both UIDs
-    // and assert the file is unchanged.
     #[test]
     #[serial_test::serial]
     fn migrate_uid_in_file_skips_when_current_present() {
@@ -634,9 +576,7 @@ mod tests {
         });
     }
 
-    // Goal: the overwhelmingly common case. Nothing references this device, so the file
-    // must be left byte-identical rather than rewritten on every boot. Method: seed another UID
-    // and assert the file is unchanged.
+    // The common case: the file must not be rewritten on every boot.
     #[test]
     #[serial_test::serial]
     fn migrate_uid_in_file_leaves_unrelated_entries_alone() {
@@ -653,8 +593,7 @@ mod tests {
         });
     }
 
-    // Goal: a store that was never written is the first-run case, not an error. Method: migrate
-    // a path that does not exist and assert nothing moved.
+    // A store that was never written is the first-run case, not an error.
     #[test]
     #[serial_test::serial]
     fn migrate_uid_in_file_ignores_a_missing_file() {

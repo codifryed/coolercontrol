@@ -19,19 +19,16 @@ use crate::repositories::liquidctl::liqctld_schema::DeviceResponse;
 
 pub type StatusMap = HashMap<String, String>;
 
-/// The channel a flow sensor's reading is reported under.
 pub const FLOW_CHANNEL_NAME: &str = "flow";
 /// liquidctl reports flow in dL/h, and the status carries it as rpm. The bracketed unit is
 /// what tells the UI the value is not a speed.
 pub const FLOW_CHANNEL_LABEL: &str = "Flow [dL/h]";
 
-/// The highest fan number a status line may carry. liquidctl devices number a handful of fans;
-/// a line past this is logged and left out rather than grown into.
+/// liquidctl devices number a handful of fans; a status line past this is logged and left out
+/// rather than grown into.
 const FAN_NUMBER_MAX: usize = 32;
 static UNEXPECTED_FAN_NUMBER_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// The slot for fan `fan_number` among a status's numbered fans, or `None`, logged once, when
-/// the number is past `FAN_NUMBER_MAX`.
 fn fan_slot<'a, T>(
     fans: &'a mut [Option<T>; FAN_NUMBER_MAX + 1],
     fan_number: u32,
@@ -70,17 +67,15 @@ fn parse_u32_inner(value: &str) -> Option<u32> {
     value.parse::<u32>().ok()
 }
 
-/// Clamps the temperature to the range of -40.0 to 200.0 to filter out obviously invalid readings
+/// Clamped rather than dropped, so a channel never disappears.
 fn valid_temp(temp: f64) -> f64 {
     temp.clamp(-40.0, 200.0)
 }
 
-/// Clamps the duty to the range of 0.0 to 100.0 to filter out obviously invalid readings
 fn valid_duty(duty: f64) -> f64 {
     duty.clamp(0.0, 100.0)
 }
 
-/// Clamps the RPM to the range of 0 to `10_000` to filter out obviously invalid readings
 fn valid_rpm(rpm: u32) -> u32 {
     rpm.clamp(0, 10_000)
 }
@@ -111,16 +106,12 @@ impl ColorMode {
     }
 }
 
-/// It is a general purpose trait and each supported device struct must implement this trait.
-/// Many of the default methods will cover all use cases, but it is advisable to override them
-/// for increased efficiency and performance.
 pub trait DeviceSupport: Debug {
     fn supported_driver(&self) -> BaseDriver;
 
     fn extract_info(&self, device_response: &DeviceResponse) -> DeviceInfo;
 
-    /// Completes the info with what a device only reveals in its status. Called once, with the
-    /// device's first status. Override it for a driver with channels liquidctl does not
+    /// Called once, with the device's first status, for drivers with channels liquidctl does not
     /// announce up front.
     fn extend_info_from_status(&self, _status: &Status, _device_info: &mut DeviceInfo) {}
 
@@ -148,8 +139,6 @@ pub trait DeviceSupport: Debug {
         status
     }
 
-    /// Refills a device's status from its status map in place, leaving it as `extract_status`
-    /// would build it.
     fn refill_status(
         &self,
         status_map: &StatusMap,
@@ -177,7 +166,6 @@ pub trait DeviceSupport: Debug {
         channels
     }
 
-    /// It's possible to override this method and use only the needed sub-functions per device
     fn refill_temperatures(&self, status_map: &StatusMap, refill: &mut StatusRefill<'_>) {
         self.add_liquid_temp(status_map, refill);
         self.add_water_temp(status_map, refill);
@@ -186,9 +174,6 @@ pub trait DeviceSupport: Debug {
         self.add_vrm_temp(status_map, refill);
         self.add_case_temp(status_map, refill);
         self.add_temp_sensors(status_map, refill);
-        // self.add_software_temp_sensors(status_map, refill);
-        // ...for a future feature (needs testing and is in dB)
-        // self.add_noise_level(status_map, &mut refill, device_index);
         refill
             .temps_mut()
             .sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -241,7 +226,6 @@ pub trait DeviceSupport: Debug {
         }
     }
 
-    /// Voltage Regulator temp for PSUs
     fn add_vrm_temp(&self, status_map: &StatusMap, refill: &mut StatusRefill<'_>) {
         let vrm_temp = status_map
             .get("vrm temperature")
@@ -305,7 +289,6 @@ pub trait DeviceSupport: Debug {
         }
     }
 
-    /// It's possible to override this method and use only the needed sub-functions per device
     fn refill_channel_statuses(
         &self,
         status_map: &StatusMap,
@@ -319,8 +302,6 @@ pub trait DeviceSupport: Debug {
         self.add_multiple_fans_status(status_map, refill);
         self.add_multiple_external_fans_status(status_map, refill);
         self.add_single_water_block_status(status_map, refill);
-        // only applicable for a single device so far:
-        // self.add_psu_power_statuses(status_map, refill);
         refill
             .channels_mut()
             .sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -483,7 +464,6 @@ pub trait DeviceSupport: Debug {
     }
 
     #[allow(dead_code)]
-    /// This is used for special devices with limited pump speeds that are named (str)
     fn get_pump_mode(&self, status_map: &StatusMap) -> Option<String> {
         status_map.get("pump mode").cloned()
     }
@@ -533,8 +513,8 @@ pub trait DeviceSupport: Debug {
         }
     }
 
-    /// Reports each of the device's init speed channels missing from this status as stopped,
-    /// for drivers that drop a fan set to 0 from their status, as they do one with no fan.
+    /// Some drivers drop a fan set to 0 from their status, as they do one with no fan, so init
+    /// speed channels missing from a status are reported as stopped.
     fn add_missing_speed_channels(
         &self,
         speed_channel_names: &[String],
@@ -593,7 +573,6 @@ pub trait DeviceSupport: Debug {
     }
 
     fn add_flow_sensor_status(&self, status_map: &StatusMap, refill: &mut StatusRefill<'_>) {
-        // We use rpm speed as a proxy for flow speed
         let flow_speed = status_map
             .get("flow sensor")
             .and_then(parse_u32)
@@ -609,8 +588,8 @@ pub trait DeviceSupport: Debug {
         }
     }
 
-    /// Lists the flow sensor a status reports. Without it the reading has no label, and it is
-    /// the label that says the value is a flow and not a speed.
+    /// Without it the reading has no label, and it is the label that says the value is a flow and
+    /// not a speed.
     fn add_flow_sensor_info(&self, status: &Status, device_info: &mut DeviceInfo) {
         let reports_flow = status
             .channels
@@ -628,8 +607,6 @@ pub trait DeviceSupport: Debug {
             });
     }
 
-    /// Maps a CC lighting channel name to the `liquidctl` color channel name.
-    /// Override for devices where CC channel names differ from `liquidctl` channel names.
     fn liquidctl_color_channel_name<'a>(&self, channel_name: &'a str) -> &'a str {
         channel_name
     }
@@ -655,7 +632,6 @@ pub trait DeviceSupport: Debug {
     }
 }
 
-/// Tests
 #[cfg(test)]
 mod tests {
     use crate::repositories::hwmon::fans;
@@ -664,7 +640,6 @@ mod tests {
 
     use super::*;
 
-    /// What `add` writes, refilled into empty lists.
     fn refilled(add: impl FnOnce(&mut StatusRefill<'_>)) -> (Vec<ChannelStatus>, Vec<TempStatus>) {
         let mut channels = Vec::new();
         let mut temps = Vec::new();
@@ -687,7 +662,6 @@ mod tests {
         }
     }
 
-    /// Using `KrakenX3Support` to test the Trait functions
     #[test]
     fn get_firmware() {
         let given_expected = vec![
@@ -1226,7 +1200,6 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)]
     fn valid_temp_accepts_boundary_and_typical_values() {
-        // Confirms that values within [-40, 200]°C pass through unchanged.
         assert_eq!(valid_temp(-40.0), -40.0);
         assert_eq!(valid_temp(0.0), 0.0);
         assert_eq!(valid_temp(25.0), 25.0);
@@ -1237,7 +1210,6 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)]
     fn valid_temp_rejects_out_of_range() {
-        // Confirms that hardware values outside the sane range are filtered to None.
         assert_eq!(valid_temp(-40.1), -40.);
         assert_eq!(valid_temp(200.1), 200.);
         assert_eq!(valid_temp(-273.15), -40.);
@@ -1247,7 +1219,6 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)]
     fn valid_duty_accepts_boundary_and_typical_values() {
-        // Confirms that values within [0, 100]% pass through unchanged.
         assert_eq!(valid_duty(0.0), 0.0);
         assert_eq!(valid_duty(50.0), 50.0);
         assert_eq!(valid_duty(100.0), 100.0);
@@ -1256,7 +1227,6 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)]
     fn valid_duty_rejects_out_of_range() {
-        // Confirms that duty values outside 0–100% are filtered to None.
         assert_eq!(valid_duty(-0.1), 0.);
         assert_eq!(valid_duty(100.1), 100.);
         assert_eq!(valid_duty(-50.0), 0.);
@@ -1265,7 +1235,6 @@ mod tests {
 
     #[test]
     fn valid_rpm_accepts_boundary_and_typical_values() {
-        // Confirms that values within [0, 10_000] RPM pass through unchanged.
         assert_eq!(valid_rpm(0), 0);
         assert_eq!(valid_rpm(1200), 1200);
         assert_eq!(valid_rpm(10_000), 10_000);
@@ -1273,15 +1242,12 @@ mod tests {
 
     #[test]
     fn valid_rpm_clamps_out_of_range() {
-        // Confirms that RPM values outside [0, 10_000] are clamped to the boundary,
-        // preventing runaway hardware readings from propagating.
         assert_eq!(valid_rpm(10_001), 10_000);
         assert_eq!(valid_rpm(u32::MAX), 10_000);
     }
 
     #[test]
     fn add_liquid_temp_filters_out_of_range() {
-        // Confirms that hardware temperature values outside [-40, 200]°C are clamped.
         let device_support = KrakenX3Support::new();
         let given_expected = vec![
             (
@@ -1304,8 +1270,6 @@ mod tests {
 
     #[test]
     fn add_single_fan_status_filters_invalid_duty() {
-        // Confirms that a duty value outside 0–100% is clamped while a valid RPM
-        // value in the same reading is still included.
         let device_support = KrakenX3Support::new();
         let device_id: u8 = 1;
         let rpm: u32 = 1000;
@@ -1326,7 +1290,6 @@ mod tests {
 
     #[test]
     fn add_single_pump_status_filters_invalid_duty() {
-        // Confirms that an invalid duty value from hardware is clamped for pump channels.
         let device_support = KrakenX3Support::new();
         let device_id: u8 = 1;
         let rpm: u32 = 2400;
@@ -1347,8 +1310,6 @@ mod tests {
 
     #[test]
     fn add_multiple_fans_filters_invalid_duty() {
-        // Confirms that an out-of-range duty in multi-fan status is clamped while
-        // the corresponding RPM value is preserved.
         let device_support = KrakenX3Support::new();
         let device_id: u8 = 1;
         let rpm: u32 = 1200;
@@ -1369,8 +1330,6 @@ mod tests {
 
     #[test]
     fn add_software_temp_sensors() {
-        // Confirms that "soft. sensor N" keys are parsed into "soft-sensorN" TempStatus
-        // entries, extracting the trailing number as the sensor index.
         let device_support = KrakenX3Support::new();
         let temp = "33.3".to_string();
         let given_expected = vec![(
@@ -1410,7 +1369,6 @@ mod tests {
 
     #[test]
     fn add_software_temp_sensors_ignores_non_matching_keys() {
-        // Confirms that keys not matching "soft. sensor \d+" produce no output.
         let device_support = KrakenX3Support::new();
         let temp = "33.3".to_string();
         let given = HashMap::from([
@@ -1428,7 +1386,6 @@ mod tests {
 
     #[test]
     fn add_software_temp_sensors_filters_out_of_range() {
-        // Confirms that temperature values outside [-40, 200]°C are clamped by valid_temp.
         let device_support = KrakenX3Support::new();
         let given = HashMap::from([
             ("soft. sensor 1".to_string(), "999.0".to_string()),
@@ -1454,8 +1411,6 @@ mod tests {
 
     #[test]
     fn add_temp_sensors_ignores_soft_sensor_keys() {
-        // Confirms an Aquacomputer soft sensor is reported only as "soft-sensorN" and never as a
-        // second physical "sensorN", by refilling the temps of a status holding both kinds.
         let device_support = AquaComputerSupport::new();
         let given = HashMap::from([
             ("sensor 1".to_string(), "30.0".to_string()),
@@ -1486,8 +1441,6 @@ mod tests {
 
     #[test]
     fn add_flow_sensor_status() {
-        // Confirms that a "flow sensor" key is parsed into a "flow" ChannelStatus
-        // with the value stored in rpm (used as a proxy for flow rate in dL/h).
         let device_support = KrakenX3Support::new();
         let flow_speed: u32 = 250;
         let given = HashMap::from([("flow sensor".to_string(), flow_speed.to_string())]);
@@ -1501,14 +1454,13 @@ mod tests {
 
     #[test]
     fn flow_channel_label_names_its_unit() {
-        // The UI shows the unit a label names in its trailing brackets. Checks the flow label
-        // against the rule the hwmon repo applies to driver labels, so the two cannot drift.
+        // Checked against the rule the hwmon repo applies to driver labels, so the two cannot
+        // drift.
         assert_eq!(fans::label_unit(FLOW_CHANNEL_LABEL), Some("dL/h"));
     }
 
     #[test]
     fn add_flow_sensor_status_absent_key_produces_no_output() {
-        // Confirms that no ChannelStatus is pushed when "flow sensor" is absent.
         let device_support = KrakenX3Support::new();
         let given = HashMap::from([("fan speed".to_string(), "1200".to_string())]);
         let (result_statuses, _) =
@@ -1521,7 +1473,6 @@ mod tests {
 
     #[test]
     fn add_flow_sensor_status_non_numeric_value_produces_no_output() {
-        // Confirms that a non-parseable flow sensor value results in no status being pushed.
         let device_support = KrakenX3Support::new();
         let given = HashMap::from([("flow sensor".to_string(), "unknown".to_string())]);
         let (result_statuses, _) =
@@ -1561,8 +1512,6 @@ mod tests {
 
     #[test]
     fn add_flow_sensor_info_lists_a_reported_flow_sensor() {
-        // A flow reading must come with a label naming its unit, on a channel that offers
-        // no control.
         let device_support = KrakenX3Support::new();
         let mut device_info = info_with_fan1();
         device_support
@@ -1624,9 +1573,6 @@ mod tests {
             .collect()
     }
 
-    /// Goal: a status refilled in place each tick holds what a fresh extract from the same map
-    /// would, in the same order, through channels and temps that come and go. Method: refill one
-    /// pair through three maps and compare each with `extract_status`.
     #[test]
     fn a_refilled_status_matches_a_fresh_extract() {
         let device_support = KrakenX3Support::new();
@@ -1658,10 +1604,8 @@ mod tests {
         }
     }
 
-    /// Goal: once warm, refilling a device's status from a map with the same names allocates
-    /// nothing, though the helpers report in an order the sort then changes. Method: refill a
-    /// few ticks from one map, letting each kept name settle where the sort leaves it, then
-    /// count one more.
+    /// The helpers report in an order the sort then changes, so a few ticks let each kept name
+    /// settle where the sort leaves it before the count.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_warm_refill_allocates_nothing() {
@@ -1690,9 +1634,6 @@ mod tests {
         assert_eq!(temps.len(), 2);
     }
 
-    /// Goal: numbered fans up to the bound are reported, and a line numbering one past it is
-    /// left out rather than indexing past the slots. Method: the highest allowed fan number and
-    /// the one after it, as speed lines.
     #[test]
     fn a_fan_number_past_the_bound_is_left_out() {
         let device_support = KrakenX3Support::new();
@@ -1711,8 +1652,6 @@ mod tests {
         assert_eq!(channels[0].rpm, Some(800));
     }
 
-    /// Goal: init speed channels a status leaves out are reported as stopped, and a reported
-    /// one is kept as read. Method: three init names, with only fan2 reported.
     #[test]
     fn missing_speed_channels_are_added_as_stopped() {
         let device_support = KrakenX3Support::new();
@@ -1741,8 +1680,6 @@ mod tests {
         }
     }
 
-    /// Goal: nothing is added when every init speed channel is reported. Method: both init
-    /// names reported with non-zero speeds.
     #[test]
     fn no_speed_channels_are_added_when_all_are_reported() {
         let device_support = KrakenX3Support::new();

@@ -93,8 +93,6 @@ fn refusal() -> Response {
     .into_response()
 }
 
-/// Whether a request may reach the routes.
-///
 /// Reads pass: they change nothing, and CORS decides who may see the response. A write with
 /// `Sec-Fetch-Site` passes when it is `same-origin`. Browsers send that header only to
 /// trustworthy URLs (HTTPS, localhost, loopback), so a write without it falls back to
@@ -169,9 +167,8 @@ mod tests {
 
     const UNSAFE_METHODS: [Method; 4] = [Method::POST, Method::PUT, Method::PATCH, Method::DELETE];
 
-    /// Goal: the attack this module exists for is refused. Method: a write from another port
-    /// of the same host arrives as `same-site`; from another host as `cross-site`. Every
-    /// unsafe method is checked, with and without an `Origin` header.
+    /// A write from another port of the same host arrives as `same-site`, from another host
+    /// as `cross-site`.
     #[test]
     fn a_write_from_another_origin_is_refused() {
         for method in &UNSAFE_METHODS {
@@ -185,9 +182,7 @@ mod tests {
         }
     }
 
-    /// Goal: the UI's own writes, through the daemon or the dev server's proxy, pass.
-    /// Method: `same-origin` with each unsafe method, with an `Origin` that is not
-    /// configured, as the proxy forwards the dev server's.
+    /// The dev server's proxy forwards the dev server's `Origin`, which is not configured.
     #[test]
     fn a_same_origin_write_passes() {
         for method in &UNSAFE_METHODS {
@@ -209,8 +204,7 @@ mod tests {
         is_request_allowed(&Method::POST, &headers, &[CONFIGURED.to_string()])
     }
 
-    /// Goal: clients that are not browsers keep working. Method: writes with neither
-    /// `Sec-Fetch-Site` nor `Origin`, with and without a `Host`.
+    /// Clients that are not browsers send neither header and must keep working.
     #[test]
     fn a_write_without_fetch_metadata_or_origin_passes() {
         for method in &UNSAFE_METHODS {
@@ -219,9 +213,7 @@ mod tests {
         assert!(allowed_over_http(None, Some(LAN_HOST)));
     }
 
-    /// Goal: over plain HTTP, where browsers send no `Sec-Fetch-Site`, a page on another
-    /// port of the daemon's host cannot write. Method: `Origin` names another port, another
-    /// host, or `null`; also an `Origin` with no `Host` to compare against.
+    /// Over plain HTTP browsers send no `Sec-Fetch-Site`.
     #[test]
     fn a_plain_http_write_from_another_origin_is_refused() {
         for origin in [
@@ -239,8 +231,6 @@ mod tests {
         assert!(allowed_over_http(Some("http://192.168.1.100:11987"), None).not());
     }
 
-    /// Goal: over plain HTTP, the UI's own writes and a configured origin pass. Method:
-    /// `Origin` whose authority equals `Host`, with either scheme, and the configured origin.
     #[test]
     fn a_plain_http_write_from_this_host_or_a_configured_origin_passes() {
         assert!(allowed_over_http(
@@ -259,9 +249,6 @@ mod tests {
         assert!(allowed_over_http(Some(CONFIGURED), None));
     }
 
-    /// Goal: an origin from the `origins` setting may write, and only that exact origin.
-    /// Method: cross-site writes from the configured origin, then from neighbours that
-    /// differ by port, scheme or a trailing slash.
     #[test]
     fn only_an_exactly_configured_origin_may_write_cross_origin() {
         assert!(allowed(&Method::POST, Some("cross-site"), Some(CONFIGURED)));
@@ -283,7 +270,6 @@ mod tests {
         }
     }
 
-    /// Goal: reads are never refused here. Method: safe methods from another origin.
     #[test]
     fn a_read_from_another_origin_passes() {
         for method in [Method::GET, Method::HEAD, Method::OPTIONS] {
@@ -292,8 +278,7 @@ mod tests {
         }
     }
 
-    /// Goal: a bearer token does not open the cookie path. Method: a same-site write with
-    /// an `Authorization: Bearer` header, as a page could add to reach a session-only route.
+    /// A page could add an `Authorization: Bearer` header to reach a session-only route.
     #[test]
     fn a_bearer_header_earns_no_exemption() {
         let mut headers = headers(Some("same-site"), Some("http://localhost:9090"));
@@ -304,9 +289,6 @@ mod tests {
         assert!(is_request_allowed(&Method::POST, &headers, &[]).not());
     }
 
-    /// Goal: the middleware turns a refusal into a 403 that never reaches the route, and lets
-    /// an allowed write through untouched. Method: a route that counts its calls, behind the
-    /// middleware with one configured origin.
     #[tokio::test]
     async fn the_middleware_refuses_with_403_and_skips_the_route() {
         use axum::body::Body;
@@ -347,7 +329,6 @@ mod tests {
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
-    /// Goal: only `http(s)` entries become configured origins. Method: a mixed list.
     #[test]
     fn configured_origins_keep_only_web_origins() {
         let origins = configured_origins(vec![

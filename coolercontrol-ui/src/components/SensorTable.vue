@@ -65,36 +65,25 @@ interface DeviceData {
     channelID: string
     channelColor: string
     channelLabel: string
-    dataType: DataType // we include LOAD in with DUTY since they are both percents.
-    // True when the next row belongs to a different channel (or this is the
-    // last row). Used to drop the channel column's border-b between same-
-    // channel rows so they read as one merged cell. Set by a post-pass in
-    // rebuildTableData after sort.
+    dataType: DataType // LOAD rows use DUTY: both are percents.
+    // Set after the sort, which decides the row order.
     isLastOfChannel?: boolean
 }
 
-// Device subheader color: matches the per-device userColor used in AppTreeMenu.
-// Empty string means "inherit theme default" so the device name stays readable
-// when no color has been set.
+// Empty string inherits the theme color, so the name stays readable when unset.
 const deviceColor = (deviceUID: UID): string =>
     settingsStore.allUIDeviceSettings.get(deviceUID)?.userColor ?? ''
 
-// A fan channel can have both duty and rpm in the same physical channel, which
-// produces multiple rows that share the same rowID (device.uid + channel.name).
-// Render the channel marker + label only on the first such row so multi-status
-// channels read as one logical group (matches the old rowspan-grouped layout).
+// Duty and rpm rows of one channel share a rowID; only the first shows the marker and label, so
+// the channel reads as one group.
 const isFirstRowOfChannel = (index: number): boolean => {
     if (index === 0) return true
     return deviceTableData.value[index - 1].rowID !== deviceTableData.value[index].rowID
 }
 
-// Drops the channel column's border-b between same-channel rows. Combined with
-// the marker/label hiding above, the duty + rpm rows of one channel read as a
-// single merged cell on the left.
 const rowClass = (data: DeviceData): string =>
     data.isLastOfChannel === false ? 'channel-continued' : ''
 
-// First row of each device group gets a full-width device header row above it.
 const isFirstOfDevice = (index: number): boolean =>
     index === 0 ||
     deviceTableData.value[index - 1].deviceUID !== deviceTableData.value[index].deviceUID
@@ -175,8 +164,6 @@ const rebuildTableData = () => {
             }
         })
     }
-    // Mark whether each row is the last of its channel group, so the channel
-    // column's bottom border can be suppressed between same-channel rows.
     for (let i = 0; i < deviceTableData.value.length; i++) {
         const next = deviceTableData.value[i + 1]
         deviceTableData.value[i].isLastOfChannel =
@@ -184,8 +171,7 @@ const rebuildTableData = () => {
     }
 }
 
-// Exposed so parent views can wire a "Reset" button into their existing
-// control panel (where the chart-type Select and filter dropdowns live).
+// Parent views put the Reset button in their own control panel.
 defineExpose({ resetStats: reset })
 
 rebuildTableData()
@@ -230,7 +216,6 @@ const suffixStyle = (dataType: DataType): string => {
     }
 }
 
-// Settings changed (name/color/label); rebuild the rows.
 watch(settingsStore.allUIDeviceSettings, () => rebuildTableData())
 </script>
 
@@ -341,24 +326,18 @@ watch(settingsStore.allUIDeviceSettings, () => rebuildTableData())
 </template>
 
 <style lang="scss" scoped>
-// Device group header rows: a heavier bottom border + top spacing so adjacent
-// device groups read as separate sections.
 tr.group-header > td {
     border-bottom: 3px solid rgb(var(--colors-border-one));
     padding-top: 2rem;
 }
 
-// Drop the Channel cell's bottom border between rows of the same channel
-// (e.g. a fan with both duty and rpm). Combined with hiding the marker/label
-// on subsequent rows, the cells visually fuse into one tall "rowspan" cell.
+// With the marker and label hidden on later rows, a channel's cells fuse into one rowspan-like cell.
 tr.channel-continued > td:first-of-type {
     border-bottom: 0;
 }
 
-// Row hover: subtle backdrop on the row's cells. For multi-row channels
-// (e.g. fan duty + rpm), hovering either row highlights both so the pair
-// reads as one selection. The reverse direction needs :has() (Chromium
-// 105+); older Qt builds get only forward pairing.
+// Hovering either row of a multi-row channel highlights both. The reverse direction needs :has()
+// (Chromium 105+); older Qt builds get only forward pairing.
 tbody tr:not(.group-header):hover > td,
 tbody tr.channel-continued:hover + tr > td,
 tbody tr.channel-continued:has(+ tr:hover) > td {

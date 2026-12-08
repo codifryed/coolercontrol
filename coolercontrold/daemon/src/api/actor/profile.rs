@@ -105,8 +105,6 @@ impl ProfileActor {
         Ok(())
     }
 
-    /// Validates a single Mix member: exists, correct type, single-level nesting,
-    /// no circular references.
     fn verify_mix_member(
         profile: &Profile,
         member_uid: &ProfileUID,
@@ -130,7 +128,6 @@ impl ProfileActor {
         if member.p_type() != ProfileType::Mix {
             return Ok(());
         }
-        // For Mix members: verify single-level (no Mix sub-members).
         let has_mix_sub_members = member.member_profile_uids().iter().any(|sub_uid| {
             all_profiles
                 .iter()

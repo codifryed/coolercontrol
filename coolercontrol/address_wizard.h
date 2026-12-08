@@ -21,7 +21,7 @@ class IntroPage final : public QWizardPage {
  public:
   explicit IntroPage(QWidget* parent = nullptr);
 
-  /// The concrete reason the last attempt failed. Empty hides the line again.
+  /// An empty detail hides the error line.
   void setError(const QString& detail) const;
 
  private:
@@ -36,19 +36,16 @@ class AddressPage final : public QWizardPage {
  public:
   explicit AddressPage(QWidget* parent = nullptr);
 
-  /// Re-reads the saved list and the live connection into every widget. The page is
-  /// built once with the window, so without this it shows whatever was configured at
-  /// startup rather than what is configured now.
+  /// The page is built once with the window, so without this it shows whatever was
+  /// configured at startup rather than what is configured now.
   void reload() const;
 
-  /// Folds the visible fields into the selected entry, saves the list, and returns the
-  /// connection that should now be live. Editing an entry's address edits that entry
-  /// rather than adding a second one.
+  /// Returns the connection that should now be live. Editing an entry's address edits
+  /// that entry rather than adding a second one.
   [[nodiscard]] connections::Connection commit() const;
 
   void resetAddressInputValues() const;
 
-  // Lists what is currently trusted and, on confirmation, drops every pin.
   void forgetTrustedCertificates() const;
 
   void refreshForgetCertsButton() const;
@@ -59,8 +56,8 @@ class AddressPage final : public QWizardPage {
 
  private:
   QLabel* m_errorLabel;
-  // Picks which saved connection the fields below are editing. Selecting one does not
-  // switch to it: Apply does, so the error-recovery flow keeps its single confirm step.
+  // Selecting a row does not switch to it: Apply does, so the error-recovery flow keeps
+  // its single confirm step.
   QComboBox* m_savedCombo;
   QPushButton* m_removeButton;
   QLineEdit* m_nameLineEdit;
@@ -71,13 +68,10 @@ class AddressPage final : public QWizardPage {
   QPushButton* m_defaultButton;
   QPushButton* m_forgetCertsButton;
 
-  // Guards the combo's own handler while reload() repopulates it.
   mutable bool m_populating{false};
 
-  /// Writes the fields from a saved entry, or from the defaults for a new one.
   void showConnection(const connections::Connection& connection) const;
 
-  /// The connection the visible fields currently describe.
   [[nodiscard]] connections::Connection editedConnection() const;
 
   void refreshRemoveButton() const;

@@ -42,8 +42,7 @@ const PREEMPT_MODE_PATH: &str = "/sys/kernel/debug/sched/preempt";
 /// The kernel's build flags, which name a fixed preemption model: "#1 SMP PREEMPT ...".
 const KERNEL_VERSION_PATH: &str = "/proc/sys/kernel/version";
 
-/// Pin the calling thread, the main one, to the CPU it is running on, and place the device workers
-/// started from now on beside it. Call before the device workers start.
+/// Call before the device workers start.
 pub async fn pin_main_thread() -> Result<()> {
     let (main_cpu, process_mask) = pin_to_current_cpu()?;
     let preempts = kernel_preempts_spinning_drivers().await;
@@ -79,8 +78,6 @@ async fn read_siblings(main_cpu: usize) -> Option<String> {
     }
 }
 
-/// The CPUs device workers start on: the main thread's core siblings, only when the kernel
-/// preempts spinning drivers. `None` keeps the workers on the process's CPUs.
 fn choose_worker_mask(
     preempts: bool,
     main_cpu: usize,
@@ -93,8 +90,6 @@ fn choose_worker_mask(
     worker_cpus(main_cpu, siblings?, process_mask)
 }
 
-/// Pin the calling thread to the CPU it is running on, recording the mask it had first, for the
-/// threads it starts later. Returns the CPU and that mask.
 fn pin_to_current_cpu() -> Result<(usize, CpuSet)> {
     let process_mask = sched_getaffinity(Pid::from_raw(0))?;
     PROCESS_MASK.get_or_init(|| process_mask);
@@ -106,7 +101,6 @@ fn pin_to_current_cpu() -> Result<(usize, CpuSet)> {
     Ok((main_cpu, process_mask))
 }
 
-/// Whether the kernel says it preempts code spinning in a driver.
 async fn kernel_preempts_spinning_drivers() -> bool {
     let modes = cc_fs::read_txt(PREEMPT_MODE_PATH).await.ok();
     let version = match modes {
@@ -116,8 +110,6 @@ async fn kernel_preempts_spinning_drivers() -> bool {
     preempts_spinning_drivers(modes.as_deref(), version.as_deref())
 }
 
-/// A dynamic kernel's readable active mode decides; without it, only a fixed model the build
-/// flags name counts. Unknown is no.
 fn preempts_spinning_drivers(modes: Option<&str>, version: Option<&str>) -> bool {
     match (modes, version) {
         (Some(modes), _) => active_mode_preempts(modes),
@@ -150,8 +142,6 @@ fn siblings_path(cpu: usize) -> PathBuf {
     ))
 }
 
-/// The other hardware threads of the main thread's core that the process may use, from the core's
-/// sibling list ("9,25", "0-1"). `None` when there are none, or the list is malformed.
 fn worker_cpus(main_cpu: usize, siblings: &str, process_mask: &CpuSet) -> Option<CpuSet> {
     let mut workers = CpuSet::new();
     let mut found = false;
@@ -171,8 +161,7 @@ fn worker_cpus(main_cpu: usize, siblings: &str, process_mask: &CpuSet) -> Option
     found.then_some(workers)
 }
 
-/// Parses a kernel CPU list ("9,25", "0-3,8"). `None` when malformed or past the largest CPU a
-/// mask can hold.
+/// Kernel CPU list form: "9,25", "0-3,8".
 fn parse_cpu_list(text: &str) -> Option<Vec<usize>> {
     let mut cpus = Vec::new();
     for part in text.trim().split(',') {
@@ -198,16 +187,12 @@ fn parse_cpu_list(text: &str) -> Option<Vec<usize>> {
     Some(cpus)
 }
 
-/// Give the calling thread the process's mask back, undoing the main thread's pin it inherited.
-/// Does nothing before the pin.
 pub fn release_inherited_pin() {
     if let Some(process_mask) = PROCESS_MASK.get() {
         set_mask(process_mask);
     }
 }
 
-/// `Builder::spawn` for a device worker: the thread starts on the worker CPUs, or on the process's
-/// when there are none. Before the pin it keeps the creating thread's mask.
 pub fn spawn_worker<F, T>(builder: Builder, body: F) -> std::io::Result<JoinHandle<T>>
 where
     F: FnOnce() -> T + Send + 'static,
@@ -220,7 +205,6 @@ where
     )
 }
 
-/// The worker mask when chosen, else the process's.
 fn start_mask(worker: Option<&CpuSet>, process: Option<&CpuSet>) -> Option<CpuSet> {
     worker.or(process).copied()
 }
@@ -258,8 +242,6 @@ mod tests {
         mask
     }
 
-    /// Goal: the sibling lists the kernel writes parse, in both its forms, and anything else is
-    /// refused rather than guessed at. Method: parse each form and a set of malformed lists.
     #[test]
     fn cpu_lists_parse_in_both_kernel_forms() {
         assert_eq!(parse_cpu_list("9,25\n"), Some(vec![9, 25]));
@@ -271,9 +253,6 @@ mod tests {
         }
     }
 
-    /// Goal: workers share a core only when a dynamic kernel's active mode preempts spinning
-    /// kernel code, full or lazy; none and voluntary, and anything unreadable, keep them spread.
-    /// Method: read the modes file in the shapes kernels write it, with each mode active.
     #[test]
     fn only_full_and_lazy_preemption_confine_the_workers() {
         assert!(active_mode_preempts("(full) lazy\n"));
@@ -285,9 +264,6 @@ mod tests {
         assert!(active_mode_preempts("").not());
     }
 
-    /// Goal: without the modes file, only a kernel built with a fixed preemptible model confines
-    /// the workers; a dynamic one, whose mode the flags do not show, keeps them spread. Method:
-    /// read version strings of each build kind.
     #[test]
     fn only_fixed_preemptible_builds_confine_without_the_modes_file() {
         assert!(fixed_model_preempts(
@@ -305,9 +281,6 @@ mod tests {
     const RT_BUILD: &str = "#1 SMP PREEMPT_RT Wed Oct  2 10:00:00 UTC 2024";
     const DYNAMIC_BUILD: &str = "#1 SMP PREEMPT_DYNAMIC Mon, 14 Sep 2026 19:55:01 +0000";
 
-    /// Goal: a readable modes file decides alone, and the build flags stand in only when it
-    /// cannot be read; with neither, the workers spread. Method: decide over a table of modes
-    /// file and version string pairs, readable and not.
     #[test]
     fn a_readable_modes_file_decides_before_the_build_flags() {
         let cases = [
@@ -334,9 +307,6 @@ mod tests {
         }
     }
 
-    /// Goal: the worker mask is set only when the kernel preempts spinning drivers and the
-    /// main thread's core lists a usable sibling. Method: choose across the gate, an unreadable
-    /// sibling list, and a readable one.
     #[test]
     fn the_worker_mask_needs_preemption_and_a_sibling_list() {
         let all = mask_of(&(0..32).collect::<Vec<_>>());
@@ -346,8 +316,6 @@ mod tests {
         assert_eq!(confined, Some(mask_of(&[9])));
     }
 
-    /// Goal: a worker starts on the worker mask when one is chosen, else on the process's, and
-    /// keeps its inherited mask before the pin. Method: pick the start mask from each pairing.
     #[test]
     fn the_worker_mask_wins_over_the_process_mask() {
         let worker = mask_of(&[9]);
@@ -357,9 +325,6 @@ mod tests {
         assert_eq!(start_mask(None, None), None);
     }
 
-    /// Goal: workers go on the other hardware threads of the main thread's core, never on the main
-    /// thread's own CPU and never outside the process's CPUs; with nothing left they keep every
-    /// CPU. Method: ask for the worker CPUs across SMT, no SMT, and a restricted process mask.
     #[test]
     fn workers_go_beside_the_main_thread_within_the_process_mask() {
         let all = mask_of(&(0..32).collect::<Vec<_>>());
@@ -387,8 +352,7 @@ mod tests {
                 .count()
         }
 
-        /// Pins the test thread as `pin_main_thread` pins main, without placing the workers, and
-        /// puts its mask back on drop, so a failed assertion cannot strand a runner thread that
+        /// Puts the mask back on drop, so a failed assertion cannot strand a runner thread that
         /// later tests reuse. The worker mask stays unset: set, it would move every other test's
         /// device workers onto one CPU.
         struct PinnedLikeMain {
@@ -412,9 +376,6 @@ mod tests {
             }
         }
 
-        /// Goal: with no worker CPUs chosen, a worker started after the main thread's pin runs on
-        /// the process's CPUs, not on the main loop's one. Method: pin this thread like main,
-        /// start a worker, and compare its mask with the one this thread had before the pin.
         #[test]
         fn a_worker_without_worker_cpus_takes_the_process_mask() {
             let pinned = PinnedLikeMain::new();
@@ -427,9 +388,6 @@ mod tests {
             assert_eq!(started, pinned.before);
         }
 
-        /// Goal: a worker starts on the CPUs chosen for it, whatever the creating thread's mask.
-        /// Method: pin this thread like main, start a thread on a mask of every allowed CPU but
-        /// this one, and read the new thread's mask.
         #[test]
         fn a_worker_starts_on_the_cpus_chosen_for_it() {
             let pinned = PinnedLikeMain::new();
@@ -444,10 +402,8 @@ mod tests {
             assert_eq!(started, chosen);
         }
 
-        /// Goal: a blocking-pool thread started after the pin runs on the process's CPUs, so the
-        /// jobs it carries (LCD frames, one-shot reads) stay off the main loop's CPU once the
-        /// pool's first threads retire. Method: pin this thread like main, build a runtime from
-        /// it, whose pool starts its first thread from here, and read a blocking job's mask.
+        /// The runtime is built from the pinned thread, so its pool starts its first thread from
+        /// here.
         #[test]
         fn a_blocking_thread_started_after_the_pin_takes_the_process_mask() {
             let pinned = PinnedLikeMain::new();

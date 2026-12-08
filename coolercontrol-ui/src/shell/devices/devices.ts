@@ -6,7 +6,6 @@ import type { MenuOrderIds } from '@/models/UISettings.ts'
 import { isUnitSensor, type ChannelUnitOf } from '@/shell/channelUnit.ts'
 import { orderedByGroup } from '@/shell/panelOrder.ts'
 
-// Canonical device-type ordering for the Devices section (panel and landing).
 export const DEVICE_TYPE_ORDER: DeviceType[] = [
     DeviceType.CPU,
     DeviceType.GPU,
@@ -33,15 +32,14 @@ export function deviceTypeGroups(devices: Device[]): DeviceTypeGroup[] {
     })).filter((group) => group.devices.length > 0)
 }
 
-// The Devices section lists all devices including the virtual CustomSensors
-// device; its sensors are created and edited here.
+// Includes the virtual CustomSensors device: its sensors are created and edited in the
+// Devices section.
 export function hardwareDevices(devices: Iterable<Device>): Device[] {
     return [...devices]
 }
 
-// Sensor names of a CustomSensors device (editor child links). A temperature sensor is
-// a temp of the device, a sensor of any other metric one of its channels. The saved
-// order is applied across both, as the device store only sorts each map on its own.
+// Temp sensors are device temps, the others channels. The saved order is applied across
+// both, as the device store only sorts each map on its own.
 export function customSensorNames(device: Device, menuOrder: MenuOrderIds[]): string[] {
     if (device.type !== DeviceType.CUSTOM_SENSORS || device.info == null) return []
     const names = [...device.info.temps.keys(), ...device.info.channels.keys()]
@@ -54,7 +52,6 @@ export interface DeviceChannelLink {
     kind: 'lighting' | 'lcd'
 }
 
-// Lighting and LCD channels get their own editor subpages.
 export function deviceChannelLinks(device: Device): DeviceChannelLink[] {
     const links: DeviceChannelLink[] = []
     if (device.info == null) return links
@@ -71,9 +68,6 @@ export function deviceChannelLinks(device: Device): DeviceChannelLink[] {
     return links
 }
 
-// Where a device channel/sensor is viewed or controlled. Read-only sensors go
-// to Monitoring; controllable channels to Cooling; lighting and LCD to their
-// own editors.
 // Enumerable at runtime on purpose: each kind names a `layout.shell.sensorDest.*`
 // translation key that only ever appears as a template literal, which an unused-key
 // sweep cannot see. The i18n spec walks this array so a prune cannot silently drop them.
@@ -86,9 +80,7 @@ export interface DeviceSensorLink {
     kind: SensorLinkKind
 }
 
-// Every live channel/sensor of a device with the page it links to, so the
-// device page can present one complete list (temps and read channels, fans and
-// pumps, lighting, LCD). Mirrors sensorToggles' enumeration order.
+// Mirrors sensorToggles' enumeration order.
 export function deviceSensorLinks(device: Device, unitOf: ChannelUnitOf): DeviceSensorLink[] {
     const links: DeviceSensorLink[] = []
     const seen = new Set<string>()
@@ -133,9 +125,6 @@ export interface SensorToggle {
     enabled: boolean
 }
 
-// Every toggleable sensor/channel of a device, mirroring the old settings
-// tree: temps, freq/power/load channels, fan channels, lighting, LCD, plus
-// currently-disabled channels persisted in the CC device settings.
 export function sensorToggles(
     device: Device,
     disabledChannelNames: Iterable<string>,

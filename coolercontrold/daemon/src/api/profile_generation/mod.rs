@@ -1,14 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The wire contract for the auto-create-profiles wizard.
-//!
-//! The wizard sends the user's fan-role assignments, chosen key temps, and presets; the
-//! daemon returns a proposed set of profiles, functions, and custom sensors plus the
-//! channel assignments to apply. Nothing here is persisted: the UI previews the proposal,
-//! the user confirms, and the existing create endpoints persist it. The per-kind generation
-//! logic is built up across phases: currently the CPU air cooler is implemented end to end,
-//! and the remaining kinds are skipped until their phase.
+//! The wire contract for the auto-create-profiles wizard. Nothing here is persisted: the UI
+//! previews the proposal, the user confirms, and the existing create endpoints persist it.
 
 use crate::api::devices::{apply_effective_speed_options, build_calibration_map, DeviceDto};
 use crate::api::Json;
@@ -160,8 +154,6 @@ pub struct GenerateProfilesRequest {
 }
 
 impl GenerateProfilesRequest {
-    /// The preset that applies to a kind: its per-kind override if present, else the global
-    /// preset.
     fn effective_preset(&self, kind: FanKind) -> Preset {
         self.preset_overrides
             .iter()
@@ -191,8 +183,7 @@ pub struct GenerateProfilesResponse {
     pub assignments: Vec<ChannelAssignment>,
 }
 
-/// Proposes profiles, functions, and custom sensors for the assigned fans, without persisting
-/// anything. The UI previews the result and the user confirms before it is saved.
+/// Persists nothing: the UI previews the result and the user confirms before it is saved.
 pub async fn generate(
     State(AppState {
         device_handle,
@@ -251,8 +242,7 @@ fn verify_key_temps(
     Ok(())
 }
 
-/// Builds the proposed entity set for a request. Pure and synchronous: given the request, a device
-/// snapshot and what already exists it is fully unit-testable without the daemon's live state.
+/// Pure and synchronous, so it is unit-testable without the daemon's live state.
 fn generate_proposal(
     request: &GenerateProfilesRequest,
     context: &DeviceContext,
@@ -267,8 +257,7 @@ fn generate_proposal(
     Ok(proposal.into_response())
 }
 
-/// Case intake and exhaust share one base profile, so they must use the same preset. With case
-/// fans present, reject a request that overrides them to different presets.
+/// Case intake and exhaust share one base profile, so they must use the same preset.
 fn validate_case_preset_coupling(request: &GenerateProfilesRequest) -> Result<(), CCError> {
     let has_case_fan = request
         .assignments
@@ -287,9 +276,8 @@ fn validate_case_preset_coupling(request: &GenerateProfilesRequest) -> Result<()
     Ok(())
 }
 
-/// The display name of a generated profile: the kind, its preset, and a marker when the channel
-/// reads duties on the calibrated scale. The marker is what keeps a calibrated fan from being
-/// handed a raw-scale profile by reuse-by-name on a later run.
+/// The Calibrated marker keeps reuse-by-name on a later run from handing a calibrated fan a
+/// raw-scale profile.
 fn profile_name(label: &str, preset: Preset, duty: ChannelDuty) -> String {
     if duty.calibrated {
         format!("{label} ({preset}, Calibrated)")
@@ -298,9 +286,7 @@ fn profile_name(label: &str, preset: Preset, duty: ChannelDuty) -> String {
     }
 }
 
-/// Dispatches one fan assignment to its kind-specific generator. The match is exhaustive so
-/// that adding a kind later is a compile error until it is handled here. Kinds not yet
-/// implemented are filled in their later phase and currently contribute nothing.
+/// The match is exhaustive, so adding a kind is a compile error until it is handled here.
 fn add_assignment(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -349,9 +335,8 @@ fn add_assignment(
     Ok(())
 }
 
-/// CPU air cooler: a Graph off the CPU temp. Silent smooths the input via an EMA sensor;
-/// Balanced and Performance use downward-only hysteresis. The curve floor is raised to the
-/// channel's minimum duty so a low Silent floor never stalls the fan.
+/// The curve floor is raised to the channel's minimum duty so a low Silent floor never stalls
+/// the fan.
 fn add_cpu_cooler(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -373,8 +358,8 @@ fn add_cpu_cooler(
     Ok(())
 }
 
-/// GPU fan: a Graph off the GPU temp. The curve may idle at 0% to preserve the card's
-/// zero-RPM behavior, so its floor is NOT raised to the channel minimum.
+/// The curve may idle at 0% to preserve the card's zero-RPM behavior, so its floor is NOT
+/// raised to the channel minimum.
 fn add_gpu_fan(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -396,8 +381,6 @@ fn add_gpu_fan(
     Ok(())
 }
 
-/// One of the two case-fan roles. They share a base profile and differ only by which one the
-/// pressure bias slows.
 #[derive(Debug, Clone, Copy)]
 enum CaseRole {
     Intake,
@@ -405,8 +388,6 @@ enum CaseRole {
 }
 
 impl CaseRole {
-    /// How this role runs under the requested pressure: positive slows exhaust, negative slows
-    /// intake, neutral slows neither.
     fn airflow(self, pressure: CasePressure) -> CaseAirflow {
         match (pressure, self) {
             (CasePressure::Positive, CaseRole::Exhaust) => CaseAirflow::Slowed {
@@ -427,7 +408,6 @@ impl CaseRole {
 const INTAKE_LABEL: &str = "Case Intake";
 const EXHAUST_LABEL: &str = "Case Exhaust";
 
-/// How one case fan follows the shared base profile.
 #[derive(Debug, Clone, Copy)]
 enum CaseAirflow {
     /// The base as it stands: this fan is the airflow demand.
@@ -440,9 +420,7 @@ enum CaseAirflow {
     },
 }
 
-/// Case fan: the shared case base (Mix(CPU, GPU) Max, or a CPU graph when there is no GPU temp).
-/// A fan carrying the demand is assigned that base directly; a slowed one gets an Overlay running
-/// the `[case.pressure]` bias below it. Both resolve to the same base via de-duplication.
+/// Intake and exhaust resolve to the same base via de-duplication.
 fn add_case_fan(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -472,9 +450,6 @@ fn add_case_fan(
     Ok(())
 }
 
-/// The shared base profile case fans overlay onto: Mix(CPU, GPU) Max when a GPU temp exists,
-/// otherwise the CPU graph alone. Members carry the per-preset curve and smoothing. Returns the
-/// base profile UID (de-duplicated, so intake and exhaust share one base).
 fn build_case_base(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -498,9 +473,6 @@ fn build_case_base(
     Ok(proposal.intern_profile(mix))
 }
 
-/// A Mix member for case fans: a Graph off the given temp using the case curve and the preset's
-/// smoothing. Case members are not floor-clamped to `min_duty`: the 1% overlay floor intentionally
-/// allows near-stop at idle.
 fn build_case_member(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -548,11 +520,10 @@ fn bias_offset_profile(bias: Duty) -> Vec<(Duty, Offset)> {
     profile
 }
 
-/// The lowest duty a slowed case fan gets while its base is running.
 const SLOWED_DUTY_MIN: Duty = 1;
 
-/// A Mix profile combining member profiles with the given function. Its own function is the
-/// default identity: the members already carry their curves and smoothing.
+/// Its own function is the default identity: the members already carry their curves and
+/// smoothing.
 fn build_mix_profile(
     name: &str,
     member_profile_uids: Vec<ProfileUID>,
@@ -569,8 +540,7 @@ fn build_mix_profile(
     }
 }
 
-/// An Overlay profile applying an offset to a single base profile. Its own function is the
-/// default identity: the offset is the transform.
+/// Its own function is the default identity: the offset is the transform.
 fn build_overlay_profile(
     name: &str,
     base_uid: ProfileUID,
@@ -587,9 +557,7 @@ fn build_overlay_profile(
     }
 }
 
-/// AIO pump: it pulls heat off the CPU die, so it tracks the CPU temp (liquid as fallback).
-/// Silent is a quiet 2-step curve with a 50% floor; Balanced and Performance run the pump at a
-/// fixed 100% for maximum flow. Only Silent needs a temp source.
+/// The pump pulls heat off the CPU die, so it tracks the CPU temp, with liquid as the fallback.
 fn add_aio_pump(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -620,7 +588,6 @@ fn add_aio_pump(
     Ok(())
 }
 
-/// The temperature band a radiator curve is shaped for, chosen by the available temp source.
 #[derive(Debug, Clone, Copy)]
 enum RadiatorBand {
     Delta,
@@ -639,11 +606,7 @@ impl RadiatorBand {
     }
 }
 
-/// AIO radiator: a Graph off the loop's thermal signal. Prefers a liquid-minus-ambient Delta
-/// (created here) when both exist, else the raw liquid temp, else the CPU temp as a fallback.
-/// The liquid and Delta signals are slow-moving, so no EMA smoothing is applied.
-///
-/// Selecting a GPU temp makes the result a Mix(loop, GPU) Max instead: the loop never carries GPU
+/// Selecting a GPU temp makes the result a Mix(loop, GPU) Max: the loop never carries GPU
 /// heat, but radiator fans move the case air that does. The choice is the user's, made by picking
 /// (or leaving out) a GPU temp, so no system state is consulted to decide it.
 fn add_aio_radiator(
@@ -671,10 +634,9 @@ fn add_aio_radiator(
     Ok(())
 }
 
-/// The loop half of a radiator: the Graph over the resolved Delta/liquid/CPU source. It carries
-/// the channel's minimum-duty floor, so the Mix's Max output can never fall below it whatever the
-/// GPU member contributes. `mixes_gpu` only picks the name: standing alone it is the profile the
-/// fan is assigned, mixed it is a member and says which signal it follows.
+/// Carries the channel's minimum-duty floor, so the Mix's Max output can never fall below it
+/// whatever the GPU member contributes. `mixes_gpu` only picks the name: standing alone it is the
+/// profile the fan is assigned, mixed it is a member and says which signal it follows.
 fn build_radiator_loop(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -702,10 +664,9 @@ fn build_radiator_loop(
     ))
 }
 
-/// Mix(loop, GPU) Max for a radiator when the user selected a GPU temp. The member reuses the
-/// `gpu_fan` curve, which is the one shaped to contribute nothing until the card is genuinely hot:
-/// it opens at 0%, so an idle card leaves the loop curve in charge of the fan. It is NOT
-/// floor-clamped, which would defeat that.
+/// The member reuses the `gpu_fan` curve, which is the one shaped to contribute nothing until the
+/// card is genuinely hot: it opens at 0%, so an idle card leaves the loop curve in charge of the
+/// fan.
 fn build_radiator_mix(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -735,9 +696,6 @@ fn build_radiator_mix(
     Ok(proposal.intern_profile(mix))
 }
 
-/// Chooses the radiator's temp source and matching curve band. A Delta custom sensor is created
-/// (and de-duplicated) only when a liquid temp, an ambient temp, and a custom-sensors device are
-/// all available.
 fn resolve_radiator_source(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -767,9 +725,8 @@ fn resolve_radiator_source(
     })
 }
 
-/// A Delta custom sensor giving liquid minus ambient (the loop's thermal load, independent of
-/// room temperature). The engine's Delta is the absolute spread between sources, so order does
-/// not matter.
+/// Liquid minus ambient is the loop's thermal load, independent of room temperature. The
+/// engine's Delta is the absolute spread between sources, so order does not matter.
 fn build_delta_sensor(liquid: TempSource, ambient: TempSource) -> CustomSensor {
     CustomSensor {
         id: format!("Auto Delta {} {}", liquid.temp_name, ambient.temp_name),
@@ -786,7 +743,6 @@ fn build_delta_sensor(liquid: TempSource, ambient: TempSource) -> CustomSensor {
     }
 }
 
-/// A Fixed profile holding a constant duty. A fresh UID is assigned.
 fn build_fixed_profile(name: &str, duty: Duty) -> Profile {
     Profile {
         uid: Uuid::new_v4().to_string(),
@@ -798,11 +754,8 @@ fn build_fixed_profile(name: &str, duty: Duty) -> Profile {
     }
 }
 
-/// Laptop fan. Laptops run hot and hold heat, so every preset uses downward-only hysteresis and
-/// the quieter ones sustain via a short EMA window and a high knee. The temp source follows the
-/// chosen strategy: an EMA of the CPU (default), the CPU temp read directly, or a Mix of CPU and
-/// GPU (Max, so a powered-off dGPU reading 0C is ignored). A Mix request with no GPU temp degrades
-/// to the EMA-CPU default.
+/// Laptops run hot and hold heat, so every preset uses downward-only hysteresis and the quieter
+/// ones sustain via a short EMA window and a high knee.
 fn add_laptop_fan(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -837,7 +790,6 @@ fn laptop_holds_floor(preset: Preset) -> bool {
     }
 }
 
-/// A laptop fan as a single Graph off the CPU temp, optionally EMA-smoothed.
 fn build_laptop_graph(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -859,8 +811,6 @@ fn build_laptop_graph(
     Ok(profile_uid)
 }
 
-/// A laptop fan as a Mix(CPU, GPU) Max, each member a Graph over the preset's source. Used when
-/// the user picks the Mix strategy and a GPU temp is available.
 fn build_laptop_mix(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -884,7 +834,6 @@ fn build_laptop_mix(
     Ok(proposal.intern_profile(mix))
 }
 
-/// One EMA-smoothed Graph member of a laptop Mix.
 fn build_laptop_member(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -903,12 +852,8 @@ fn build_laptop_member(
     )
 }
 
-/// Builds a profile from a tuning entry using an already-resolved source. A Fixed entry becomes a
-/// Fixed profile (the source is unused); a Graph entry applies its curve and named function to the
-/// source. `duty` carries the channel's reading of those duties: its scale, and the floor that
-/// keeps a low curve from stalling a fan that needs more to spin. The entry's smoothing is NOT
-/// applied here: the caller resolves the source, so kinds that follow a raw signal (radiator,
-/// laptop `ThinkPad` sensor) can bypass smoothing.
+/// The entry's smoothing is NOT applied here: the caller resolves the source, so kinds that
+/// follow a raw signal (radiator, laptop `ThinkPad` sensor) can bypass smoothing.
 fn build_entry_with_source(
     proposal: &mut Proposal,
     entry: &SetupEntry,
@@ -931,9 +876,6 @@ fn build_entry_with_source(
     }
 }
 
-/// Builds a profile from a tuning entry, resolving its (optionally EMA-smoothed) source from the
-/// given base temp per the entry's `smoothing`. Used by the kinds whose smoothing is driven by the
-/// tuning data (CPU cooler, GPU fan, case members, laptop EMA, Silent pump).
 fn build_from_entry(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -951,9 +893,6 @@ fn build_from_entry(
     Ok(build_entry_with_source(proposal, entry, source, name, duty))
 }
 
-/// Resolves the temp source for a graph entry: the raw temp, or (when the entry sets smoothing and
-/// a custom-sensors device exists) an EMA custom sensor wrapping it. The EMA sensor is created and
-/// de-duplicated here.
 fn resolve_entry_source(
     proposal: &mut Proposal,
     context: &DeviceContext,
@@ -974,9 +913,6 @@ fn resolve_entry_source(
     })
 }
 
-/// Builds a Function from a named spec in the tuning data. A spec with no Standard fields is a
-/// plain (Identity) function; otherwise a Standard hysteresis function. The name is validated at
-/// load, so the lookup cannot miss in a shipped build.
 fn build_function(name: &str) -> Function {
     let spec = TUNING
         .functions
@@ -993,7 +929,6 @@ fn build_function(name: &str) -> Function {
     } else {
         FunctionKind::Identity
     };
-    // Step sizes are optional in the tuning data: an unset field keeps the daemon default.
     let defaults = Function::default();
     Function {
         uid: Uuid::new_v4().to_string(),
@@ -1012,9 +947,9 @@ fn build_function(name: &str) -> Function {
     }
 }
 
-/// An EMA custom sensor wrapping a single temp source. The id encodes both the source temp name
-/// and the window, so fans smoothing the same temp with the same window share one sensor via
-/// de-duplication, while differing windows (e.g. the laptop's longer Silent window) stay distinct.
+/// The id encodes both the source temp name and the window, so fans smoothing the same temp with
+/// the same window share one sensor, while differing windows (e.g. the laptop's longer Silent
+/// window) stay distinct.
 fn build_ema_sensor(source: TempSource, window_seconds: u16) -> CustomSensor {
     CustomSensor {
         id: format!("Auto EMA {} {window_seconds}s", source.temp_name),
@@ -1028,10 +963,9 @@ fn build_ema_sensor(source: TempSource, window_seconds: u16) -> CustomSensor {
     }
 }
 
-/// Asserts a generated curve is well-formed: enough points spanning enough temperature to render
-/// as a curve, temps strictly increasing, duties non-decreasing. Every generated curve descends
-/// from a validated tuning curve and clamping only raises duties, so these cannot fire in a
-/// shipped build; they catch a builder that reshapes a curve on its way through.
+/// Every generated curve descends from a validated tuning curve and clamping only raises duties,
+/// so these cannot fire in a shipped build; they catch a builder that reshapes a curve on its way
+/// through.
 fn assert_valid_curve(curve: &[(Temp, Duty)]) {
     debug_assert!(
         curve.len() >= MIN_CURVE_POINTS,
@@ -1053,9 +987,8 @@ fn assert_valid_curve(curve: &[(Temp, Duty)]) {
     );
 }
 
-/// A Graph profile following a single temp source. A fresh UID is assigned. The axis range is
-/// pinned to the curve's own end points so the UI opens on the curve rather than on a fraction of
-/// the device's full temperature range.
+/// The axis range is pinned to the curve's own end points so the UI opens on the curve rather
+/// than on a fraction of the device's full temperature range.
 fn build_graph_profile(
     name: &str,
     temp_source: TempSource,
@@ -1078,8 +1011,6 @@ fn build_graph_profile(
     }
 }
 
-/// How one channel reads the duties of the profile it is given.
-///
 /// A calibrated channel reads them as true duty (the fraction of the fan's usable RPM span), so the
 /// authored PWM curve is converted before it is written into a profile. Everything else takes them
 /// as raw PWM. The two scales never share a profile name, or reuse-by-name across runs would hand
@@ -1089,13 +1020,12 @@ struct ChannelDuty {
     /// Raise every duty to at least this, so a low curve cannot stall a fan that needs more to
     /// spin. None for channels that may idle at 0% (a zero-RPM GPU fan, a quiet laptop preset).
     floor: Option<Duty>,
-    /// The channel remaps duties through its calibration.
     calibrated: bool,
 }
 
 impl ChannelDuty {
-    /// Applies the channel's reading of a curve: convert to its scale, then hold the floor. A
-    /// calibrated channel has no dead zone left to clear, so its floor is already 0.
+    /// Converts to the channel's scale first, then holds the floor. A calibrated channel has no
+    /// dead zone left to clear, so its floor is already 0.
     fn apply_to_curve(self, curve: Vec<(Temp, Duty)>) -> Vec<(Temp, Duty)> {
         curve
             .into_iter()
@@ -1113,9 +1043,6 @@ impl ChannelDuty {
     }
 }
 
-/// The device facts the generator needs: each controllable channel's effective (calibration
-/// aware) minimum duty, which channels remap duties through a calibration, and the custom-sensors
-/// device UID where generated EMA and Delta sensors live so a profile can reference them.
 struct DeviceContext {
     min_duty_by_channel: HashMap<ChannelKey, Duty>,
     calibrated_channels: HashSet<ChannelKey>,
@@ -1148,13 +1075,12 @@ impl DeviceContext {
         }
     }
 
-    /// How the channel reads a profile's duties. `floor` is the caller's call: pass None for a
-    /// channel that may idle at 0%, otherwise the channel's effective minimum duty is held.
     fn duty_for(&self, assignment: &FanAssignment, floored: bool) -> ChannelDuty {
         let key = (
             assignment.device_uid.clone(),
             assignment.channel_name.clone(),
         );
+        // A floor of 0 for an unknown channel is fine: a later step fails on that channel.
         ChannelDuty {
             floor: floored.then(|| self.min_duty_by_channel.get(&key).copied().unwrap_or(0)),
             calibrated: self.calibrated_channels.contains(&key),
@@ -1209,7 +1135,6 @@ impl<'a> Existing<'a> {
         }
     }
 
-    /// Nothing exists yet, for tests that propose against an empty system.
     #[cfg(test)]
     fn empty() -> Self {
         Self {
@@ -1222,10 +1147,8 @@ impl<'a> Existing<'a> {
     }
 }
 
-/// Accumulates the entities a generation run proposes, de-duplicating custom sensors,
-/// functions, and profiles that share an identical definition so the user's lists are not
-/// cluttered with copies. Anything that already exists under the same name is reused rather than
-/// proposed, so re-running the wizard does not duplicate an earlier run's output.
+/// Custom sensors, functions, and profiles sharing a definition are de-duplicated, so the user's
+/// lists are not cluttered with copies.
 struct Proposal<'a> {
     custom_sensors: Vec<CustomSensor>,
     functions: Vec<Function>,
@@ -1251,8 +1174,7 @@ impl<'a> Proposal<'a> {
         }
     }
 
-    /// Returns the id of an existing or already-proposed identical custom sensor, or stores this
-    /// one and returns its id. A sensor's id is its name, so an existing id is a reuse.
+    /// A sensor's id is its name, so an existing id is a reuse.
     ///
     /// The generated id names only the temp, and two devices can each have a `temp1`. An id held
     /// by a sensor that reads something else is therefore a different sensor: this one then
@@ -1290,9 +1212,8 @@ impl<'a> Proposal<'a> {
         Ok(id)
     }
 
-    /// Whether this sensor's id belongs to an existing or already-proposed sensor that reads
-    /// other sources. Only the sources are compared: a sensor the user has since edited, say to
-    /// another window, is still the same sensor.
+    /// Only the sources are compared: a sensor the user has since edited, say to another window,
+    /// is still the same sensor.
     fn id_reads_other_sources(&self, sensor: &CustomSensor) -> bool {
         self.existing
             .custom_sensor_by_id
@@ -1303,8 +1224,6 @@ impl<'a> Proposal<'a> {
             .any(|other| other.id == sensor.id && other.sources() != sensor.sources())
     }
 
-    /// Returns the UID of an existing or already-proposed function, or stores this one and returns
-    /// its UID. The passed function's fresh UID is discarded on any hit.
     fn intern_function(&mut self, function: Function) -> FunctionUID {
         let signature = function_signature(&function);
         if let Some(existing_uid) = self
@@ -1328,12 +1247,11 @@ impl<'a> Proposal<'a> {
         uid
     }
 
-    /// Returns the UID of an existing or already-proposed profile, or stores this one and returns
-    /// its UID. The passed profile's fresh UID is discarded on any hit. Matching the name catches
-    /// an earlier run's profile even if the user has since edited it; matching the definition
-    /// catches one an earlier run stored under a different name, which happens because identical
-    /// members collapse onto whichever kind was built first. Recording the signature of what would
-    /// have been built lets the rest of this run collapse onto the reused entity too.
+    /// Matching the name catches an earlier run's profile even if the user has since edited it;
+    /// matching the definition catches one an earlier run stored under a different name, which
+    /// happens because identical members collapse onto whichever kind was built first. Recording
+    /// the signature of what would have been built lets the rest of this run collapse onto the
+    /// reused entity too.
     fn intern_profile(&mut self, profile: Profile) -> ProfileUID {
         self.intern_profile_unless(profile, None)
     }
@@ -1376,7 +1294,6 @@ impl<'a> Proposal<'a> {
         uid
     }
 
-    /// Records that a fan channel should be assigned the given profile.
     fn assign(&mut self, assignment: &FanAssignment, profile_uid: ProfileUID) {
         self.assignments.push(ChannelAssignment {
             device_uid: assignment.device_uid.clone(),
@@ -1399,8 +1316,6 @@ impl<'a> Proposal<'a> {
 /// How much of a device uid goes into a sensor id: as much as the UI shows of one.
 const DEVICE_TAG_LEN: usize = 8;
 
-/// The sensor's id with the short uid of each device it reads, for when the plain id is
-/// taken by a sensor on another device.
 fn id_with_device(sensor: &CustomSensor) -> TempName {
     let devices: Vec<&str> = sensor
         .sources()
@@ -1414,15 +1329,11 @@ fn id_with_device(sensor: &CustomSensor) -> TempName {
     format!("{} {}", sensor.id, devices.join(" "))
 }
 
-/// A definition fingerprint of a custom sensor, including its id and kind, so duplicate
-/// definitions collapse to one.
 fn custom_sensor_signature(sensor: &CustomSensor) -> String {
     format!("{}|{:?}", sensor.id, sensor.kind)
 }
 
-/// A definition fingerprint of a function, excluding its UID and name, so two functions that
-/// only differ by those are treated as duplicates. Combines the shared step-size/safety fields
-/// with the `kind` (which carries the type and all type-specific fields) via Debug formatting.
+/// Excludes UID and name, so two functions that differ only by those are duplicates.
 fn function_signature(function: &Function) -> String {
     format!(
         "{}|{}|{}|{}|{}|{}|{:?}",
@@ -1436,9 +1347,8 @@ fn function_signature(function: &Function) -> String {
     )
 }
 
-/// A definition fingerprint of a profile, excluding its UID and name. Includes the (already
-/// de-duplicated) `function_uid` plus the `kind` (which carries the type and all type-specific
-/// fields), so profiles sharing a function and curve collapse together.
+/// Excludes UID and name. The `function_uid` is already de-duplicated, so profiles sharing a
+/// function and curve collapse together.
 fn profile_signature(profile: &Profile) -> String {
     format!("{}|{:?}", profile.function_uid, profile.kind)
 }
@@ -1484,9 +1394,6 @@ mod tests {
         }
     }
 
-    /// Goal: the request type survives a JSON round trip unchanged, so the UI and daemon
-    /// agree on the contract. Method: serialize a representative request, deserialize it
-    /// back, and assert equality.
     #[test]
     fn request_round_trips_through_json() {
         let request = sample_request();
@@ -1496,8 +1403,6 @@ mod tests {
         assert_eq!(request, parsed);
     }
 
-    /// Goal: `preset_overrides` is optional on the wire so the UI may omit it. Method: parse
-    /// a request JSON that has no `preset_overrides` field and assert it defaults to empty.
     #[test]
     fn request_preset_overrides_default_to_empty() {
         let json = r#"{
@@ -1516,8 +1421,7 @@ mod tests {
         );
     }
 
-    /// Goal: the enum wire strings are stable, because the UI sends and matches these exact
-    /// values. Method: serialize each enum and assert the `PascalCase` tokens.
+    /// The UI sends and matches these exact values.
     #[test]
     fn enum_wire_strings_are_stable() {
         assert_eq!(
@@ -1614,7 +1518,6 @@ mod tests {
         }
     }
 
-    /// Goal: a key temp must be one a device reports, since its name goes into the proposal.
     #[test]
     fn key_temps_must_be_reported() {
         let source = |temp_name: &str| TempSource {
@@ -1634,8 +1537,8 @@ mod tests {
         assert!(refused.to_string().contains(r"bad\u{7}name"), "{refused}");
     }
 
-    /// A context with a custom-sensors device present, no per-channel minimum duties and no
-    /// calibrated channels, so curves reach profiles in the scale they were authored in.
+    /// No minimum duties and no calibrated channels, so curves reach profiles in the scale they
+    /// were authored in.
     fn test_context() -> DeviceContext {
         DeviceContext {
             min_duty_by_channel: HashMap::new(),
@@ -1644,7 +1547,6 @@ mod tests {
         }
     }
 
-    /// A context that reports one channel's effective minimum duty.
     fn context_with_min_duty(
         device_uid: &str,
         channel_name: &str,
@@ -1659,8 +1561,7 @@ mod tests {
         }
     }
 
-    /// A context where one channel is calibrated, so it reads duties on the true-duty scale. A
-    /// calibrated channel's effective minimum duty is 0: the mapping absorbs the dead zone.
+    /// A calibrated channel's effective minimum duty is 0: the mapping absorbs the dead zone.
     fn context_with_calibrated(device_uid: &str, channel_name: &str) -> DeviceContext {
         let mut calibrated_channels = HashSet::new();
         calibrated_channels.insert((device_uid.to_string(), channel_name.to_string()));
@@ -1671,9 +1572,6 @@ mod tests {
         }
     }
 
-    /// Goal: a single CPU cooler yields a valid Graph profile plus its function, wired
-    /// together and assigned to the fan. Method: generate, then assert the entity counts, the
-    /// profile shape, and that the assignment points at the produced profile.
     #[test]
     fn generates_cpu_cooler_profile_and_function() {
         let response = propose(
@@ -1697,9 +1595,6 @@ mod tests {
         assert!(response.assignments[0].replaces_profile_name.is_none());
     }
 
-    /// Goal: two CPU coolers with the same preset and temp source collapse to one shared
-    /// profile and function, with both fans assigned to it. Method: generate for two channels
-    /// and assert the dedup leaves one profile/function but two assignments to the same UID.
     #[test]
     fn dedups_identical_cpu_coolers() {
         let response = propose(
@@ -1720,8 +1615,6 @@ mod tests {
         );
     }
 
-    /// Goal: assigning a CPU cooler without a CPU temp is a user error caught at the boundary.
-    /// Method: omit the CPU temp and assert generation returns an error.
     #[test]
     fn cpu_cooler_without_cpu_temp_errors() {
         let mut request = cpu_cooler_request(&["fan1"], Preset::Balanced);
@@ -1729,8 +1622,6 @@ mod tests {
         assert!(propose(&request, &test_context()).is_err());
     }
 
-    /// Goal: per-kind overrides win over the global preset, and unlisted kinds fall back to
-    /// global. Method: set a `CpuCooler` override and assert the resolved presets.
     #[test]
     fn effective_preset_uses_override_then_global() {
         let request = sample_request();
@@ -1742,8 +1633,6 @@ mod tests {
         assert_eq!(request.effective_preset(FanKind::GpuFan), Preset::Balanced);
     }
 
-    /// Goal: a request with no assignments proposes nothing. Method: generate an empty request
-    /// and assert every collection is empty.
     #[test]
     fn empty_assignments_yield_empty_response() {
         let request = GenerateProfilesRequest {
@@ -1765,9 +1654,6 @@ mod tests {
         assert!(response.assignments.is_empty());
     }
 
-    /// Goal: the Silent preset wraps the temp in an EMA custom sensor and points the profile at
-    /// it. Method: generate a Silent CPU cooler and assert one EMA sensor exists and the
-    /// profile's source is that sensor on the custom-sensors device.
     #[test]
     fn cpu_cooler_silent_wraps_source_in_ema_sensor() {
         let response = propose(
@@ -1788,8 +1674,6 @@ mod tests {
         assert_eq!(source.temp_name, sensor.id);
     }
 
-    /// Goal: non-Silent presets follow the raw temp with no EMA sensor. Method: generate a
-    /// Balanced CPU cooler and assert no custom sensors and the raw CPU source.
     #[test]
     fn cpu_cooler_balanced_uses_raw_temp() {
         let response = propose(
@@ -1801,8 +1685,6 @@ mod tests {
         assert_eq!(response.profiles[0].temp_source(), Some(&cpu_temp()));
     }
 
-    /// Goal: a channel minimum duty raises the CPU cooler curve floor so it cannot stall.
-    /// Method: generate with `min_duty` 40 and assert every curve duty is at least 40.
     #[test]
     fn cpu_cooler_curve_floor_clamped_to_min_duty() {
         let context = context_with_min_duty("dev-mb-1", "fan1", 40);
@@ -1812,8 +1694,6 @@ mod tests {
         assert!(curve.iter().all(|(_, duty)| *duty >= 40));
     }
 
-    /// Goal: a channel minimum duty raises the Silent AIO pump curve floor so a high-min_duty pump
-    /// cannot stall. Method: generate Silent with `min_duty` 70 and assert every duty is at least 70.
     #[test]
     fn aio_pump_silent_floor_clamped_to_min_duty() {
         let context = context_with_min_duty("dev-aio-1", "fan1", 70);
@@ -1826,9 +1706,6 @@ mod tests {
         assert!(curve.iter().all(|(_, duty)| *duty >= 70));
     }
 
-    /// Goal: a channel minimum duty raises the AIO radiator curve floor so a high-min_duty fan
-    /// cannot stall. Method: generate Silent off a liquid temp with `min_duty` 50 and assert every
-    /// duty is at least 50.
     #[test]
     fn aio_radiator_floor_clamped_to_min_duty() {
         let key_temps = KeyTemps {
@@ -1847,8 +1724,6 @@ mod tests {
         assert!(curve.iter().all(|(_, duty)| *duty >= 50));
     }
 
-    /// Goal: the Performance laptop follows the raw temp so it reacts at once. Method: generate
-    /// Performance and assert no EMA sensor was created and the source is the raw CPU temp.
     #[test]
     fn laptop_performance_uses_raw_temp() {
         let response = propose(
@@ -1860,9 +1735,6 @@ mod tests {
         assert_eq!(response.profiles[0].temp_source(), Some(&cpu_temp()));
     }
 
-    /// Goal: a channel minimum duty raises the Performance laptop curve floor so a high-min_duty
-    /// fan cannot stall. Method: generate Performance with `min_duty` 50 and assert every duty is
-    /// at least 50.
     #[test]
     fn laptop_performance_floor_clamped_to_min_duty() {
         let context = context_with_min_duty("dev-laptop-1", "fan1", 50);
@@ -1875,9 +1747,6 @@ mod tests {
         assert!(curve.iter().all(|(_, duty)| *duty >= 50));
     }
 
-    /// Goal: the quiet laptop presets idle the fan off below their knee even when the channel
-    /// reports a non-zero minimum duty. Method: generate each with `min_duty` 50 and assert the
-    /// curve still has a 0% point.
     #[test]
     fn laptop_quiet_presets_keep_zero_idle() {
         for preset in [Preset::Silent, Preset::Balanced] {
@@ -1892,9 +1761,6 @@ mod tests {
         }
     }
 
-    /// Goal: each member of a laptop Mix follows the preset's floor rule, so a quiet preset can
-    /// idle off while Performance cannot stall. Method: generate the Mix strategy with a GPU temp
-    /// and `min_duty` 50 for both a quiet preset and Performance, then assert each member's floor.
     #[test]
     fn laptop_mix_members_follow_preset_floor() {
         let key_temps = || KeyTemps {
@@ -1930,9 +1796,6 @@ mod tests {
         }
     }
 
-    /// Goal: GPU fans keep a 0% idle even when the channel reports a non-zero minimum duty, to
-    /// preserve zero-RPM. Method: generate with `min_duty` 30 and assert the curve still has a 0%
-    /// point.
     #[test]
     fn gpu_fan_preserves_zero_rpm_idle() {
         let context = context_with_min_duty("dev-mb-1", "fan1", 30);
@@ -1945,8 +1808,6 @@ mod tests {
         );
     }
 
-    /// Goal: assigning a GPU fan without a GPU temp is a user error. Method: omit the GPU temp
-    /// and assert generation errors.
     #[test]
     fn gpu_fan_without_gpu_temp_errors() {
         let mut request = gpu_request(&["fan1"], Preset::Balanced);
@@ -1984,7 +1845,6 @@ mod tests {
         }
     }
 
-    /// Proposes against an empty system: nothing exists yet, so nothing is reused.
     fn propose(
         request: &GenerateProfilesRequest,
         context: &DeviceContext,
@@ -2003,7 +1863,6 @@ mod tests {
             .expect("proposed profile exists")
     }
 
-    /// The curve of a graph tuning entry, for asserting generated output against the data.
     fn entry_curve(entry: &SetupEntry) -> &[(Temp, Duty)] {
         match entry {
             SetupEntry::Graph { curve, .. } => curve,
@@ -2011,9 +1870,6 @@ mod tests {
         }
     }
 
-    /// Goal: with a GPU temp, case fans produce two member graphs, one Max Mix base and a single
-    /// Overlay, since only exhaust needs one. Method: generate and assert the per-type profile
-    /// counts and the assignment count.
     #[test]
     fn case_fans_build_mix_base_and_one_exhaust_overlay() {
         let response =
@@ -2024,9 +1880,6 @@ mod tests {
         assert_eq!(response.assignments.len(), 2);
     }
 
-    /// Goal: intake is given the shared base as it stands, and exhaust overlays that same base
-    /// with a negative offset for positive pressure. Method: generate, then assert the intake fan
-    /// is assigned the Mix itself while the exhaust Overlay references it and carries the bias.
     #[test]
     fn case_intake_takes_the_base_and_exhaust_overlays_it() {
         let response =
@@ -2067,7 +1920,6 @@ mod tests {
         );
     }
 
-    /// The profile UID the run assigned to a channel.
     fn assigned_uid<'a>(response: &'a GenerateProfilesResponse, channel_name: &str) -> &'a str {
         response
             .assignments
@@ -2077,9 +1929,6 @@ mod tests {
             .expect("the channel is assigned")
     }
 
-    /// Goal: a slowed case fan keeps turning while its base runs. With a static offset it stopped
-    /// whenever the base sat at or below the bias, which a calibrated fan's idle does.
-    /// Method: run every base duty through the offset as the engine does.
     #[test]
     fn slowed_case_fan_never_stops_while_the_base_runs() {
         let bias = TUNING.case.pressure.bias_percent;
@@ -2102,8 +1951,6 @@ mod tests {
         }
     }
 
-    /// Goal: the offset stays a valid graph at the edges of the allowed bias.
-    /// Method: build it for 0, 99 and 100 and check the duties strictly increase.
     #[test]
     fn bias_offset_profile_has_distinct_duties_at_the_edges() {
         for bias in [0, 99, 100] {
@@ -2115,10 +1962,6 @@ mod tests {
         }
     }
 
-    /// Goal: negative pressure swaps the roles, so exhaust carries the demand and intake runs the
-    /// bias below it. Method: generate with `Negative`, then assert the exhaust fan is assigned
-    /// the Mix itself while the one Overlay is the intake's, references the Mix and carries the
-    /// same bias the positive case gives exhaust.
     #[test]
     fn negative_pressure_slows_intake_instead_of_exhaust() {
         let mut request = case_request(Preset::Balanced, true);
@@ -2155,8 +1998,6 @@ mod tests {
         );
     }
 
-    /// Goal: neutral pressure slows neither role. Method: generate with `Neutral` and assert no
-    /// Overlay is proposed and both fans are assigned the one Mix base.
     #[test]
     fn neutral_pressure_gives_both_roles_the_base() {
         let mut request = case_request(Preset::Balanced, true);
@@ -2172,10 +2013,8 @@ mod tests {
         assert_eq!(assigned_uid(&response, "fan3"), mix.uid);
     }
 
-    /// Goal: the positive and negative variants can sit side by side, so both can be kept as
-    /// Modes and compared. Method: generate positive, feed its profiles back in as existing, then
-    /// generate negative and assert it reuses the base and proposes only the intake overlay, under
-    /// its own name even though the exhaust overlay has the same definition.
+    /// The positive and negative variants can sit side by side, so both can be kept as Modes and
+    /// compared.
     #[test]
     fn a_negative_run_after_a_positive_one_reuses_the_base() {
         let context = test_context();
@@ -2197,9 +2036,6 @@ mod tests {
         );
     }
 
-    /// Goal: a pressure overlay the user renamed is still reused, so a re-run does not add a
-    /// copy beside it. Method: generate positive, rename its exhaust overlay, feed that back in
-    /// as existing, and assert a second positive run proposes nothing and assigns the renamed one.
     #[test]
     fn a_renamed_pressure_overlay_is_reused() {
         let context = test_context();
@@ -2219,8 +2055,6 @@ mod tests {
         assert_eq!(assigned_uid(&second, "fan3"), renamed_uid);
     }
 
-    /// Goal: without a GPU temp, the base degrades to a single CPU graph (no Mix), still with one
-    /// overlays referencing it. Method: generate without a GPU temp and assert the shape.
     #[test]
     fn case_fans_degrade_to_cpu_graph_without_gpu() {
         let response =
@@ -2259,7 +2093,6 @@ mod tests {
         }
     }
 
-    /// Goal: case fans need a CPU temp. Method: omit the CPU temp and assert generation errors.
     #[test]
     fn case_fans_without_cpu_temp_errors() {
         let mut request = case_request(Preset::Balanced, true);
@@ -2267,8 +2100,6 @@ mod tests {
         assert!(propose(&request, &test_context()).is_err());
     }
 
-    /// Goal: case intake and exhaust must share a preset. Method: override them to different
-    /// presets and assert generation errors.
     #[test]
     fn case_preset_coupling_conflict_errors() {
         let mut request = case_request(Preset::Balanced, true);
@@ -2285,8 +2116,6 @@ mod tests {
         assert!(propose(&request, &test_context()).is_err());
     }
 
-    /// Goal: Silent case fans smooth both members, creating one EMA sensor per temp. Method:
-    /// generate Silent with CPU and GPU temps and assert two EMA sensors.
     #[test]
     fn case_fans_silent_create_ema_per_member() {
         let response =
@@ -2302,10 +2131,8 @@ mod tests {
             .all(|s| matches!(s.kind, CustomSensorKind::ExponentialMovingAvg { .. })));
     }
 
-    /// Goal: a CPU and a GPU whose temps are both named `temp1` each keep their own smoothing
-    /// sensor. They used to share one id, so one of the two was lost on saving and its profiles
-    /// followed the other device's temp.
-    /// Method: generate Silent with two same-named temps on different devices.
+    /// Sharing one id, one of the two sensors would be lost on saving and its profiles would
+    /// follow the other device's temp.
     #[test]
     fn same_named_temps_on_two_devices_get_distinct_ema_sensors() {
         let mut request = case_request(Preset::Silent, true);
@@ -2327,9 +2154,6 @@ mod tests {
         assert_eq!(devices.len(), 2, "each sensor reads its own device");
     }
 
-    /// Goal: the same holds across runs, where the plain id was saved by an earlier run for
-    /// another device, and a later run still finds its own sensor again without a third copy.
-    /// Method: save a CPU-only run, then generate for a GPU with the same temp name, twice.
     #[test]
     fn a_saved_sensor_of_another_device_is_not_reused() {
         let mut cpu_only = case_request(Preset::Silent, false);
@@ -2361,11 +2185,7 @@ mod tests {
         assert!(third.custom_sensors.is_empty(), "both are reused");
     }
 
-    /// Goal: a device-qualified id held by a sensor that reads something else is refused with
-    /// an error naming it. The sources of a saved sensor are editable, so this is user data
-    /// and must not panic.
-    /// Method: save both same-named sensors, point the qualified one at another temp, and
-    /// generate again.
+    /// The sources of a saved sensor are editable, so this is user data and must not panic.
     #[test]
     fn a_qualified_sensor_with_edited_sources_is_refused() {
         let mut both = case_request(Preset::Silent, true);
@@ -2428,8 +2248,6 @@ mod tests {
         }
     }
 
-    /// Goal: the pump runs at a fixed 100% on Balanced and Performance. Method: generate each and
-    /// assert a single Fixed profile at 100% with no smoothing sensor.
     #[test]
     fn aio_pump_balanced_and_performance_are_fixed_full() {
         for preset in [Preset::Balanced, Preset::Performance] {
@@ -2446,8 +2264,6 @@ mod tests {
         }
     }
 
-    /// Goal: the Silent pump is a graph off a 50% floor, smoothed off the CPU temp. Method:
-    /// generate and assert the curve points and that an EMA sensor was created.
     #[test]
     fn aio_pump_silent_is_a_smoothed_graph() {
         let response = propose(
@@ -2468,8 +2284,6 @@ mod tests {
         );
     }
 
-    /// Goal: the pump falls back to the liquid temp when no CPU temp is selected. Method:
-    /// generate Silent with only a liquid temp and assert the smoothing sensor wraps it.
     #[test]
     fn aio_pump_falls_back_to_liquid() {
         let key_temps = KeyTemps {
@@ -2490,8 +2304,6 @@ mod tests {
             .any(|s| s.temp_source() == liquid_temp()));
     }
 
-    /// Goal: a pump with neither CPU nor liquid temp is a user error. Method: omit both and
-    /// assert generation errors.
     #[test]
     fn aio_pump_without_temp_errors() {
         let empty = KeyTemps {
@@ -2507,8 +2319,6 @@ mod tests {
         .is_err());
     }
 
-    /// Goal: with a liquid temp but no ambient, the radiator follows the raw liquid band with no
-    /// Delta sensor. Method: generate and assert the source and curve.
     #[test]
     fn aio_radiator_off_liquid_band() {
         let key_temps = KeyTemps {
@@ -2531,8 +2341,6 @@ mod tests {
         assert!(response.custom_sensors.is_empty());
     }
 
-    /// Goal: with both liquid and ambient temps, the radiator follows an auto-created Delta sensor.
-    /// Method: generate and assert the Delta sensor, source, and curve.
     #[test]
     fn aio_radiator_off_delta_creates_sensor() {
         let key_temps = KeyTemps {
@@ -2565,8 +2373,6 @@ mod tests {
         );
     }
 
-    /// Goal: with only a CPU temp, the radiator falls back to the CPU-cooler curve. Method:
-    /// generate and assert the source is the CPU temp and the curve matches the CPU band.
     #[test]
     fn aio_radiator_falls_back_to_cpu() {
         let response = propose(
@@ -2576,16 +2382,12 @@ mod tests {
         .expect("generates");
         let radiator = &response.profiles[0];
         assert_eq!(radiator.temp_source(), Some(&cpu_temp()));
-        // The CPU fallback reuses the cpu_cooler curve from the tuning data.
         let SetupEntry::Graph { curve, .. } = TUNING.cpu_cooler.get(Preset::Balanced) else {
             panic!("cpu_cooler entry should be a graph");
         };
         assert_eq!(radiator.speed_profile().unwrap(), curve);
     }
 
-    /// Goal: with a GPU temp the radiator becomes a Mix(loop, GPU) Max, so the card's heat reaches
-    /// the fans that move the case air carrying it. Method: generate with liquid and GPU temps and
-    /// assert the assigned profile is the Mix and its two members are the liquid and GPU graphs.
     #[test]
     fn aio_radiator_mixes_gpu_when_present() {
         let key_temps = KeyTemps {
@@ -2617,10 +2419,6 @@ mod tests {
         );
     }
 
-    /// Goal: in the Mix only the loop member carries the channel's minimum-duty floor, so Max can
-    /// never fall below it, while the unclamped GPU member stays low enough that an idle card does
-    /// not lift the fan. Method: generate with a 50% minimum and assert the loop member is clamped
-    /// and the GPU member opens no higher than the loop member does.
     #[test]
     fn aio_radiator_mix_clamps_loop_member_only() {
         let key_temps = KeyTemps {
@@ -2652,8 +2450,6 @@ mod tests {
         );
     }
 
-    /// Goal: a radiator with no liquid or CPU temp is a user error. Method: omit both and assert
-    /// generation errors.
     #[test]
     fn aio_radiator_without_temp_errors() {
         let empty = KeyTemps {
@@ -2689,9 +2485,6 @@ mod tests {
         }
     }
 
-    /// Goal: the default laptop strategy is EMA of the CPU, with a downward-only function.
-    /// Method: generate with no explicit strategy and assert an EMA sensor source plus
-    /// `only_downward`.
     #[test]
     fn laptop_default_uses_ema_cpu() {
         let response = propose(
@@ -2713,8 +2506,6 @@ mod tests {
         assert_eq!(response.functions[0].only_downward(), Some(true));
     }
 
-    /// Goal: the ThinkPad-sensor strategy follows the raw CPU temp with no EMA sensor. Method:
-    /// generate with that strategy and assert no custom sensors and the raw CPU source.
     #[test]
     fn laptop_thinkpad_sensor_uses_raw_cpu() {
         let response = propose(
@@ -2730,8 +2521,6 @@ mod tests {
         assert_eq!(response.profiles[0].temp_source(), Some(&cpu_temp()));
     }
 
-    /// Goal: the Silent laptop uses a longer EMA window than other kinds, to sustain before
-    /// ramping. Method: generate Silent and assert the window exceeds the default Silent window.
     #[test]
     fn laptop_silent_uses_long_ema_window() {
         let response = propose(
@@ -2759,9 +2548,6 @@ mod tests {
         );
     }
 
-    /// Goal: the Mix strategy with a GPU temp builds a Mix(CPU, GPU) of two smoothed members.
-    /// Method: generate with the Mix strategy and assert one Mix, two member graphs, two EMA
-    /// sensors.
     #[test]
     fn laptop_mix_strategy_builds_mix_when_gpu_present() {
         let key_temps = KeyTemps {
@@ -2784,8 +2570,6 @@ mod tests {
         assert_eq!(response.custom_sensors.len(), 2);
     }
 
-    /// Goal: the Mix strategy degrades to the EMA-CPU graph when there is no GPU temp. Method:
-    /// generate the Mix strategy with only a CPU temp and assert no Mix profile.
     #[test]
     fn laptop_mix_strategy_degrades_without_gpu() {
         let response = propose(
@@ -2801,7 +2585,6 @@ mod tests {
         assert_eq!(count_p_type(&response.profiles, &ProfileType::Graph), 1);
     }
 
-    /// Goal: a laptop fan needs a CPU temp. Method: omit it and assert generation errors.
     #[test]
     fn laptop_without_cpu_temp_errors() {
         let empty = KeyTemps {
@@ -2817,10 +2600,7 @@ mod tests {
         .is_err());
     }
 
-    /// Goal: a calibrated channel gets the curve converted to the scale it actually reads, so the
-    /// same preset means the same fan speed calibrated or not. Method: generate a CPU cooler on a
-    /// calibrated channel and assert every duty matches the nominal conversion of the authored
-    /// curve, and that the temps are untouched.
+    /// The same preset must mean the same fan speed, calibrated or not.
     #[test]
     fn a_calibrated_channel_gets_the_curve_converted() {
         let response = propose(
@@ -2847,9 +2627,6 @@ mod tests {
         );
     }
 
-    /// Goal: the two scales never share a profile name, or a later run's reuse-by-name would hand
-    /// a calibrated fan a curve written for a raw one. Method: generate the same kind and preset
-    /// on a calibrated and an uncalibrated channel and assert the names and curves differ.
     #[test]
     fn the_calibrated_scale_gets_its_own_profile() {
         let raw = propose(
@@ -2873,13 +2650,9 @@ mod tests {
         );
     }
 
-    /// Goal: converting keeps a curve well formed, so the shape rules hold on both scales. Method:
-    /// generate every kind on a calibrated channel and assert each curve still climbs, keeps its
-    /// zero-idle entries at zero, and never lands on an unspinnable 0 where the author asked for
-    /// movement.
     #[test]
     fn converting_keeps_curves_well_formed() {
-        let mut request = full_request();
+        let request = full_request();
         let mut calibrated_channels = HashSet::new();
         for assignment in &request.assignments {
             calibrated_channels.insert((
@@ -2887,9 +2660,6 @@ mod tests {
                 assignment.channel_name.clone(),
             ));
         }
-        request
-            .assignments
-            .retain(|assignment| assignment.kind != FanKind::LaptopFan);
         let context = DeviceContext {
             min_duty_by_channel: HashMap::new(),
             calibrated_channels,
@@ -2914,11 +2684,16 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 0, "the full config proposes graphs");
+        assert!(
+            response
+                .profiles
+                .iter()
+                .any(|profile| profile.name.starts_with("Laptop")
+                    && profile.speed_profile().is_some()),
+            "the laptop fan's curve is among those checked"
+        );
     }
 
-    /// Goal: a curve that idles the fan off keeps idling it off after conversion, since a
-    /// zero-RPM GPU fan must stay stopped. Method: generate a GPU fan on a calibrated channel and
-    /// assert its opening duty is still 0.
     #[test]
     fn converting_keeps_a_zero_idle_at_zero() {
         let response = propose(
@@ -2930,10 +2705,6 @@ mod tests {
         assert_eq!(curve[0].1, 0, "zero-RPM idle survives the conversion");
     }
 
-    /// Goal: re-running the wizard reuses what the first run created instead of minting a suffixed
-    /// copy of every profile, function and sensor. Method: propose once against an empty system,
-    /// feed that output back as the existing entities, propose again, and assert the second run
-    /// creates nothing and assigns the same profiles.
     #[test]
     fn rerunning_reuses_the_first_runs_entities() {
         let request = full_request();
@@ -2964,10 +2735,6 @@ mod tests {
         }
     }
 
-    /// Goal: reuse is by name and read-only, so a profile the user edited after generating it is
-    /// reused as it stands rather than duplicated or rewritten. Method: propose, edit a proposed
-    /// profile's curve, feed it back as existing, and assert the re-run creates nothing and points
-    /// at the edited profile.
     #[test]
     fn reuse_keeps_a_user_edited_profile() {
         let request = cpu_cooler_request(&["fan1"], Preset::Balanced);
@@ -2986,10 +2753,6 @@ mod tests {
         assert_eq!(second.assignments[0].profile_uid, edited_uid);
     }
 
-    /// Goal: a fan added in a later run joins the profiles the earlier run created, so a
-    /// single-fan run behaves like part of the whole-system one. Method: propose for one fan, feed
-    /// it back, propose for a second fan of the same kind and preset, and assert it is assigned the
-    /// first fan's profile with nothing new created.
     #[test]
     fn a_later_fan_joins_the_existing_profile() {
         let first = propose(
@@ -3013,11 +2776,9 @@ mod tests {
         );
     }
 
-    /// Goal: the single-fan wizard run creates nothing after a whole-system run, which is the
-    /// reason reuse matches definitions and not only names: the full run stored the radiator's GPU
-    /// member under the case fan's name, because identical members collapse onto whichever kind was
-    /// built first. Method: propose the full system, feed it back, then propose the radiator fan
-    /// alone and assert nothing new is proposed.
+    /// This is why reuse matches definitions and not only names: the full run stored the
+    /// radiator's GPU member under the case fan's name, because identical members collapse onto
+    /// whichever kind was built first.
     #[test]
     fn a_single_fan_rerun_after_a_full_run_creates_nothing() {
         let full = propose(&full_request(), &test_context()).expect("generates");
@@ -3050,9 +2811,6 @@ mod tests {
         assert_eq!(single.assignments.len(), 1, "the fan is still assigned");
     }
 
-    /// Goal: every generated graph opens on its own curve, so the UI does not draw a short ramp
-    /// across a mostly empty chart. Method: generate a full config and assert each graph's axis
-    /// range equals its curve's end points and spans the minimum the tuning rules guarantee.
     #[test]
     fn graph_profiles_pin_axis_to_their_curve() {
         let response = propose(&full_request(), &test_context()).expect("generates");
@@ -3087,7 +2845,6 @@ mod tests {
         assert!(checked > 0, "the full config proposes graphs");
     }
 
-    /// Every fan kind at the global Balanced preset with all four key temps available.
     fn full_request() -> GenerateProfilesRequest {
         let all_kinds = [
             ("dev-mb-1", "fan1", FanKind::CpuCooler),
@@ -3121,10 +2878,6 @@ mod tests {
         }
     }
 
-    /// Goal: a full config covering all seven kinds generates a coherent proposal, and a function
-    /// shared across kinds is de-duplicated rather than copied. Method: build one request with every
-    /// kind at the global Balanced preset, then assert every fan is assigned to an existing profile,
-    /// every profile is named, and the shared Balanced fan function appears exactly once.
     #[test]
     fn full_config_generates_and_dedups_shared_function() {
         let request = full_request();

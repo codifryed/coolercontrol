@@ -6,8 +6,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-// Circular value dial: a 300 degree arc with the gap at the bottom.
-// strokeWidth is in viewBox units (the drawing is a 100x100 viewBox).
+// A 300 degree arc with the gap at the bottom. strokeWidth is in viewBox units
+// (the drawing is a 100x100 viewBox).
 const model = defineModel<number>({ required: true })
 const props = withDefaults(
     defineProps<{

@@ -82,14 +82,14 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const { getLimitInfo } = useProfileLimitInfo()
 const deviceStore = useDeviceStore()
-// We need to use the raw state to watch for changes, as the pinia reactive proxy isn't properly
-// reacting to changes from Vue's shallowRef & triggerRef anymore.
+// Watch the raw state: the pinia reactive proxy does not react to changes from Vue's
+// shallowRef and triggerRef.
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 const colors = useThemeColorsStore()
 
 interface AvailableTemp {
-    deviceUID: string // needed here as well for the dropdown selector
+    deviceUID: string
     tempName: string
     tempFrontendName: string
     lineColor: string
@@ -129,7 +129,6 @@ const tempSources: Ref<Array<AvailableTempSources>> = ref([])
 const fillTempSources = () => {
     tempSources.value.length = 0
     for (const device of deviceStore.allDevices()) {
-        // For the Wizard Use case, we only need the currently selected Temp Source:
         if (
             device.status.temps.length === 0 ||
             device.info == null ||
@@ -163,7 +162,7 @@ const fillTempSources = () => {
             })
         }
         if (deviceSource.temps.length === 0) {
-            continue // when all of a devices temps are hidden
+            continue
         }
         tempSources.value.push(deviceSource)
     }
@@ -216,17 +215,13 @@ const selectedPointIndex: Ref<number | undefined> = ref()
 const selectedTempSourceTemp: Ref<number | undefined> = ref()
 const tableDataKey: Ref<number> = ref(0)
 
-// THIS IS ALMOST A STRAIGHT COPY from ProfileView
-//------------------------------------------------------------------------------------------------------------------------------------------
-// User Control Graph
-
 const defaultSymbolSize: number = deviceStore.getREMSize(1.0)
 const defaultSymbolColor: string = colors.themeColors.bg_two
 const selectedSymbolSize: number = deviceStore.getREMSize(1.25)
 const selectedSymbolColor: string = colors.themeColors.accent
 const graphTempMinLimit: number = 0
 const graphTempMaxLimit: number = 150
-const MIN_TEMP_SEPARATION: number = 1.0 // Minimum temperature separation between adjacent points
+const MIN_TEMP_SEPARATION: number = 1.0
 const axisXTempMin: Ref<number> = ref(props.tempMin ?? currentProfile.value.temp_min ?? 0)
 const axisXTempMax: Ref<number> = ref(props.tempMax ?? currentProfile.value.temp_max ?? 100)
 const dutyMin: number = 0
@@ -445,7 +440,6 @@ const option = {
                 width: 6,
                 type: 'solid',
                 shadowColor: undefined,
-                // size of the blur around the line:
                 shadowBlur: 20,
             },
             emphasis: {
@@ -464,8 +458,6 @@ const option = {
                             color: colors.convertColorToRGBA(colors.themeColors.red, 0.0),
                         },
                     ]),
-                    // color: colors.themeColors.red,
-                    // opacity: 0.1,
                 },
                 emphasis: {
                     disabled: true,
@@ -475,7 +467,7 @@ const option = {
                 animationDuration: 300,
                 animationDurationUpdate: 100,
             },
-            // This is for the symbols that don't have draggable graphics on top, aka the last point
+            // Only the last point has no draggable graphic over its symbol.
             cursor: 'no-drop',
             data: data,
         },
@@ -534,7 +526,6 @@ const option = {
             silent: true,
         },
         {
-            // this is used as a non-interactable line area style
             id: 'line-area',
             type: 'line',
             smooth: 0.0,
@@ -577,14 +568,12 @@ const setGraphData = () => {
         initSeriesData()
         firstTimeChoosingTemp = false
     } else {
-        // force points to all fit into the new limits:
         data[0].value[0] = Math.max(selectedTempSource!.tempMin, axisXTempMin.value)
         data[data.length - 1].value[0] = Math.min(selectedTempSource!.tempMax, axisXTempMax.value)
         for (let i = 1; i < data.length - 1; i++) {
             controlPointMotionForTempX(data[i].value[0], i)
         }
     }
-    // set xAxis min and max to +/- 5 from new limits: (semi-zoom)
     if (
         currentProfile.value.temp_min == null &&
         selectedTempSource!.tempMin > axisXTempMin.value + 5
@@ -595,11 +584,9 @@ const setGraphData = () => {
         currentProfile.value.temp_min == null &&
         currentProfile.value.speed_profile.length > 0
     ) {
-        // No Axis range set, but speed profile exists: use current data range
         axisXTempMin.value = currentProfile.value.speed_profile[0][0]
         option.xAxis.min = currentProfile.value.speed_profile[0][0]
     } else if (currentProfile.value.temp_min != null) {
-        // reset axis range:
         const minTemp = Math.max(currentProfile.value.temp_min, graphTempMinLimit)
         option.xAxis.min = minTemp
         axisXTempMin.value = minTemp
@@ -615,7 +602,6 @@ const setGraphData = () => {
         currentProfile.value.temp_max == null &&
         currentProfile.value.speed_profile.length > 0
     ) {
-        // No Axis range set, but speed profile exists: use current data range
         const maxTemp = Math.min(
             currentProfile.value.speed_profile[currentProfile.value.speed_profile.length - 1][0] +
                 5,
@@ -624,12 +610,10 @@ const setGraphData = () => {
         axisXTempMax.value = maxTemp
         option.xAxis.max = maxTemp
     } else if (currentProfile.value.temp_max != null) {
-        // reset axis range:
         const maxTemp = Math.min(currentProfile.value.temp_max, graphTempMaxLimit)
         option.xAxis.max = maxTemp
         axisXTempMax.value = maxTemp
     }
-    // set limited Mark Area
     markAreaData[0] = [{ xAxis: axisXTempMin.value }, { xAxis: selectedTempSource!.tempMin }]
     markAreaData[1] = [
         { xAxis: Math.min(selectedTempSource!.tempMax, 100) },
@@ -661,27 +645,9 @@ const setFunctionGraphData = (): void => {
         option.series[3].smooth = 0.1
         // @ts-ignore
         option.series[0].lineStyle.shadowColor = colors.themeColors.accent
-        // size of the blur around the line:
         option.series[0].lineStyle.shadowBlur = 20
     }
 }
-// if (selectedTempSource != null) {
-//     // set chosenTemp on startup if set in profile
-//     for (const availableTempSource of tempSources.value) {
-//         if (availableTempSource.deviceUID !== selectedTempSource.deviceUID) {
-//             continue
-//         }
-//         for (const availableTemp of availableTempSource.temps) {
-//             if (
-//                 availableTemp.deviceUID === selectedTempSource.deviceUID &&
-//                 availableTemp.tempName === selectedTempSource.tempName
-//             ) {
-//                 chosenTemp.value = availableTemp
-//                 break
-//             }
-//         }
-//     }
-// }
 setGraphData()
 setFunctionGraphData()
 
@@ -703,7 +669,6 @@ watch(rawStore.currentDeviceStatus, () => {
     setTempSourceTemp()
     tempLineData[0].value = [clampTemp(selectedTempSourceTemp.value)!, dutyMin]
     tempLineData[1].value = [clampTemp(selectedTempSourceTemp.value)!, dutyMax]
-    // there is a strange error only on the first time once switches back to a graph profile: Unknown series error
     controlGraph.value?.setOption({
         series: {
             id: 'tempLine',
@@ -721,7 +686,6 @@ watch(rawStore.currentDeviceStatus, () => {
 })
 
 watch(settingsStore.allUIDeviceSettings, () => {
-    // update all temp sources:
     fillTempSources()
     selectedTempSource = getCurrentTempSource(
         props.tempSource?.device_uid,
@@ -742,17 +706,15 @@ watch(settingsStore.allUIDeviceSettings, () => {
 })
 
 const controlPointMotionForTempX = (posX: number, selectedPointIndex: number): void => {
-    // We use 1 whole degree of separation between points so point index works perfect:
+    // Points sit a whole degree apart, so an index difference is a degree difference.
     const minActivePosition =
         Math.max(selectedTempSource!.tempMin, axisXTempMin.value) + selectedPointIndex
     const maxActivePosition =
         Math.min(selectedTempSource!.tempMax, axisXTempMax.value) -
         (data.length - (selectedPointIndex + 1))
     if (selectedPointIndex === 0) {
-        // starting point is horizontally fixed
         posX = minActivePosition
     } else if (selectedPointIndex === data.length - 1) {
-        // final point is horizontally fixed
         posX = maxActivePosition
     }
     if (posX < minActivePosition) {
@@ -761,15 +723,13 @@ const controlPointMotionForTempX = (posX: number, selectedPointIndex: number): v
         posX = maxActivePosition
     }
     data[selectedPointIndex].value[0] = posX
-    // handle the points above the current point
     for (let i = selectedPointIndex + 1; i < data.length; i++) {
-        const indexDiff = i - selectedPointIndex // index difference = degree difference
+        const indexDiff = i - selectedPointIndex
         const comparisonLimit = posX + indexDiff
         if (data[i].value[0] <= comparisonLimit) {
             data[i].value[0] = comparisonLimit
         }
     }
-    // handle points below the current point
     for (let i = 0; i < selectedPointIndex; i++) {
         const indexDiff = selectedPointIndex - i
         const comparisonLimit = posX - indexDiff
@@ -781,7 +741,7 @@ const controlPointMotionForTempX = (posX: number, selectedPointIndex: number): v
 
 const controlPointMotionForDutyY = (posY: number, selectedPointIndex: number): void => {
     if (selectedPointIndex === data.length - 1) {
-        return // last point is vertically fixed
+        return
     }
     if (posY < dutyMin) {
         posY = dutyMin
@@ -789,13 +749,11 @@ const controlPointMotionForDutyY = (posY: number, selectedPointIndex: number): v
         posY = dutyMax
     }
     data[selectedPointIndex].value[1] = posY
-    // handle the points above the current point
     for (let i = selectedPointIndex + 1; i < data.length; i++) {
         if (data[i].value[1] < posY) {
             data[i].value[1] = posY
         }
     }
-    // handle points below the current point
     for (let i = 0; i < selectedPointIndex; i++) {
         if (data[i].value[1] > posY) {
             data[i].value[1] = posY
@@ -803,7 +761,6 @@ const controlPointMotionForDutyY = (posY: number, selectedPointIndex: number): v
     }
 }
 
-//----------------------------------------------------------------------------------------------------------------------
 const controlGraph = ref<InstanceType<typeof VChart> | null>(null)
 const wizardPanel = ref<HTMLElement | null>(null)
 const profileDisplay = ref<HTMLElement | null>(null)
@@ -814,7 +771,7 @@ const setTempAndDutyValues = (dataIndex: number): void => {
 }
 
 const onPointDragging = (dataIndex: number, posXY: [number, number]): void => {
-    // Point dragging needs to be very fast and efficient. We'll set the points to their allowed positions on drag end
+    // Constraints apply on drag end so dragging stays fast.
     data[dataIndex].value = posXY
     controlGraph.value?.setOption({
         series: [
@@ -826,7 +783,6 @@ const onPointDragging = (dataIndex: number, posXY: [number, number]): void => {
 }
 
 const afterPointDragging = (dataIndex: number, posXY: [number, number]): void => {
-    // what needs to happen AFTER the dragging is done:
     controlPointMotionForTempX(posXY[0], dataIndex)
     controlPointMotionForDutyY(posXY[1], dataIndex)
     controlGraph.value?.setOption({
@@ -835,13 +791,11 @@ const afterPointDragging = (dataIndex: number, posXY: [number, number]): void =>
             { id: 'hit-area', data: data },
             { id: 'line-area', data: data },
         ],
-        graphic: data
-            .slice(0, data.length - 1) // no graphic for ending point
-            .map((item, dataIndex) => ({
-                id: dataIndex,
-                type: 'circle',
-                position: controlGraph.value?.convertToPixel('grid', item.value),
-            })),
+        graphic: data.slice(0, data.length - 1).map((item, dataIndex) => ({
+            id: dataIndex,
+            type: 'circle',
+            position: controlGraph.value?.convertToPixel('grid', item.value),
+        })),
         xAxis: { min: axisXTempMin.value, max: axisXTempMax.value },
     })
     tableDataKey.value++
@@ -870,15 +824,14 @@ const createWatcherOfTempDutyText = (): WatchStopHandle =>
             }
             controlPointMotionForTempX(newTempAndDuty[0]!, selectedPointIndex.value)
             controlPointMotionForDutyY(newTempAndDuty[1]!, selectedPointIndex.value)
-            data.slice(0, data.length - 1) // no graphic for ending point
-                .forEach(
-                    (pointData, dataIndex) =>
-                        // @ts-ignore
-                        (graphicData[dataIndex].position = controlGraph.value?.convertToPixel(
-                            'grid',
-                            pointData.value,
-                        )),
-                )
+            data.slice(0, data.length - 1).forEach(
+                (pointData, dataIndex) =>
+                    // @ts-ignore
+                    (graphicData[dataIndex].position = controlGraph.value?.convertToPixel(
+                        'grid',
+                        pointData.value,
+                    )),
+            )
             controlGraph.value?.setOption({
                 series: [
                     { id: 'a', data: data },
@@ -909,7 +862,7 @@ const createGraphicDataFromPointData = () => {
             draggable: true,
             ondrag: function (eChartEvent: any) {
                 if (eChartEvent?.event?.buttons !== 1) {
-                    return // only apply on left button press
+                    return
                 }
                 const posXY = (controlGraph.value?.convertFromPixel('grid', [
                     (this as any).x,
@@ -956,7 +909,7 @@ const createGraphicDataFromPointData = () => {
                 }
                 tempDutyTextWatchStopper()
                 setTempAndDutyValues(dataIndex)
-                selectedPointIndex.value = dataIndex // sets the selected point on move over
+                selectedPointIndex.value = dataIndex
                 showTooltip(dataIndex)
                 this.cursor = 'grab'
             },
@@ -964,24 +917,22 @@ const createGraphicDataFromPointData = () => {
                 if (eChartEvent?.event?.buttons !== 0) {
                     return // only react when no buttons are pressed (better drag UX)
                 }
-                tempDutyTextWatchStopper() // make sure we stop and runny watchers before changing the reference
+                tempDutyTextWatchStopper() // stop the old watcher before replacing its handle
                 tempDutyTextWatchStopper = createWatcherOfTempDutyText()
                 hideTooltip()
             },
             z: 100,
         }
     }
-    // clear and push
     graphicData.length = 0
     graphicData.push(
         ...data
-            .slice(0, data.length - 1) // no graphic for ending point
+            .slice(0, data.length - 1)
             .map((item, dataIndex) => createGraphicDataForPoint(dataIndex, item.value)),
     )
 }
 
 const createDraggableGraphics = (): void => {
-    // Add shadow circles (which is not visible) to enable drag.
     createGraphicDataFromPointData()
     controlGraph.value?.setOption({ graphic: graphicData })
     graphicsCreated = true
@@ -992,7 +943,6 @@ const addPointToLine = (params: any) => {
         return
     }
     if (data.length >= selectedTempSource!.profileMaxLength) {
-        //  (We'll have to convert the points ourselves to the proper points per device)
         return
     }
     selectedPointIndex.value = undefined
@@ -1000,7 +950,7 @@ const addPointToLine = (params: any) => {
         params.offsetX,
         params.offsetY,
     ]) as [number, number]) ?? [0, 0]
-    // Clamp duty to min/max (with hi-res graphs, sometimes it went out of max bounds)
+    // Hi-res graphs can convert a click to a duty past the bounds.
     posXY[1] = Math.min(Math.max(posXY[1], dutyMin), dutyMax)
     let indexToInsertAt = 1
     for (const [i, point] of data.entries()) {
@@ -1010,14 +960,11 @@ const addPointToLine = (params: any) => {
         }
     }
 
-    // Validate minimum temperature separation from adjacent points
     const prevPoint = data[indexToInsertAt - 1]
     const nextPoint = data[indexToInsertAt]
-    // Ensure new point's duty is between previous and next point's duty
     posXY[1] = Math.max(posXY[1], prevPoint.value[1])
     posXY[1] = Math.min(posXY[1], nextPoint.value[1])
 
-    // Calculate how much room we have to move each adjacent point
     let lowerMinTemp: number
     if (indexToInsertAt - 1 === 0) {
         lowerMinTemp = Math.max(selectedTempSource!.tempMin, axisXTempMin.value)
@@ -1034,17 +981,13 @@ const addPointToLine = (params: any) => {
     }
     const upperRoom = Math.max(0, upperMaxTemp - nextPoint.value[0])
 
-    // Calculate valid range for the new point
     const minValidPos = prevPoint.value[0] + MIN_TEMP_SEPARATION - lowerRoom
     const maxValidPos = nextPoint.value[0] - MIN_TEMP_SEPARATION + upperRoom
 
-    // Check if there's any valid position for the new point
-    if (minValidPos > maxValidPos) return // No room at all
+    if (minValidPos > maxValidPos) return
 
-    // Clamp click position to valid range
     posXY[0] = Math.max(minValidPos, Math.min(maxValidPos, posXY[0]))
 
-    // Now adjust adjacent points as needed
     const gapToPrev = posXY[0] - prevPoint.value[0]
     const gapToNext = nextPoint.value[0] - posXY[0]
 
@@ -1062,17 +1005,16 @@ const addPointToLine = (params: any) => {
             color: selectedSymbolColor,
         },
     })
-    // best to recreate all the graphics for this
     createGraphicDataFromPointData()
     // @ts-ignore
     option.series[0].data = data
     // @ts-ignore
     option.graphic = graphicData
     controlGraph.value?.setOption(option)
-    // select the new point under the cursor:
     tempDutyTextWatchStopper()
     setTempAndDutyValues(indexToInsertAt)
-    // this needs a bit of time for the graph to refresh before being set correctly:
+    // The graph needs time to refresh before the selection applies. A fixed delay absorbs
+    // rendering timing differences across systems and components.
     setTimeout(() => (selectedPointIndex.value = indexToInsertAt), 50)
     setTimeout(() => showTooltip(indexToInsertAt), 350) // wait until point animation is complete before showing tooltip
     tableDataKey.value++
@@ -1091,10 +1033,9 @@ const deletePointFromLine = (params: any) => {
     }
     const dataIndexToRemove: number = Number(params.event!.target!.id)
     if (dataIndexToRemove === 0 || dataIndexToRemove === data.length - 1) {
-        return // we don't remove first or last points
+        return
     }
     data.splice(dataIndexToRemove, 1)
-    // best to recreate all the graphics for this
     selectedPointIndex.value = undefined
     hideTooltip()
     createGraphicDataFromPointData()
@@ -1107,10 +1048,6 @@ const deletePointFromLine = (params: any) => {
     tableDataKey.value++
 }
 
-//--------------------------------------------------------------------------------------------------
-// Points Table Overlay
-
-// Points table position (local state, not persisted)
 // The wizard's profile has no UID yet, so its table position cannot be keyed to one: it opens at
 // the default and a move lasts for this wizard run.
 const tablePosition: Ref<OverlayPosition> = ref('bottom-right')
@@ -1124,15 +1061,13 @@ const cycleTablePosition = () => {
     tablePosition.value = tablePosition.value === 'top-left' ? 'bottom-right' : 'top-left'
 }
 
-// Select point from table
 const selectPointFromTable = (idx: number): void => {
-    if (idx === data.length - 1) return // Don't select last point
+    if (idx === data.length - 1) return
     tempDutyTextWatchStopper()
     selectedPointIndex.value = idx
     setTempAndDutyValues(idx)
 }
 
-// Calculate min/max temp for a specific point index (for table editing)
 const getPointTempMin = (idx: number): number => {
     if (selectedTempSource == null) return axisXTempMin.value
     return Math.max(selectedTempSource.tempMin, axisXTempMin.value) + idx
@@ -1145,7 +1080,6 @@ const getPointTempMax = (idx: number): number => {
     return Math.min(selectedTempSource.tempMax, axisXTempMax.value) - (data.length - 1 - idx)
 }
 
-// Update point value from table (reuses existing constraint functions)
 const updatePointFromTable = (idx: number, newTemp: number, newDuty: number): void => {
     selectPointFromTable(idx)
     controlPointMotionForTempX(newTemp, idx)
@@ -1166,7 +1100,6 @@ const refreshGraphAfterTableEdit = (_idx?: number): void => {
     tableDataKey.value++
 }
 
-// Increment/decrement handlers for table cells
 const incrementPointTemp = (idx: number): void => {
     const newTemp = Math.min(data[idx].value[0] + 0.1, getPointTempMax(idx))
     updatePointFromTable(idx, newTemp, data[idx].value[1])
@@ -1178,18 +1111,17 @@ const decrementPointTemp = (idx: number): void => {
 }
 
 const incrementPointDuty = (idx: number): void => {
-    if (idx === data.length - 1) return // Last point duty is fixed
+    if (idx === data.length - 1) return
     const newDuty = Math.min(data[idx].value[1] + 1, dutyMax)
     updatePointFromTable(idx, data[idx].value[0], newDuty)
 }
 
 const decrementPointDuty = (idx: number): void => {
-    if (idx === data.length - 1) return // Last point duty is fixed
+    if (idx === data.length - 1) return
     const newDuty = Math.max(data[idx].value[1] - 1, dutyMin)
     updatePointFromTable(idx, data[idx].value[0], newDuty)
 }
 
-// Scroll wheel handlers for table cells
 const handleTempScroll = (event: WheelEvent, idx: number): void => {
     event.preventDefault()
     if (event.deltaY < 0) incrementPointTemp(idx)
@@ -1202,7 +1134,6 @@ const handleDutyScroll = (event: WheelEvent, idx: number): void => {
     else decrementPointDuty(idx)
 }
 
-// Direct input handlers for table cells
 const handleTempInput = (idx: number, value: number | null): void => {
     if (value == null || Number.isNaN(value) || idx === 0 || idx === data.length - 1) return
     const clampedTemp = Math.max(getPointTempMin(idx), Math.min(value, getPointTempMax(idx)))
@@ -1215,15 +1146,14 @@ const handleDutyInput = (idx: number, value: number | null): void => {
     updatePointFromTable(idx, data[idx].value[0], clampedDuty)
 }
 
-// Press-and-hold repeat functionality for increment/decrement buttons
 let repeatTimeout: ReturnType<typeof setTimeout> | null = null
 let repeatInterval: ReturnType<typeof setInterval> | null = null
-const REPEAT_DELAY = 400 // Initial delay before repeat starts (ms)
-const REPEAT_RATE = 75 // Interval between repeats (ms)
+const REPEAT_DELAY = 400 // ms
+const REPEAT_RATE = 75 // ms
 
 const startRepeat = (action: () => void): void => {
     stopRepeat()
-    action() // Execute immediately on press
+    action()
     repeatTimeout = setTimeout(() => {
         repeatInterval = setInterval(action, REPEAT_RATE)
     }, REPEAT_DELAY)
@@ -1240,48 +1170,37 @@ const stopRepeat = (): void => {
     }
 }
 
-// Add point after the selected index
 const addPointFromTable = (afterIdx: number): void => {
     if (data.length >= selectedTempSource!.profileMaxLength) return
-    if (afterIdx >= data.length - 1) return // Can't add after last point
+    if (afterIdx >= data.length - 1) return
 
-    // Calculate midpoint between current and next point
     const currentPoint = data[afterIdx].value
     const nextPoint = data[afterIdx + 1].value
 
-    // Ensure minimum temperature separation
     const tempGap = nextPoint[0] - currentPoint[0]
     const requiredGap = MIN_TEMP_SEPARATION * 2
 
-    // If gap is too small, try to make room by moving adjacent points
     if (tempGap < requiredGap) {
         const deficit = requiredGap - tempGap
 
-        // Calculate how much room we have to move each point
         let lowerMinTemp: number
         if (afterIdx === 0) {
-            // First point: constrained by temp source min
             lowerMinTemp = Math.max(selectedTempSource!.tempMin, axisXTempMin.value)
         } else {
-            // Middle point: constrained by previous point
             lowerMinTemp = data[afterIdx - 1].value[0] + MIN_TEMP_SEPARATION
         }
         const lowerRoom = Math.max(0, currentPoint[0] - lowerMinTemp)
 
         let upperMaxTemp: number
         if (afterIdx + 1 === data.length - 1) {
-            // Last point: constrained by temp source max
             upperMaxTemp = Math.min(selectedTempSource!.tempMax, axisXTempMax.value)
         } else {
-            // Middle point: constrained by next point
             upperMaxTemp = data[afterIdx + 2].value[0] - MIN_TEMP_SEPARATION
         }
         const upperRoom = Math.max(0, upperMaxTemp - nextPoint[0])
 
-        // Check if we have enough total room
-        if (lowerRoom + upperRoom < deficit) return // Can't make enough room
+        if (lowerRoom + upperRoom < deficit) return
 
-        // Move points to make room
         const lowerMove = Math.min(lowerRoom, deficit)
         const upperMove = deficit - lowerMove
         if (lowerMove > 0) currentPoint[0] -= lowerMove
@@ -1289,7 +1208,6 @@ const addPointFromTable = (afterIdx: number): void => {
     }
 
     const newTemp = (currentPoint[0] + nextPoint[0]) / 2
-    // Ensure new point's duty is between previous and next point's duty
     const newDuty = Math.min(
         Math.max((currentPoint[1] + nextPoint[1]) / 2, currentPoint[1]),
         nextPoint[1],
@@ -1313,10 +1231,9 @@ const addPointFromTable = (afterIdx: number): void => {
     tableDataKey.value++
 }
 
-// Remove point at index
 const removePointFromTable = (idx: number): void => {
     if (data.length <= selectedTempSource!.profileMinLength) return
-    if (idx === 0 || idx === data.length - 1) return // Can't remove first/last
+    if (idx === 0 || idx === data.length - 1) return
 
     data.splice(idx, 1)
     selectedPointIndex.value = undefined
@@ -1330,14 +1247,12 @@ const removePointFromTable = (idx: number): void => {
     tableDataKey.value++
 }
 
-// Check if point can be removed
 const canRemovePoint = (idx: number): boolean => {
     return (
         data.length > selectedTempSource!.profileMinLength && idx !== 0 && idx !== data.length - 1
     )
 }
 
-// Check if point can be added after this index (considers moving adjacent points to make room)
 const canAddPointAfter = (idx: number): boolean => {
     if (data.length >= selectedTempSource!.profileMaxLength) return false
     if (idx >= data.length - 1) return false
@@ -1349,7 +1264,6 @@ const canAddPointAfter = (idx: number): boolean => {
 
     if (tempGap >= requiredGap) return true
 
-    // Check if we can make room by moving adjacent points
     const deficit = requiredGap - tempGap
 
     let lowerMinTemp: number
@@ -1371,8 +1285,6 @@ const canAddPointAfter = (idx: number): boolean => {
     return lowerRoom + upperRoom >= deficit
 }
 
-//--------------------------------------------------------------------------------------------------
-
 // Held at module scope so onUnmounted can reach them. The observer is created inside a
 // delayed timeout, so unmounting before it fires would otherwise strand an observer that
 // nothing can ever disconnect.
@@ -1386,14 +1298,13 @@ let debouncedUpdatePosition: _.DebouncedFunc<() => void> | null = null
 let graphicsCreated = false
 let graphicsTimeout: ReturnType<typeof setTimeout> | null = null
 
-// We show the graph always and right away
 graphicsTimeout = setTimeout(() => {
     // debounce because we need to wait for the graph to be rendered
     debouncedUpdatePosition = _.debounce(updatePosition, 200, { leading: false })
     resizeObserver = new ResizeObserver(debouncedUpdatePosition)
     resizeObserver.observe(controlGraph.value?.$el)
     createDraggableGraphics() // we need to create AFTER the element is visible and rendered
-}, 500) // due to graph resizing, we really need a substantial delay on creation
+}, 500) // absorbs graph resizing and rendering timing differences across systems
 
 const inputNumberTempMin = computed((): number => {
     if (selectedTempSource == null) {
@@ -1410,9 +1321,9 @@ const inputNumberTempMax = computed((): number => {
         return axisXTempMax.value
     }
     if (selectedPointIndex.value === 0) {
-        return Math.max(selectedTempSource.tempMin, axisXTempMin.value) // starting point is horizontally fixed
+        return Math.max(selectedTempSource.tempMin, axisXTempMin.value)
     } else if (selectedPointIndex.value === data.length - 1) {
-        return Math.min(selectedTempSource.tempMax, axisXTempMax.value) // last point is horizontally fixed
+        return Math.min(selectedTempSource.tempMax, axisXTempMax.value)
     }
     return (
         Math.min(selectedTempSource.tempMax, axisXTempMax.value) -
@@ -1452,7 +1363,6 @@ const dutyScrolled = (event: WheelEvent): void => {
         if (selectedDuty.value > dutyMin) selectedDuty.value -= 1
     }
 }
-//----------------------------------------------------------------------------------------------------------------------
 
 const addScrollEventListeners = (): void => {
     // @ts-ignore
@@ -1482,7 +1392,6 @@ const updatePosition = (): void => {
 }
 
 onMounted(async () => {
-    // Make sure on selected Point change, that there is only one.
     watch(selectedPointIndex, (dataIndex) => {
         for (const [index, pointData] of data.entries()) {
             if (index === dataIndex) {
@@ -1500,7 +1409,6 @@ onMounted(async () => {
     window.addEventListener('resize', updateResponsiveGraphHeight)
     setTimeout(updateResponsiveGraphHeight)
 
-    // handle the graphics on graph resize & zoom
     controlGraph.value?.chart?.on('dataZoom', updatePosition)
     window.addEventListener('resize', updatePosition)
     addScrollEventListeners()
@@ -1512,18 +1420,14 @@ onMounted(async () => {
         if (selectedPointIndex.value != null) {
             setTempAndDutyValues(selectedPointIndex.value)
         }
-        // The calculation for the new graphic points is done before the Axis is updated,
-        // so we need to update the graphic points after that here.
-        // We could update the axis first, and then update the graphic points, but
-        // it doesn't have as smooth an animation.
+        // Graphic positions are computed before the axis updates, so refresh them here.
+        // Updating the axis first animates less smoothly.
         controlGraph.value?.setOption({
-            graphic: data
-                .slice(0, data.length - 1) // no graphic for ending point
-                .map((item, dataIndex) => ({
-                    id: dataIndex,
-                    type: 'circle',
-                    position: controlGraph.value?.convertToPixel('grid', item.value),
-                })),
+            graphic: data.slice(0, data.length - 1).map((item, dataIndex) => ({
+                id: dataIndex,
+                type: 'circle',
+                position: controlGraph.value?.convertToPixel('grid', item.value),
+            })),
         })
     })
     watch(axisXTempMax, (newValue: number) => {
@@ -1539,18 +1443,14 @@ onMounted(async () => {
         if (selectedPointIndex.value != null) {
             setTempAndDutyValues(selectedPointIndex.value)
         }
-        // The calculation for the new graphic points is done before the Axis is updated,
-        // so we need to update the graphic points after that here.
-        // We could update the axis first, and then update the graphic points, but
-        // it doesn't have as smooth an animation.
+        // Graphic positions are computed before the axis updates, so refresh them here.
+        // Updating the axis first animates less smoothly.
         controlGraph.value?.setOption({
-            graphic: data
-                .slice(0, data.length - 1) // no graphic for ending point
-                .map((item, dataIndex) => ({
-                    id: dataIndex,
-                    type: 'circle',
-                    position: controlGraph.value?.convertToPixel('grid', item.value),
-                })),
+            graphic: data.slice(0, data.length - 1).map((item, dataIndex) => ({
+                id: dataIndex,
+                type: 'circle',
+                position: controlGraph.value?.convertToPixel('grid', item.value),
+            })),
         })
     })
 })
@@ -1593,7 +1493,6 @@ const nextStep = () => {
                 @zr:click="addPointToLine"
                 @zr:contextmenu="deletePointFromLine"
             />
-            <!-- Points Table Overlay -->
             <div
                 class="absolute z-10 bg-bg-two/90 border border-border-one rounded-lg shadow-lg max-h-[calc(100vh-6rem)] overflow-y-auto"
                 :class="tablePositionClasses"
@@ -1635,12 +1534,10 @@ const nextStep = () => {
                             }"
                             @click="selectPointFromTable(idx)"
                         >
-                            <!-- Point Index -->
                             <td class="px-2 py-0.5 text-text-color-secondary">
                                 {{ idx + 1 }}
                             </td>
 
-                            <!-- Temperature Cell with +/- buttons -->
                             <td class="pr-2 py-1">
                                 <div
                                     class="flex items-center justify-center gap-0.5"
@@ -1703,7 +1600,6 @@ const nextStep = () => {
                                 </div>
                             </td>
 
-                            <!-- Duty Cell with +/- buttons -->
                             <td class="pr-2 py-1">
                                 <div
                                     class="flex items-center justify-center gap-0.5"
@@ -1760,7 +1656,6 @@ const nextStep = () => {
                                 </div>
                             </td>
 
-                            <!-- Action buttons (add/remove) -->
                             <td class="px-1 py-0.5">
                                 <div class="flex gap-0.5 opacity-0 group-hover:opacity-100">
                                     <UiButton
@@ -1847,7 +1742,6 @@ const nextStep = () => {
 </template>
 
 <style scoped lang="scss">
-// Points table inputs: no native number spinners.
 .table-input::-webkit-outer-spin-button,
 .table-input::-webkit-inner-spin-button {
     -webkit-appearance: none;

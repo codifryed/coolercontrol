@@ -4,9 +4,7 @@
 -->
 
 <script setup lang="ts">
-// The machine-scope counterpart to ChannelVerdictNotice: same three parts, an
-// observation, the evidence behind it, and links out. Remedies live in the
-// docs, never here, so this text can never go stale against them.
+// Remedies live in the docs, never here, so this text cannot go stale against them.
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -28,8 +26,6 @@ const { findingDetail, noticeHeadline } = useHardwareText()
 
 const findings = computed(() => actionableFindings(settingsStore.healthSystemFindings))
 
-// The chip or driver the daemon named, when it named one. A finding without
-// either is machine-wide and the detail line already says everything.
 const findingLabel = (finding: SystemFinding): string | undefined =>
     finding.chip_name ?? finding.driver
 

@@ -25,7 +25,6 @@ const CC_FAN_COLOR_CHANNEL: &str = "led-fan";
 
 #[derive(Debug)]
 pub struct Ga2LcdSupport;
-// ga2_lcd.py
 
 impl Ga2LcdSupport {
     pub fn new() -> Self {
@@ -86,10 +85,8 @@ impl DeviceSupport for Ga2LcdSupport {
             );
         }
 
-        // CC requires that all channels use unique names per channel,
-        // but this driver doesn't do that.
-        // We map our custom channel names to liquidctl's "pump"/"fan" via
-        // `liquidctl_color_channel_name()`.
+        // This driver reuses "pump"/"fan" for its color channels and CC needs unique channel names,
+        // so they are mapped back through `liquidctl_color_channel_name()`.
         channels.insert(
             CC_PUMP_COLOR_CHANNEL.to_string(),
             ChannelInfo {
@@ -159,7 +156,6 @@ impl DeviceSupport for Ga2LcdSupport {
             .sort_unstable_by(|s1, s2| s1.name.cmp(&s2.name));
     }
 
-    /// This device driver does not have unique channel names, so we have to map them on the fly.
     fn liquidctl_color_channel_name<'a>(&self, channel_name: &'a str) -> &'a str {
         match channel_name {
             CC_PUMP_COLOR_CHANNEL => LIQUIDCTL_PUMP_COLOR_CHANNEL,
@@ -243,7 +239,6 @@ mod tests {
 
     #[test]
     fn extract_info_has_separate_lighting_channels() {
-        // Lighting channels use distinct names from speed channels.
         let support = Ga2LcdSupport::new();
         let response = create_test_device_response();
         let info = support.extract_info(&response);
@@ -261,10 +256,8 @@ mod tests {
             .expect("LED-fan channel should exist");
         assert!(fan_led.speed_options().is_none());
         assert!(fan_led.lighting_modes().is_empty().not());
-        // Fan has fewer lighting modes than pump.
         assert!(fan_led.lighting_modes().len() < pump_led.lighting_modes().len());
 
-        // Speed channels must not have lighting modes.
         let pump_speed = info
             .channels
             .get("pump")
@@ -342,7 +335,6 @@ mod tests {
         let statuses = support.get_channel_statuses(&status_map, 0);
 
         assert_eq!(statuses.len(), 2);
-        // Sorted by name: fan comes before pump.
         assert_eq!(statuses[0].name, "fan");
         assert_eq!(statuses[0].rpm, Some(1560));
         assert!((statuses[0].duty.unwrap() - 62.0).abs() < f64::EPSILON);
@@ -377,14 +369,12 @@ mod tests {
 
     #[test]
     fn channel_mode_selection_by_name() {
-        // Verify that get_color_channel_modes dispatches correctly.
         let support = Ga2LcdSupport::new();
         let pump_modes = support.get_color_channel_modes(Some("pump"));
         let fan_modes = support.get_color_channel_modes(Some("fan"));
         let default_modes = support.get_color_channel_modes(None);
 
         assert!(fan_modes.len() < pump_modes.len());
-        // Default (None) returns pump modes.
         assert_eq!(default_modes.len(), 0);
     }
 }

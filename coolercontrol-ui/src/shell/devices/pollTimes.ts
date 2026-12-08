@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// How long the daemon's status polls take, per device, from `/stats`. Shown on
-// request only: a device that is slow but working is not a fault to flag.
+// Shown on request only: a device that is slow but working is not a fault to flag.
 
 import type { UID } from '@/models/Device.ts'
 import type { ChannelStats, StatsResponseDTO } from '@/models/Stats.ts'
@@ -20,7 +19,6 @@ export function measured(stats: ChannelStats | undefined): ChannelStats | undefi
     return stats != null && stats.count > 0 ? stats : undefined
 }
 
-// Every polled device, the slowest average first.
 export function pollTimeRows(stats: StatsResponseDTO): PollTimeRow[] {
     const rows: PollTimeRow[] = []
     for (const device of stats.devices) {

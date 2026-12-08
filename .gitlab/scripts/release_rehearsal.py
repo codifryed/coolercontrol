@@ -95,7 +95,6 @@ def passed_rehearsal(sha: str) -> tuple[dict, dict[str, dict]] | None:
 
 
 def verified_rehearsal(sha: str) -> tuple[dict, dict[str, dict]] | None:
-    """The rehearsal prerelease_verify chose, if it still binds to `sha`."""
     pipeline_id = os.environ.get("REHEARSAL_PIPELINE_ID", "")
     if not pipeline_id.isdigit():
         sys.exit(

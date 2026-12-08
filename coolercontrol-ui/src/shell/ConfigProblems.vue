@@ -3,8 +3,7 @@
   SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-<!-- The invalid config files the daemon found at startup, and how to fix one.
-     Read-only: the user repairs the file by hand, the daemon never rewrites it. -->
+<!-- Read-only: the user repairs the file by hand, the daemon never rewrites it. -->
 
 <script setup lang="ts">
 // @ts-ignore

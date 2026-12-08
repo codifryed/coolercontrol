@@ -53,13 +53,11 @@ const loadError: Ref<string | undefined> = ref()
 type BoostMode = 'auto' | 'on' | 'off'
 const boostMode: Ref<BoostMode> = ref('auto')
 const durationOverride: Ref<number | null> = ref(null)
-// Local state for the walk-down toggle. The daemon defaults the
-// override to None (walk enabled), so the toggle starts checked.
+// The daemon defaults the override to None (walk enabled).
 const walkAfterKick: Ref<boolean> = ref(true)
 const saving: Ref<boolean> = ref(false)
-// Suppress watcher-driven saves while we sync the refs from a fresh
-// calibration (initial load, post-save echo). Without this the watcher
-// would fire on every assignment and re-PATCH the same values.
+// Without this, syncing the refs from a fresh calibration (initial load, post-save
+// echo) would fire the watchers and re-PATCH the same values.
 let syncing = false
 
 const boostOptions: Array<{ label: string; value: BoostMode }> = [
@@ -94,8 +92,6 @@ const syncOverridesFrom = (cal: Calibration): void => {
     boostMode.value =
         cal.kick_boost_override === true ? 'on' : cal.kick_boost_override === false ? 'off' : 'auto'
     durationOverride.value = cal.kick_duration_override_ms ?? null
-    // `null` (no override) and `true` (explicit on) both mean the walk
-    // runs. Only `false` toggles it off.
     walkAfterKick.value = cal.walk_after_kick_override !== false
     // Release the suppression on the next microtask so the watchers
     // observe the assignment as "settled".
@@ -104,9 +100,8 @@ const syncOverridesFrom = (cal: Calibration): void => {
     })
 }
 
-// Everything calibration-related lives here, so the dialog owns the sweep it
-// starts: the chart gives way to progress, and the fresh curve is drawn in
-// place when the daemon finishes.
+// The dialog owns the sweep it starts, so the fresh curve is drawn in place
+// when the daemon finishes.
 const {
     status: calibrationStatus,
     phase,
@@ -172,7 +167,6 @@ const onClear = async (): Promise<void> => {
     busy.value = true
     const cleared = await clear(channelLabel.value)
     busy.value = false
-    // The curve this dialog exists to show is gone; nothing left to display.
     if (cleared) dialogRef.value.close()
 }
 
@@ -207,9 +201,8 @@ const saveOverrides = async (): Promise<void> => {
     const result = await calibrationStore.updateOverrides(deviceUID, channelName, {
         kick_boost_override: overridesFromMode(boostMode.value),
         kick_duration_override_ms: durationOverride.value,
-        // Persist `false` only when the user opts out, leaving the
-        // daemon-side `None` default for the on case to keep stored
-        // payloads minimal.
+        // Only an opt-out is persisted; the daemon's None default covers the
+        // on case and keeps stored payloads minimal.
         walk_after_kick_override: walkAfterKick.value ? null : false,
     })
     saving.value = false
@@ -220,8 +213,6 @@ const saveOverrides = async (): Promise<void> => {
             detail: result instanceof ErrorResponse ? result.error : undefined,
             life: 5000,
         })
-        // Revert local refs to the still-current calibration values so
-        // the form reflects what's actually persisted.
         if (calibration.value != null) syncOverridesFrom(calibration.value)
         return
     }
@@ -364,12 +355,9 @@ const chartOption = (cal: Calibration) => {
                 connectNulls: true,
                 data: upData,
                 z: 10,
-                // Dashed vertical marker at min_stable_duty when it
-                // sits above min_sustain_duty: a firmware-kick fan has
-                // an oscillation band above min_sustain_duty and the
-                // dispatcher clamps post-kick sustain to this floor.
-                // Healthy fans collapse to the same value and the
-                // line is suppressed.
+                // A firmware-kick fan oscillates above min_sustain_duty, and
+                // the dispatcher clamps post-kick sustain to min_stable_duty.
+                // Healthy fans have both equal, so no line.
                 ...(cal.min_stable_duty > cal.min_sustain_duty
                     ? {
                           markLine: {

@@ -11,9 +11,8 @@ import { Alert, alertIsSilenced } from '@/models/Alert.ts'
 import { useSettingsStore } from '@/stores/SettingsStore.ts'
 import { useI18n } from 'vue-i18n'
 
-// The one silence menu shared by the overview cards, the alert editor, and
-// the monitoring panel rows. The trigger slot carries each surface's button;
-// the durations and the store calls live only here.
+// Shared by the overview cards, the alert editor, and the monitoring panel rows,
+// so the durations and store calls live in one place.
 const props = defineProps<{ alert: Alert }>()
 const settingsStore = useSettingsStore()
 const { t } = useI18n()

@@ -143,7 +143,6 @@ describe('reorderTopLevel', () => {
         ])
     })
 
-    // Group ids share the top level with devices and must not be dragged over.
     it('leaves the entity group entries where they were', () => {
         const menuOrder: MenuOrderIds[] = [
             { id: 'devA', children: [] },

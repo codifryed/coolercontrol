@@ -8,13 +8,9 @@
 
 #include "main_window.h"
 
-// forward declaration:
 class MainWindow;
 
-/*
-    An instance of this class gets published over the WebChannel and is then accessible to HTML
-   clients.
-*/
+// Published over the QWebChannel as "ipc": member names are the UI's API.
 class IPC final : public QObject {
   Q_OBJECT
 
@@ -37,13 +33,10 @@ class IPC final : public QObject {
 
   Q_INVOKABLE [[nodiscard]] QString directoryPathDialog(const QString& title) const;
 
-  // The desktop's own colors as JSON, or empty when it exposes none. Pulled once on
-  // load; later changes arrive through systemPaletteChanged.
+  // Empty when the desktop exposes no colors. Pulled once on load; later changes arrive
+  // through systemPaletteChanged.
   Q_INVOKABLE [[nodiscard]] QString getSystemPalette() const;
 
-  /*
-      Slots are invoked from the JS client side and are processed on the server side.
-  */
  public slots:
   void setStartInTray(bool startInTray) const;
 
@@ -81,9 +74,6 @@ class IPC final : public QObject {
 
   void forceShow() const { emit forceWindowShow(); }
 
-  /*
-      Signals are emitted from the C++ side and are handed to callbacks on the JS client side.
-  */
  signals:
   void sendText(const QString& text);
 
