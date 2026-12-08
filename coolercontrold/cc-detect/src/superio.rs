@@ -13,7 +13,7 @@
 use log::{debug, info, warn};
 
 use crate::chip_db::{ChipDatabase, ChipEntry, ChipFamily};
-use crate::chips_custom::{all_custom_chips, CustomChip, ITE_ESPI_BRIDGE_ID};
+use crate::chips_custom::{all_custom_chips, BaseRegisters, CustomChip, ITE_ESPI_BRIDGE_ID};
 use crate::port_io::{PortIo, PortIoError};
 
 /// Standard Super-I/O register addresses (PNP ISA spec).
@@ -24,6 +24,8 @@ const ACTREG: u8 = 0x30;
 const ACTMASK: u8 = 0x01;
 const BASEREG_MSB: u8 = 0x60;
 const BASEREG_LSB: u8 = 0x61;
+const SCH56XX_BASEREG_LSB: u8 = 0x66;
+const SCH56XX_BASEREG_MSB: u8 = 0x67;
 
 /// The I/O port addresses to probe for Super-I/O chips.
 pub const SUPERIO_ADDRS: [(u16, u16); 2] = [
@@ -134,7 +136,13 @@ fn try_fast_path(
     // Try to match against the database.
     if let Some((_, chip)) = db.find_chip(id) {
         if chip.has_driver() {
-            let base_addr = read_base_address(port_io, addr_reg, data_reg, chip.logdev)?;
+            let base_addr = read_base_address(
+                port_io,
+                addr_reg,
+                data_reg,
+                chip.logdev,
+                BaseRegisters::Standard,
+            )?;
             let active = read_activation(port_io, addr_reg, data_reg, chip.logdev)?;
             return Ok((
                 Some(DetectedChip {
@@ -220,8 +228,13 @@ fn try_custom_chip_detection(
             Ok(true) => {
                 debug!("Custom chip detected: {}", custom_chip.entry.name);
                 if custom_chip.entry.has_driver() {
-                    let (base_addr, active) =
-                        read_chip_details(port_io, addr_reg, data_reg, &custom_chip.entry)?;
+                    let (base_addr, active) = read_chip_details(
+                        port_io,
+                        addr_reg,
+                        data_reg,
+                        &custom_chip.entry,
+                        custom_chip.base_registers,
+                    )?;
                     return Ok(Some(DetectedChip {
                         name: custom_chip.entry.name.clone(),
                         driver: custom_chip.entry.driver.clone(),
@@ -288,7 +301,8 @@ fn probe_family(
                 continue;
             }
             debug!("Matched chip: {} (driver: {})", chip.name, chip.driver);
-            let (base_addr, active) = read_chip_details(port_io, addr_reg, data_reg, chip)?;
+            let (base_addr, active) =
+                read_chip_details(port_io, addr_reg, data_reg, chip, BaseRegisters::Standard)?;
             return Ok((
                 Some(DetectedChip {
                     name: chip.name.clone(),
@@ -335,8 +349,9 @@ fn read_chip_details(
     addr_reg: u16,
     data_reg: u16,
     chip: &ChipEntry,
+    base_registers: BaseRegisters,
 ) -> Result<(u16, bool), PortIoError> {
-    let base_addr = read_base_address(port_io, addr_reg, data_reg, chip.logdev)?;
+    let base_addr = read_base_address(port_io, addr_reg, data_reg, chip.logdev, base_registers)?;
     let active = read_activation(port_io, addr_reg, data_reg, chip.logdev)?;
     Ok((base_addr, active))
 }
@@ -347,15 +362,20 @@ fn read_base_address(
     addr_reg: u16,
     data_reg: u16,
     logdev: u8,
+    base_registers: BaseRegisters,
 ) -> Result<u16, PortIoError> {
     // Select logical device
     port_io.outb(addr_reg, LOGDEVREG)?;
     port_io.outb(data_reg, logdev)?;
 
-    // Read base address (MSB at 0x60, LSB at 0x61)
-    port_io.outb(addr_reg, BASEREG_MSB)?;
+    let (msb_reg, lsb_reg) = match base_registers {
+        BaseRegisters::Standard => (BASEREG_MSB, BASEREG_LSB),
+        BaseRegisters::Sch56xx => (SCH56XX_BASEREG_MSB, SCH56XX_BASEREG_LSB),
+    };
+    // MSB first, as sensors-detect reads them.
+    port_io.outb(addr_reg, msb_reg)?;
     let msb = port_io.inb(data_reg)?;
-    port_io.outb(addr_reg, BASEREG_LSB)?;
+    port_io.outb(addr_reg, lsb_reg)?;
     let lsb = port_io.inb(data_reg)?;
     Ok(u16::from(msb) << 8 | u16::from(lsb))
 }
@@ -391,6 +411,7 @@ fn exit_superio(port_io: &mut dyn PortIo, addr_reg: u16, data_reg: u16) -> Resul
 mod tests {
     use super::*;
     use crate::port_io::MockPortIo;
+    use std::ops::Not;
 
     fn make_test_db() -> ChipDatabase {
         ChipDatabase::load_compiled()
@@ -426,6 +447,39 @@ mod tests {
         assert_eq!(chip.address, 0x2E);
         assert_eq!(chip.base_address, 0x0290);
         assert!(chip.active);
+    }
+
+    #[test]
+    fn sch5627_reads_base_from_0x66() {
+        // Goal: an SCH5627 reports the base address sensors-detect reads, high byte at 0x67
+        // then low byte at 0x66. Method: script the custom path's reads and check both the
+        // assembled address and the order of the registers selected.
+        let mut mock = MockPortIo::new(vec![
+            0xC6, // device ID
+            0x02, // base address high byte
+            0x80, // base address low byte
+            0x01, // activation
+        ]);
+        let smsc_chips = crate::chips_custom::custom_smsc_chips();
+        let sch5627: Vec<&CustomChip> = smsc_chips.iter().take(1).collect();
+
+        let chip = try_custom_chip_detection(&mut mock, 0x2E, 0x2F, &sch5627)
+            .unwrap()
+            .expect("the SCH5627 is detected");
+
+        assert_eq!(chip.driver, "sch5627");
+        assert_eq!(chip.base_address, 0x0280);
+        assert!(chip.active);
+        let selected: Vec<u8> = mock
+            .writes
+            .iter()
+            .filter(|(port, _)| *port == 0x2E)
+            .map(|(_, register)| *register)
+            .collect();
+        let msb_at = selected.iter().position(|&register| register == 0x67);
+        let lsb_at = selected.iter().position(|&register| register == 0x66);
+        assert!(msb_at.is_some_and(|msb_at| lsb_at.is_some_and(|lsb_at| msb_at < lsb_at)));
+        assert!(selected.contains(&BASEREG_MSB).not());
     }
 
     #[test]

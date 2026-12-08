@@ -90,7 +90,6 @@ pub struct GpuNVidia {
     nvml_io: HashMap<GpuIndex, NvmlIo>,
     xauthority_path: RefCell<Option<String>>,
     nvidia_smi_disabled_channels: RefCell<HashMap<GpuIndex, Vec<ChannelName>>>,
-    nvidia_nvml_load_enabled: Cell<bool>,
     /// Reads every GPU's hotspot on one thread. None when nvapi is unavailable.
     nvapi_io: Option<NvApiIo>,
 }
@@ -107,7 +106,6 @@ impl GpuNVidia {
             nvml_io: HashMap::new(),
             xauthority_path: RefCell::new(None),
             nvidia_smi_disabled_channels: RefCell::new(HashMap::new()),
-            nvidia_nvml_load_enabled: Cell::new(false),
             nvapi_io: None,
         }
     }
@@ -469,8 +467,7 @@ impl GpuNVidia {
             }
             let disabled_channels =
                 cc_device_setting.map_or_else(Vec::new, |setting| setting.get_disabled_channels());
-            self.nvidia_nvml_load_enabled
-                .set(disabled_channels.contains(&GPU_LOAD_NAME.to_string()).not());
+            let load_enabled = disabled_channels.contains(&GPU_LOAD_NAME.to_string()).not();
             let mut nvidia_temp_infos = Vec::new();
             let mut nvidia_freq_infos = Vec::new();
             let mut nvidia_power_supported = false;
@@ -559,7 +556,7 @@ impl GpuNVidia {
                     });
                 }
             }
-            if self.nvidia_nvml_load_enabled.get() {
+            if load_enabled {
                 let load_name = GPU_LOAD_NAME.to_string();
                 if let Some(gpu_load) = readings.load_percent {
                     channel_infos.insert(
@@ -679,6 +676,7 @@ impl GpuNVidia {
                     temps: nvidia_temp_infos,
                     freqs: nvidia_freq_infos,
                     power: nvidia_power_supported,
+                    load_enabled,
                     fan_ranges,
                     hotspot_pci_bus,
                     read_plan_parts: std::cell::OnceCell::new(),
@@ -849,7 +847,7 @@ impl GpuNVidia {
         &self,
         nv_info: &Rc<NvidiaDeviceInfo>,
     ) -> Result<NvmlReadings> {
-        let plan = self.read_plan(nv_info);
+        let plan = nv_info.read_plan();
         self.read_nvml_bounded(nv_info.gpu_index, plan).await
     }
 
@@ -915,18 +913,6 @@ impl GpuNVidia {
             .as_ref()?
             .hotspot_temp(nv_info.hotspot_pci_bus?)
             .await
-    }
-
-    /// What this tick's read pass gathers. The per-device parts are shared, not copied.
-    fn read_plan(&self, nv_info: &NvidiaDeviceInfo) -> NvmlReadPlan {
-        let parts = nv_info.read_plan_parts();
-        NvmlReadPlan {
-            fan_indices: Arc::clone(&parts.fan_indices),
-            temps: Arc::clone(&parts.temps),
-            read_load: self.nvidia_nvml_load_enabled.get(),
-            read_power: nv_info.power,
-            freqs: Arc::clone(&parts.freqs),
-        }
     }
 
     /// Refills the temps in the device's own order. Hotspot comes from nvapi rather than NVML,
@@ -1310,6 +1296,7 @@ impl GpuNVidia {
                             temps: Vec::new(),
                             freqs: Vec::new(),
                             power: false,
+                            load_enabled: false,
                             fan_ranges,
                             hotspot_pci_bus: None,
                             read_plan_parts: std::cell::OnceCell::new(),
@@ -1671,8 +1658,10 @@ pub struct NvidiaDeviceInfo {
     pub temps: Vec<String>,
     /// The Clock type sensors that have been successfully found (NVML)
     pub freqs: Vec<Clock>,
-    /// Whether power is supported
+    /// Whether power is supported.
     pub power: bool,
+    /// Whether the Load channel is enabled.
+    pub load_enabled: bool,
     /// PCI bus for the per-tick nvapi hotspot read. Some only when the GPU has a hotspot channel.
     pub hotspot_pci_bus: Option<u32>,
     read_plan_parts: std::cell::OnceCell<NvmlReadPlanParts>,
@@ -1681,6 +1670,18 @@ pub struct NvidiaDeviceInfo {
 }
 
 impl NvidiaDeviceInfo {
+    /// What this tick's read pass gathers. The per-device parts are shared, not copied.
+    fn read_plan(&self) -> NvmlReadPlan {
+        let parts = self.read_plan_parts();
+        NvmlReadPlan {
+            fan_indices: Arc::clone(&parts.fan_indices),
+            temps: Arc::clone(&parts.temps),
+            read_load: self.load_enabled,
+            read_power: self.power,
+            freqs: Arc::clone(&parts.freqs),
+        }
+    }
+
     fn read_plan_parts(&self) -> &NvmlReadPlanParts {
         self.read_plan_parts.get_or_init(|| NvmlReadPlanParts {
             fan_indices: self.fan_indices.as_slice().into(),
@@ -1709,6 +1710,7 @@ impl NvidiaDeviceInfo {
             temps: Vec::new(),
             freqs: Vec::new(),
             power: false,
+            load_enabled: false,
             hotspot_pci_bus: None,
             read_plan_parts: std::cell::OnceCell::new(),
             taken_channels: TakenChannels::default(),
@@ -2183,7 +2185,7 @@ mod tests {
     use crate::device::DeviceDetailKey;
     use crate::repositories::gpu::nvapi_io::HotspotReader;
     use crate::repositories::gpu::nvml_io::NvmlJob;
-    use crate::setting::CCDeviceSettings;
+    use crate::setting::{CCChannelSettings, CCDeviceSettings};
     use tokio::sync::mpsc;
 
     /// Writes one PCI function's `vendor` and `class` the way sysfs formats them.
@@ -2509,7 +2511,6 @@ mod tests {
         // Goal: a tick's NVML read plan shares the GPU's fans, temps and clocks instead of
         // copying them, and still asks for exactly what the GPU has. Method: count the
         // allocations of a second plan for the same GPU.
-        let gpus = GpuNVidia::new(Rc::new(Config::init_default_config().unwrap()));
         let mut nv_info = NvidiaDeviceInfo::for_test(0);
         nv_info.fan_indices = vec![0, 1];
         nv_info.temps = vec![
@@ -2518,10 +2519,9 @@ mod tests {
             "GPU Hotspot".to_string(),
         ];
         nv_info.freqs = vec![Clock::Graphics];
-        let _ = gpus.read_plan(&nv_info);
+        let _ = nv_info.read_plan();
 
-        let (plan, allocations) =
-            crate::alloc_count::count_allocations(|| gpus.read_plan(&nv_info));
+        let (plan, allocations) = crate::alloc_count::count_allocations(|| nv_info.read_plan());
 
         assert_eq!(allocations, 0);
         assert_eq!(&*plan.fan_indices, &[0, 1]);
@@ -2638,6 +2638,7 @@ mod tests {
             temps: Vec::new(),
             freqs: Vec::new(),
             power: false,
+            load_enabled: false,
             hotspot_pci_bus: None,
             read_plan_parts: std::cell::OnceCell::new(),
             taken_channels: TakenChannels::default(),
@@ -2700,6 +2701,7 @@ mod tests {
             temps: vec![GPU_TEMP_MEMORY_NAME.to_string(), GPU_TEMP_NAME.to_string()],
             freqs: vec![],
             power: false,
+            load_enabled: false,
             hotspot_pci_bus: None,
             read_plan_parts: std::cell::OnceCell::new(),
             taken_channels: TakenChannels::default(),
@@ -2954,6 +2956,7 @@ mod tests {
             temps: vec![GPU_TEMP_NAME.to_string(), GPU_TEMP_MEMORY_NAME.to_string()],
             freqs: vec![],
             power: false,
+            load_enabled: false,
             hotspot_pci_bus: None,
             read_plan_parts: std::cell::OnceCell::new(),
             taken_channels: TakenChannels::default(),
@@ -3194,6 +3197,53 @@ mod tests {
         let nv_info = repo.nvidia_device_infos.values().next().unwrap();
         assert_eq!(nv_info.fan_indices, [0, 1]);
         assert_eq!(nv_info.hotspot_pci_bus, Some(1));
+    }
+
+    #[test]
+    fn load_disable_is_per_gpu() {
+        // Goal: disabling Load on one GPU stops only that GPU's load reads. Method: two GPUs, Load
+        // disabled on the first; the read plans must differ whatever order init visits them in.
+        let config = Config::init_default_config().expect("default config parses");
+        let gpu0_uid = nvml_name_and_uid(Some("GPU A".to_owned()), 1).1;
+        config.set_cc_settings_for_device(
+            &gpu0_uid,
+            &CCDeviceSettings {
+                name: "GPU A".to_owned(),
+                channel_settings: HashMap::from([(
+                    GPU_LOAD_NAME.to_owned(),
+                    CCChannelSettings {
+                        disabled: true,
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+        let mut repo = GpuNVidia::new(Rc::new(config));
+        let readings_for = |name: &str| NvmlInitReadings {
+            name: Some(name.to_owned()),
+            load_percent: Some(12),
+            ..Default::default()
+        };
+        let init_readings = HashMap::from([(0, readings_for("GPU A")), (1, readings_for("GPU B"))]);
+
+        let devices = repo
+            .retrieve_nvml_devices(1, &init_readings, &HashMap::new())
+            .unwrap();
+
+        assert_eq!(devices.len(), 2);
+        let gpu1_uid = nvml_name_and_uid(Some("GPU B".to_owned()), 2).1;
+        let gpu0_plan = repo.nvidia_device_infos[&gpu0_uid].read_plan();
+        let gpu1_plan = repo.nvidia_device_infos[&gpu1_uid].read_plan();
+        assert!(gpu0_plan.read_load.not());
+        assert!(gpu1_plan.read_load);
+        let gpu0_info = &devices[&gpu0_uid].borrow().info;
+        assert!(gpu0_info.channels.contains_key(GPU_LOAD_NAME).not());
+        assert!(devices[&gpu1_uid]
+            .borrow()
+            .info
+            .channels
+            .contains_key(GPU_LOAD_NAME));
     }
 
     #[test]

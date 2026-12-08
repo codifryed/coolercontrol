@@ -152,20 +152,21 @@ export function usePluginIframe(pluginId: string, mode: PluginIframeMode) {
                     console.error('Failed to save plugin config: No config provided')
                     break
                 }
-                let newPluginConfig = event.data.body
+                const newPluginConfig = event.data.body
                 const response = await deviceStore.daemonClient.savePluginConfig(
                     pluginId,
                     newPluginConfig,
                 )
                 if (response instanceof ErrorResponse) {
                     console.error('Failed to save plugin config:', response.error)
-                    newPluginConfig = null
+                    postToIframe('configSaved', null)
                     toast.add({
                         severity: 'error',
                         summary: t('common.error'),
                         detail: t('layout.settings.plugins.settingsNotSaved'),
                         life: 3000,
                     })
+                    break
                 }
                 postToIframe('configSaved', newPluginConfig)
                 toast.add({

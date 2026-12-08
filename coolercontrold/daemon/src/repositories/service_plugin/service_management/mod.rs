@@ -5,6 +5,7 @@ use crate::repositories::utils::DirectCommand;
 use anyhow::Result;
 use log::{info, warn};
 use std::env;
+use std::ops::Not;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -52,37 +53,77 @@ pub async fn ensure_plugin_user(username: &str) {
     }
 }
 
-/// Tries `useradd` first (systemd distros, Gentoo, Artix, Void), then falls back
-/// to `adduser` for Alpine Linux (`BusyBox`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UserAddTool {
+    /// shadow: systemd distros, Gentoo, Artix, Void.
+    UserAdd,
+    /// Alpine Linux without the `shadow` package.
+    BusyBoxAddUser,
+}
+
+impl UserAddTool {
+    fn program(self) -> &'static str {
+        match self {
+            Self::UserAdd => "useradd",
+            Self::BusyBoxAddUser => "adduser",
+        }
+    }
+
+    fn command(self, username: &str) -> DirectCommand {
+        let command = DirectCommand::new(self.program(), USER_CMD_TIMEOUT);
+        match self {
+            Self::UserAdd => command
+                .arg("--system")
+                .arg("--comment")
+                .arg("CoolerControl unprivileged plugin user")
+                .arg("--shell")
+                .arg("/usr/sbin/nologin")
+                .arg(username),
+            Self::BusyBoxAddUser => command
+                .arg("-S") // system user
+                .arg("-D") // no password
+                .arg("-H") // no home directory
+                .arg("-h")
+                .arg("/dev/null")
+                .arg("-s")
+                .arg("/sbin/nologin")
+                .arg(username),
+        }
+    }
+}
+
+/// The tools to try, in order. `adduser` stays the fallback after a failed `useradd`.
+fn user_add_tools(useradd_on_path: bool) -> &'static [UserAddTool] {
+    if useradd_on_path {
+        &[UserAddTool::UserAdd, UserAddTool::BusyBoxAddUser]
+    } else {
+        &[UserAddTool::BusyBoxAddUser]
+    }
+}
+
 async fn create_plugin_user(username: &str) -> Result<()> {
-    let (code, _, _) = DirectCommand::new("useradd", USER_CMD_TIMEOUT)
-        .arg("--system")
-        .arg("--comment")
-        .arg("CoolerControl unprivileged plugin user")
-        .arg("--shell")
-        .arg("/usr/sbin/nologin")
-        .arg(username)
-        .run_with_code()
-        .await?;
-    if code == 0 {
-        return Ok(());
+    let useradd_on_path = find_on_path(UserAddTool::UserAdd.program()).is_some();
+    let tools = user_add_tools(useradd_on_path);
+    debug_assert!(tools.is_empty().not());
+    let mut failures = Vec::with_capacity(tools.len());
+    for tool in tools {
+        let program = tool.program();
+        let failure = match tool.command(username).run_with_code().await {
+            Ok((0, _, _)) => return Ok(()),
+            Ok((code, _, stderr)) => anyhow::anyhow!("{program} exited with {code}: {stderr}"),
+            Err(err) => err.context(format!("{program} failed")),
+        };
+        failures.push(failure);
     }
-    // Fall back to `adduser` for Alpine Linux (BusyBox).
-    let (code, _, stderr) = DirectCommand::new("adduser", USER_CMD_TIMEOUT)
-        .arg("-S") // system user
-        .arg("-D") // no password
-        .arg("-H") // no home directory
-        .arg("-h")
-        .arg("/dev/null")
-        .arg("-s")
-        .arg("/sbin/nologin")
-        .arg(username)
-        .run_with_code()
-        .await?;
-    if code != 0 {
-        anyhow::bail!("useradd failed: {stderr}");
-    }
-    Ok(())
+    assert_eq!(failures.len(), tools.len());
+    Err(user_add_error(&failures))
+}
+
+/// Every tool's failure: a fallback's usage error must not mask the real one before it.
+fn user_add_error(failures: &[anyhow::Error]) -> anyhow::Error {
+    assert!(failures.is_empty().not());
+    let messages: Vec<String> = failures.iter().map(|err| format!("{err:#}")).collect();
+    anyhow::anyhow!(messages.join("; "))
 }
 
 /// Deletes the plugin user if it exists.
@@ -153,5 +194,34 @@ mod tests {
             return;
         }
         ensure_plugin_user("cc-plugin-test-nonexistent").await;
+    }
+}
+
+#[cfg(test)]
+mod user_add_tool_tests {
+    use super::*;
+
+    #[test]
+    fn busybox_adduser_is_tried_when_useradd_is_missing() {
+        // Goal: Alpine without `shadow` still creates the plugin user. Method: the tool choice
+        // with and without `useradd` on PATH; spawning them is a manual check on Alpine.
+        assert_eq!(user_add_tools(false), [UserAddTool::BusyBoxAddUser]);
+        assert_eq!(
+            user_add_tools(true),
+            [UserAddTool::UserAdd, UserAddTool::BusyBoxAddUser]
+        );
+    }
+
+    #[test]
+    fn user_add_error_reports_every_tool() {
+        let failures = [
+            anyhow::anyhow!("useradd exited with 9: user exists"),
+            anyhow::anyhow!("unknown option -S").context("adduser failed"),
+        ];
+
+        let message = user_add_error(&failures).to_string();
+
+        assert!(message.contains("useradd exited with 9: user exists"));
+        assert!(message.contains("adduser failed: unknown option -S"));
     }
 }

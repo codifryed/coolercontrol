@@ -521,98 +521,14 @@ impl ServicePluginRepo {
             match DeviceServiceClientHandle::connect(&service_manifest, poll_rate, tls_strict).await
             {
                 Ok(client) => {
-                    let mut version = String::new();
-                    let mut retries = 0;
-                    'health: while retries < TIMEOUT_SERVICE_START_SECONDS {
-                        match client.health().await {
-                            Ok(response) => {
-                                match response.status() {
-                                    health_response::Status::Ok => {
-                                        debug!("Service {} is healthy", response.name);
-                                    }
-                                    health_response::Status::Warning => {
-                                        warn!("Service {} has warnings", response.name);
-                                    }
-                                    health_response::Status::Error => {
-                                        error!("Service {} has errors", response.name);
-                                    }
-                                    _ => {
-                                        error!(
-                                            "Service {service_id} has unknown status. Shutting Service down."
-                                        );
-                                        if let Err(status) = client.shutdown().await {
-                                            error!(
-                                                "Error shutting down plugin service: {service_id} - {status}"
-                                            );
-                                        }
-                                        let _ = service_manager.remove(&service_id).await;
-                                        return;
-                                    }
-                                }
-                                version = response.version;
-                                break 'health;
-                            }
-                            Err(err) => {
-                                // Retrying a refusal only buries it under the startup
-                                // timeout below, so this is reported and abandoned here.
-                                if let Some(reason) = client::credential_refusal(&err) {
-                                    error!(
-                                        "Plugin service {service_id} will not be used: {reason}"
-                                    );
-                                    if service_manifest.is_managed() {
-                                        let _ = service_manager.remove(&service_id).await;
-                                    }
-                                    return;
-                                }
-                                debug!("Health request returned status: {err:#}, retrying...");
-                                retries += 1;
-                                // Spaced so the count really is a count of seconds.
-                                sleep(HEALTH_RETRY_DELAY).await;
-                            }
-                        }
-                    }
-                    if retries == TIMEOUT_SERVICE_START_SECONDS {
-                        error!(
-                            "Service {service_id} did not start within {TIMEOUT_SERVICE_START_SECONDS} seconds"
-                        );
+                    let Some(device_service_conn) =
+                        Self::register_device_service(&service_id, client, &devices).await
+                    else {
                         if service_manifest.is_managed() {
                             let _ = service_manager.remove(&service_id).await;
                         }
                         return;
-                    }
-                    let devices_response = match client.list_devices().await {
-                        Ok(devices_response) => devices_response,
-                        Err(err) => {
-                            error!("Error listing devices for {service_id}: {err}");
-                            return;
-                        }
                     };
-                    let device_ids = devices_response
-                        .iter()
-                        .map(|(service_device_id, device)| {
-                            (device.uid.clone(), service_device_id.clone())
-                        })
-                        .collect();
-                    client.with_device_ids(device_ids).await;
-                    let device_service_conn = Rc::new(DeviceServiceConnection {
-                        id: service_id.clone(),
-                        version,
-                        client,
-                    });
-                    for (_, device) in devices_response {
-                        devices.borrow_mut().insert(
-                            device.uid.clone(),
-                            (
-                                Rc::new(RefCell::new(device)),
-                                Rc::clone(&device_service_conn),
-                            ),
-                        );
-                    }
-                    info!(
-                        "Plugin Service {} v{} successfully connected.",
-                        service_id.to_service_name(),
-                        device_service_conn.version
-                    );
                     services
                         .borrow_mut()
                         .insert(service_id, (Some(device_service_conn), service_manifest));
@@ -640,6 +556,102 @@ impl ServicePluginRepo {
                 }
             }
         }
+    }
+
+    /// Checks the service's health, then lists and registers its devices. None when the
+    /// service is unusable; the caller removes a managed one so it cannot outlive the daemon.
+    async fn register_device_service(
+        service_id: &ServiceId,
+        client: DeviceServiceClientHandle,
+        devices: &RefCell<HashMap<DeviceUID, (DeviceLock, Rc<DeviceServiceConnection>)>>,
+    ) -> Option<Rc<DeviceServiceConnection>> {
+        assert!(service_id.is_empty().not());
+        let version = Self::await_service_health(service_id, &client).await?;
+        let devices_response = match client.list_devices().await {
+            Ok(devices_response) => devices_response,
+            Err(err) => {
+                error!("Error listing devices for {service_id}: {err}");
+                return None;
+            }
+        };
+        let device_ids = devices_response
+            .iter()
+            .map(|(service_device_id, device)| (device.uid.clone(), service_device_id.clone()))
+            .collect();
+        client.with_device_ids(device_ids).await;
+        let device_service_conn = Rc::new(DeviceServiceConnection {
+            id: service_id.clone(),
+            version,
+            client,
+        });
+        for (_, device) in devices_response {
+            devices.borrow_mut().insert(
+                device.uid.clone(),
+                (
+                    Rc::new(RefCell::new(device)),
+                    Rc::clone(&device_service_conn),
+                ),
+            );
+        }
+        info!(
+            "Plugin Service {} v{} successfully connected.",
+            service_id.to_service_name(),
+            device_service_conn.version
+        );
+        Some(device_service_conn)
+    }
+
+    /// The service's version once it reports healthy. None when it never does.
+    async fn await_service_health(
+        service_id: &ServiceId,
+        client: &DeviceServiceClientHandle,
+    ) -> Option<String> {
+        let mut retries = 0;
+        while retries < TIMEOUT_SERVICE_START_SECONDS {
+            match client.health().await {
+                Ok(response) => {
+                    match response.status() {
+                        health_response::Status::Ok => {
+                            debug!("Service {} is healthy", response.name);
+                        }
+                        health_response::Status::Warning => {
+                            warn!("Service {} has warnings", response.name);
+                        }
+                        health_response::Status::Error => {
+                            error!("Service {} has errors", response.name);
+                        }
+                        _ => {
+                            error!(
+                                "Service {service_id} has unknown status. Shutting Service down."
+                            );
+                            if let Err(status) = client.shutdown().await {
+                                error!(
+                                    "Error shutting down plugin service: {service_id} - {status}"
+                                );
+                            }
+                            return None;
+                        }
+                    }
+                    return Some(response.version);
+                }
+                Err(err) => {
+                    // Retrying a refusal only buries it under the startup
+                    // timeout below, so this is reported and abandoned here.
+                    if let Some(reason) = client::credential_refusal(&err) {
+                        error!("Plugin service {service_id} will not be used: {reason}");
+                        return None;
+                    }
+                    debug!("Health request returned status: {err:#}, retrying...");
+                    retries += 1;
+                    assert!(retries <= TIMEOUT_SERVICE_START_SECONDS);
+                    // Spaced so the count really is a count of seconds.
+                    sleep(HEALTH_RETRY_DELAY).await;
+                }
+            }
+        }
+        assert_eq!(retries, TIMEOUT_SERVICE_START_SECONDS);
+        error!("Service {service_id} did not start within {TIMEOUT_SERVICE_START_SECONDS} seconds");
+        None
     }
 
     /// Starts an integration service in a detached task.
@@ -1857,6 +1869,56 @@ mod tests {
                 assert!(refused.is_ok());
 
                 assert!(image.await.is_err());
+            });
+        }
+    }
+
+    mod register {
+        use super::super::ServicePluginRepo;
+        use crate::grpc_api::device_service::v1::{health_response, HealthResponse};
+        use crate::repositories::service_plugin::client_proxy::{
+            DeviceServiceClientHandle, DeviceServiceRequest,
+        };
+        use anyhow::anyhow;
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+
+        // Goal: a healthy service whose device listing fails is not registered, so the caller
+        // removes it instead of leaving its process running unregistered. Method: answer health
+        // with Ok and the listing with an error.
+        #[test]
+        fn a_failed_device_listing_does_not_register_the_service() {
+            crate::rt::test_runtime(async {
+                let (client, mut requests) = DeviceServiceClientHandle::for_test();
+                let devices = RefCell::new(HashMap::new());
+                let plugin = async move {
+                    let Some(DeviceServiceRequest::Health { respond_to }) = requests.recv().await
+                    else {
+                        panic!("expected a health request");
+                    };
+                    let healthy = HealthResponse {
+                        name: "plugin".to_owned(),
+                        version: "1.0.0".to_owned(),
+                        status: health_response::Status::Ok.into(),
+                        uptime_seconds: 1,
+                    };
+                    assert!(respond_to.send(Ok(healthy)).is_ok());
+                    let Some(DeviceServiceRequest::ListDevices { respond_to }) =
+                        requests.recv().await
+                    else {
+                        panic!("expected a list devices request");
+                    };
+                    assert!(respond_to.send(Err(anyhow!("listing failed"))).is_ok());
+                };
+
+                let service_id = "plugin".to_owned();
+                let (registered, ()) = tokio::join!(
+                    ServicePluginRepo::register_device_service(&service_id, client, &devices),
+                    plugin
+                );
+
+                assert!(registered.is_none());
+                assert!(devices.borrow().is_empty());
             });
         }
     }
