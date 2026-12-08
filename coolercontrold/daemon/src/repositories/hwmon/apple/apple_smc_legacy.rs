@@ -55,8 +55,10 @@ impl AppleSmcLegacy {
             if channel.hwmon_type != HwmonChannelType::Fan || channel.caps.is_apple_smc().not() {
                 continue;
             }
+            // A max of 0 would map every duty to 0 rpm.
             let max_rpm = Self::get_fan_max(path, channel.number, false, io)
                 .await
+                .filter(|rpm| *rpm > 0)
                 .unwrap_or(DEFAULT_MAX_FAN_SPEED);
             let default_min_rpm = Self::get_fan_min(path, channel.number, false, io)
                 .await
@@ -440,8 +442,6 @@ impl AppleSmcLegacy {
         io.read_value(&fan_min_path)
             .await
             .and_then(fans::check_parsing_32)
-            // Edge case where on spin-up the output is max value until it begins moving
-            .map(|rpm| if rpm >= u32::from(u16::MAX) { 0 } else { rpm })
             .inspect_err(|err| {
                 if log_error {
                     warn!(
@@ -463,8 +463,6 @@ impl AppleSmcLegacy {
         io.read_value(&fan_max_path)
             .await
             .and_then(fans::check_parsing_32)
-            // Edge case where on spin-up the output is max value until it begins moving
-            .map(|rpm| if rpm >= u32::from(u16::MAX) { 0 } else { rpm })
             .inspect_err(|err| {
                 if log_error {
                     warn!(
@@ -543,9 +541,10 @@ impl AppleSmcLegacy {
                 DEFAULT_MAX_FAN_SPEED
             },
             |fan| {
+                debug_assert!(fan.max_rpm > 0);
                 let max_rpm_points = f64::from(fan.max_rpm) / 1_000.;
                 let rpm = ((f64::from(duty) * max_rpm_points).round() * 10.).round() as RPM;
-                rpm.clamp(0, DEFAULT_MAX_FAN_SPEED)
+                rpm.min(fan.max_rpm)
             },
         )
     }
@@ -773,6 +772,34 @@ mod tests {
 
         // then:
         assert_eq!(rpm, 2500);
+    }
+
+    #[test]
+    #[serial]
+    fn interpolate_rpm_from_duty_clamps_to_the_fan_max() {
+        // Full duty maps to the fan's own max, above and below the 6500 default, never past it.
+        // 6499 rounds up to 6500 in the interpolation, so it pins the clamp.
+        for max_rpm in [6_499, 8_000] {
+            // given:
+            let mut fans = HashMap::new();
+            fans.insert(
+                1,
+                AppleFanInfo {
+                    max_rpm,
+                    default_min_rpm: 600,
+                },
+            );
+            let apple_smc = AppleSmcLegacy {
+                path: PathBuf::new(),
+                fans,
+            };
+
+            // when:
+            let rpm = apple_smc.interpolate_rpm_from_duty(1, 100);
+
+            // then:
+            assert_eq!(rpm, max_rpm);
+        }
     }
 
     #[test]
@@ -1079,24 +1106,22 @@ mod tests {
 
     #[test]
     #[serial]
-    fn test_get_fan_min_edge_case_max_value() {
+    fn test_get_fan_min_keeps_u16_max() {
+        // The spin-up guard belongs to fanN_input only: a 65535 min reads back as itself.
         cc_fs::test_runtime(async {
             let ctx = setup();
             // given:
             let test_base_path = &ctx.test_base_path;
-            cc_fs::write(
-                test_base_path.join("fan1_min"),
-                b"4294967295".to_vec(), // u32::MAX
-            )
-            .await
-            .unwrap();
+            cc_fs::write(test_base_path.join("fan1_min"), b"65535".to_vec())
+                .await
+                .unwrap();
 
             // when:
             let result =
                 AppleSmcLegacy::get_fan_min(test_base_path, 1, false, &DeviceIo::default()).await;
 
             // then:
-            assert_eq!(result, Some(0));
+            assert_eq!(result, Some(65_535));
         });
     }
 
@@ -1122,24 +1147,22 @@ mod tests {
 
     #[test]
     #[serial]
-    fn test_get_fan_max_edge_case_max_value() {
+    fn test_get_fan_max_keeps_u16_max() {
+        // The spin-up guard belongs to fanN_input only: a 65535 max reads back as itself.
         cc_fs::test_runtime(async {
             let ctx = setup();
             // given:
             let test_base_path = &ctx.test_base_path;
-            cc_fs::write(
-                test_base_path.join("fan1_max"),
-                b"4294967295".to_vec(), // u32::MAX
-            )
-            .await
-            .unwrap();
+            cc_fs::write(test_base_path.join("fan1_max"), b"65535".to_vec())
+                .await
+                .unwrap();
 
             // when:
             let result =
                 AppleSmcLegacy::get_fan_max(test_base_path, 1, false, &DeviceIo::default()).await;
 
             // then:
-            assert_eq!(result, Some(0));
+            assert_eq!(result, Some(65_535));
         });
     }
 
@@ -1461,6 +1484,47 @@ mod tests {
             let fan_info = apple_smc.fans.get(&1).unwrap();
             assert_eq!(fan_info.max_rpm, DEFAULT_MAX_FAN_SPEED);
             assert_eq!(fan_info.default_min_rpm, DEFAULT_MIN_FAN_SPEED);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn new_apple_smc_treats_a_zero_max_as_unknown() {
+        // A fan_max of 0 falls back to the default max, so full duty still spins the fan.
+        cc_fs::test_runtime(async {
+            let ctx = setup();
+            // given:
+            let test_base_path = &ctx.test_base_path;
+            cc_fs::write(test_base_path.join("fan1_max"), b"0".to_vec())
+                .await
+                .unwrap();
+            let channels = vec![HwmonChannelInfo {
+                hwmon_type: HwmonChannelType::Fan,
+                number: 1,
+                pwm_enable_default: None,
+                name: "fan1".to_string(),
+                label: None,
+                caps: HwmonChannelCapabilities::APPLE_SMC
+                    | HwmonChannelCapabilities::FAN_WRITABLE
+                    | HwmonChannelCapabilities::RPM,
+                auto_curve: AutoCurveInfo::None,
+                pwm_path: None,
+                rpm_path: Some(test_base_path.join("fan1_input")),
+                temp_path: None,
+                read_slot: ChannelReadSlots::default(),
+            }];
+
+            // when:
+            let apple_smc =
+                AppleSmcLegacy::new(test_base_path, &channels, &DeviceIo::default()).await;
+
+            // then:
+            let fan_info = apple_smc.fans.get(&1).unwrap();
+            assert_eq!(fan_info.max_rpm, DEFAULT_MAX_FAN_SPEED);
+            assert_eq!(
+                apple_smc.interpolate_rpm_from_duty(1, 100),
+                DEFAULT_MAX_FAN_SPEED
+            );
         });
     }
 

@@ -23,14 +23,21 @@ mod query_ids {
     pub const ENUM_PHYSICAL_GPUS: u32 = 0xe5ac921f;
     pub const GET_BUS_ID: u32 = 0x1be0b8e5;
     pub const GET_THERMALS: u32 = 0x65fe3aad;
+    // Channel info layout and hotspot selection follow LACT at 0e88b69d,
+    // lact-daemon/src/server/gpu_controller/nvidia/nvapi.rs, which also has no fallback.
+    pub const GET_THERM_CHANNEL_INFO: u32 = 0x0bc8163d;
     pub const GET_ERROR_MESSAGE: u32 = 0x6c2d048c;
     pub const REGISTER_OP: u32 = 0x2eb3c140;
 }
 
 const MAX_PHYSICAL_GPUS: usize = 64;
 const SHORT_STRING_MAX: usize = 64;
-const THERMALS_VALUE_COUNT: usize = 40;
-const HOTSPOT_INDEX: usize = 9;
+const THERM_CHANNEL_COUNT: usize = 32;
+const THERMALS_RESERVED_BYTES: usize = 32;
+/// One channel descriptor in the channel info. Only the mask and primary indices are read.
+const THERM_CHANNEL_DESCRIPTOR_BYTES: usize = 84;
+const THERM_CHANNEL_TYPE_COUNT: usize = 5;
+const THERM_CHANNEL_TYPE_HOTSPOT: usize = 1;
 /// nvapi reports temperatures in Q8.8 fixed point, so Celsius is the raw value / 256.
 const TEMP_SCALE_FACTOR: i32 = 256;
 /// Valid temperature range for filtering (exclusive bounds).
@@ -51,12 +58,14 @@ const REGISTER_OP_FLAGS_HOTSPOT_READ: u16 =
 const REGISTER_TEMP_MASK: u64 = 0xFFFF;
 
 // Compile-time invariant checks.
-const _: () = assert!(HOTSPOT_INDEX < THERMALS_VALUE_COUNT);
+const _: () = assert!(THERM_CHANNEL_TYPE_HOTSPOT < THERM_CHANNEL_TYPE_COUNT);
+const _: () = assert!(THERM_CHANNEL_COUNT <= i32::BITS as usize);
 const _: () = assert!(MAX_PHYSICAL_GPUS <= u32::MAX as usize);
 // A masked register read always fits an i32.
 const _: () = assert!(REGISTER_TEMP_MASK <= i32::MAX as u64);
 // Both request structs encode their own size in the low 16 bits of the version field.
 const _: () = assert!(size_of::<NvApiThermals>() < u16::MAX as usize);
+const _: () = assert!(size_of::<NvApiThermChannelInfo>() < u16::MAX as usize);
 const _: () = assert!(size_of::<NvGpuRegisterOpData>() < u16::MAX as usize);
 
 type NvHandle = *mut core::ffi::c_void;
@@ -65,13 +74,15 @@ type QueryInterfaceFn = unsafe extern "C" fn(u32) -> *const ();
 type EnumGpusFn = unsafe extern "C" fn(*mut [NvHandle; MAX_PHYSICAL_GPUS], *mut u32) -> NvStatus;
 type BusIdFn = unsafe extern "C" fn(NvHandle, *mut u32) -> NvStatus;
 type ThermalsFn = unsafe extern "C" fn(NvHandle, *mut NvApiThermals) -> NvStatus;
+type ThermChannelInfoFn = unsafe extern "C" fn(NvHandle, *mut NvApiThermChannelInfo) -> NvStatus;
 type RegisterOpFn = unsafe extern "C" fn(NvHandle, *mut NvGpuRegisterOpData) -> NvStatus;
 
 #[repr(C)]
 struct NvApiThermals {
     version: u32,
     mask: i32,
-    values: [i32; THERMALS_VALUE_COUNT],
+    reserved: [u8; THERMALS_RESERVED_BYTES],
+    temperatures: [i32; THERM_CHANNEL_COUNT],
 }
 
 impl NvApiThermals {
@@ -79,12 +90,47 @@ impl NvApiThermals {
         Self {
             version: make_version(size_of::<Self>(), 2),
             mask,
-            values: [0; THERMALS_VALUE_COUNT],
+            reserved: [0; THERMALS_RESERVED_BYTES],
+            temperatures: [0; THERM_CHANNEL_COUNT],
         }
     }
 
-    fn hotspot(&self) -> Option<f64> {
-        scaled_temp_celsius(self.values[HOTSPOT_INDEX])
+    fn temp_celsius(&self, channel: usize) -> Option<f64> {
+        scaled_temp_celsius(*self.temperatures.get(channel)?)
+    }
+}
+
+/// The driver's map of a GPU's thermal channels: which it reports, and which one is primary
+/// for each sensor type.
+#[repr(C)]
+struct NvApiThermChannelInfo {
+    version: u32,
+    mask: i32,
+    reserved: [u8; THERMALS_RESERVED_BYTES],
+    channels: [[u8; THERM_CHANNEL_DESCRIPTOR_BYTES]; THERM_CHANNEL_COUNT],
+    primary_channel_index: [u8; THERM_CHANNEL_TYPE_COUNT],
+}
+
+impl NvApiThermChannelInfo {
+    fn new() -> Self {
+        Self {
+            version: make_version(size_of::<Self>(), 2),
+            mask: 0,
+            reserved: [0; THERMALS_RESERVED_BYTES],
+            channels: [[0; THERM_CHANNEL_DESCRIPTOR_BYTES]; THERM_CHANNEL_COUNT],
+            primary_channel_index: [u8::MAX; THERM_CHANNEL_TYPE_COUNT],
+        }
+    }
+
+    fn hotspot_channel(&self) -> Option<usize> {
+        let channel = usize::from(self.primary_channel_index[THERM_CHANNEL_TYPE_HOTSPOT]);
+        if channel >= THERM_CHANNEL_COUNT {
+            return None;
+        }
+        if (self.mask >> channel) & 1 == 0 {
+            return None;
+        }
+        Some(channel)
     }
 }
 
@@ -128,8 +174,12 @@ impl NvGpuRegisterOpData {
 /// How one GPU's hotspot temperature has to be read. Resolved once at init so the
 /// per-tick read is a straight dispatch with no capability probing.
 enum HotspotSource {
-    /// Pre-Blackwell: a fixed slot of the nvapi thermals array.
-    Thermals { read: ThermalsFn, mask: i32 },
+    /// Pre-Blackwell: the hotspot channel of the nvapi thermals array, as the driver maps it.
+    Thermals {
+        read: ThermalsFn,
+        mask: i32,
+        channel: usize,
+    },
     /// Blackwell and newer: read via the aggregated hotspot register. The request
     /// buffer is built once and reused, so a poll tick issues no new allocation.
     /// Boxed so the batch-sized buffer doesn't blow up every `HotspotSource`.
@@ -142,6 +192,7 @@ enum HotspotSource {
 /// The nvapi entry points a hotspot read can go through; either may be unresolved.
 struct HotspotFunctions {
     thermals: Option<ThermalsFn>,
+    therm_channel_info: Option<ThermChannelInfoFn>,
     register_op: Option<RegisterOpFn>,
 }
 
@@ -182,9 +233,11 @@ impl NvApi {
     pub fn get_hotspot_temp(&self, pci_bus: u32) -> Option<f64> {
         let entry = self.gpu_entries.get(&pci_bus)?;
         match &entry.hotspot_source {
-            HotspotSource::Thermals { read, mask } => {
-                read_thermals_hotspot(self.query_interface, *read, entry.handle, *mask)
-            }
+            HotspotSource::Thermals {
+                read,
+                mask,
+                channel,
+            } => read_thermals_hotspot(self.query_interface, *read, entry.handle, *mask, *channel),
             HotspotSource::Register { read, request } => {
                 read_register_hotspot(self.query_interface, *read, entry.handle, request)
             }
@@ -213,7 +266,9 @@ fn read_thermals_hotspot(
     thermals_fn: ThermalsFn,
     handle: NvHandle,
     mask: i32,
+    channel: usize,
 ) -> Option<f64> {
+    debug_assert!(channel < THERM_CHANNEL_COUNT);
     let mut thermals = NvApiThermals::new(mask);
     // SAFETY: thermals_fn was resolved once at init and is a validated nvapi
     // function pointer. The NvApiThermals struct is #[repr(C)] with correct
@@ -226,7 +281,7 @@ fn read_thermals_hotspot(
         );
         return None;
     }
-    thermals.hotspot()
+    thermals.temp_celsius(channel)
 }
 
 /// Reads the aggregated hotspot register (Blackwell and newer path).
@@ -389,14 +444,21 @@ fn resolve_hotspot_functions(
     register_hotspot_buses: &HashSet<u32>,
 ) -> HotspotFunctions {
     let thermals = query_fn::<ThermalsFn>(query_interface, query_ids::GET_THERMALS, "GetThermals");
+    let therm_channel_info = query_fn::<ThermChannelInfoFn>(
+        query_interface,
+        query_ids::GET_THERM_CHANNEL_INFO,
+        "GetThermChannelInfo",
+    );
     if register_hotspot_buses.is_empty() {
         return HotspotFunctions {
             thermals,
+            therm_channel_info,
             register_op: None,
         };
     }
     HotspotFunctions {
         thermals,
+        therm_channel_info,
         register_op: query_fn::<RegisterOpFn>(
             query_interface,
             query_ids::REGISTER_OP,
@@ -464,21 +526,17 @@ fn resolve_hotspot_source(
         }
     }
     let read = functions.thermals?;
-    let mask = calculate_thermals_mask(query_interface, read, handle)?;
-    Some(HotspotSource::Thermals { read, mask })
-}
-
-/// Calculates the valid thermals mask for a GPU by probing bit positions.
-fn calculate_thermals_mask(
-    query_interface: QueryInterfaceFn,
-    thermals_fn: ThermalsFn,
-    handle: NvHandle,
-) -> Option<i32> {
-    // First verify thermals work at all with mask=1.
-    let mut thermals = NvApiThermals::new(1);
-    // SAFETY: thermals_fn writes into the #[repr(C)] NvApiThermals struct
-    // which has correct version encoding and is stack-allocated.
-    let status = unsafe { thermals_fn(handle, &raw mut thermals) };
+    let info = read_therm_channel_info(query_interface, functions.therm_channel_info?, handle)?;
+    let Some(channel) = info.hotspot_channel() else {
+        debug!("nvapi reports no hotspot channel, mask {:#x}", info.mask);
+        return None;
+    };
+    assert!(channel < THERM_CHANNEL_COUNT);
+    assert_eq!((info.mask >> channel) & 1, 1);
+    let mut thermals = NvApiThermals::new(info.mask);
+    // SAFETY: read was resolved for GetThermals and writes into the #[repr(C)]
+    // NvApiThermals struct, which has correct version encoding and is stack-allocated.
+    let status = unsafe { read(handle, &raw mut thermals) };
     if status != 0 {
         debug!(
             "nvapi thermals not supported for GPU: {}",
@@ -486,24 +544,35 @@ fn calculate_thermals_mask(
         );
         return None;
     }
+    debug!(
+        "nvapi thermals mask {:#x}, hotspot channel {channel}",
+        info.mask
+    );
+    Some(HotspotSource::Thermals {
+        read,
+        mask: info.mask,
+        channel,
+    })
+}
 
-    // Probe each bit to find the highest supported mask.
-    for bit in 0..i32::BITS {
-        thermals.mask = 1 << bit;
-        thermals.values = [0; THERMALS_VALUE_COUNT];
-        // SAFETY: Same as above; probing with different mask values.
-        let status = unsafe { thermals_fn(handle, &raw mut thermals) };
-        if status != 0 {
-            let mask = (1 << bit) - 1;
-            debug!("nvapi calculated thermals mask: {mask:#x}");
-            return Some(mask);
-        }
+/// Asks the driver which thermal channels a GPU reports, the mask a thermals read must carry.
+fn read_therm_channel_info(
+    query_interface: QueryInterfaceFn,
+    therm_channel_info_fn: ThermChannelInfoFn,
+    handle: NvHandle,
+) -> Option<NvApiThermChannelInfo> {
+    let mut info = NvApiThermChannelInfo::new();
+    // SAFETY: therm_channel_info_fn writes into the #[repr(C)] NvApiThermChannelInfo struct,
+    // whose version encodes its size, which is how the driver validates the layout.
+    let status = unsafe { therm_channel_info_fn(handle, &raw mut info) };
+    if status != 0 {
+        debug!(
+            "nvapi thermal channel info failed for GPU: {}",
+            error_message(query_interface, status)
+        );
+        return None;
     }
-
-    // All 32 bits succeeded (unlikely but valid).
-    let mask = i32::MAX;
-    debug!("nvapi calculated thermals mask: {mask:#x} (all bits)");
-    Some(mask)
+    Some(info)
 }
 
 /// Resolves a function pointer from `nvapi_QueryInterface` by hash ID.
@@ -635,15 +704,65 @@ mod tests {
         assert_eq!(register_temp_celsius(u64::MAX), None); // Low word 0xFFFF is 255C.
     }
 
-    /// The hotspot lives at a fixed slot of the thermals array. Fill its neighbours with
-    /// different values to prove the accessor reads that slot and no other.
+    /// The driver validates both thermals structs by the size packed into their version, and
+    /// the channel tables sit at fixed offsets. Pin the layout LACT reads on hardware.
     #[test]
-    fn thermals_reads_the_hotspot_slot() {
-        let mut thermals = NvApiThermals::new(0x7);
-        thermals.values[HOTSPOT_INDEX] = 61 * TEMP_SCALE_FACTOR;
-        thermals.values[HOTSPOT_INDEX - 1] = 39 * TEMP_SCALE_FACTOR;
-        thermals.values[HOTSPOT_INDEX + 1] = 72 * TEMP_SCALE_FACTOR;
-        assert_eq!(thermals.hotspot(), Some(61.));
+    fn thermals_structs_match_the_nvapi_abi() {
+        assert_eq!(size_of::<NvApiThermals>(), 168);
+        assert_eq!(offset_of!(NvApiThermals, mask), 4);
+        assert_eq!(offset_of!(NvApiThermals, temperatures), 40);
+
+        assert_eq!(size_of::<NvApiThermChannelInfo>(), 2736);
+        assert_eq!(offset_of!(NvApiThermChannelInfo, mask), 4);
+        assert_eq!(offset_of!(NvApiThermChannelInfo, channels), 40);
+        assert_eq!(
+            offset_of!(NvApiThermChannelInfo, primary_channel_index),
+            2728
+        );
+        let info = NvApiThermChannelInfo::new();
+        assert_eq!(info.version, 0x0002_0AB0);
+    }
+
+    /// Positive space: the hotspot is the channel the driver names primary for that type,
+    /// as long as the driver reports that channel. The top bit of the mask counts too.
+    #[test]
+    fn hotspot_channel_is_the_primary_one_the_driver_reports() {
+        let mut info = NvApiThermChannelInfo::new();
+        info.mask = 0b1011;
+        info.primary_channel_index[THERM_CHANNEL_TYPE_HOTSPOT] = 3;
+        assert_eq!(info.hotspot_channel(), Some(3));
+        info.primary_channel_index[THERM_CHANNEL_TYPE_HOTSPOT] = 0;
+        assert_eq!(info.hotspot_channel(), Some(0));
+        info.mask = i32::MIN;
+        info.primary_channel_index[THERM_CHANNEL_TYPE_HOTSPOT] = 31;
+        assert_eq!(info.hotspot_channel(), Some(31));
+    }
+
+    /// Negative space: no hotspot when the driver leaves the slot unset, names a channel its
+    /// mask leaves out, or names one past the table.
+    #[test]
+    fn hotspot_channel_is_none_unless_the_driver_reports_it() {
+        let mut info = NvApiThermChannelInfo::new();
+        info.mask = -1;
+        assert_eq!(info.hotspot_channel(), None);
+        info.mask = 0b1011;
+        info.primary_channel_index[THERM_CHANNEL_TYPE_HOTSPOT] = 2;
+        assert_eq!(info.hotspot_channel(), None);
+        info.mask = -1;
+        info.primary_channel_index[THERM_CHANNEL_TYPE_HOTSPOT] = 32;
+        assert_eq!(info.hotspot_channel(), None);
+    }
+
+    /// Fill a channel's neighbours with different values to prove the accessor reads that
+    /// channel and no other, and that a channel past the table reads nothing.
+    #[test]
+    fn thermals_reads_the_given_channel() {
+        let mut thermals = NvApiThermals::new(0xF);
+        thermals.temperatures[3] = 61 * TEMP_SCALE_FACTOR;
+        thermals.temperatures[2] = 39 * TEMP_SCALE_FACTOR;
+        thermals.temperatures[4] = 72 * TEMP_SCALE_FACTOR;
+        assert_eq!(thermals.temp_celsius(3), Some(61.));
+        assert_eq!(thermals.temp_celsius(THERM_CHANNEL_COUNT), None);
     }
 
     /// A fresh thermals request carries the caller's mask and no stale readings, so an
@@ -652,7 +771,7 @@ mod tests {
     fn thermals_request_starts_zeroed() {
         let thermals = NvApiThermals::new(0x1F);
         assert_eq!(thermals.mask, 0x1F);
-        assert!(thermals.values.iter().all(|value| *value == 0));
-        assert_eq!(thermals.hotspot(), None);
+        assert!(thermals.temperatures.iter().all(|value| *value == 0));
+        assert!((0..THERM_CHANNEL_COUNT).all(|channel| thermals.temp_celsius(channel).is_none()));
     }
 }
