@@ -939,8 +939,12 @@ impl Config {
                 .as_array()
                 .with_context(|| "profile_uids should be an array")?
                 .into_iter()
-                .map(|value| value.as_str().expect("uid must be a string").to_string())
-                .collect()
+                .map(|value| {
+                    value.as_str().map(str::to_string).with_context(|| {
+                        format!("member_profile_uids must be strings, not {value}")
+                    })
+                })
+                .collect::<Result<_>>()?
         } else {
             Vec::new()
         };
@@ -1990,11 +1994,7 @@ impl Config {
                     .with_context(|| "Profile type should be a string")?;
                 let p_type = ProfileType::from_str(p_type_str)
                     .with_context(|| "Profile type should be a valid member")?;
-                let speed_fixed = Self::get_speed_fixed(profile_table)?;
-                let speed_profile = Self::get_speed_profile(profile_table)?;
-                let temp_source = Self::get_temp_source(profile_table)?;
-                let temp_min = Self::get_temp_min(profile_table)?;
-                let temp_max = Self::get_temp_max(profile_table)?;
+                let kind = Self::get_profile_kind(profile_table, &p_type, &uid, &name)?;
                 let temp_function_default_uid_value = Item::Value(Value::String(Formatted::new(
                     DEFAULT_FUNCTION_UID.to_string(),
                 )));
@@ -2004,27 +2004,6 @@ impl Config {
                     .as_str()
                     .with_context(|| "function UID in Profile should be a string")?
                     .to_string();
-                let member_profile_uids = Self::get_profile_uids(profile_table)?;
-                let mix_function_type = Self::get_mix_function_type(profile_table)?;
-                let offset_profile = Self::get_offset_profile(profile_table)?;
-                let kind = match p_type {
-                    ProfileType::Default => ProfileKind::Default,
-                    ProfileType::Fixed => ProfileKind::Fixed { speed_fixed },
-                    ProfileType::Graph => ProfileKind::Graph {
-                        speed_profile,
-                        temp_source,
-                        temp_min,
-                        temp_max,
-                    },
-                    ProfileType::Mix => ProfileKind::Mix {
-                        member_profile_uids,
-                        mix_function_type,
-                    },
-                    ProfileType::Overlay => ProfileKind::Overlay {
-                        member_profile_uids,
-                        offset_profile,
-                    },
-                };
                 let profile = Profile {
                     uid,
                     name,
@@ -2035,6 +2014,45 @@ impl Config {
             }
         }
         Ok(profiles)
+    }
+
+    fn get_profile_kind(
+        profile_table: &Table,
+        p_type: &ProfileType,
+        uid: &str,
+        name: &str,
+    ) -> Result<ProfileKind> {
+        let speed_fixed = Self::get_speed_fixed(profile_table)?;
+        let speed_profile = Self::get_speed_profile(profile_table)?;
+        let temp_source = Self::get_temp_source(profile_table)?;
+        let temp_min = Self::get_temp_min(profile_table)?;
+        let temp_max = Self::get_temp_max(profile_table)?;
+        let member_profile_uids = Self::get_profile_uids(profile_table)?;
+        let mix_function_type = Self::get_mix_function_type(profile_table)?;
+        let offset_profile = Self::get_offset_profile(profile_table)?;
+        Ok(match p_type {
+            ProfileType::Default => ProfileKind::Default,
+            ProfileType::Fixed => ProfileKind::Fixed { speed_fixed },
+            ProfileType::Graph => {
+                if speed_profile.as_ref().is_some_and(Vec::is_empty) {
+                    bail!("Graph Profile {name} ({uid}) speed_profile must have points");
+                }
+                ProfileKind::Graph {
+                    speed_profile,
+                    temp_source,
+                    temp_min,
+                    temp_max,
+                }
+            }
+            ProfileType::Mix => ProfileKind::Mix {
+                member_profile_uids,
+                mix_function_type,
+            },
+            ProfileType::Overlay => ProfileKind::Overlay {
+                member_profile_uids,
+                offset_profile,
+            },
+        })
     }
 
     /// Sets the order of stored profiles to that of the order of the give vector of profiles.
@@ -3970,6 +3988,40 @@ mod tests {
                 .iter()
                 .any(|f| f.uid == *crate::setting::DEFAULT_FUNCTION_UID));
         });
+    }
+
+    /// Goal: a hand-edited non-string `member_profile_uids` entry makes the file invalid, so
+    /// the daemon enters safe mode instead of panicking. Method: append a Mix profile whose
+    /// member list holds an integer, and a valid one, then validate each.
+    #[test]
+    fn validate_str_rejects_non_string_member_profile_uid() {
+        let default_content = String::from_utf8(super::DEFAULT_CONFIG_FILE_BYTES.to_vec()).unwrap();
+        let mix_profile = |members: &str| {
+            format!(
+                "{default_content}\n[[profiles]]\nuid = \"mix\"\nname = \"Mix\"\n\
+                p_type = \"Mix\"\nmember_profile_uids = {members}\n"
+            )
+        };
+        Config::validate_str(&mix_profile("[\"0\"]")).unwrap();
+        assert!(Config::validate_str(&mix_profile("[1]")).is_err());
+    }
+
+    /// Goal: a Graph profile with an empty `speed_profile` makes the file invalid, as the
+    /// REST API already refuses it, while a stale empty key on another profile type stays
+    /// valid. Method: append a Graph and a Fixed profile with `speed_profile = []`, and a
+    /// Graph profile with one point, then validate each.
+    #[test]
+    fn validate_str_rejects_empty_graph_speed_profile() {
+        let default_content = String::from_utf8(super::DEFAULT_CONFIG_FILE_BYTES.to_vec()).unwrap();
+        let profile = |p_type: &str, points: &str| {
+            format!(
+                "{default_content}\n[[profiles]]\nuid = \"p\"\nname = \"P\"\n\
+                p_type = \"{p_type}\"\nspeed_profile = {points}\n"
+            )
+        };
+        Config::validate_str(&profile("Graph", "[[20.0, 50]]")).unwrap();
+        Config::validate_str(&profile("Fixed", "[]")).unwrap();
+        assert!(Config::validate_str(&profile("Graph", "[]")).is_err());
     }
 
     /// Goal: config.toml edited by hand while the daemon runs is never overwritten by
