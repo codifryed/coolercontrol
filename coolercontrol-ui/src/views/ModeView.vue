@@ -59,8 +59,6 @@ interface DeviceData {
     settingType: string
     settingInfo: string
     channelTarget: RouteLocationRaw
-    // Set only for a row whose setting names a real profile, so Manual, LCD,
-    // Lighting and Unmanaged rows stay plain text.
     profileUID?: UID
 }
 
@@ -68,7 +66,6 @@ interface DeviceData {
 const linkClass =
     'rounded outline-none hover:text-accent hover:underline focus-visible:ring-2 focus-visible:ring-accent'
 
-// First row of each device group carries the device cell, spanning the group.
 const isFirstOfDevice = (idx: number): boolean =>
     idx === 0 || deviceTableData.value[idx - 1].deviceUID !== deviceTableData.value[idx].deviceUID
 const deviceRowSpan = (idx: number): number => {
@@ -109,13 +106,9 @@ const initTableData = () => {
             const channelTarget = controlChannelRoute(channelInfo, device.uid, channelName)
             if (channelInfo.speed_options != null) {
                 if (channelModeSetting == null) {
-                    // This means there doesn't exist a setting for this channel.
+                    // Not shown as the Default Profile: switching to a mode without a
+                    // setting for this channel does not set it back to default.
                     continue
-                    // info = 'Default Profile'
-                    // Displaying 'null' as a Default Profile is an issue if one mode has a
-                    // setting for a channel and another mode doesn't. Then switching won't set
-                    //  it back to 'default'. By not displaying the setting, as least we are
-                    // indicating to the user that there is no setting for this channel.
                 } else if (channelModeSetting.speed_fixed != null) {
                     settingType = 'Manual'
                     settingInfo = `${channelModeSetting.speed_fixed}%`
@@ -135,7 +128,6 @@ const initTableData = () => {
             } else if (channelInfo.lighting_modes.length > 0) {
                 if (channelModeSetting == null) {
                     continue
-                    // info = 'Lighting Mode: None'
                 } else {
                     settingType = 'Lighting Mode'
                     settingInfo = `${
@@ -145,13 +137,11 @@ const initTableData = () => {
             } else if (channelInfo.lcd_info != null) {
                 if (channelModeSetting == null) {
                     continue
-                    // info = 'LCD Mode: None'
                 } else {
                     settingType = 'LCD Mode'
                     settingInfo = channelModeSetting.lcd?.mode ?? 'Unknown'
                 }
             } else {
-                // Then this channel is not controllable. i.e. Load or Freq.
                 continue
             }
             deviceTableData.value.push({

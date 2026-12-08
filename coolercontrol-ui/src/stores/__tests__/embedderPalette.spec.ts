@@ -64,8 +64,6 @@ describe('embedder palette', () => {
         root.removeAttribute('class')
     })
 
-    /// Goal: the palette an embedding page sends becomes the theme on screen,
-    /// before any settings load, so the login dialog wears it too.
     it('applies the palette the embedding page sends', () => {
         followEmbedderPalette()
         expect(root.classList.contains('installed-theme')).toBe(false)

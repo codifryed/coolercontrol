@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The config backups: listed, taken on request, and restored at the next start.
-
 use axum::extract::State;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -80,7 +78,6 @@ impl From<BackupInfo> for BackupDto {
     }
 }
 
-/// GET /backups
 pub async fn list(
     State(AppState { backup_handle, .. }): State<AppState>,
 ) -> Result<Json<BackupsDto>, CCError> {
@@ -97,7 +94,6 @@ pub async fn list(
     }))
 }
 
-/// POST /backups
 pub async fn create(
     State(AppState { backup_handle, .. }): State<AppState>,
 ) -> Result<Json<BackupDto>, CCError> {
@@ -110,7 +106,6 @@ pub async fn create(
     Ok(Json(BackupDto::from(backup)))
 }
 
-/// POST /backups/restore
 pub async fn restore(
     State(AppState { backup_handle, .. }): State<AppState>,
     Json(request): Json<RestoreBackupRequest>,
@@ -129,7 +124,6 @@ pub async fn restore(
         })
 }
 
-/// DELETE /backups/restore
 pub async fn cancel_restore(
     State(AppState { backup_handle, .. }): State<AppState>,
 ) -> Result<(), CCError> {
@@ -151,9 +145,6 @@ mod tests {
     use std::path::PathBuf;
     use tokio_util::sync::CancellationToken;
 
-    /// Goal: "back up now" takes a manual backup of the config files and no
-    /// credentials, and the list then shows it as its manifest says. Method: drive
-    /// the handle over a temp config dir, as the handlers do.
     #[test]
     fn back_up_now_is_listed_as_a_manual_backup() {
         crate::rt::test_runtime(async {
@@ -194,9 +185,6 @@ mod tests {
         });
     }
 
-    /// Goal: a listed backup can be staged for the next start, the list says one
-    /// waits, and a cancel drops it. An unlisted name is not found. Method: drive
-    /// the handle over a temp config dir, as the handlers do.
     #[test]
     fn a_restore_waits_for_the_next_start_until_cancelled() {
         crate::rt::test_runtime(async {
@@ -235,8 +223,6 @@ mod tests {
         });
     }
 
-    /// Goal: a backup whose manifest is unreadable is still listed, with nothing
-    /// claimed about it. Method: map one without a manifest.
     #[test]
     fn an_unreadable_manifest_lists_as_unknown() {
         let backup = BackupDto::from(BackupInfo {

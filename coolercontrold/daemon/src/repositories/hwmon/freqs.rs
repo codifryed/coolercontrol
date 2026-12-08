@@ -69,7 +69,6 @@ pub async fn read_freqs<'a>(
             .all(|channel| channel.read_slot.value.is_some()),
         "every freq channel needs a read slot; was the registry installed?"
     );
-    // One hop for the device's whole frequency set.
     let slots = channels
         .clone()
         .filter_map(|channel| channel.read_slot.value);
@@ -85,6 +84,7 @@ pub async fn read_freqs<'a>(
     }
 }
 
+/// Unused: kept as the reference for a concurrent extract design that may return.
 #[allow(dead_code)]
 pub async fn extract_freq_statuses_concurrently(driver: &HwmonDriverInfo) -> Vec<ChannelStatus> {
     let mut freq_tasks = vec![];
@@ -217,23 +217,15 @@ mod tests {
     #[test]
     #[serial]
     fn extract_freq_all_channels_succeed() {
-        // Verifies freq channels return real MHz values when readable.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: two freq channels, both readable (hertz values).
             let test_base_path = &ctx.test_base_path;
-            cc_fs::write(
-                test_base_path.join("freq1_input"),
-                b"3500000000".to_vec(), // 3500 MHz
-            )
-            .await
-            .unwrap();
-            cc_fs::write(
-                test_base_path.join("freq2_input"),
-                b"1800000000".to_vec(), // 1800 MHz
-            )
-            .await
-            .unwrap();
+            cc_fs::write(test_base_path.join("freq1_input"), b"3500000000".to_vec())
+                .await
+                .unwrap();
+            cc_fs::write(test_base_path.join("freq2_input"), b"1800000000".to_vec())
+                .await
+                .unwrap();
             let driver_info = HwmonDriverInfo {
                 path: test_base_path.to_owned(),
                 channels: vec![
@@ -255,10 +247,8 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let freqs = extract_freq_statuses(&driver_info).await;
 
-            // then:
             assert_eq!(freqs.len(), 2);
             assert_eq!(freqs[0].name, "freq1");
             assert_eq!(freqs[0].freq, Some(3500));
@@ -270,11 +260,8 @@ mod tests {
     #[test]
     #[serial]
     fn extract_freq_skips_failed_reads() {
-        // Verifies a missing sysfs file omits the entry entirely rather
-        // than fabricating a 0 MHz reading.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: single freq channel with no sysfs file.
             let test_base_path = &ctx.test_base_path;
             let driver_info = HwmonDriverInfo {
                 path: test_base_path.to_owned(),
@@ -289,10 +276,8 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let freqs = extract_freq_statuses(&driver_info).await;
 
-            // then:
             assert_eq!(freqs.len(), 0);
         });
     }
@@ -300,18 +285,12 @@ mod tests {
     #[test]
     #[serial]
     fn extract_freq_partial_failure_skips_only_failing_channels() {
-        // Verifies that when one freq channel reads successfully and
-        // another fails, only the successful one is returned.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: two freq channels, only the first one readable.
             let test_base_path = &ctx.test_base_path;
-            cc_fs::write(
-                test_base_path.join("freq1_input"),
-                b"2500000000".to_vec(), // 2500 MHz
-            )
-            .await
-            .unwrap();
+            cc_fs::write(test_base_path.join("freq1_input"), b"2500000000".to_vec())
+                .await
+                .unwrap();
             let driver_info = HwmonDriverInfo {
                 path: test_base_path.to_owned(),
                 channels: vec![
@@ -333,10 +312,8 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let freqs = extract_freq_statuses(&driver_info).await;
 
-            // then:
             assert_eq!(freqs.len(), 1);
             assert_eq!(freqs[0].name, "freq1");
             assert_eq!(freqs[0].freq, Some(2500));
@@ -346,11 +323,8 @@ mod tests {
     #[test]
     #[serial]
     fn extract_freq_ignores_non_freq_channels() {
-        // Verifies non-Freq channels are ignored so their sysfs paths are
-        // never queried here.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: one Freq and one non-Freq channel.
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("freq1_input"), b"1000000000".to_vec())
                 .await
@@ -376,13 +350,10 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let freqs = extract_freq_statuses(&driver_info).await;
 
-            // then:
             assert_eq!(freqs.len(), 1);
             assert_eq!(freqs[0].name, "freq1");
-            // Sanity: only one entry despite two channels.
             assert!(freqs.iter().any(|f| f.name == "fan1").not());
         });
     }

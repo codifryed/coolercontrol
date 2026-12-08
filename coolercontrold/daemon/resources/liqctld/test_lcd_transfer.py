@@ -8,18 +8,6 @@ no device, no USB and no liquidctl driver instance is involved. What is
 asserted is the call sequence: how many bucket queries are issued, how
 many bulk writes carry the frame, which bucket is targeted, and when the
 replacement steps aside for liquidctl's own path.
-
-Run from anywhere; the test inserts its own directory into `sys.path`
-so `import main` works regardless of CWD. Three invocations all work:
-
-    # from this directory:
-    python3 -m unittest test_lcd_transfer
-
-    # from anywhere via the script entry point:
-    python3 coolercontrold/daemon/resources/liqctld/test_lcd_transfer.py
-
-    # from anywhere via unittest discover:
-    python3 -m unittest discover -s coolercontrold/daemon/resources/liqctld
 """
 
 import os
@@ -27,8 +15,6 @@ import sys
 import unittest
 from unittest import mock
 
-# `main.py` lives next to this test; make it importable regardless of
-# the working directory the test was launched from.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import main  # noqa: E402
@@ -61,8 +47,6 @@ class _FakeHid:
 
 
 class FakeKraken:
-    """Records the calls the transfer path makes, and answers bucket queries."""
-
     def __init__(self, buckets, delete_results=(), setup_result=True):
         self.buckets = buckets  # index -> bucket_response(...)
         self.calls = []
@@ -118,9 +102,6 @@ class FakeKraken:
 
 class TestWholeFrameTransfer(unittest.TestCase):
     def test_frame_is_written_in_a_single_bulk_transfer(self):
-        """Goal: the frame must leave in one transfer rather than 800 chunks of 512 bytes,
-        which is the whole point of the change. Method: run one update against a device
-        whose spare bucket is already allocated, and check the bulk writes."""
         device = FakeKraken({0: bucket_response(True), 1: bucket_response(True)})
         device._cc_bucket_pair = (0, 1)
         device._cc_active_bucket = 0
@@ -135,8 +116,6 @@ class TestWholeFrameTransfer(unittest.TestCase):
         self.assertEqual(header[:12], bytes(main._LCD_BULK_HEADER))
 
     def test_only_the_spare_bucket_is_queried(self):
-        """Goal: the point of pinning two buckets is to stop rescanning all 16 every frame.
-        Method: count the bucket queries and check which index was asked for."""
         device = FakeKraken({0: bucket_response(True), 1: bucket_response(True)})
         device._cc_bucket_pair = (0, 1)
         device._cc_active_bucket = 0
@@ -148,9 +127,9 @@ class TestWholeFrameTransfer(unittest.TestCase):
         self.assertEqual(queries[0][1][2], 1, "expected the spare bucket to be queried")
 
     def test_the_bucket_on_screen_is_never_overwritten(self):
-        """Goal: writing into the bucket currently displayed tears the image, which is why
-        the rotation exists. Method: run updates from each active bucket and check the
-        target of the delete, the setup and the switch."""
+        """Writing into the bucket currently displayed tears the image, which is why the rotation
+        exists.
+        """
         for active, spare in ((0, 1), (1, 0)):
             device = FakeKraken({0: bucket_response(True), 1: bucket_response(True)})
             device._cc_bucket_pair = (0, 1)
@@ -164,9 +143,6 @@ class TestWholeFrameTransfer(unittest.TestCase):
             self.assertEqual(setup[1], spare)
 
     def test_memory_offset_comes_from_the_device(self):
-        """Goal: the allocation is reused as the device reports it, so no offset arithmetic
-        is invented here. Method: answer the query with a known offset and size, then check
-        what was passed to setup."""
         device = FakeKraken(
             {
                 0: bucket_response(True),
@@ -191,9 +167,6 @@ class TestBucketPairIsLearned(unittest.TestCase):
     """The pair comes from whatever liquidctl allocated, never from an assumption."""
 
     def test_rotation_works_on_buckets_other_than_zero_and_one(self):
-        """Goal: a device whose low buckets are already in use, or a gif that sent the
-        allocator elsewhere, must still get the rotation. Method: rotate a pair of high
-        buckets and check the target."""
         device = FakeKraken({5: bucket_response(True), 6: bucket_response(True)})
         device._cc_bucket_pair = (5, 6)
         device._cc_active_bucket = 6
@@ -204,9 +177,6 @@ class TestBucketPairIsLearned(unittest.TestCase):
         self.assertIn(("switch_bucket", 5), device.calls)
 
     def test_switching_learns_the_two_most_recent_buckets(self):
-        """Goal: after a fallback lands on a new bucket, the rotation must re-form around
-        it instead of switching off for good. Method: feed a sequence of switches."""
-
         class Device:
             pass
 
@@ -219,8 +189,8 @@ class TestBucketPairIsLearned(unittest.TestCase):
         self.assertEqual(device._cc_active_bucket, 7)
 
     def test_a_stale_active_bucket_delegates(self):
-        """Goal: if something else moved the display to a bucket outside our pair, we must
-        not compute a target from it. Method: set an active bucket the pair does not hold.
+        """Something else may have moved the display to a bucket outside our pair; no target can be
+        computed from that.
         """
         with mock.patch.object(
             main, "_ORIGINAL_SEND_DATA", return_value="delegated"
@@ -243,8 +213,9 @@ class TestFallsBackToLiquidctl(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_first_frame_delegates(self):
-        """Goal: before we have put anything on screen we do not know the layout, so
-        liquidctl must allocate. Method: run with no recorded active bucket."""
+        """Before we have put anything on screen we do not know the layout, so liquidctl must
+        allocate.
+        """
         device = FakeKraken({0: bucket_response(False), 1: bucket_response(False)})
 
         result = main._send_frame_to_spare_bucket(device, FRAME, BULK_INFO)
@@ -255,8 +226,9 @@ class TestFallsBackToLiquidctl(unittest.TestCase):
         )
 
     def test_unallocated_spare_bucket_delegates(self):
-        """Goal: the second frame targets a bucket that has never held data, so liquidctl
-        must allocate it. Method: answer the query as unoccupied."""
+        """The second frame targets a bucket that has never held data, so liquidctl must allocate
+        it.
+        """
         device = FakeKraken({0: bucket_response(True), 1: bucket_response(False)})
         device._cc_bucket_pair = (0, 1)
         device._cc_active_bucket = 0
@@ -267,8 +239,6 @@ class TestFallsBackToLiquidctl(unittest.TestCase):
         self.assertEqual(device.bulk_writes, [])
 
     def test_a_frame_that_outgrew_its_bucket_delegates(self):
-        """Goal: a larger image than the bucket was sized for must not be squeezed into it.
-        Method: report a bucket far too small for the frame."""
         device = FakeKraken(
             {0: bucket_response(True), 1: bucket_response(True, slots=4)}
         )
@@ -302,10 +272,10 @@ class TestTheBucketIsFreedBeforeItIsReused(unittest.TestCase):
         return device
 
     def test_the_bucket_is_deleted_once(self):
-        """Goal: liquidctl deletes a filled bucket twice, but only where it reuses one with
-        all 16 occupied, and this rotation runs on hardware with a single delete. A second
-        one costs a round trip per frame and asserts if the device does not answer it.
-        Method: run a frame and count the deletes."""
+        """liquidctl deletes a filled bucket twice, but only where it reuses one with all 16
+        occupied, and this rotation runs on hardware with a single delete. A second one costs a
+        round trip per frame and asserts if the device does not answer it.
+        """
         device = self._rotating()
 
         main._send_frame_to_spare_bucket(device, FRAME, BULK_INFO)
@@ -315,8 +285,9 @@ class TestTheBucketIsFreedBeforeItIsReused(unittest.TestCase):
         self.assertEqual(len(device.bulk_writes), 2, "the frame must still go out")
 
     def test_a_refused_delete_delegates_without_retrying_it(self):
-        """Goal: a refusal (0x9) means the bucket is in use, which liquidctl answers by
-        allocating elsewhere. Method: refuse the first delete."""
+        """A refusal (0x9) means the bucket is in use, which liquidctl answers by allocating
+        elsewhere.
+        """
         device = self._rotating(delete_results=[False])
 
         result = main._send_frame_to_spare_bucket(device, FRAME, BULK_INFO)
@@ -327,10 +298,10 @@ class TestTheBucketIsFreedBeforeItIsReused(unittest.TestCase):
         self.assertEqual(device.bulk_writes, [])
 
     def test_a_failed_setup_never_writes_or_switches(self):
-        """Goal: this is what catches a free that did not complete, which is why the second
-        delete liquidctl issues is not needed here: the allocation was never re-established,
-        so writing into it and then displaying it puts a torn frame on screen. Method: fail
-        the setup and check nothing was written or switched to."""
+        """This is what catches a free that did not complete, which is why the second delete
+        liquidctl issues is not needed here: the allocation was never re-established, so writing
+        into it and then displaying it puts a torn frame on screen.
+        """
         device = self._rotating(setup_result=False)
 
         with self.assertLogs(level="DEBUG") as captured:
@@ -359,8 +330,7 @@ class TestTransferSizeIsRespected(unittest.TestCase):
         return device
 
     def test_the_frame_is_chunked_at_the_connections_transfer_size(self):
-        """Goal: the cap has to bound the write, or lowering it back would change nothing.
-        Method: rotate a frame on a device left at liquidctl's 512 bytes."""
+        """The cap has to bound the write, or lowering it back would change nothing."""
         device = self._rotating(512)
 
         main._send_frame_to_spare_bucket(device, FRAME, BULK_INFO)
@@ -371,9 +341,6 @@ class TestTransferSizeIsRespected(unittest.TestCase):
         self.assertEqual(b"".join(chunks), FRAME)
 
     def test_the_frame_is_handed_over_whole_without_a_copy(self):
-        """Goal: slicing the frame to chunk it copies all 400 KB of it, every frame, on the
-        path this branch exists to speed up. Method: capture what the write was given and
-        check it is the frame itself."""
         device = self._rotating(main._LCD_BULK_TRANSFER_BYTES)
         written = []
         device._bulk_write = written.append
@@ -383,9 +350,6 @@ class TestTransferSizeIsRespected(unittest.TestCase):
         self.assertIs(written[1], FRAME, "the frame must not be sliced when it fits")
 
     def test_a_timed_out_transfer_returns_to_liquidctls_size(self):
-        """Goal: a bulk write that stops part way cannot be resumed, so the retry is the
-        next frame and it must not repeat a size the device just timed out at. Method: time
-        the frame write out and check the cap and the state left behind."""
         device = self._rotating(main._LCD_BULK_TRANSFER_BYTES)
         device._cc_stock_bulk_size = 512
         device._bulk_write = mock.Mock(side_effect=main.Timeout())
@@ -405,9 +369,9 @@ class TestTransferSizeIsRespected(unittest.TestCase):
         )
 
     def test_a_failure_that_is_not_a_timeout_leaves_the_size_alone(self):
-        """Goal: a disconnect says nothing about how much the device can take in one write,
-        and slowing every later frame for it would be a permanent cost. Method: fail the
-        write with the error a vanished device raises."""
+        """A disconnect says nothing about how much the device can take in one write, and slowing
+        every later frame for it would be a permanent cost.
+        """
         device = self._rotating(main._LCD_BULK_TRANSFER_BYTES)
         device._cc_stock_bulk_size = 512
         device._bulk_write = mock.Mock(side_effect=OSError("no such device"))
@@ -418,8 +382,8 @@ class TestTransferSizeIsRespected(unittest.TestCase):
         self.assertEqual(device.bulk_buffer_size, main._LCD_BULK_TRANSFER_BYTES)
 
     def test_a_device_that_was_never_raised_keeps_its_size(self):
-        """Goal: every model but one already uses 2 MB, and a timeout there says nothing
-        about the transfer size. Method: time out on a device with no stock size recorded.
+        """Every model but one already uses 2 MB, and a timeout there says nothing about the
+        transfer size.
         """
         device = self._rotating(main._LCD_BULK_TRANSFER_BYTES)
         device._bulk_write = mock.Mock(side_effect=main.Timeout())
@@ -435,9 +399,9 @@ class TestSurvivesReportDesync(unittest.TestCase):
     desyncs everything after it. These pin the guards against that."""
 
     def test_queued_reports_are_drained_before_reading(self):
-        """Goal: a report left over from an earlier command, or one the device sent on its
-        own, would be returned as the bucket's reply. Method: check the drain happens, and
-        happens before the query."""
+        """A report left over from an earlier command, or one the device sent on its own, would be
+        returned as the bucket's reply.
+        """
         device = FakeKraken({0: bucket_response(True), 1: bucket_response(True)})
         device._cc_bucket_pair = (0, 1)
         device._cc_active_bucket = 0
@@ -453,9 +417,9 @@ class TestSurvivesReportDesync(unittest.TestCase):
         )
 
     def test_a_reply_that_is_not_the_bucket_query_delegates(self):
-        """Goal: the offsets in an unrelated report are meaningless, and handing one to
-        _setup_bucket would place a frame at an arbitrary address. Method: answer the query
-        with a report carrying someone else's prefix."""
+        """The offsets in an unrelated report are meaningless, and handing one to `_setup_bucket`
+        would place a frame at an arbitrary address.
+        """
         wrong = bucket_response(True, prefix=(0x75, 0x02))  # a periodic status report
         device = FakeKraken({0: bucket_response(True), 1: wrong})
         device._cc_bucket_pair = (0, 1)
@@ -474,9 +438,9 @@ class TestSurvivesReportDesync(unittest.TestCase):
         self.assertNotIn("setup_bucket", [c[0] for c in device.calls])
 
     def test_the_rotation_advances_even_if_the_switch_reports_failure(self):
-        """Goal: the switch's success flag is read from the previous command's reply, so a
-        false negative must not strand the rotation on the displayed bucket. Method: make
-        the switch report failure and check what the next frame would target."""
+        """The switch's success flag is read from the previous command's reply, so a false negative
+        must not strand the rotation on the displayed bucket.
+        """
         device = FakeKraken({0: bucket_response(True), 1: bucket_response(True)})
         device._cc_bucket_pair = (0, 1)
         device._cc_active_bucket = 0
@@ -495,9 +459,6 @@ class TestFallbackClearsArtifacts(unittest.TestCase):
     """The fallback can rewrite the displayed bucket, so it keeps the artifact clearing."""
 
     def test_fallback_initializes_first(self):
-        """Goal: liquidctl's upload eventually rewrites the bucket on screen, which is what
-        produced image artifacts, so the fallback must re-initialize as CoolerControl used
-        to. Method: take the fallback and check initialize ran before the upload."""
         order = []
         device = FakeKraken({0: bucket_response(True), 1: bucket_response(False)})
         device._cc_bucket_pair = (0, 1)
@@ -512,9 +473,9 @@ class TestFallbackClearsArtifacts(unittest.TestCase):
         self.assertEqual(order, ["initialize", "upload"])
 
     def test_fast_path_does_not_initialize(self):
-        """Goal: the rotation never touches the displayed bucket, so paying ~800 ms to
-        re-initialize on every frame is exactly what this removes. Method: run the fast
-        path with an initialize that would record itself."""
+        """The rotation never touches the displayed bucket, so the ~800 ms re-initialize per frame
+        is exactly what it removes.
+        """
         called = []
         device = FakeKraken({0: bucket_response(True), 1: bucket_response(True)})
         device._cc_bucket_pair = (0, 1)
@@ -526,9 +487,6 @@ class TestFallbackClearsArtifacts(unittest.TestCase):
         self.assertEqual(called, [])
 
     def test_a_failed_initialize_still_uploads(self):
-        """Goal: a possible artifact beats a blank screen, so a failing initialize must not
-        abort the frame. Method: raise from initialize and check the upload still ran.
-        """
         device = FakeKraken({0: bucket_response(True), 1: bucket_response(False)})
         device._cc_bucket_pair = (0, 1)
         device._cc_active_bucket = 0
@@ -548,9 +506,6 @@ class TestFallbackClearsArtifacts(unittest.TestCase):
 
 class TestSupportingPatches(unittest.TestCase):
     def test_switch_bucket_records_what_is_on_screen(self):
-        """Goal: the rotation depends on knowing the displayed bucket, and a failed switch
-        must not be recorded as displayed. Method: drive both outcomes."""
-
         class Device:
             pass
 
@@ -563,9 +518,9 @@ class TestSupportingPatches(unittest.TestCase):
             self.assertEqual(getattr(device, "_cc_active_bucket", None), expected)
 
     def test_a_mode_switch_is_not_recorded_as_a_displayed_bucket(self):
-        """Goal: `_switch_bucket(0, 2)` selects liquid mode and its bucket index means
-        nothing, so learning it would rotate the next frames into a bucket that holds no
-        frame. Method: learn a pair, then switch modes positionally and by keyword."""
+        """`_switch_bucket(0, 2)` selects liquid mode and its bucket index means nothing, so
+        learning it would rotate the next frames into a bucket that holds no frame.
+        """
 
         class Device:
             pass
@@ -584,9 +539,6 @@ class TestSupportingPatches(unittest.TestCase):
             self.assertEqual(device._cc_active_bucket, 3)
 
     def test_an_explicit_display_switch_is_still_recorded(self):
-        """Goal: the mode gate must not swallow the switches the rotation depends on.
-        Method: pass the display mode explicitly, as liquidctl's default does."""
-
         class Device:
             pass
 
@@ -599,9 +551,7 @@ class TestSupportingPatches(unittest.TestCase):
         self.assertEqual(device._cc_active_bucket, 5)
 
     def test_connect_raises_the_transfer_cap(self):
-        """Goal: the 512 byte cap is what splits a frame into 800 transfers, and a model
-        that already uses a larger one must not be lowered. Method: connect with each.
-        """
+        """A model that already uses a cap larger than 512 bytes must not be lowered."""
 
         class Device:
             def __init__(self, size):
@@ -617,8 +567,9 @@ class TestSupportingPatches(unittest.TestCase):
             self.assertEqual(large.bulk_buffer_size, main._LCD_BULK_TRANSFER_BYTES * 2)
 
     def test_connect_remembers_the_size_it_replaced(self):
-        """Goal: a failed transfer has to be able to give the raised cap back, which needs
-        the size liquidctl chose for that model. Method: connect with each."""
+        """A failed transfer has to be able to give the raised cap back, which needs the size
+        liquidctl chose for that model.
+        """
 
         class Device:
             def __init__(self, size):
@@ -663,8 +614,6 @@ class TestCapabilityGuard(unittest.TestCase):
         )
 
     def test_a_complete_driver_is_patched(self):
-        """Goal: the guard must not be so strict that it turns the patch off on a driver
-        that has everything. Method: patch a stub carrying every method."""
         stub = self._stub_driver()
 
         with mock.patch.object(main, "KrakenZ3", stub):
@@ -675,9 +624,7 @@ class TestCapabilityGuard(unittest.TestCase):
         self.assertIs(stub._switch_bucket, main._switch_bucket_tracking_active)
 
     def test_every_method_the_replacements_call_is_checked(self):
-        """Goal: this is the whole point of the guard, and the methods the fallback and the
-        drain call are as load-bearing as the transfer's own. Method: remove each in turn
-        and check the patch declines."""
+        """The methods the fallback and the drain call are as load-bearing as the transfer's own."""
         for name in self.NAMES:
             stub = self._stub_driver(missing=name)
 
@@ -705,8 +652,9 @@ class TestEveryFallbackReportsWhy(unittest.TestCase):
         return reasons[0]
 
     def test_the_warm_up_frames_report_what_the_rotation_knows(self):
-        """Goal: the first frames legitimately fall back, and telling that apart from a stuck
-        rotation needs the learned state. Method: run with nothing learned yet."""
+        """The first frames legitimately fall back, and telling that apart from a stuck rotation
+        needs the learned state.
+        """
         device = FakeKraken({})
 
         reason = self._fallback_reason(device)
@@ -715,8 +663,8 @@ class TestEveryFallbackReportsWhy(unittest.TestCase):
         self.assertIn("active=None", reason)
 
     def test_a_bucket_too_small_for_the_frame_reports_both_sizes(self):
-        """Goal: an outgrown bucket is silent otherwise, and looks exactly like a rotation that
-        never started. Method: answer the query with a bucket that cannot hold the frame.
+        """An outgrown bucket is silent otherwise, and looks exactly like a rotation that never
+        started.
         """
         device = FakeKraken(
             {0: bucket_response(True), 1: bucket_response(True, slots=1)}
@@ -731,8 +679,7 @@ class TestEveryFallbackReportsWhy(unittest.TestCase):
         self.assertIn("needs=401", reason)
 
     def test_an_unexpected_reply_reports_the_prefix_it_saw(self):
-        """Goal: the prefix is what says which report arrived instead, so it has to survive into
-        the log. Method: answer the query with a periodic status report."""
+        """The prefix says which report arrived instead, so it must reach the log."""
         device = FakeKraken(
             {0: bucket_response(True), 1: bucket_response(True, prefix=(0x75, 0x02))}
         )
@@ -750,8 +697,6 @@ class TestScreenEntryDrain(unittest.TestCase):
     """
 
     def test_the_queue_is_drained_before_liquidctls_set_screen_runs(self):
-        """Goal: the read that starves is `set_screen`'s own, so a drain that happens later
-        cannot save it. Method: record both and check the order."""
         calls = []
         device = FakeKraken({})
         device.device = _FakeHid(calls)
@@ -771,8 +716,6 @@ class TestScreenEntryDrain(unittest.TestCase):
         )
 
     def test_arguments_reach_liquidctl_unchanged(self):
-        """Goal: the wrapper only drains, so every mode and value must pass through as given.
-        Method: send a keyword argument along with the positional ones."""
         device = FakeKraken({})
         device.device = _FakeHid([])
         seen = {}
@@ -797,8 +740,9 @@ class TestScreenEntryDrain(unittest.TestCase):
 
 
 class TestDeviceProfileLine(unittest.TestCase):
-    """An LCD report carries no model, firmware or transfer path today, so triage starts by
-    guessing. These pin the one line that answers all of it."""
+    """Without this line an LCD report carries no model, firmware or transfer path, so triage starts
+    by guessing.
+    """
 
     def _kraken(self, **overrides):
         device = FakeKraken({0: bucket_response(True), 1: bucket_response(True)})
@@ -814,8 +758,6 @@ class TestDeviceProfileLine(unittest.TestCase):
         return [m for m in captured.output if "LCD FakeKraken" in m]
 
     def test_the_profile_reports_the_model_firmware_and_path(self):
-        """Goal: every field a maintainer needs before asking the reporter anything. Method:
-        drive one frame and read the line."""
         device = self._kraken()
 
         with self.assertLogs(level="INFO") as captured:
@@ -834,8 +776,7 @@ class TestDeviceProfileLine(unittest.TestCase):
             self.assertIn(expected, line)
 
     def test_it_is_said_once_per_device_not_once_per_frame(self):
-        """Goal: at info this would otherwise be a line on every LCD tick forever. Method:
-        send three frames and count."""
+        """At info this would otherwise be a line on every LCD tick forever."""
         device = self._kraken()
 
         with self.assertLogs(level="INFO") as captured:
@@ -845,8 +786,9 @@ class TestDeviceProfileLine(unittest.TestCase):
         self.assertEqual(len(self._profile_lines(captured)), 1)
 
     def test_the_geometry_is_reported_even_when_the_rotation_never_engages(self):
-        """Goal: a device stuck on the fallback is the one worth diagnosing, so it must not be
-        the one that reports nothing. Method: run with the rotation unlearned."""
+        """A device stuck on the fallback is the one worth diagnosing, so it must not be the one
+        that reports nothing.
+        """
         device = FakeKraken({})
         device.device.product_id = 0x300C
 
@@ -859,9 +801,9 @@ class TestDeviceProfileLine(unittest.TestCase):
         self.assertIn("slots=401", line)
 
     def test_the_firmware_2_path_names_itself_and_its_packing(self):
-        """Goal: this model takes a different transfer and a different framebuffer layout to
-        every other screen, so triage has to be able to tell which one ran. Method: drive that
-        transfer and read the path and packing fields."""
+        """This model takes a different transfer and a different framebuffer layout to every other
+        screen, so triage has to be able to tell which one ran.
+        """
         device = self._kraken(product_id=0x300E, fw=(2, 0, 1), resolution=(240, 240))
 
         with self.assertLogs(level="INFO") as captured:
@@ -873,8 +815,6 @@ class TestDeviceProfileLine(unittest.TestCase):
         self.assertIn("pid=0x300e", line)
 
     def test_a_device_missing_every_attribute_still_sends_its_frame(self):
-        """Goal: this is a diagnostic, so an unfamiliar driver shape must not be the reason an
-        LCD apply fails. Method: strip the attributes it reads."""
         device = FakeKraken({0: bucket_response(True), 1: bucket_response(True)})
         device._cc_bucket_pair = (0, 1)
         device._cc_active_bucket = 0
@@ -908,8 +848,8 @@ class TestOutgrownBucketIsReported(unittest.TestCase):
         return [m for m in captured.output if "outgrowing bucket" in m]
 
     def test_a_frame_that_outgrew_its_bucket_says_so(self):
-        """Goal: this is the one fallback with a cause the reporter can act on, so it has to
-        reach a default-level log. Method: answer with a bucket too small for the frame.
+        """This is the one fallback with a cause the reporter can act on, so it has to reach a
+        default-level log.
         """
         device = self._rotating(capacity=10)
 
@@ -922,8 +862,8 @@ class TestOutgrownBucketIsReported(unittest.TestCase):
         self.assertIn("holds 10", line)
 
     def test_it_is_said_once_per_device_not_once_per_frame(self):
-        """Goal: a carousel of gifs hits this on most frames, so saying it every time would
-        be the log spam the once-per-device profile line exists to avoid. Method: three.
+        """A carousel of gifs hits this on most frames, so saying it every time would be the log
+        spam the once-per-device profile line exists to avoid.
         """
         device = self._rotating(capacity=10)
 
@@ -935,8 +875,9 @@ class TestOutgrownBucketIsReported(unittest.TestCase):
         self.assertEqual(len(self._size_lines(captured)), 1)
 
     def test_a_bucket_in_first_use_is_not_reported_as_outgrown(self):
-        """Goal: an unoccupied bucket takes the same branch, but it is how a rotation starts
-        rather than a condition worth a line. Method: answer with an empty bucket."""
+        """An unoccupied bucket takes the same branch, but it is how a rotation starts rather than a
+        condition worth a line.
+        """
         device = self._rotating(capacity=10, occupied=False)
 
         with mock.patch.object(main, "_ORIGINAL_SEND_DATA", return_value=None):
@@ -977,8 +918,9 @@ class TestFirmware2Transfer(unittest.TestCase):
         )
 
     def test_the_first_frame_after_an_initialize_is_sent_twice(self):
-        """Goal: liquidctl says the second transfer is needed once after initialization, and
-        that is the one claim here taken on trust. Method: send one frame cold."""
+        """liquidctl says the second transfer is needed once after initialization, and that is the
+        one claim here taken on trust.
+        """
         device = self._kraken()
 
         self._send(device)
@@ -987,8 +929,9 @@ class TestFirmware2Transfer(unittest.TestCase):
         self.assertEqual(device.bulk_writes.count(self.FRAME_FW2), 2)
 
     def test_every_frame_after_the_first_is_sent_once(self):
-        """Goal: halving the device work per apply is the point of the change, and Temp mode
-        re-applies constantly. Method: four applies, counting transfers."""
+        """Temp mode re-applies constantly, so halving the device work per apply is the point of the
+        change.
+        """
         device = self._kraken()
 
         for _ in range(4):
@@ -999,8 +942,6 @@ class TestFirmware2Transfer(unittest.TestCase):
         )
 
     def test_an_initialize_re_arms_the_doubled_frame(self):
-        """Goal: boot, resume and reconnect all land back in the state liquidctl says needs
-        the second transfer. Method: prime, initialize, then count the next apply."""
         device = self._kraken()
         self._send(device)
 
@@ -1012,9 +953,6 @@ class TestFirmware2Transfer(unittest.TestCase):
         self.assertEqual(self._transfers(device), 2)
 
     def test_queued_reports_are_drained_before_the_transfer_opens(self):
-        """Goal: `_write_then_read` returns the next report and checks nothing, so a status
-        report that arrived while the frame was decoded is taken as the transfer's answer and
-        every read after it is one behind. Method: check the drain lands first."""
         device = self._kraken(primed=True)
 
         self._send(device)
@@ -1023,8 +961,9 @@ class TestFirmware2Transfer(unittest.TestCase):
         self.assertEqual(device.calls[1][1][0:2], [0x36, 0x01])
 
     def test_the_frame_is_handed_over_whole_without_a_copy(self):
-        """Goal: liquidctl rebuilt the frame as a python list of ints for every chunk of
-        every send, and it sent twice. Method: capture what the write was given."""
+        """liquidctl rebuilt the frame as a python list of ints for every chunk of every send, and
+        it sent twice.
+        """
         device = self._kraken(primed=True)
         written = []
         device._bulk_write = written.append
@@ -1036,8 +975,9 @@ class TestFirmware2Transfer(unittest.TestCase):
         )
 
     def test_the_frame_is_chunked_at_the_connections_transfer_size(self):
-        """Goal: this path shares the transfer sizing the rotation uses, including the fall
-        back a timeout triggers. Method: send at liquidctl's own 512 bytes."""
+        """This path shares the transfer sizing the rotation uses, including the fall back a timeout
+        triggers.
+        """
         device = self._kraken(primed=True)
         device.bulk_buffer_size = 512
 
@@ -1048,8 +988,9 @@ class TestFirmware2Transfer(unittest.TestCase):
         self.assertEqual(b"".join(chunks), self.FRAME_FW2)
 
     def test_a_transfer_that_failed_leaves_the_next_frame_doubled(self):
-        """Goal: priming records that the device has had its second transfer, so a send that
-        never landed must not count as one. Method: time the frame write out."""
+        """Priming records that the device has had its second transfer, so a send that never landed
+        must not count as one.
+        """
         device = self._kraken()
         device._bulk_write = mock.Mock(side_effect=main.Timeout())
 
@@ -1077,15 +1018,14 @@ class TestGifSupportIsReported(unittest.TestCase):
             )
 
     def test_the_same_model_on_firmware_1_can(self):
-        """Goal: liquidctl gates on the firmware major as well as the model. Method: the same
-        product id one major earlier."""
+        """liquidctl gates on the firmware major as well as the model."""
         with mock.patch.object(main, "KrakenZ3", FakeKraken):
             self.assertIs(main.lcd_gif_supported(self._kraken(0x300E, (1, 8, 0))), True)
 
     def test_another_model_on_firmware_2_can(self):
-        """Goal: a 2024 model on a 2.x firmware takes liquidctl's ordinary path, where gifs
-        work, so keying off the firmware alone would take the mode away from it. Method: a
-        different product id at the refusing firmware."""
+        """A 2024 model on a 2.x firmware takes liquidctl's ordinary path, where gifs work, so
+        keying off the firmware alone would take the mode away from it.
+        """
         with mock.patch.object(main, "KrakenZ3", FakeKraken):
             self.assertIs(main.lcd_gif_supported(self._kraken(0x3014, (2, 0, 0))), True)
 
@@ -1093,8 +1033,9 @@ class TestGifSupportIsReported(unittest.TestCase):
         self.assertIsNone(main.lcd_gif_supported(self._kraken(0x300E, (2, 0, 0))))
 
     def test_an_unread_firmware_answers_nothing(self):
-        """Goal: reporting "no gifs" from a firmware that was never read would take the mode
-        away on a guess. Method: the refusing model with `_fw` never populated."""
+        """Reporting "no gifs" from a firmware that was never read would take the mode away on a
+        guess.
+        """
         with mock.patch.object(main, "KrakenZ3", FakeKraken):
             self.assertIsNone(main.lcd_gif_supported(self._kraken(0x300E, None)))
 
@@ -1123,8 +1064,6 @@ class TestGifUnsupportedIsExplained(unittest.TestCase):
         self.assertEqual(len(explained), 1, captured.output)
 
     def test_a_refusal_that_is_not_about_gifs_is_not_explained_away(self):
-        """Goal: the message names gifs specifically, so it must not appear for another mode's
-        refusal. Method: refuse a static image."""
         device = FakeKraken({})
 
         def refuse(self, channel, mode, value, **kwargs):

@@ -33,12 +33,12 @@ const _: () = assert!(GROWTH_BYTES > 4096);
 const READS_PER_YIELD: u8 = 4;
 const _: () = assert!(READS_PER_YIELD > 0);
 
-/// Reads a signal may interrupt before a read of the file gives up.
+/// Above `INTERRUPTED_READ_ATTEMPTS`: a proc file takes many `read` calls, so more chances to be
+/// interrupted.
 const MAX_INTERRUPTED_READS: u8 = 8;
 
 pub struct ProcFile {
     path: Box<Path>,
-    /// Bound on the buffer, from what the caller expects the file to hold.
     max_bytes: usize,
     /// Opened on the first read and held from then on, so a read costs no open or close. A failed
     /// read drops it, so the next read opens the file fresh.
@@ -58,8 +58,6 @@ impl ProcFile {
         }
     }
 
-    /// Reads the whole file and hands its text to `parse`.
-    ///
     /// Reads are expected one at a time. An overlapping read still works, but grows a buffer of
     /// its own.
     ///
@@ -90,7 +88,6 @@ impl ProcFile {
         Ok(parsed?)
     }
 
-    /// Sizes the buffer for a file of `len` bytes, so reads do not grow it.
     pub fn reserve(&self, len: usize) {
         let mut buf = self.buf.borrow_mut();
         // One growth step of headroom lets the file run a little longer than it does now.
@@ -103,9 +100,8 @@ impl ProcFile {
     }
 }
 
-/// Reads an open file the kernel generates from memory into the caller's `buf`, and hands its text
-/// to `parse`. Yields to the runtime as `ProcFile` does, and once more after the file: these
-/// files are short, one read each, and a caller reads many in a row.
+/// Yields to the runtime as `ProcFile` does, and once more after the file: these files are short,
+/// one read each, and a caller reads many in a row.
 ///
 /// For a caller holding many such files, such as other processes' fdinfo, that shares one buffer
 /// between them rather than keeping one per file. `buf` keeps its room between reads, so a read
@@ -129,8 +125,6 @@ pub async fn read_proc_held<T>(
     Ok(parsed?)
 }
 
-/// Reads `file` from its start into `buf`, yielding to the runtime every `READS_PER_YIELD`
-/// reads, and returns how many bytes the file held. Grows `buf` only when a read finds it full.
 async fn read_all(file: &File, buf: &mut Vec<u8>, max_bytes: usize) -> io::Result<usize> {
     let mut filled = 0;
     let mut reads_since_yield: u8 = 0;
@@ -140,12 +134,10 @@ async fn read_all(file: &File, buf: &mut Vec<u8>, max_bytes: usize) -> io::Resul
     loop {
         debug_assert!(filled <= buf.len());
         debug_assert!(buf.len() <= max_bytes);
-        // Full: the file may hold more, so make room before asking for it.
         if filled == buf.len() {
             if buf.len() >= max_bytes {
                 return Err(ErrorKind::FileTooLarge.into());
             }
-            // One growth step, never past the bound.
             let size = (buf.len() + GROWTH_BYTES).min(max_bytes);
             grow_to(buf, size);
         }
@@ -189,9 +181,6 @@ mod tests {
     use super::*;
     use crate::rt::poll_to_end;
 
-    /// Goal: a read returns exactly what the file holds now, across growth steps and after the
-    /// file shrinks. Method: a file longer than two growth steps, then the same file rewritten
-    /// shorter, read through one held descriptor.
     #[test]
     fn a_read_returns_the_whole_current_file() {
         crate::rt::test_runtime(async {
@@ -209,10 +198,6 @@ mod tests {
         });
     }
 
-    /// Goal: the runtime gets a turn every `READS_PER_YIELD` positional reads, so a long file
-    /// never holds the thread for its whole read, and a short one does not yield at all. Method:
-    /// poll the reads of a file that takes ten reads into an unsized buffer, and of one that
-    /// takes a single read, and count the polls.
     #[test]
     fn a_read_yields_every_few_positional_reads() {
         const LONG_BYTES: u32 = 150_000;
@@ -238,8 +223,6 @@ mod tests {
         assert_eq!(polls, 1);
     }
 
-    /// Goal: once sized, reads allocate nothing, the first one's open included. Method: reserve
-    /// for the file, then count the allocations of two reads.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_reserved_read_allocates_nothing() {
@@ -260,9 +243,6 @@ mod tests {
         assert_eq!(allocations, 0);
     }
 
-    /// Goal: held reads through a shared buffer allocate nothing once it has room, and each
-    /// returns only its own file. Method: read a longer file to size the buffer, then count the
-    /// allocations of reading a shorter, different file through it.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_held_read_through_a_sized_buffer_allocates_nothing() {
@@ -287,9 +267,7 @@ mod tests {
         assert_eq!(allocations, 0);
     }
 
-    /// Goal: a held read yields once after its file, so a caller reading many short files in a
-    /// row lets the runtime in between them. Method: poll the held read of a file that takes a
-    /// single read, which alone would not yield, and count the polls.
+    /// The file takes a single read, which alone would not yield.
     #[test]
     fn a_held_read_yields_once_after_its_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -305,8 +283,7 @@ mod tests {
         assert_eq!(polls, 2);
     }
 
-    /// Goal: a held read that fails is an error, and the shared buffer survives it. Method: read a
-    /// directory, which opens but cannot be read, through a buffer with room.
+    /// A directory opens but cannot be read.
     #[test]
     fn a_held_read_that_fails_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -319,9 +296,6 @@ mod tests {
         assert_eq!(buf.len(), 1024);
     }
 
-    /// Goal: a held file is read afresh each time, which is what lets a caller keep it open
-    /// across ticks. Method: read, rewrite the file in place, and read again through the same
-    /// descriptor.
     #[test]
     fn a_held_read_sees_the_files_current_contents() {
         let dir = tempfile::tempdir().unwrap();
@@ -338,8 +312,6 @@ mod tests {
         assert_eq!(second.unwrap(), "drm-engine-gfx:\t22 ns\n");
     }
 
-    /// Goal: a file larger than its bound is an error, not an unbounded buffer. Method: a 4 KiB
-    /// file read with a 1 KiB bound.
     #[test]
     fn a_file_past_its_bound_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -352,8 +324,6 @@ mod tests {
         assert!(read.is_err());
     }
 
-    /// Goal: a file that could not be opened is tried again on the next read. Method: read a
-    /// missing path, create it, read again.
     #[test]
     fn a_failed_open_is_retried_on_the_next_read() {
         let dir = tempfile::tempdir().unwrap();

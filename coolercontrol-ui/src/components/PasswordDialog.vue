@@ -63,13 +63,12 @@ const passwdInput: Ref<string> = ref('')
 const confirmPasswdInput: Ref<string> = ref('')
 
 // Step 1 = verify current password, step 2 = set new password.
-// Skip step 1 when auto-filled or in login mode.
 const step: Ref<number> = ref(setPasswd && !autoFilledCurrentPasswd ? 1 : 2)
 
 const submitError: Ref<string | null> = ref(null)
 const submitting: Ref<boolean> = ref(false)
 
-// Track which fields have been interacted with so we don't show errors on a fresh dialog.
+// A fresh dialog shows no errors until a field is touched.
 const currentPasswdTouched = ref(autoFilledCurrentPasswd)
 const passwdTouched = ref(false)
 const confirmPasswdTouched = ref(false)
@@ -98,7 +97,7 @@ const formIsInvalid = (): boolean => {
 }
 
 const closeAndProcess = async (): Promise<void> => {
-    // Force-touch all fields so validation icons appear if anything is wrong.
+    // So submitting shows the validation icons of untouched fields.
     currentPasswdTouched.value = true
     passwdTouched.value = true
     confirmPasswdTouched.value = true
@@ -190,7 +189,6 @@ nextTick(async () => {
             {{ step }} / 2
         </div>
 
-        <!-- Step 1: current password -->
         <template v-if="step === 1">
             <input type="text" autocomplete="username" value="CCAdmin" hidden aria-hidden="true" />
             <div class="mt-6 mb-1">
@@ -220,7 +218,6 @@ nextTick(async () => {
             </div>
         </template>
 
-        <!-- Step 2: new password + confirm -->
         <template v-if="step === 2">
             <input type="text" autocomplete="username" value="CCAdmin" hidden aria-hidden="true" />
             <div class="mt-6 mb-1">

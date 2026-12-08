@@ -37,12 +37,10 @@ enum BackupMessage {
     },
 }
 
-/// The backups and where they are kept.
 pub struct BackupList {
     pub directory: PathBuf,
     /// Manual and automatic, newest first.
     pub backups: Vec<BackupInfo>,
-    /// A backup is restored at the next start.
     pub restore_pending: bool,
 }
 
@@ -88,8 +86,7 @@ impl ApiActor<BackupMessage> for BackupActor {
     }
 }
 
-/// Cloneable handle for listing and taking config backups. Only a sender, since
-/// `AppState` is cloned for every request.
+/// Only a sender, since `AppState` is cloned for every request.
 ///
 /// Capacity 1: backups are taken by hand, so a burst of requests queues on the
 /// send rather than piling up work.
@@ -124,7 +121,6 @@ impl BackupHandle {
         Ok(rx.await?)
     }
 
-    /// Takes a manual backup now.
     pub async fn create(&self) -> Result<BackupInfo> {
         let (tx, rx) = oneshot::channel();
         let _ = self
@@ -134,7 +130,6 @@ impl BackupHandle {
         rx.await?
     }
 
-    /// Stages the backup `name` to be restored at the next start.
     pub async fn stage_restore(&self, name: String) -> Result<(), StageRestoreError> {
         let (tx, rx) = oneshot::channel();
         let _ = self
@@ -148,7 +143,7 @@ impl BackupHandle {
             .map_err(|err| StageRestoreError::Failed(err.into()))?
     }
 
-    /// Drops a staged restore. Returns whether one was waiting.
+    /// Returns whether one was waiting.
     pub async fn cancel_restore(&self) -> Result<bool> {
         let (tx, rx) = oneshot::channel();
         let _ = self

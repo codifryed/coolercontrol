@@ -1,12 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * The control state a fan or pump page works in: how the daemon drives the
- * channel right now, the values the page edits, and the apply flow that writes
- * them back.
- */
-
 import { storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import {
@@ -110,7 +104,6 @@ export function useChannelControl(deviceUID: UID, channelName: string) {
         settingsStore.profiles.find((profile) => profile.uid === selectedProfileUID.value),
     )
 
-    // channels (other than this one) also driven by the selected profile
     const sharedChannels = computed<Array<{ deviceUID: UID; channelName: string }>>(() => {
         if (selectedProfileUID.value == null) return []
         const users: Array<{ deviceUID: UID; channelName: string }> = []
@@ -157,9 +150,8 @@ export function useChannelControl(deviceUID: UID, channelName: string) {
         return daemonSetting.value?.profile_uid !== selectedProfileUID.value
     })
 
-    // Everything apply would write. A control mode is chosen on the page and
-    // only reaches the daemon on apply, so this is also what makes leaving the
-    // page a loss.
+    // A control mode only reaches the daemon on apply, so this is also what makes
+    // leaving the page a loss.
     const isDirty = computed<boolean>(() => {
         if (!controllable.value) return false
         if (controlMode.value === 'automatic') {

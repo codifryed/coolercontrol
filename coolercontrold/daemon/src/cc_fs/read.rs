@@ -20,8 +20,6 @@ pub const SYSFS_VALUE_MAX_BYTES: usize = 64;
 pub const INTERRUPTED_READ_ATTEMPTS: u8 = 3;
 const _: () = assert!(INTERRUPTED_READ_ATTEMPTS > 0);
 
-/// Whether a failed read should be re-issued, given the attempts left after this one.
-///
 /// Only `EINTR`, deliberately. This is the per-tick path: a device that is merely slow must not
 /// pay a doubled read every tick, which is what the detection re-probe and its wider
 /// `cc_fs::is_transient` set are for.
@@ -29,8 +27,6 @@ pub fn should_reissue(attempts_left: u8, err: &Error) -> bool {
     attempts_left > 0 && err.kind() == ErrorKind::Interrupted
 }
 
-/// Records that an interrupted read is going round again, so a debug log shows the retry rather
-/// than only the eventual failure.
 pub fn log_reissue(path: &Path, attempts_left: u8) {
     debug!(
         "sysfs read at {} was interrupted, re-issuing ({attempts_left} of \
@@ -39,8 +35,6 @@ pub fn log_reissue(path: &Path, attempts_left: u8) {
     );
 }
 
-/// Records that the attempts are spent, so the caller's own message is not the first hint that
-/// anything was retried.
 pub fn log_reissue_exhausted(path: &Path) {
     debug!(
         "sysfs read at {} still interrupted after {INTERRUPTED_READ_ATTEMPTS} attempts, giving up",
@@ -48,8 +42,8 @@ pub fn log_reissue_exhausted(path: &Path) {
     );
 }
 
-/// One sysfs value in a fixed stack buffer. Avoids the per-read heap ceremony of `read_sysfs`
-/// (Vec growth + UTF-8 pass + String) on the per-tick sensor path.
+/// A fixed stack buffer avoids the per-read heap work of `read_sysfs` (Vec growth, UTF-8 pass,
+/// String) on the per-tick sensor path.
 #[derive(Debug)]
 pub struct SysfsValue {
     buf: [u8; SYSFS_VALUE_MAX_BYTES],
@@ -57,27 +51,23 @@ pub struct SysfsValue {
 }
 
 impl SysfsValue {
-    /// Exactly the bytes read from the file.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         debug_assert!(self.len <= SYSFS_VALUE_MAX_BYTES);
         &self.buf[..self.len]
     }
 
-    /// The value bytes with ascii whitespace trimmed from both ends.
     #[must_use]
     pub fn trimmed(&self) -> &[u8] {
         self.as_bytes().trim_ascii()
     }
 
-    /// The trimmed value as UTF-8. Non-UTF-8 contents error as `InvalidData`.
     pub fn trimmed_str(&self) -> Result<&str> {
         std::str::from_utf8(self.trimmed())
             .map_err(|err| Error::new(ErrorKind::InvalidData, err.to_string()).into())
     }
 
-    /// Trims and parses the value. Errors are `InvalidData` `io::Error`s, matching the previous
-    /// `check_parsing_*` helpers so caller downcasts keep working. A full buffer errors: the
+    /// Errors are `InvalidData` `io::Error`s, which callers downcast for. A full buffer errors: the
     /// value may be cut off and must not parse to a wrong number.
     pub fn parse<T: FromStr>(&self) -> Result<T>
     where
@@ -116,14 +106,12 @@ impl SysfsValue {
         }
     }
 
-    /// Wraps a filled read buffer. `len` is the byte count the read reported.
     #[must_use]
     pub fn from_read(buf: [u8; SYSFS_VALUE_MAX_BYTES], len: usize) -> Self {
         assert!(len <= SYSFS_VALUE_MAX_BYTES);
         Self { buf, len }
     }
 
-    /// Test-only constructor so pure parsing tests need no file round-trip.
     #[cfg(test)]
     #[must_use]
     pub fn from_bytes(contents: &[u8]) -> Self {
@@ -137,17 +125,14 @@ impl SysfsValue {
     }
 }
 
-/// Reads one small sysfs value into a fixed stack buffer, on the blocking pool.
-///
 /// Contents beyond `SYSFS_VALUE_MAX_BYTES` are cut off; `SysfsValue::parse` rejects a full buffer.
-/// The daemon's own reads go through a device worker; this serves the inline `DeviceIo` tests use.
+/// Serves `DeviceIo::Inline`: tests, and devices whose IO worker did not start.
 pub async fn read_sysfs_value(path: impl AsRef<Path>) -> Result<SysfsValue> {
     let path = path.as_ref().to_path_buf();
     rt::spawn_blocking(move || read_sysfs_value_blocking(&path)).await?
 }
 
-/// Reads one small sysfs value into a fixed stack buffer, as blocking calls, for a device's IO
-/// thread, which has no runtime.
+/// Blocking, for a device's IO thread, which has no runtime.
 pub fn read_sysfs_value_blocking(path: &Path) -> Result<SysfsValue> {
     let file = std::fs::File::open(path)?;
     let mut buf = [0u8; SYSFS_VALUE_MAX_BYTES];
@@ -194,8 +179,6 @@ pub fn read_bytes_blocking(path: &Path) -> Result<Vec<u8>> {
     Ok(contents)
 }
 
-/// One blocking `pread`, re-issued while `should_reissue` allows, spending from `attempts`.
-///
 /// An interrupted `pread` read nothing, so it is re-issued at once.
 ///
 /// # Errors
@@ -231,8 +214,6 @@ pub fn pread_reissuing(
     }
 }
 
-/// Reads the entire contents of a sysfs file into a UTF-8 encoded string.
-///
 /// Tests only, to check what a write left behind: the daemon's own text reads (names, labels,
 /// serials) go through a device worker, `DeviceIo::read_text`.
 #[cfg(test)]
@@ -240,40 +221,24 @@ pub async fn read_sysfs(path: impl AsRef<Path>) -> Result<String> {
     Ok(tokio::fs::read_to_string(path).await?)
 }
 
-/// Reads the entire contents of a text file into a UTF-8 encoded string.
-///
-/// Returns an error if the file cannot be opened or read, or if the contents are not valid UTF-8.
 pub async fn read_txt(path: impl AsRef<Path>) -> Result<String> {
     Ok(tokio::fs::read_to_string(path).await?)
 }
 
-/// For small sysfs attributes that are not valid UTF-8, so cannot go through `read_sysfs`.
-/// SCSI VPD page 0x80 is the motivating case: it opens with `0x80`, an invalid lead byte.
 pub async fn read_bytes(path: impl AsRef<Path>) -> Result<Vec<u8>> {
     Ok(tokio::fs::read(path).await?)
 }
 
-/// Reads the entire contents of a file into a vector of bytes. Tailored for reading images, which
-/// are typically larger than other files.
-///
-/// Returns an error if the file cannot be opened or read.
 pub async fn read_image(path: impl AsRef<Path>) -> Result<Vec<u8>> {
     Ok(tokio::fs::read(path).await?)
 }
 
-/// Reads the contents of a directory.
-///
-/// Returns an iterator over the entries of the directory at `path`, or an error if `path` is not a
-/// directory or any I/O fails. As a wrapper for `std::fs::read_dir` it should be called sparingly,
-/// but is generally very fast and only used during application startup.
+/// Sync `std::fs` wrapper: call it sparingly.
 pub fn read_dir(path: impl AsRef<Path>) -> Result<ReadDir> {
     Ok(std::fs::read_dir(path)?)
 }
 
-/// Reads a symbolic link, returning the path it points to.
-///
-/// Sync `std::fs` wrapper. Used by the AMD DRM fdinfo scan to resolve `/proc/<pid>/fd` entries to
-/// their targets.
+/// Sync `std::fs` wrapper: call it sparingly.
 pub fn read_link(path: impl AsRef<Path>) -> Result<PathBuf> {
     Ok(std::fs::read_link(path)?)
 }
@@ -284,11 +249,8 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     use std::ops::Not;
 
-    /// Goal: an interrupted read must be re-issued. A `pread` interrupted by a signal whose handler
-    /// lacks `SA_RESTART` returns `EINTR` for a read the kernel aborted before it produced
-    /// anything, so giving up loses a sensor value that was never actually read. Method:
-    /// exercise the policy directly; a real `EINTR` needs a driver that sleeps interruptibly
-    /// inside its sysfs read and cannot be produced from a regular file.
+    /// A real `EINTR` needs a driver that sleeps interruptibly inside its sysfs read and cannot be
+    /// produced from a regular file, so this exercises the policy directly.
     #[test]
     fn an_interrupted_read_is_reissued_while_attempts_remain() {
         let interrupted = Error::from(ErrorKind::Interrupted);
@@ -296,17 +258,12 @@ mod tests {
         assert!(should_reissue(1, &interrupted));
     }
 
-    /// Goal: the re-issue must be bounded, or a persistently interrupted read spins forever on
-    /// the per-tick path. Method: spend the last attempt and assert the policy gives up.
     #[test]
     fn the_last_attempt_does_not_reissue() {
         let interrupted = Error::from(ErrorKind::Interrupted);
         assert!(should_reissue(0, &interrupted).not());
     }
 
-    /// Goal: only `EINTR`. A slow or absent device must not pay a doubled read every tick; the
-    /// one-shot detection re-probe is what covers the wider transient set. Method: one error per
-    /// kind these sysfs paths actually see.
     #[test]
     fn other_failures_are_not_reissued() {
         for kind in [
@@ -325,9 +282,6 @@ mod tests {
         }
     }
 
-    /// Goal: a one-shot attribute read on a worker returns the whole file, past what a
-    /// `SysfsValue` holds, binary bytes included. Method: read back a multi-line text file longer
-    /// than `SYSFS_VALUE_MAX_BYTES`, a file holding a non-UTF-8 byte, and one exactly at the cap.
     #[test]
     fn a_blocking_attribute_read_returns_the_whole_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -351,8 +305,6 @@ mod tests {
         );
     }
 
-    /// Goal: the read is bounded, and a missing file is an error rather than empty contents.
-    /// Method: read a file one byte past the cap, and a path that does not exist.
     #[test]
     fn a_blocking_attribute_read_refuses_past_the_cap() {
         let dir = tempfile::tempdir().unwrap();
@@ -372,11 +324,6 @@ mod tests {
         );
     }
 
-    /// Goal: `read_sysfs` must return EXACTLY the file's bytes, no stale/garbage tail. A wrong
-    /// length leaves trailing bytes that break numeric parsing ("invalid digit found in string").
-    /// Method: write a longer value first, then shorter ones, and read each back asserting exact
-    /// equality. A reused buffer with bad length tracking would leak the longer value's tail into a
-    /// later short read.
     #[test]
     fn read_sysfs_returns_exact_contents() {
         crate::rt::test_runtime(async {
@@ -403,11 +350,9 @@ mod tests {
         });
     }
 
-    /// Goal: reading a real sysfs file (kernfs, reports size 4096, generated per read) must return
-    /// only its actual bytes. This reproduces the live-daemon corruption that regular tempfiles do
-    /// not. Method: find a readable numeric hwmon input and assert the value parses cleanly and is
-    /// short. Skips when /sys has no readable hwmon input (e.g. a CI sandbox). Gated because its
-    /// coverage varies with the build host's hwmon; CI runs it via `--features gated-tests`.
+    /// A real sysfs file (kernfs) reports size 4096 and is generated per read, which a regular
+    /// tempfile does not reproduce. Skips when /sys has no readable hwmon input (e.g. a CI sandbox).
+    /// Gated because its coverage varies with the build host's hwmon.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn read_sysfs_real_file_has_no_stale_tail() {
@@ -431,15 +376,11 @@ mod tests {
         });
     }
 
-    /// Goal: concurrent `read_sysfs` calls (as the hwmon hot path does each tick) must each return
-    /// their own file's bytes. Method: fan many simultaneous reads of distinct, varied-length files
-    /// through a moro scope and assert exact content, which catches cross-contamination between
-    /// in-flight completion-based reads.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn read_sysfs_concurrent_reads_are_not_cross_contaminated() {
         crate::rt::test_runtime(async {
-            const N: usize = 256; // many reads in flight at once
+            const N: usize = 256;
             let dir = tempfile::tempdir().unwrap();
             let mut expected = Vec::with_capacity(N);
             for i in 0..N {
@@ -471,9 +412,6 @@ mod tests {
         });
     }
 
-    /// Goal: `read_sysfs_value` must return EXACTLY the file's bytes, no stale/garbage tail.
-    /// Method: same case table as the `read_sysfs` test; a fill loop with bad length tracking
-    /// would leak a longer value's tail into a later short read.
     #[test]
     fn read_sysfs_value_returns_exact_contents() {
         crate::rt::test_runtime(async {
@@ -500,10 +438,7 @@ mod tests {
         });
     }
 
-    /// Goal: `SysfsValue::parse` must trim ascii whitespace and parse into every numeric type the
-    /// hwmon path uses, and reject junk as `InvalidData`. Method: a positive case table over the
-    /// migrated target types, then negative cases (empty file, garbage, non-UTF-8) asserting the
-    /// io error kind that `is_kernel_refusal`-style downcasts rely on.
+    /// Callers downcast for the `InvalidData` io error kind.
     #[test]
     fn read_sysfs_value_parse_trims_and_types() {
         crate::rt::test_runtime(async {
@@ -545,9 +480,8 @@ mod tests {
         });
     }
 
-    /// Goal: values at the buffer boundary must behave predictably: 63 bytes parses, a full
-    /// buffer (64 or more bytes in the file) is rejected as possibly truncated instead of parsing
-    /// a cut-off number. Method: files of exactly 63, 64, and 100 bytes.
+    /// Each case adds a newline: 62 digits is 63 bytes and parses, while 64 or more bytes fill the
+    /// buffer and are rejected as possibly truncated.
     #[test]
     fn read_sysfs_value_boundary_lengths() {
         crate::rt::test_runtime(async {
@@ -572,10 +506,6 @@ mod tests {
         });
     }
 
-    /// Goal: the blocking reader serves the device threads' one-shot reads, so it must return
-    /// exactly what `read_sysfs_value` returns, at the buffer boundary and for a missing file.
-    /// Method: read short, boundary and oversize files through both readers and compare bytes,
-    /// then read a missing path through both and compare error kinds.
     #[test]
     fn read_sysfs_value_blocking_matches_the_async_reader() {
         crate::rt::test_runtime(async {
@@ -607,9 +537,8 @@ mod tests {
         });
     }
 
-    /// Goal: a missing file must surface `io::ErrorKind::NotFound` through the anyhow chain.
-    /// `verify_file_exists` (custom sensors) and the kernel-refusal check (fans) downcast for it.
-    /// Method: read a nonexistent path and walk the error chain.
+    /// `verify_file_exists` (custom sensors) and the kernel-refusal check (fans) downcast for
+    /// `NotFound`.
     #[test]
     fn read_sysfs_value_notfound_downcasts() {
         crate::rt::test_runtime(async {
@@ -626,14 +555,12 @@ mod tests {
         });
     }
 
-    /// Goal: concurrent `read_sysfs_value` calls (as the hwmon hot path does each tick) must each
-    /// return their own file's bytes. Stack buffers make cross-contamination impossible by
-    /// construction, but this guards the fan-out. Method: port of the `read_sysfs` fan-out test.
+    /// Stack buffers make cross-contamination impossible by construction; this guards the fan-out.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn read_sysfs_value_concurrent_reads_are_not_cross_contaminated() {
         crate::rt::test_runtime(async {
-            const N: usize = 256; // many reads in flight at once
+            const N: usize = 256;
             let dir = tempfile::tempdir().unwrap();
             let mut expected = Vec::with_capacity(N);
             for i in 0..N {
@@ -665,9 +592,7 @@ mod tests {
         });
     }
 
-    /// Goal: reading a real sysfs file (kernfs, reports size 4096, generated per read) must
-    /// return only its actual bytes through the fixed-buffer path. Method and gating identical to
-    /// the `read_sysfs` variant above.
+    /// Gated and skipping as `read_sysfs_real_file_has_no_stale_tail`.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn read_sysfs_value_real_file_has_no_stale_tail() {

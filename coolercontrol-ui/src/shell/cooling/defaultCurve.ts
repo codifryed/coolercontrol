@@ -1,15 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * The curve a new Graph profile starts from: a straight ramp across the temp
- * source's usable range, from off to full.
- *
- * One definition, because the profile editor and the new-profile wizard both
- * open on it and must agree about what a new profile is.
- */
+// One definition, because the profile editor and the new-profile wizard both
+// open on it and must agree about what a new profile is.
 
-/** Point count, when the device's own limits leave room for it. */
 const PREFERRED_POINTS = 5
 
 /** The editors' default temp axis, which is what a placeholder curve spans. */
@@ -21,7 +15,6 @@ const round = (value: number, precision: number): number => {
     return Math.round(value * multiplier) / multiplier
 }
 
-/** Evenly spaced values from start to stop, inclusive of both ends. */
 function lineSpace(
     startValue: number,
     stopValue: number,
@@ -36,11 +29,7 @@ function lineSpace(
     return values
 }
 
-/**
- * `tempMin`/`tempMax` are the temp source device's range, already clamped to
- * the axis the caller draws. `profileMinLength`/`profileMaxLength` are that
- * device's own limits on how many points a profile may carry.
- */
+/** `tempMin`/`tempMax` arrive already clamped to the axis the caller draws. */
 export function defaultGraphCurve(
     tempMin: number,
     tempMax: number,
@@ -57,10 +46,8 @@ export function defaultGraphCurve(
 }
 
 /**
- * The curve an editor draws before a temp source has been chosen: the same ramp
- * across the default axis, since no device has named a range or a point limit
- * yet. A placeholder still has to land on the chart, so it stays inside the axis
- * the editor opens with.
+ * Before a temp source is chosen no device has named a range or a point limit,
+ * so the ramp spans the axis the editor opens with.
  */
 export function placeholderGraphCurve(): Array<[number, number]> {
     return defaultGraphCurve(

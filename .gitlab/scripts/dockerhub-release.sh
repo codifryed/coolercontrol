@@ -71,7 +71,6 @@ echo "Published ${IMAGE}@${digest} as ${RELEASE_TAGS}"
 # not a broken release.
 repository="${IMAGE#*/}"
 response=$(mktemp)
-# report_failure STEP: the failed call's status and the start of its response body.
 report_failure() {
     echo "Docker Hub $1 failed (HTTP ${status}):"
     head -c 300 "${response}" || true

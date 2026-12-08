@@ -39,8 +39,8 @@ struct WriteFailureLog {
 }
 
 impl WriteFailureLog {
-    /// Records a failed write. Returns `true` when this failure starts a new run and should be
-    /// logged, `false` while a run for this channel is already in progress.
+    /// Returns `true` when this failure starts a new run and should be logged, `false` while a
+    /// run for this channel is already in progress.
     ///
     /// A run repeats on every tick, so it is found by borrowed lookups; keys are copied only when
     /// a run starts.
@@ -58,8 +58,8 @@ impl WriteFailureLog {
         true
     }
 
-    /// Records a successful write. Returns `true` when this ends a run and recovery should be
-    /// logged, `false` when the channel was not failing.
+    /// Returns `true` when this ends a run and recovery should be logged, `false` when the
+    /// channel was not failing.
     ///
     /// Borrowed lookups throughout: this runs on every successful write on every tick, so it must
     /// not allocate a key to discover that nothing is wrong.
@@ -84,10 +84,8 @@ struct ProcessorCollection {
     fun_std_post: FunctionStandardPostProcessor,
 }
 
-/// This is the commander for Graph Profile Processing.
-/// This enables the use of a scheduler to automatically set the speed on devices in relation to
-/// temperature sources that are not supported on the device itself.
-/// For ex. Fan and Pump controls based on CPU Temp,
+/// Schedules speeds on devices in relation to temperature sources that are not supported on
+/// the device itself. For ex. Fan and Pump controls based on CPU Temp,
 /// or profile speed settings for devices that only support fixed speeds.
 pub struct GraphProfileCommander {
     all_devices: AllDevices,
@@ -95,8 +93,7 @@ pub struct GraphProfileCommander {
     scheduled_settings: RefCell<HashMap<Rc<NormalizedGraphProfile>, HashSet<ScheduledChannel>>>,
     config: Rc<Config>,
     processors: ProcessorCollection,
-    /// The last calculated Option<Duty> for each Graph Profile.
-    /// This allows other Profiles to use the output of a Graph Profile.
+    /// Lets other Profiles use the output of a Graph Profile.
     pub process_output_cache: RefCell<HashMap<ProfileUID, Option<Duty>>>,
     calibration_store: Rc<CalibrationStore>,
     fan_state_map: Rc<FanStateMap>,
@@ -184,7 +181,7 @@ impl GraphProfileCommander {
     }
 
     pub fn clear_channel_setting(&self, device_uid: &DeviceUID, channel_name: &str) {
-        // the mix commander will have multiple profiles for the same channel, so we need a Vec:
+        // The mix commander schedules multiple profiles for the same channel.
         let mut profiles_to_remove = HashSet::new();
         let device_channel_setting = DeviceChannelProfileSetting::Graph {
             // device_uid and channel_name are used to identify the setting, the
@@ -215,7 +212,6 @@ impl GraphProfileCommander {
             .retain(|profile, _| profiles_to_remove.contains(&profile.profile_uid).not());
     }
 
-    /// This method processes all scheduled profiles and updates the output cache.
     /// This should be called first and only once per update cycle.
     pub fn process_all_profiles(&self) {
         let mut output_cache_lock = self.process_output_cache.borrow_mut();
@@ -227,8 +223,6 @@ impl GraphProfileCommander {
         }
     }
 
-    /// Applies the speed of all devices that have a scheduled Graph Profile setting.
-    /// Normally triggered by a loop/timer.
     pub fn update_speeds<'s>(&'s self, scope: &'s Scope<'s, 's, Result<()>>) {
         let mut duties = self.duty_buffer.take();
         self.collect_processed_outputs(&mut duties);
@@ -263,7 +257,6 @@ impl GraphProfileCommander {
         .await;
     }
 
-    /// Collects the processed outputs for all scheduled Graph Profiles into `duties`.
     fn collect_processed_outputs(&self, duties: &mut Vec<ChannelDuty>) {
         let settings = self.scheduled_settings.borrow();
         for (normalized_profile, device_channels) in settings.iter() {
@@ -306,15 +299,8 @@ impl GraphProfileCommander {
         .return_processed_duty()
     }
 
-    /// Sets the speed of a device. This is normally called by the `update_speeds` method
-    /// from various Commanders. This keeps this logic in one place.
-    ///
-    /// The user-facing `duty_to_set` is routed through `calibration::dispatch`,
-    /// which applies the per-channel true-duty mapping (and kick-then-settle
-    /// orchestration) for calibrated smooth channels and passes through
-    /// uncalibrated channels unchanged. The writer is looked up from the
-    /// pre-built `duty_writers_by_type` cache so the hot path has no clones or
-    /// allocations.
+    /// The writer is looked up from the pre-built `duty_writers_by_type` cache so the hot path
+    /// has no clones or allocations.
     ///
     /// The duty is logged after the write, because only the dispatch knows
     /// which device duty a calibrated channel was given.
@@ -478,7 +464,6 @@ mod tests {
         (commander, device_uids.remove(0), failing)
     }
 
-    /// A commander over `device_count` hwmon devices written through `repo`, and their UIDs.
     fn commander_over_hwmon_devices(
         device_count: u8,
         repo: StubRepo,
@@ -508,7 +493,6 @@ mod tests {
         (commander, device_uids)
     }
 
-    /// One graph-scheduled channel's duty on `device_uid`.
     fn graph_duty(device_uid: &UID, channel_name: &str, duty: Duty) -> ChannelDuty {
         let channel = DeviceChannelProfileSetting::Graph {
             device_uid: device_uid.clone(),
@@ -519,8 +503,6 @@ mod tests {
 
     #[test]
     fn every_duty_of_a_tick_is_written() {
-        // Goal: a tick writes each of its duties once, whichever device it is on. Method: apply
-        // two duties on one device and one on another, then count the writes.
         let written = Rc::new(Cell::new(0));
         let repo = StubRepo {
             written: Rc::clone(&written),
@@ -540,9 +522,8 @@ mod tests {
 
     #[test]
     fn devices_are_written_at_the_same_time() {
-        // Goal: a device whose write waits holds up no other device. Method: each device's
-        // write waits at one barrier for two; written one device after the other, the first
-        // would wait forever.
+        // Each device's write waits at one barrier for two; written one device after the other,
+        // the first would wait forever.
         crate::rt::test_runtime(async {
             let written = Rc::new(Cell::new(0));
             let repo = StubRepo {
@@ -565,9 +546,8 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn applying_a_ticks_duties_allocates_once_plus_one_per_write() {
-        // Goal: writing a tick's duties costs one allocation for the join, whatever the device
-        // count, plus the repository's boxed future per write. Method: apply three duties over
-        // two devices once to warm the writer, then count a second apply.
+        // One allocation for the join, whatever the device count, plus the repository's boxed
+        // future per write. The first apply warms the writer.
         let repo = StubRepo::new(DeviceType::Hwmon);
         let (commander, device_uids) = commander_over_hwmon_devices(2, repo);
         let mut duties = vec![
@@ -586,9 +566,7 @@ mod tests {
 
     #[test]
     fn a_skipped_dispatch_does_not_end_a_run_of_failures() {
-        // Goal: a channel under diagnosis takes no write, so a dispatch that skips it says nothing
-        // about whether writes work again.
-        // Method: start a failure run, skip a dispatch under diagnosis, then let a write through.
+        // A channel under diagnosis takes no write, so its dispatch is skipped.
         crate::rt::test_runtime(async {
             let (commander, device_uid, failing) = commander_with_toggle_writer();
             let is_failing = || {
@@ -609,7 +587,6 @@ mod tests {
             commander.set_device_speed(&device_uid, FAN, 40).await;
             assert!(is_failing());
 
-            // Negative space: a write that goes through still ends the run.
             commander.fan_state_map.set_under_diagnosis(key, false);
             failing.set(false);
             commander.set_device_speed(&device_uid, FAN, 40).await;
@@ -619,9 +596,6 @@ mod tests {
 
     #[test]
     fn a_run_of_failures_logs_once_and_recovery_logs_once() {
-        // Goal: the whole point of the gate. A device that stops answering fails every write on
-        // every tick; only the first failure and the recovery are worth a line.
-        // Method: many failures in a row, then a success, then more failures.
         let mut write_failure_log = WriteFailureLog::default();
         assert!(write_failure_log.record_failure(&DEVICE.to_string(), FAN));
         for _ in 0..1_000 {
@@ -630,15 +604,13 @@ mod tests {
                 .not());
         }
         assert!(write_failure_log.record_success(&DEVICE.to_string(), FAN));
-        // A new run after a recovery is a new episode and logs again.
         assert!(write_failure_log.record_failure(&DEVICE.to_string(), FAN));
     }
 
     #[test]
     fn each_channel_gets_its_own_run() {
-        // Goal: one channel failing must not silence another. A single channel can fail on its
-        // own while the rest of the device is fine, and per-device gating would hide that.
-        // Method: two channels on one device, failing and recovering independently.
+        // A single channel can fail on its own while the rest of the device is fine, and
+        // per-device gating would hide that.
         let mut write_failure_log = WriteFailureLog::default();
         assert!(write_failure_log.record_failure(&DEVICE.to_string(), FAN));
         assert!(write_failure_log.record_failure(&DEVICE.to_string(), PUMP));
@@ -649,22 +621,16 @@ mod tests {
 
     #[test]
     fn devices_do_not_share_channel_state() {
-        // Goal: two devices with identically named channels are tracked separately, which matters
-        // for the two identically named AIOs this gate was written for.
-        // Method: the same channel name failing on two different device UIDs.
+        // This gate was written for two identically named AIOs.
         let mut write_failure_log = WriteFailureLog::default();
         assert!(write_failure_log.record_failure(&DEVICE.to_string(), FAN));
         assert!(write_failure_log.record_failure(&OTHER_DEVICE.to_string(), FAN));
         assert!(write_failure_log.record_success(&DEVICE.to_string(), FAN));
-        // The other device is still failing, so its recovery is still pending.
         assert!(write_failure_log.record_success(&OTHER_DEVICE.to_string(), FAN));
     }
 
     #[test]
     fn a_success_with_nothing_failing_logs_nothing() {
-        // Goal: the negative space and the hot path. Nearly every write succeeds with nothing
-        // failing, and that must report no recovery.
-        // Method: successes against an empty log, and against a device that never failed.
         let mut write_failure_log = WriteFailureLog::default();
         assert!(write_failure_log
             .record_success(&DEVICE.to_string(), FAN)
@@ -680,8 +646,6 @@ mod tests {
 
     #[test]
     fn a_recovered_device_is_dropped_from_the_map() {
-        // Goal: the tracking map must not grow without bound over a long uptime; a device with no
-        // failing channels left carries no state. Method: fail then recover every channel.
         let mut write_failure_log = WriteFailureLog::default();
         write_failure_log.record_failure(&DEVICE.to_string(), FAN);
         write_failure_log.record_failure(&DEVICE.to_string(), PUMP);
@@ -694,8 +658,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_failure_in_a_run_allocates_nothing() {
-        // Goal: a device that keeps failing costs no allocation per tick. Method: start a run,
-        // then count a repeat.
         let mut write_failure_log = WriteFailureLog::default();
         let device_uid = DEVICE.to_string();
         assert!(write_failure_log.record_failure(&device_uid, FAN));
@@ -708,7 +670,6 @@ mod tests {
         assert_eq!(allocations, 0);
     }
 
-    /// Schedules graph profile `g1` on the commander's fan, with `output` as its latest duty.
     fn schedule_g1(commander: &GraphProfileCommander, device_uid: &UID, output: Option<Duty>) {
         let profile = Rc::new(NormalizedGraphProfile {
             profile_uid: "g1".to_string(),
@@ -730,8 +691,6 @@ mod tests {
 
     #[test]
     fn a_duty_to_set_is_collected_for_its_channel() {
-        // Goal: a collect carries the duty to set for its channel. Method: schedule one
-        // profile with an output and collect.
         let (commander, device_uid, _) = commander_with_toggle_writer();
         schedule_g1(&commander, &device_uid, Some(50));
         let mut duties = Vec::new();
@@ -744,8 +703,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn collecting_with_no_duty_to_set_allocates_nothing() {
-        // Goal: a tick with nothing to apply costs no allocation. Method: schedule one profile
-        // with no output and count the allocations of a collect.
         let (commander, device_uid, _) = commander_with_toggle_writer();
         schedule_g1(&commander, &device_uid, None);
         let mut duties = Vec::new();

@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Whether the browser is drawing its own chrome around the app. Kept out of
-// DeviceStore because this is a browser-platform question, not a daemon one.
+// Kept out of DeviceStore because this is a browser-platform question, not a daemon one.
 
 import { readonly, ref } from 'vue'
 
@@ -19,5 +18,4 @@ browserChromeQuery.addEventListener('change', (event) => {
     browserChrome.value = event.matches
 })
 
-/** True when the browser's own back button is on screen. */
 export const hasBrowserChrome = readonly(browserChrome)

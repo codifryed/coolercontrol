@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Refilling a device's per-tick status lists in place.
-
 use std::fmt::{self, Write};
 use std::ops::Not;
 
@@ -76,7 +74,6 @@ impl<'a> StatusRefill<'a> {
         debug_assert!(self.channels[self.channel_count - 1].name.is_empty().not());
     }
 
-    /// As `temp`, for a name formatted into the kept entry's own buffer.
     pub fn temp_fmt(&mut self, name: fmt::Arguments<'_>, temp: Temp) {
         debug_assert!(self.temp_count <= self.temps.len());
         if let Some(entry) = self.temps.get_mut(self.temp_count) {
@@ -96,17 +93,14 @@ impl<'a> StatusRefill<'a> {
         debug_assert!(self.temps[self.temp_count - 1].name.is_empty().not());
     }
 
-    /// This tick's channels so far.
     pub fn channels(&self) -> &[ChannelStatus] {
         &self.channels[..self.channel_count]
     }
 
-    /// This tick's temps, for a caller that must change them before they are kept.
     pub fn temps_mut(&mut self) -> &mut [TempStatus] {
         &mut self.temps[..self.temp_count]
     }
 
-    /// This tick's channels, for a caller that must change them before they are kept.
     pub fn channels_mut(&mut self) -> &mut [ChannelStatus] {
         &mut self.channels[..self.channel_count]
     }
@@ -121,7 +115,6 @@ impl Drop for StatusRefill<'_> {
     }
 }
 
-/// Writes `name` over `current`, in its allocation when it fits.
 fn rename(current: &mut String, name: &str) {
     if current != name {
         current.clear();
@@ -175,9 +168,6 @@ mod tests {
 
     #[test]
     fn a_refill_leaves_what_a_rebuild_would() {
-        // Goal: whatever was there before, the lists end as a rebuild from this tick's reports.
-        // Method: refill one pair through a full tick, a tick missing a middle channel and a temp,
-        // a tick with a new channel, and an empty tick, comparing each against a rebuild.
         let ticks: [(&[(&str, u32)], &[(&str, Temp)]); 4] = [
             (
                 &[("fan1", 900), ("fan2", 1200), ("fan3", 700)],
@@ -203,8 +193,6 @@ mod tests {
 
     #[test]
     fn a_refill_overwrites_every_value_of_a_kept_channel() {
-        // Goal: a kept entry carries nothing over from the last tick, so a field absent this tick
-        // is absent, not stale. Method: a channel with every field, then one with rpm alone.
         let mut channels = vec![ChannelStatus {
             name: "fan1".to_owned(),
             rpm: Some(900),
@@ -222,8 +210,6 @@ mod tests {
 
     #[test]
     fn channels_mut_covers_only_this_tick() {
-        // Goal: a caller adjusting this tick's channels cannot reach the ones about to be cut.
-        // Method: refill two of three kept channels and look at the slice.
         let mut channels = vec![
             rpm(1).to_status("fan1"),
             rpm(2).to_status("fan2"),
@@ -241,9 +227,6 @@ mod tests {
 
     #[test]
     fn a_formatted_name_matches_a_plain_one() {
-        // Goal: a channel named through `channel_fmt` ends as one named through `channel`, both
-        // when it is new and when it is written over another name. Method: format two fan names
-        // into empty lists, then over different names.
         let mut channels = Vec::new();
         let mut temps = Vec::new();
         for _ in 0..2 {
@@ -263,8 +246,6 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     #[test]
     fn a_warm_formatted_name_allocates_nothing() {
-        // Goal: formatting a name the entry already holds reuses its buffer. Method: refill a
-        // formatted name once to warm the list, then count a second refill.
         let mut channels = Vec::new();
         let mut temps = Vec::new();
         let refill_fans = |channels: &mut Vec<ChannelStatus>, temps: &mut Vec<TempStatus>| {
@@ -284,8 +265,6 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     #[test]
     fn a_refill_with_unchanged_names_allocates_nothing() {
-        // Goal: a tick reporting the same names in the same order as the last allocates nothing.
-        // Method: refill once to warm the lists, then count the allocations of a second refill.
         let channel_reports = [("fan1", 900), ("fan2", 1200)];
         let temp_reports = [("temp1", 40.0)];
         let mut channels = Vec::new();

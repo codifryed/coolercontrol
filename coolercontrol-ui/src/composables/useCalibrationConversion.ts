@@ -18,12 +18,9 @@ import { ErrorResponse } from '@/models/ErrorResponse.ts'
 import { fitProfileName } from '@/shell/cooling/profileNames.ts'
 import type { UID } from '@/models/Device.ts'
 
-/** Guards the numbered-suffix search so a name clash cannot spin. */
 const MAX_NAME_ATTEMPTS = 99
 
 /**
- * Forking a profile for one channel, with an optional calibration remap.
- *
  * Calibration does not change stored settings, it changes their meaning. A
  * point authored as device-duty 50 is reinterpreted as true-duty once the
  * channel is calibrated, and the dispatcher maps it back out through
@@ -78,7 +75,6 @@ export function useCalibrationConversion(
         return true
     }
 
-    /** `"Name (qualifier)"`, numbered when a profile already holds that name. */
     const uniqueName = (sourceName: string, qualifier: string): string => {
         const suffix = ` (${qualifier})`
         const taken = (name: string): boolean =>
@@ -93,9 +89,8 @@ export function useCalibrationConversion(
     }
 
     /**
-     * A plain fork is the same act as duplicating an entity, so it says so the
-     * same way, scoped to the channel it was made for. The channel alone is
-     * what tells two forks of one source apart.
+     * Named like a duplicate. The channel alone is what tells two forks of one
+     * source apart.
      */
     const forkName = (sourceName: string): string =>
         uniqueName(
@@ -104,15 +99,12 @@ export function useCalibrationConversion(
         )
 
     /**
-     * A converted fork is marked instead: the qualifier already makes the name
-     * unique, and it warns against the one mistake that matters, converting the
-     * same duties twice. The channel would only stutter, since profiles are
-     * usually named after the fan they were made for.
+     * The qualifier warns against converting the same duties twice. No channel:
+     * profiles are usually named after their fan, so it would only stutter.
      */
     const convertedName = (sourceName: string): string =>
         uniqueName(sourceName, t('layout.shell.coolingPage.convert.nameQualifier'))
 
-    /** The duties a conversion would remap, in the order they are stored. */
     const dutiesOf = (profile: Profile): Array<number> =>
         profile.p_type === ProfileType.Graph
             ? profile.speed_profile.map((point) => point[1])
@@ -129,11 +121,6 @@ export function useCalibrationConversion(
         profile.speed_fixed = duties[0]
     }
 
-    /**
-     * Deep-clones the source, saves the fork, and assigns it to this channel.
-     * `mappedDuties` (when given) replaces the cloned duties in place. The
-     * source is never touched, so an unwanted fork is just a delete.
-     */
     async function forkProfile(
         source: Profile,
         mappedDuties?: Array<number>,
@@ -210,7 +197,6 @@ export function useCalibrationConversion(
         })
     }
 
-    /** Forks the assigned profile with converted duties and assigns the fork. */
     async function convertProfile(source: Profile): Promise<Profile | undefined> {
         const duties = dutiesOf(source)
         // An empty curve has nothing to map, and the daemon rejects an
@@ -234,8 +220,8 @@ export function useCalibrationConversion(
     }
 
     /**
-     * Converts the channel's manual duty in place. A fixed duty belongs to the
-     * channel, not to a shared profile, so there is nothing to fork.
+     * A manual duty belongs to the channel, not to a shared profile, so there
+     * is nothing to fork.
      */
     async function convertManualDuty(duty: number): Promise<number | undefined> {
         const mapped = await deviceStore.daemonClient.mapCalibrationDuties(deviceUID, channelName, [

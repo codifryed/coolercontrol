@@ -96,7 +96,6 @@ pub struct DriveInfo {
     pub size_bytes: u64,
 }
 
-/// POST /stress-test/cpu/start
 pub async fn start_cpu(
     State(AppState {
         stress_test_handle, ..
@@ -110,7 +109,6 @@ pub async fn start_cpu(
         .map_err(|e| CCError::UserError { msg: e.to_string() })
 }
 
-/// POST /stress-test/cpu/stop
 pub async fn stop_cpu(
     State(AppState {
         stress_test_handle, ..
@@ -123,7 +121,6 @@ pub async fn stop_cpu(
         .map_err(|e| CCError::InternalError { msg: e.to_string() })
 }
 
-/// POST /stress-test/gpu/start
 pub async fn start_gpu(
     State(AppState {
         stress_test_handle, ..
@@ -137,7 +134,6 @@ pub async fn start_gpu(
         .map_err(|e| CCError::UserError { msg: e.to_string() })
 }
 
-/// GET /stress-test/gpus
 pub async fn list_gpus(
     State(AppState {
         stress_test_handle, ..
@@ -156,7 +152,6 @@ pub async fn list_gpus(
     Json(gpus)
 }
 
-/// POST /stress-test/gpu/stop
 pub async fn stop_gpu(
     State(AppState {
         stress_test_handle, ..
@@ -169,7 +164,6 @@ pub async fn stop_gpu(
         .map_err(|e| CCError::InternalError { msg: e.to_string() })
 }
 
-/// POST /stress-test/ram
 pub async fn start_ram(
     State(AppState {
         stress_test_handle, ..
@@ -183,7 +177,6 @@ pub async fn start_ram(
         .map_err(|e| CCError::UserError { msg: e.to_string() })
 }
 
-/// DELETE /stress-test/ram
 pub async fn stop_ram(
     State(AppState {
         stress_test_handle, ..
@@ -196,7 +189,6 @@ pub async fn stop_ram(
         .map_err(|e| CCError::InternalError { msg: e.to_string() })
 }
 
-/// POST /stress-test/drive
 pub async fn start_drive(
     State(AppState {
         stress_test_handle, ..
@@ -216,7 +208,6 @@ pub async fn start_drive(
         .map_err(|e| CCError::UserError { msg: e.to_string() })
 }
 
-/// Validates block device path at the API boundary before passing to actor.
 fn validate_device_path(device_path: &str) -> Result<(), CCError> {
     if device_path.starts_with("/dev/").not() {
         return Err(CCError::UserError {
@@ -236,7 +227,6 @@ fn validate_device_path(device_path: &str) -> Result<(), CCError> {
     Ok(())
 }
 
-/// DELETE /stress-test/drive
 pub async fn stop_drive(
     State(AppState {
         stress_test_handle, ..
@@ -249,7 +239,6 @@ pub async fn stop_drive(
         .map_err(|e| CCError::InternalError { msg: e.to_string() })
 }
 
-/// GET /stress-test/drives
 pub async fn list_drives() -> Json<Vec<DriveInfo>> {
     let mut drives = Vec::new();
     let block_dir = Path::new("/sys/class/block");
@@ -262,7 +251,7 @@ pub async fn list_drives() -> Json<Vec<DriveInfo>> {
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        // Filter to whole-disk block devices only (no partitions).
+        // Whole disks only, no partitions, and only the kinds whose temps the daemon reads.
         let is_sd = name.starts_with("sd") && name.chars().skip(2).all(|c| c.is_ascii_lowercase());
         let is_nvme = name.starts_with("nvme")
             && name.contains('n')
@@ -272,13 +261,12 @@ pub async fn list_drives() -> Json<Vec<DriveInfo>> {
             continue;
         }
         let device_path = format!("/dev/{name}");
-        // Read model name.
         let model_path = block_dir.join(&name).join("device/model");
         let model = std::fs::read_to_string(model_path)
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        // Read size in 512-byte sectors.
+        // sysfs `size` is in 512-byte sectors.
         let size_path = block_dir.join(&name).join("size");
         let size_bytes = std::fs::read_to_string(size_path)
             .ok()
@@ -294,7 +282,6 @@ pub async fn list_drives() -> Json<Vec<DriveInfo>> {
     Json(drives)
 }
 
-/// POST /stress-test/stop
 pub async fn stop_all(
     State(AppState {
         stress_test_handle, ..
@@ -307,7 +294,6 @@ pub async fn stop_all(
         .map_err(|e| CCError::InternalError { msg: e.to_string() })
 }
 
-/// GET /stress-test/status
 pub async fn status(
     State(AppState {
         stress_test_handle, ..

@@ -66,11 +66,9 @@ void handleCmdOptions(const bool debug, const bool fullDebug, const bool disable
   setLogFilters(debug, fullDebug);
 }
 
-// Set by --no-discard. Keeps the renderer alive while the window sits in the tray,
-// as an escape hatch if tearing it down misbehaves on some desktop.
+// Escape hatch if tearing down the renderer in the tray misbehaves on some desktop.
 bool g_discardEnabled = true;
 
-// Returns an exit code if the app should exit immediately, or std::nullopt to continue launching.
 std::optional<int> parseCLIOptions(const QApplication& a) {
   QCommandLineParser parser;
   parser.setApplicationDescription(
@@ -124,22 +122,17 @@ std::optional<int> parseCLIOptions(const QApplication& a) {
   return std::nullopt;
 }
 
-/// Entrypoint for the application
 int main(int argc, char* argv[]) {
   qputenv("QT_MESSAGE_PATTERN",
           "%{time} coolercontrol "
           "%{if-debug}\033[0;34mDEBUG%{endif}%{if-info}\033[0;32mINFO%{endif}%{if-warning}\033[0;"
           "33mWARN%{endif}%{if-critical}\033[0;31mCRIT%{endif}%{if-fatal}\033[0;31mFATAL%{endif}"
           "\033[0m [%{category}]: %{message}");
-  // Standard Qt Paths:
-  // https://doc.qt.io/qt-6/qstandardpaths.html
-  // settings: ~/.config/{app_id}/{app_id}.conf
   const QApplication a(argc, argv);
 
-  // Qt supplies its own strings for standard dialog buttons (Cancel, Back, Next, OK).
-  // Without this catalogue they stay English next to our translated text. It follows the
-  // system locale rather than the UI's chosen language, which is the best available
-  // signal this early: the UI has not loaded yet, and Qt only reads this at startup.
+  // Without this catalogue Qt's own dialog buttons stay English next to our translated
+  // text. It follows the system locale, not the UI's language: the UI has not loaded yet,
+  // and Qt only reads this at startup.
   QTranslator qtTranslator;
   if (qtTranslator.load(QLocale(), "qtbase", "_",
                         QLibraryInfo::path(QLibraryInfo::TranslationsPath))) {
@@ -158,7 +151,6 @@ int main(int argc, char* argv[]) {
   if (const auto exitCode = parseCLIOptions(a); exitCode.has_value()) {
     return exitCode.value();
   }
-  // single-instance
   auto connection = QDBusConnection::sessionBus();
   if (connection.isConnected()) {
     if (!connection.registerService(DBUS_SERVICE_NAME.data())) {
@@ -166,7 +158,6 @@ int main(int argc, char* argv[]) {
           << "There appears to already be an instance of CoolerControl running.\nPlease check your "
              "system tray for the application icon or the task manager to find the running "
              "instance.";
-      // call the running service to bring the window to the foreground
       if (QDBusInterface iface(DBUS_SERVICE_NAME.data(), DBUS_PATH.data()); iface.isValid()) {
         qInfo() << "Attempting to show existing instance.";
         if (QDBusReply<void> reply = iface.call("showInstance"); !reply.isValid()) {

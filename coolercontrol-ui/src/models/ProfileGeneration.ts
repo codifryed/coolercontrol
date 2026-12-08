@@ -7,12 +7,11 @@ import { ProfileTempSource, Profile, Function } from '@/models/Profile'
 import { CustomSensor } from '@/models/CustomSensor'
 
 /**
- * Contract for the auto-create-profiles wizard. Mirrors the daemon's
- * `api::profile_generation` types. The string values MUST match the daemon's PascalCase
- * serialization exactly.
+ * Mirrors the daemon's `api::profile_generation` types. The string values MUST match the
+ * daemon's PascalCase serialization exactly.
  */
 
-/** The cooling role a fan plays. Assigned explicitly by the user. */
+/** Assigned explicitly by the user. */
 export enum FanKind {
     CpuCooler = 'CpuCooler',
     GpuFan = 'GpuFan',
@@ -23,14 +22,13 @@ export enum FanKind {
     LaptopFan = 'LaptopFan',
 }
 
-/** The noise/performance tradeoff applied to a generated profile. */
 export enum Preset {
     Silent = 'Silent',
     Balanced = 'Balanced',
     Performance = 'Performance',
 }
 
-/** A case-fan mounting position. Label only: it affects generated names, not the curve. */
+/** Label only: it affects generated names, not the curve. */
 export enum FanPosition {
     Top = 'Top',
     Front = 'Front',
@@ -38,14 +36,14 @@ export enum FanPosition {
     Bottom = 'Bottom',
 }
 
-/** Which temperature a laptop fan follows. Honored only when the kind is `LaptopFan`. */
+/** Honored only when the kind is `LaptopFan`. */
 export enum LaptopTempStrategy {
     EmaCpu = 'EmaCpu',
     ThinkpadSensor = 'ThinkpadSensor',
     MixCpuGpu = 'MixCpuGpu',
 }
 
-/** One fan the user has assigned a cooling role to. Skipped fans are omitted from the request. */
+/** Skipped fans are omitted from the request. */
 export class FanAssignment {
     device_uid: UID
     channel_name: string
@@ -68,7 +66,6 @@ export class FanAssignment {
     }
 }
 
-/** The canonical system temps the user has identified. Each is optional. */
 export class KeyTemps {
     cpu?: ProfileTempSource
     gpu?: ProfileTempSource
@@ -76,7 +73,6 @@ export class KeyTemps {
     ambient?: ProfileTempSource
 }
 
-/** A per-kind preset that overrides the global preset for one kind. */
 export class PresetOverride {
     kind: FanKind
     preset: Preset
@@ -87,7 +83,6 @@ export class PresetOverride {
     }
 }
 
-/** The full input to one profile-generation run. */
 export class GenerateProfilesRequest {
     @Type(() => FanAssignment)
     assignments: Array<FanAssignment> = []
@@ -101,7 +96,6 @@ export class GenerateProfilesRequest {
     preset_overrides: Array<PresetOverride> = []
 }
 
-/** A fan-to-profile assignment the run proposes. */
 export class ChannelAssignment {
     device_uid: UID = ''
     channel_name: string = ''
@@ -111,7 +105,7 @@ export class ChannelAssignment {
     replaces_profile_name?: string
 }
 
-/** The proposed result of a generation run. Nothing here is persisted until the user confirms. */
+/** Nothing here is persisted until the user confirms. */
 export class GenerateProfilesResponse {
     @Type(() => CustomSensor)
     custom_sensors: Array<CustomSensor> = []

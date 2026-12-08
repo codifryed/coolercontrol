@@ -132,15 +132,14 @@ fn parse_hop(hop: &str) -> Option<IpAddr> {
     hop.strip_prefix('[')?.strip_suffix(']')?.parse().ok()
 }
 
-/// The configured reverse proxies whose `X-Forwarded-For` is believed.
 #[derive(Debug, Clone, Default)]
 pub struct TrustedProxies {
     networks: Box<[IpNet]>,
 }
 
 impl TrustedProxies {
-    /// Parses the configured entries. An invalid entry is logged and skipped: that proxy
-    /// then stays untrusted, which is the safe direction to fail.
+    /// An invalid entry is logged and skipped: that proxy then stays untrusted, which is the
+    /// safe direction to fail.
     pub fn from_config(entries: &[String]) -> Self {
         let mut networks = Vec::with_capacity(entries.len().min(MAX_TRUSTED_PROXIES));
         for entry in entries {
@@ -166,7 +165,6 @@ impl TrustedProxies {
     }
 }
 
-/// An address, or a range written as an address and a prefix length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IpNet {
     /// Host bits already cleared, in canonical form.
@@ -266,16 +264,14 @@ mod tests {
         PeerKey::from_ip(address.parse().unwrap())
     }
 
-    /// Goal: an IPv4 client reached through a dual-stack listener is the same peer as when it
-    /// connects over IPv4, so it cannot hold two budgets.
+    /// An IPv4 client reached through a dual-stack listener must not hold two budgets.
     #[test]
     fn mapped_ipv4_is_the_ipv4_peer() {
         assert_eq!(key("::ffff:192.0.2.7"), key("192.0.2.7"));
         assert_eq!(key("192.0.2.7"), PeerKey::V4(Ipv4Addr::new(192, 0, 2, 7)));
     }
 
-    /// Goal: every spelling of this host collapses to one key, so rotating source addresses
-    /// through 127/8 buys nothing.
+    /// Rotating source addresses through 127/8 must buy nothing.
     #[test]
     fn every_loopback_address_is_one_peer() {
         for address in [
@@ -289,15 +285,14 @@ mod tests {
         }
     }
 
-    /// Goal: loopback is decided before the /64 mask. Masked, `::1` would read as the `::`
-    /// network and lose its loopback status.
+    /// Loopback is decided before the /64 mask. Masked, `::1` would read as the `::` network
+    /// and lose its loopback status.
     #[test]
     fn ipv6_loopback_is_not_the_unspecified_network() {
         assert_ne!(key("::1"), key("::2"));
         assert_eq!(key("::2"), PeerKey::V6Net(0));
     }
 
-    /// Goal: addresses inside one /64 share a key, and neighbouring /64s do not.
     #[test]
     fn ipv6_peers_are_keyed_by_their_64() {
         assert_eq!(
@@ -311,7 +306,6 @@ mod tests {
         );
     }
 
-    /// Goal: distinct IPv4 addresses stay distinct, and private ones are not loopback.
     #[test]
     fn ipv4_peers_are_keyed_by_address() {
         assert_ne!(key("192.0.2.1"), key("192.0.2.2"));
@@ -340,8 +334,6 @@ mod tests {
         headers
     }
 
-    /// Goal: single addresses and CIDR ranges of both families parse, with host bits
-    /// cleared, and an IPv4-mapped range folds into IPv4.
     #[test]
     fn ip_nets_parse() {
         assert!(net("10.0.0.1").contains(ip("10.0.0.1")));
@@ -353,8 +345,7 @@ mod tests {
         assert_eq!(net("::ffff:10.0.0.0/104"), net("10.0.0.0/8"));
     }
 
-    /// Goal: malformed entries are refused with a message, never parsed into something
-    /// broader than intended.
+    /// A malformed entry must never parse into something broader than intended.
     #[test]
     fn invalid_ip_nets_are_refused() {
         for value in [
@@ -369,8 +360,6 @@ mod tests {
         }
     }
 
-    /// Goal: a range matches only its own family, a mapped peer matches its IPv4 range, and
-    /// a zero-length prefix matches its whole family.
     #[test]
     fn ip_net_containment() {
         assert!(net("127.0.0.1").contains(ip("::ffff:127.0.0.1")));
@@ -380,8 +369,6 @@ mod tests {
         assert!(net("::1").contains(ip("127.0.0.1")).not());
     }
 
-    /// Goal: config parsing keeps the valid entries, drops the invalid ones, and uses no
-    /// more than `MAX_TRUSTED_PROXIES` of them.
     #[test]
     fn trusted_proxies_skip_invalid_config_entries() {
         let proxies = trusted(&["10.0.0.1", "not an address", "172.17.0.0/16"]);
@@ -397,7 +384,6 @@ mod tests {
         assert!(capped.contains(ip("192.0.2.1")).not());
     }
 
-    /// Goal: a peer that is not a trusted proxy is its own client, whatever it forwards.
     #[test]
     fn untrusted_peer_header_is_ignored() {
         let proxies = trusted(&["10.0.0.1"]);
@@ -412,8 +398,7 @@ mod tests {
         );
     }
 
-    /// Goal: behind one trusted proxy the forwarded address is the client, and a value the
-    /// client prepended itself is never reached.
+    /// A value the client prepended itself is never reached.
     #[test]
     fn single_trusted_hop_names_the_client() {
         let proxies = trusted(&["10.0.0.1"]);
@@ -429,8 +414,6 @@ mod tests {
         );
     }
 
-    /// Goal: a chain of trusted proxies is walked through, across header lines too, to the
-    /// first untrusted address.
     #[test]
     fn chained_trusted_hops_are_skipped() {
         let proxies = trusted(&["10.0.0.0/8"]);
@@ -446,8 +429,7 @@ mod tests {
         );
     }
 
-    /// Goal: a trusted proxy that forwards nothing, or garbage nearest to it, leaves the
-    /// request keyed on the proxy rather than on anything a client wrote.
+    /// The request stays keyed on the proxy rather than on anything a client wrote.
     #[test]
     fn missing_or_garbage_hops_fall_back_to_the_proxy() {
         let proxies = trusted(&["10.0.0.1"]);
@@ -462,8 +444,8 @@ mod tests {
         );
     }
 
-    /// Goal: garbage behind a chain stops the walk at the last trusted hop reached, not at
-    /// the TCP peer, so the request is keyed on the proxy that received the unknown client.
+    /// The walk stops at the last trusted hop reached, not at the TCP peer, so the request is
+    /// keyed on the proxy that received the unknown client.
     #[test]
     fn garbage_behind_a_chain_falls_back_to_the_nearest_trusted_hop() {
         let proxies = trusted(&["10.0.0.1", "10.0.0.7"]);
@@ -474,7 +456,6 @@ mod tests {
         );
     }
 
-    /// Goal: IPv6 hops parse bare, bracketed, and with a port, as proxies variously write them.
     #[test]
     fn ipv6_and_ported_hops_parse() {
         let proxies = trusted(&["::1"]);
@@ -493,8 +474,8 @@ mod tests {
         );
     }
 
-    /// Goal: behind a same-host proxy, the remote client is no longer this host, so it gets
-    /// its own budget and faces the remote breaker instead of sharing the loopback key.
+    /// The remote client behind a same-host proxy gets its own budget and faces the remote
+    /// breaker instead of sharing the loopback key.
     #[test]
     fn same_host_proxy_client_is_remote() {
         let proxies = trusted(&["127.0.0.1", "::1"]);
@@ -505,7 +486,6 @@ mod tests {
         assert_eq!(PeerKey::from_ip(direct), PeerKey::Loopback);
     }
 
-    /// Goal: the standalone check agrees with the key for both loopback forms and a remote.
     #[test]
     fn is_loopback_recognises_mapped_addresses() {
         assert!(is_loopback("::ffff:127.0.0.1".parse().unwrap()));

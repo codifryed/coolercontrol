@@ -9,9 +9,8 @@ import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import { mdiCheck, mdiMinus } from '@mdi/js'
 import { CheckboxIndicator, CheckboxRoot } from 'reka-ui'
 
-// Binary checkbox: the boolean lives in v-model, while `indeterminate` is a
-// separate presentational flag (the parent owns the tri-state, as with the
-// select-all pattern). A click always resolves to a concrete boolean.
+// The parent owns the tri-state, as with select-all: `indeterminate` is only
+// presentational, and a click always resolves to a concrete boolean.
 const model = defineModel<boolean>({ required: true })
 withDefaults(defineProps<{ indeterminate?: boolean; disabled?: boolean }>(), {
     indeterminate: false,

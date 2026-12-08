@@ -53,27 +53,24 @@ const statusColor = computed(() => {
             return 'bg-error'
     }
 })
-// The status always leads to the logs; a degraded one pre-filters to warnings.
 const statusTarget = computed(() =>
     daemonState.status === DaemonStatus.OK
         ? { name: 'home-logs' }
         : { name: 'home-logs', query: { level: 'warn' } },
 )
 
-// Top-bar alert indicator: secondary until an enabled, unsilenced alert is firing,
-// then error. Shares the tray's source of truth so the two never disagree.
+// Shares the tray's source of truth so the two never disagree.
 const hasActiveAlert = computed(() => settingsStore.anyActiveUnsilencedAlert)
 
 const activeModeName = computed<string | undefined>(
     () => settingsStore.modes.find((mode) => mode.uid === settingsStore.modeActiveCurrent)?.name,
 )
 
-// Provided by ShellLayout; toggles the reka splitter panel (desktop only).
+// Provided by ShellLayout.
 const toggleMainMenu = inject<() => void>('toggleMainMenu')
 
-// The main-menu panel and the Access/Power menus live in the desktop rail, which
-// mobile does not render. Mirror ShellLayout's breakpoint so the header can hide the
-// panel-collapse button on mobile and surface those menus in an overflow instead.
+// Mirrors ShellLayout's breakpoint: mobile renders no rail, so the header hides the
+// panel-collapse button and surfaces the rail's menus in an overflow instead.
 const { width } = useWindowSize()
 const isMobile = computed(() => width.value < 768)
 </script>

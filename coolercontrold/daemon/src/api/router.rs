@@ -20,8 +20,6 @@ use axum::middleware::Next;
 use axum::response::Response;
 use std::ops::Not;
 
-// Note: using `#[debug_handler]` on the handler functions themselves is sometimes very helpful.
-
 /// The routes alone. `with_base_layers` wraps them in the token extension, the token
 /// throttle and every other shared layer.
 pub async fn init(app_state: AppState) -> ApiRouter {
@@ -30,7 +28,8 @@ pub async fn init(app_state: AppState) -> ApiRouter {
     // No await may sit between the two, or another listener could declare in the gap.
     let grpc = grpc_routes(&app_state).await;
     let router = documented_routes().merge(grpc);
-    // Only add API doc route for debug builds (safer for production)
+    // Debug only: a general precaution, and public it would be a DoS point that serializes a large
+    // document per unauthenticated request.
     #[cfg(debug_assertions)]
     let router = router.route("/api.json", get(base::serve_api_doc));
 
@@ -100,10 +99,9 @@ fn grpc_code_for(status: StatusCode) -> Option<(tonic::Code, &'static str)> {
 
 /// The gRPC services, mounted on the REST listener behind the same read-tier auth.
 ///
-/// gRPC used to run its own `tonic::transport::Server` on `port + 1`, which meant it had
-/// no TLS and no authentication at all: a second, weaker front door onto the same data.
-/// Sharing the REST listener is what closes that, and it costs nothing, because that
-/// listener already speaks HTTP/2.
+/// Not a `tonic::transport::Server` of its own on `port + 1`: that had no TLS and no
+/// authentication at all, a second, weaker front door onto the same data. Sharing the REST
+/// listener costs nothing, because that listener already speaks HTTP/2.
 ///
 /// These carry no `OpenAPI` metadata on purpose. They are not REST operations and have no
 /// place in the spec, so they are merged in outside `documented_routes`.
@@ -562,6 +560,7 @@ fn device_routes() -> ApiRouter<AppState> {
             })
             .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
         )
+        // Kept: DC/PWM mode control is expected to return for supported devices.
         .api_route(
             "/devices/{device_uid}/settings/{channel_name}/pwm",
             put_with(devices::device_setting_pwm_mode_modify, |o| {
@@ -905,8 +904,6 @@ fn custom_sensor_routes() -> ApiRouter<AppState> {
         )
 }
 
-/// The system power profile integration: what the system offers, and which Mode each profile
-/// activates. Reads need only read access; changing the mapping is a write.
 fn power_profile_routes() -> ApiRouter<AppState> {
     ApiRouter::new()
         .api_route(
@@ -1248,7 +1245,6 @@ fn settings_routes() -> ApiRouter<AppState> {
         )
         .api_route(
             "/settings/ui",
-            // Writes remain UI session-only.
             put_with(settings::update_ui, |o| {
                 o.id("updateUiSettings").summary("Update CoolerControl UI Settings")
                     .description("Updates and persists the CoolerControl UI settings.")
@@ -1516,10 +1512,8 @@ fn alert_routes() -> ApiRouter<AppState> {
         )
 }
 
-/// Batch-level calibration routes. Split from `calibration_routes` so
-/// neither registration function exceeds the line budget. The daemon
-/// owns the queue, so these are how the UI submits, polls, and cancels
-/// a multi-fan calibration that survives a reload.
+/// Split from `calibration_routes` so neither registration function exceeds the line budget.
+/// The daemon owns the queue, so a multi-fan calibration survives a UI reload.
 fn calibration_batch_routes() -> ApiRouter<AppState> {
     ApiRouter::new()
         .api_route(
@@ -1698,8 +1692,7 @@ fn calibration_routes() -> ApiRouter<AppState> {
         )
 }
 
-/// The calibration duty map. Split from `calibration_routes` so neither
-/// registration function exceeds the line budget.
+/// Split from `calibration_routes` so neither registration function exceeds the line budget.
 fn calibration_map_routes() -> ApiRouter<AppState> {
     ApiRouter::new().api_route(
         "/calibrations/{device_uid}/channels/{channel_name}/map",
@@ -2074,7 +2067,6 @@ fn legacy_sse_event_routes() -> ApiRouter<AppState> {
         )
 }
 
-/// Marks an operation deprecated in the spec, so clients can skip it.
 fn deprecated(mut operation: TransformOperation) -> TransformOperation {
     operation.inner_mut().deprecated = true;
     operation
@@ -2201,10 +2193,9 @@ mod tests {
         format!("http://{address}")
     }
 
-    /// Goal: `/set-passwd` counts a wrong current password against the peer's password
-    /// budget, but not a request refused for lacking a session, which guesses nothing.
-    /// Method: the route's two layers in the order `auth_routes` applies them, mirrored by
-    /// hand around a handler that always refuses the password, like the gRPC `serve` above.
+    /// A request refused for lacking a session guesses nothing, so it must not count against
+    /// the peer's password budget. The route's two layers are mirrored by hand, in the order
+    /// `auth_routes` applies them.
     #[tokio::test]
     async fn set_passwd_throttle_sits_inside_the_session_check() {
         use axum::extract::ConnectInfo;
@@ -2263,8 +2254,7 @@ mod tests {
         assert_eq!(auth_throttle::password_failures(peer.ip()), Some(1));
     }
 
-    /// Sends a Basic `/login` on a new pre-auth remote connection, and returns its status
-    /// and whether it promoted the connection.
+    /// Returns the status and whether the login promoted the connection.
     #[cfg(feature = "gated-tests")]
     async fn login<S>(app: &S, password: &str) -> (StatusCode, bool)
     where
@@ -2297,9 +2287,6 @@ mod tests {
         (response, promoted)
     }
 
-    /// Goal: the real `/login` promotes its connection out of the pre-auth pool, and only
-    /// when the password is right. Method: `auth_routes` over an empty app state, sent a
-    /// wrong password and then the default one.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -2326,9 +2313,6 @@ mod tests {
         });
     }
 
-    /// Goal: with an unreadable password file the login screen gets a reason it can show,
-    /// naming the file and the reset, instead of a wrong-password answer. Method: plant
-    /// invalid UTF-8 as the sandboxed password file and log in with the default.
     #[test]
     #[serial_test::serial(modes_file)]
     #[cfg(feature = "gated-tests")]
@@ -2367,10 +2351,9 @@ mod tests {
         });
     }
 
-    /// Goal: the load-bearing claim of the whole design. gRPC is served from the REST
-    /// listener over plaintext h2c prior-knowledge, with no `tonic::transport::Server`
-    /// and no second port. If hyper's auto builder ever stopped sniffing the HTTP/2
-    /// preface, every gRPC client would break and only this test would notice.
+    /// gRPC is served from the REST listener over plaintext h2c prior-knowledge. If hyper's
+    /// auto builder ever stopped sniffing the HTTP/2 preface, every gRPC client would break
+    /// and only this test would notice.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn grpc_is_served_over_h2c_from_the_rest_listener() {
@@ -2394,8 +2377,7 @@ mod tests {
         assert_eq!(response.into_inner().status, 1); // SERVING
     }
 
-    /// Goal: the gap this branch exists to close. An unauthenticated peer must not reach
-    /// the gRPC surface, on loopback included.
+    /// Loopback is not exempt from auth.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn grpc_without_credentials_is_rejected() {
@@ -2417,9 +2399,6 @@ mod tests {
         assert_eq!(status.code(), Code::Unauthenticated);
     }
 
-    /// Goal: a token that was never minted here is refused just like no token, so the
-    /// gRPC surface cannot be reached by guessing. Expiry is covered separately, since a
-    /// token that exists but has lapsed takes a different path through the store.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn grpc_with_an_unknown_token_is_rejected() {
@@ -2449,10 +2428,8 @@ mod tests {
         assert_eq!(status.code(), Code::Unauthenticated);
     }
 
-    /// Goal: plan criterion 2's other half. A token this daemon really did mint, but whose
-    /// `expires_at` has passed, must be refused on the gRPC surface exactly like an
-    /// unknown one. The digest fast path matches an expired token before expiry is
-    /// checked, so a store hit is not on its own a grant.
+    /// The digest fast path matches an expired token before expiry is checked, so a store hit
+    /// is not on its own a grant.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn grpc_with_an_expired_token_is_rejected() {
@@ -2479,8 +2456,6 @@ mod tests {
         assert_eq!(status.code(), Code::Unauthenticated);
     }
 
-    /// Goal: only the statuses our own layers emit are rewritten. Reinterpreting an
-    /// arbitrary status would turn an unrelated failure into a misleading gRPC code.
     #[test]
     fn only_our_own_error_statuses_map_to_grpc_codes() {
         assert_eq!(
@@ -2508,11 +2483,9 @@ mod tests {
         assert_eq!(grpc_code_for(StatusCode::BAD_GATEWAY), None);
     }
 
-    /// Goal: the request timeout must reach a gRPC client as `DeadlineExceeded`. This is
-    /// a layer-ordering test, not a mapping test: `TimeoutLayer` wraps the router in
-    /// `create_api_server`, so the translation only ever sees a 408 while it sits outside
-    /// that layer. Nest it the other way and this fails with a bare 408 and no
-    /// `grpc-status`, which is what a user would have got.
+    /// A layer-ordering test, not a mapping test: `TimeoutLayer` wraps the router in
+    /// `create_api_server`, so the translation only sees a 408 while it sits outside that
+    /// layer.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn a_timed_out_grpc_request_comes_back_as_deadline_exceeded() {
@@ -2546,8 +2519,7 @@ mod tests {
         );
     }
 
-    /// Goal: the translation only fires for gRPC traffic, so a browser hitting the same
-    /// port keeps getting ordinary JSON errors.
+    /// A browser hitting the same port must keep getting ordinary JSON errors.
     #[test]
     fn grpc_content_type_detection_is_exact() {
         let mut headers = HeaderMap::new();

@@ -1,13 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Connecting to a device-service plugin.
-//!
-//! Unix sockets connect as they always did. TCP goes over TLS when the link carries a
-//! token, because a remote device service is reached across a network and a bearer token
-//! must not travel in the clear. A plugin that serves plain h2c, which is every
-//! third-party plugin and every daemon older than this change, is reached exactly as
-//! before. See `trust::LinkPlan`.
+//! Unix sockets connect in plaintext. TCP goes over TLS when the link carries a token,
+//! because a remote device service is reached across a network and a bearer token must not
+//! travel in the clear. A plugin that serves plain h2c, which is every third-party plugin
+//! and every daemon that predates plugin TLS, is still reached in plaintext. See
+//! `trust::LinkPlan`.
 //!
 //! tonic is built here without its own TLS features, so the channel is built from a
 //! connector over the `tokio-rustls` stack the daemon already carries for the server
@@ -34,8 +32,6 @@ use tokio_rustls::TlsConnector;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tonic::Status;
 
-/// Builds a channel to the service described by `manifest`.
-///
 /// On first contact with an unpinned TCP peer this records the peer's fingerprint, so a
 /// later change is refused rather than silently accepted.
 pub async fn connect(
@@ -62,8 +58,6 @@ pub async fn connect(
     }
 }
 
-/// How the link to a plugin is protected, for the log.
-///
 /// The pin message is the only other place TLS shows up, and it appears on first contact
 /// alone, so from the second start onwards nothing distinguishes an encrypted link from a
 /// plaintext one.
@@ -180,7 +174,6 @@ async fn build_channel(
         .with_context(|| format!("Connecting to device service at {address}"))
 }
 
-/// The channel a plugin client talks over: a `Channel` that explains refusals.
 pub type PluginChannel = ExplainRefusals<Channel>;
 
 const GRPC_STATUS: &str = "grpc-status";
@@ -188,8 +181,6 @@ const GRPC_MESSAGE: &str = "grpc-message";
 /// `tonic::Code::Unauthenticated` on the wire.
 const UNAUTHENTICATED: &str = "16";
 
-/// Wraps a channel so a refusal from the remote says what to do about it.
-///
 /// Deliberately at the HTTP layer, not at the call sites. The RPC methods are generated
 /// from the proto, so anything wired in per call site loses coverage the moment a method
 /// is added: whoever writes the new one copies the neighbouring `map_err` and the
@@ -213,8 +204,7 @@ impl<S> ExplainRefusals<S> {
 }
 
 pin_project_lite::pin_project! {
-    /// The inner response future, then the rewrite. Named rather than boxed, so a call
-    /// allocates nothing here.
+    /// Named rather than boxed, so a call allocates nothing here.
     pub struct ExplainRefusalsFuture<F> {
         #[pin]
         future: F,
@@ -242,8 +232,6 @@ where
     }
 }
 
-/// Replaces the remote's `grpc-message` when it refused our credentials.
-///
 /// Only the trailers-only shape is rewritten, which is what an auth rejection is: both
 /// our own `grpc_error_middleware` and a tonic interceptor answer before any message, so
 /// `grpc-status` lands in the headers. A refusal raised mid-stream would carry its status
@@ -266,10 +254,8 @@ fn explain_refusal(headers: &mut HeaderMap, service_id: &str) {
     }
 }
 
-/// Whether the remote answered with a redirect to HTTPS.
-///
-/// That is how a `CoolerControl` daemon with TLS enabled answers an unencrypted request from
-/// another machine, before authentication ever runs.
+/// A redirect to HTTPS is how a `CoolerControl` daemon with TLS enabled answers an
+/// unencrypted request from another machine, before authentication ever runs.
 fn redirects_to_https<B>(response: &Response<B>) -> bool {
     if response.status().is_redirection().not() {
         return false;
@@ -282,8 +268,6 @@ fn redirects_to_https<B>(response: &Response<B>) -> bool {
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
 }
 
-/// Turns a redirect to HTTPS into a refusal the client reads and can act on.
-///
 /// gRPC cannot follow a redirect, so left alone it surfaces as an unexplained failure that
 /// the connection loop retries until it reports a startup timeout, for a remote that is up
 /// and answering.
@@ -331,7 +315,6 @@ where
     }
 }
 
-/// The host part of an `address:port`, tolerating bracketed IPv6 literals.
 pub fn host_of(tcp_address: &str) -> String {
     let trimmed = tcp_address.trim();
     // The result feeds both the loopback exemption and the TLS server name, so an empty
@@ -354,9 +337,8 @@ mod tests {
     use crate::repositories::service_plugin::client::credential_refusal;
     use tonic::Code;
 
-    /// Goal: the host is what the loopback exemption and the TLS server name are derived
-    /// from, so splitting it off the port must handle IPv6 literals. Reading "::1" as a
-    /// hostname would skip the loopback exemption for every IPv6 local plugin.
+    /// Reading "::1" as a hostname would skip the loopback exemption for every IPv6 local
+    /// plugin.
     #[test]
     fn host_is_split_from_the_port() {
         assert_eq!(host_of("127.0.0.1:11987"), "127.0.0.1");
@@ -367,9 +349,6 @@ mod tests {
         assert_eq!(host_of(" 127.0.0.1:11987 "), "127.0.0.1");
     }
 
-    /// Goal: the connect line has to state whether the link is encrypted. Inferring it
-    /// from the pin message only works on first contact, and inferring it from a remote
-    /// address not at all.
     #[test]
     fn the_link_description_states_whether_it_is_encrypted() {
         let remote = ConnectionType::Tcp("10.1.1.11:11987".into());
@@ -397,9 +376,8 @@ mod tests {
         headers
     }
 
-    /// Goal: a remote refusing our credentials must say so in terms a user can act on.
-    /// Reported as the bare status it reads like a network fault, and the client's retry
-    /// loop then blames startup lag for a missing token.
+    /// Reported as the bare status a refusal reads like a network fault, and the client's
+    /// retry loop then blames startup lag for a missing token.
     #[test]
     fn a_refusal_is_explained() {
         let mut headers = refusal_headers(UNAUTHENTICATED);
@@ -412,8 +390,8 @@ mod tests {
         assert!(message.contains("  ").not(), "{message}");
     }
 
-    /// Goal: only a refusal is rewritten. Relabelling an unrelated failure would hide the
-    /// real fault behind a credentials message and send the user editing the wrong file.
+    /// Relabelling an unrelated failure would hide the real fault behind a credentials
+    /// message and send the user editing the wrong file.
     #[test]
     fn other_outcomes_are_left_alone() {
         for status in ["0", "14", "4", "12"] {
@@ -432,9 +410,7 @@ mod tests {
         assert_eq!(no_status.get(GRPC_MESSAGE).unwrap(), "unauthenticated");
     }
 
-    /// Goal: the wrapper covers whatever goes through the channel, which is the point of
-    /// putting it here rather than at the call sites. This drives it as a real
-    /// `tower::Service`, so the response actually passes through `call`.
+    /// Driven as a real `tower::Service`, so the response actually passes through `call`.
     #[tokio::test]
     async fn the_wrapper_explains_every_response_on_the_channel() {
         use tower::ServiceExt;
@@ -466,11 +442,8 @@ mod tests {
         response
     }
 
-    /// Goal: a remote that insists on TLS is reported as a refusal the connection loop
-    /// gives up on at once, with advice that fixes it. Checked the way the client reads
-    /// it: tonic parses the status from the headers, then the loop classifies it through
-    /// `credential_refusal`. Left as a bare redirect, the loop retried it into a startup
-    /// timeout.
+    /// Checked the way the client reads it: tonic parses the status from the headers, then
+    /// the connection loop classifies it through `credential_refusal`.
     #[test]
     fn an_https_redirect_becomes_an_explained_refusal() {
         let mut response = redirect_to(
@@ -498,9 +471,6 @@ mod tests {
         );
     }
 
-    /// Goal: only a redirect to HTTPS is recognised. Any other redirect, or a response
-    /// that is no redirect at all, says nothing about encryption, and calling it one would
-    /// send the user to fix a token that is not the problem.
     #[test]
     fn only_a_redirect_to_https_is_recognised() {
         assert!(redirects_to_https(&redirect_to("HTTPS://10.1.1.11:11987/")));
@@ -518,9 +488,6 @@ mod tests {
         assert!(redirects_to_https(&no_location).not());
     }
 
-    /// Goal: the wrapper gives a redirect its own explanation, not the credentials one.
-    /// The rewritten redirect is an `Unauthenticated` status too, so running both would
-    /// replace the right advice with advice about a token the link never carried.
     #[tokio::test]
     async fn the_wrapper_explains_a_redirect_as_unencrypted() {
         use tower::ServiceExt;
@@ -542,8 +509,6 @@ mod tests {
         );
     }
 
-    /// Goal: an address with no port, or a trailing colon that is not one, is not
-    /// silently truncated into a different host.
     #[test]
     fn host_without_a_port_is_left_alone() {
         assert_eq!(host_of("example.com"), "example.com");

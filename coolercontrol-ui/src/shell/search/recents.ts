@@ -1,13 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Recently opened palette destinations, per client. localStorage rather than
-// the daemon's UI settings: this is browser-local history, of no interest to
-// another machine pointed at the same daemon, and the daemon has no business
-// storing it. Same reasoning as the locale cache and the connection settings.
+// localStorage rather than the daemon's UI settings: this is browser-local
+// history, of no interest to another machine pointed at the same daemon.
 //
-// Only ids are stored. A device that is unplugged, a profile that is deleted or
-// a plugin that is unloaded simply stops resolving and drops out silently.
+// Only ids are stored. A destination that is unplugged, deleted or unloaded
+// stops resolving and drops out silently.
 
 const KEY = 'search-recents'
 export const RECENTS_LIMIT = 6
@@ -25,12 +23,11 @@ function read(): string[] {
     }
 }
 
-/** Stored ids, most recent first. */
+/** Most recent first. */
 export function recentIds(): string[] {
     return read()
 }
 
-/** Moves `id` to the front, capping the list. */
 export function rememberRecent(id: string): void {
     const next = [id, ...read().filter((existing) => existing !== id)].slice(0, RECENTS_LIMIT)
     try {

@@ -24,14 +24,9 @@ export interface FlowContext {
     profiles: Array<Profile>
     functionByUID: (uid: string) => { uid: string; name: string } | undefined
     sensorLabel: (deviceUID: string, channelName: string) => string
-    // The custom sensor if the given temp source is one, else undefined.
     customSensor: (deviceUID: string, channelName: string) => CustomSensor | undefined
 }
 
-// Builds the full influence tree feeding a channel from its selected profile:
-// Mix/Overlay members recurse (each with their own sensor + function), Graph and
-// Fixed profiles carry their temp source + function, and a custom-sensor source
-// expands into its own component sensors. Guards against profile cycles.
 export function buildFlowTree(
     profile: Profile,
     ctx: FlowContext,
@@ -153,8 +148,7 @@ export function flattenFlow(root: FlowNode): Array<FlowRow> {
     return rows
 }
 
-// Worth an expander when a child has its own children (a composite profile or a
-// custom sensor), i.e. there is structure the flat chain cannot show.
+// Only worth an expander when there is structure the flat chain cannot show.
 export function isFlowExpandable(root: FlowNode): boolean {
     return root.children.some((child) => child.children.length > 0)
 }

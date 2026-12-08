@@ -11,8 +11,6 @@ function response(status: number | undefined, error: string): ErrorResponse {
     return result
 }
 
-// The daemon answers 503 when it refuses every login, such as for an unreadable password file.
-// Its message names the file and the fix, so it is shown below the access denied text.
 describe('loginRefusalReason', () => {
     it('is the daemon message when it refuses every login', () => {
         const message = '/etc/coolercontrol/.passwd cannot be read, so logins are refused.'

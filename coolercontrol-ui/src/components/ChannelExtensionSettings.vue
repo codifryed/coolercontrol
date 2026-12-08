@@ -109,7 +109,6 @@ const saveChannelExtensionSettings = async () => {
     if (newExtensionSettings === undefined) {
         const ccChannelSettings = deviceSettings.channel_settings.get(props.channelName)
         if (ccChannelSettings == null) {
-            // no settings exist, no need to remove the extension settings
             return
         }
         const changed = ccChannelSettings.extension != null
@@ -130,7 +129,6 @@ const saveChannelExtensionSettings = async () => {
         }
         return
     }
-    // get or create new settings to apply
     let ccChannelSettings =
         deviceSettings.channel_settings.get(props.channelName) ?? new CCChannelSettings()
     ccChannelSettings.extension = newExtensionSettings

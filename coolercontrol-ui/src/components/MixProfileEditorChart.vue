@@ -37,9 +37,8 @@ echarts.use([
 interface Props {
     profiles: Array<Profile>
     mixFunctionType: ProfileMixFunctionType
-    // Optional channel context (set when embedded in a channel page): adds a
-    // live Actual duty line so the pre-Function Target and the fan's real
-    // output can be compared directly.
+    // Set on a channel page, to draw the fan's actual duty against the
+    // pre-Function Target.
     channelDeviceUID?: string
     channelName?: string
 }
@@ -47,23 +46,19 @@ interface Props {
 const props = defineProps<Props>()
 
 const deviceStore = useDeviceStore()
-// We need to use the raw state to watch for changes, as the pinia reactive proxy isn't properly
-// reacting to changes from Vue's shallowRef & triggerRef anymore.
+// The pinia reactive proxy does not react to changes from Vue's shallowRef and
+// triggerRef, so watch the raw state.
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 const colors = useThemeColorsStore()
 const { t } = useI18n()
 
-// Flatten Mix member profiles to their Graph sub-members for chart visual display.
-// props.profiles may contain Mix-type members in a parent Mix hierarchy.
 const graphProfiles: Array<Profile> = props.profiles.flatMap((profile) => {
     if (profile.p_type === ProfileType.Mix) {
         return settingsStore.profiles.filter((p) => profile.member_profile_uids.includes(p.uid))
     }
     return [profile]
 })
-
-//--------------------------------------------------------------------------------------------------
 
 // Graph is completely redrawn on profile-member change
 let currentAxisTempMin = 0
@@ -95,8 +90,7 @@ if (profileTempMax > 50 && currentAxisTempMax > 100) {
 const axisXTempMin: number = currentAxisTempMin
 const axisXTempMax: number = currentAxisTempMax
 
-// Clamp the live temp indicator to the visible axis range so the line and its
-// label stay pinned to the nearest edge instead of disappearing off-chart.
+// Keeps the live temp line and its label at the nearest edge instead of off-chart.
 const clampTemp = (temp: number): number => Math.min(Math.max(temp, axisXTempMin), axisXTempMax)
 
 const dutyMin: number = 0
@@ -279,8 +273,8 @@ const applyMixFunction = (duties: number[], functionType: ProfileMixFunctionType
 }
 
 /**
- * Calculate a simple duty (no function settings) from the member profiles and MixFunctionType.
- * For Mix members, the child's mix function is applied to its Graph sub-members first.
+ * Ignores function settings. A Mix member's own mix function applies to its Graph
+ * sub-members first.
  */
 const calculateDuty = (): number => {
     const allDuties: number[] = []
@@ -311,8 +305,7 @@ const calculateDuty = (): number => {
 }
 
 /**
- * This function interpolates a speed profile to a given temperature and outputs the calculated duty
- * It is direct port of the Rust function in the backend.
+ * A direct port of the daemon's Rust function.
  */
 const interpolate_profile = (speed_profile: [number, number][], temp: number): number => {
     let step_below = speed_profile[0]
@@ -327,7 +320,7 @@ const interpolate_profile = (speed_profile: [number, number][], temp: number): n
         }
     }
     if (step_below[0] === step_above[0]) {
-        return step_below[1] // temp matches exactly, no duty calculation needed
+        return step_below[1]
     }
     const step_below_temp = step_below[0]
     const step_below_duty = step_below[1]
@@ -344,7 +337,6 @@ const getDutyPosition = (duty: number): string => {
     return duty < 91 ? 'top' : 'bottom'
 }
 
-// series is dynamic and dependent on member profiles
 for (let i = 0; i < graphProfiles.length; i++) {
     option.series.push(
         // @ts-ignore
@@ -429,9 +421,8 @@ for (let i = 0; i < graphProfiles.length; i++) {
         },
     )
 }
-// The Target line is the pre-Function mix result calculated from current
-// temps; it is dashed and labeled so it does not read as the fan's real
-// output (the channel's Function shapes the actual duty).
+// The Target line is the pre-Function mix result; dashed and labeled so it does
+// not read as the fan's real output, which the channel's Function shapes.
 // @ts-ignore
 option.series.push({
     id: 'calculatedDutyLine',
@@ -484,8 +475,6 @@ option.series.push({
     z: 100,
     silent: true,
 })
-
-// ----- live Actual duty (channel context only) -----
 
 const hasChannelContext = props.channelDeviceUID != null && props.channelName != null
 
@@ -601,7 +590,6 @@ const setCalculatedDutyLine = (): number => {
 }
 setCalculatedDutyLine()
 
-//--------------------------------------------------------------------------------------------------
 const mixGraph = ref<InstanceType<typeof VChart> | null>(null)
 
 watch(rawStore.currentDeviceStatus, () => {
@@ -709,6 +697,5 @@ watch(settingsStore.allUIDeviceSettings, () => {
 <style scoped lang="scss">
 #control-graph {
     height: max(95vh, 20rem);
-    //width: max(calc(90vw - 17rem), 20rem);
 }
 </style>

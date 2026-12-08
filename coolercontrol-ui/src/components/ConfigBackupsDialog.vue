@@ -113,7 +113,6 @@ async function restore(backup: BackupInfo): Promise<void> {
         return
     }
     restorePending.value = true
-    // Reloads the UI once the daemon is back, with the restored config.
     await restartNow()
     restoring.value = false
 }

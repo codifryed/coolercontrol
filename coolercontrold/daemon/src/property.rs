@@ -5,8 +5,6 @@
 
 use proptest::test_runner::{Config, FileFailurePersistence};
 
-/// The config every `proptest!` block uses, as `#![proptest_config(crate::property::config())]`.
-///
 /// A failing case is saved beside its source file, as `<file>.proptest-regressions`, and
 /// replayed first on every later run. Commit those files. Proptest's default folder names each
 /// file by its stem only, so `engine/utils.rs` and `repositories/utils.rs` would share one.

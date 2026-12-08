@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What to show of a graphics card beyond its model: who made the chip and the card, its VBIOS
-//! and its memory. Display only, and read once when the card is detected.
+//! Display only, and read once when the card is detected.
 
 use crate::device::{self, DeviceDetail, DeviceDetailKey, MAX_DEVICE_DETAILS};
 use crate::repositories::hwmon::devices::{PciDeviceNames, PciIds};
@@ -11,8 +10,6 @@ use std::ops::Not;
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 const BYTES_PER_GIB: u64 = 1024 * BYTES_PER_MIB;
 
-/// What was read of one card. Each part is absent when the card or its driver does not say.
-/// Borrowed, as the facts are only read to build the details.
 #[derive(Debug, Default)]
 pub struct GpuFacts<'a> {
     /// The subsystem names are the card's maker and its name for the card.
@@ -22,7 +19,6 @@ pub struct GpuFacts<'a> {
 }
 
 impl GpuFacts<'_> {
-    /// Every fact but one the model already states, in a fixed order.
     pub fn details(&self, model: Option<&str>) -> Vec<DeviceDetail> {
         let mut details = self.pci.map(PciDeviceNames::details).unwrap_or_default();
         let vbios_version = self
@@ -103,9 +99,6 @@ mod tests {
             .collect()
     }
 
-    /// Goal: a card shows its chip maker, its own maker, its VBIOS and its memory, and does not
-    /// repeat its model.
-    /// Method: what a real Radeon reports, with the PCI device name as the model.
     #[test]
     fn details_state_what_the_model_leaves_out() {
         let pci = PciDeviceNames {
@@ -139,8 +132,6 @@ mod tests {
         );
     }
 
-    /// Goal: a card that says nothing has no details, and a blank VBIOS is not shown.
-    /// Method: empty facts, then a whitespace-only version and no memory.
     #[test]
     fn nothing_known_gives_nothing() {
         assert!(GpuFacts::default().details(None).is_empty());
@@ -152,8 +143,7 @@ mod tests {
         assert!(blank.details(None).is_empty());
     }
 
-    /// Goal: a value the card made too long is cut before it is shown.
-    /// Method: a VBIOS version a page long, as a sysfs attribute can be.
+    /// A page long, as a sysfs attribute can be.
     #[test]
     fn details_bound_what_the_card_supplies() {
         let vbios_version = "9".repeat(4096);
@@ -173,8 +163,7 @@ mod tests {
         );
     }
 
-    /// Goal: memory reads as the size the card is sold as.
-    /// Method: sizes a little under nominal, as drivers report them, and one below a GB.
+    /// Sizes a little under nominal, as drivers report them, and one below a GB.
     #[test]
     fn memory_is_rounded_to_the_nominal_size() {
         assert_eq!(format_memory(12_868_124_672).as_deref(), Some("12 GB"));
@@ -195,8 +184,6 @@ mod tests {
         assert!(format_memory(u64::MAX).is_some());
     }
 
-    /// Goal: NVML's packed ids come apart into the four ids the PCI database is keyed by.
-    /// Method: a packed device and subsystem id, then a card with no subsystem id.
     #[test]
     fn nvml_ids_are_unpacked() {
         assert_eq!(

@@ -14,10 +14,8 @@ export interface MonitoringDeviceGroup {
     sensors: MonitoringSensor[]
 }
 
-// The Monitoring sensor tree: temps plus all value-bearing channels including
-// fans (duty/rpm are monitored too); lighting/LCD belong to Devices. The
-// CustomSensors device is monitored like any other; editing lives in Devices.
-// It stays listed without sensors, since its header is where new ones are added.
+// Fans are monitored too; lighting and LCD belong to Devices. The CustomSensors
+// device stays listed without sensors, since its header is where new ones are added.
 export function monitoringSensors(devices: Iterable<Device>): MonitoringDeviceGroup[] {
     const groups: MonitoringDeviceGroup[] = []
     for (const device of devices) {

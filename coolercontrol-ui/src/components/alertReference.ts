@@ -7,13 +7,11 @@ import type { ChannelAttribute, ChannelAttributeKind } from '@/models/ChannelAtt
 import type { ChannelStats } from '@/models/Stats.ts'
 import { THRESHOLD_GAP } from '@/components/alertThresholds.ts'
 
-// One selected alert source, as the alert editor lists it.
 export interface ReferenceSource {
     deviceUID: string
     channelName: string
     channelFrontendName: string
     lineColor: string
-    // The live reading, already formatted.
     value: string
     metric: ChannelMetric
 }
@@ -40,8 +38,7 @@ const metricAttributePrefix = (metric: ChannelMetric | undefined): string | unde
     return undefined
 }
 
-// Whether a driver can report limits in this metric's unit at all. Duty and load have none,
-// so their sources are never read.
+// Duty and load have no driver limits, so their sources are never read.
 export const metricHasDriverLimits = (metric: ChannelMetric | undefined): boolean =>
     metricAttributePrefix(metric) != null
 
@@ -53,7 +50,6 @@ const NOT_A_THRESHOLD: ReadonlySet<ChannelAttributeKind> = new Set([
     'FAN_PULSES',
 ])
 
-// The driver attributes that could serve as a threshold of an alert on this metric.
 export const thresholdAttributes = (
     attributes: ReadonlyArray<ChannelAttribute>,
     metric: ChannelMetric | undefined,
@@ -70,7 +66,6 @@ export interface ObservedRange {
     max: number
 }
 
-// The range that holds every source's readings: thresholds taken from it fit all of them.
 export const observedRange = (
     stats: ReadonlyArray<ChannelStats | null | undefined>,
 ): ObservedRange | null => {
@@ -98,8 +93,7 @@ export interface Thresholds {
     ceiling: number
 }
 
-// Why a value cannot become a threshold, or null when it can. Applying must never move the
-// other threshold, which the user did not click.
+// Applying must never move the other threshold, which the user did not click.
 export const applyBlock = (
     target: ThresholdTarget,
     value: number,
@@ -114,8 +108,7 @@ export const applyBlock = (
     return value <= thresholds.max - THRESHOLD_GAP ? null : 'crossesOther'
 }
 
-// How one source's recorded readings sit against a pair of thresholds. Counts are readings,
-// one per poll.
+// Counts are readings, one per poll.
 export interface TimeOutside {
     readings: number
     above: number
@@ -124,9 +117,8 @@ export interface TimeOutside {
     longestRun: number
 }
 
-// Measures the readings against the thresholds the way the daemon does: in range means
-// min <= value <= max. A NaN is a poll without a reading: it is not counted and it ends a
-// run. Null when there are no readings.
+// Matches the daemon: in range means min <= value <= max. A NaN is a poll without a reading:
+// it is not counted and it ends a run.
 export function timeOutside(
     values: ArrayLike<number>,
     min: number,
@@ -155,10 +147,9 @@ export function timeOutside(
     return result.readings === 0 ? null : result
 }
 
-// Whether a run of readings out of range would have triggered an alert. The daemon starts
-// its warmup clock on the first of them and triggers on a later one once the warmup has
-// passed, so a single reading never triggers, whatever the warmup. It compares wall-clock
-// time, so a run that only equals the warmup may fall short and does not count.
+// The daemon starts its warmup clock on the first reading out of range and triggers on a
+// later one once the warmup has passed, so a single reading never triggers. It compares
+// wall-clock time, so a run that only equals the warmup may fall short and does not count.
 export const runReachesWarmup = (
     run: number,
     pollSeconds: number,

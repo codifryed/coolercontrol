@@ -8,7 +8,6 @@
 
 namespace Notifier {
 
-/// Sends a desktop notification via D-Bus (freedesktop Notifications spec).
 /// icon: 1=triggered, 2=resolved, 3=error, 4=info, 5=shutdown, 0=fallback.
 void send(const QString& summary, const QString& body, int icon, bool audio = false,
           int urgency = 1);

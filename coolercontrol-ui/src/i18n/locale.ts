@@ -8,9 +8,9 @@
 // apart from "chose German", which a resolved code cannot express.
 export const SYSTEM_LANGUAGE = 'system'
 
-// The locales this UI ships messages for. Anything else, including a code left
-// by an older version that has since been dropped, resolves by detection rather
-// than being handed to i18n to fall back key by key.
+// Anything else, including a code left by an older version that has since been
+// dropped, resolves by detection rather than being handed to i18n to fall back
+// key by key.
 export const APP_LOCALES = [
     'en',
     'zh',
@@ -30,8 +30,8 @@ export type AppLocale = (typeof APP_LOCALES)[number]
 const isAppLocale = (value: string): value is AppLocale =>
     (APP_LOCALES as readonly string[]).includes(value)
 
-// Browser tags this UI can serve. Region variants that need a specific locale
-// are listed; everything else falls back to its language prefix.
+// Only region variants that need a specific locale are listed; everything else
+// falls back to its language prefix.
 const BROWSER_LANGUAGES: Record<string, AppLocale> = {
     zh: 'zh',
     'zh-cn': 'zh',

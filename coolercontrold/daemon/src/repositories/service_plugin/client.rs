@@ -44,10 +44,7 @@ use crate::repositories::failsafe::MISSING_STATUS_THRESHOLD;
 /// Plugins shut down concurrently, so this does not add up per plugin.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Derives the service-plugin wait timeout from `poll_rate`. Pure
-/// helper so the formula is testable without a live gRPC client.
-/// `MISSING_STATUS_THRESHOLD` is a small `usize` (8) that fits within
-/// `u8::MAX`, so the cast to `f64` is lossless.
+/// `MISSING_STATUS_THRESHOLD` is a small `usize` (8), so the cast to `f64` is lossless.
 #[allow(clippy::cast_precision_loss)]
 fn service_wait_timeout_for(poll_rate: f64) -> Duration {
     debug_assert!(poll_rate >= 0.5);
@@ -55,16 +52,9 @@ fn service_wait_timeout_for(poll_rate: f64) -> Duration {
     Duration::from_secs_f64(poll_rate * MISSING_STATUS_THRESHOLD as f64)
 }
 
-/// Why the remote refused us, when a failed health check was a credential problem rather
-/// than a fault a retry could clear.
-///
-/// The connection loop retries health, and a refused credential is the one failure that
-/// retrying cannot fix: a wrong token is still wrong on the next attempt. Without this the
-/// loop exhausts its retries and reports a startup timeout, which sends the user looking
-/// for a plugin that is in fact running and answering.
-///
-/// The returned text is what the channel's `ExplainRefusals` layer already put in the
-/// status, so it names the plugin and the file to write.
+/// A refused credential is the one health failure retrying cannot fix. Without this the
+/// connection loop exhausts its retries and reports a startup timeout, which sends the user
+/// looking for a plugin that is in fact running and answering.
 pub fn credential_refusal(err: &anyhow::Error) -> Option<String> {
     let status = err.downcast_ref::<Status>()?;
     let reason = match status.code() {
@@ -81,28 +71,18 @@ pub fn credential_refusal(err: &anyhow::Error) -> Option<String> {
     reason
 }
 
-/// The generated client over the daemon's own channel. Named once so a change to the
-/// channel stack does not ripple through every field and signature below.
 type PluginClient = device_service_client::DeviceServiceClient<PluginChannel>;
 
-/// Our client wrapper for Device Service plugins.
-/// This handles CC's device service contract by only allowing a single request at a time per device,
-/// handling the permit/locking system and timeouts. It also maps CC's models to the generated
-/// device service models.
 #[derive(Debug)]
 pub struct DeviceServiceClient {
     service_id: ServiceId,
 
-    /// The `authorization` header value for the remote, parsed once at connect time so a
-    /// malformed token fails where it is read rather than on every request. Absent for a
-    /// plugin on a Unix socket, a remote that predates authentication, or a link that
-    /// cannot carry the token safely.
+    /// Parsed once at connect time so a malformed token fails where it is read, not on every
+    /// request. Absent for a plugin on a Unix socket, a remote that predates authentication, or a
+    /// link that cannot carry the token safely.
     credentials: Option<MetadataValue<Ascii>>,
 
-    /// Snapshot of the service-plugin wait timeout. `poll_rate` only
-    /// changes on daemon restart, so this value is constant for the
-    /// client's lifetime and is computed once in `new` to avoid per-
-    /// retry f64 math on the hot path.
+    /// `poll_rate` only changes on daemon restart, so this is computed once in `new`.
     service_wait_timeout: Duration,
 
     /// `SHUTDOWN_TIMEOUT`, held here so tests can shorten it.
@@ -112,15 +92,11 @@ pub struct DeviceServiceClient {
     /// and for the small amount of requests we make, performance is shown to be on par with std.
     service_client: Mutex<PluginClient>,
 
-    /// For each device present, we clone the client for it, so we can handle requests per device
-    /// concurrently. Clone is a cheap operation for the tonic Client. Each per-device client sits
-    /// behind its own `Mutex` (per-device serialization, essential for hardware safety) and an `Rc`
-    /// so a caller can clone the `Rc<Mutex>` out of the map and lock it without holding a `RefCell`
-    /// borrow across the `.await`. The `RefCell` makes the map interior-mutable so `with_device_ids`
-    /// can populate it once at setup while the client is shared (`Rc`) on the sidecar.
+    /// One cloned client per device, so devices run concurrently. Each sits behind its own
+    /// `Mutex`: per-device serialization is essential for hardware safety. The `Rc` lets a caller
+    /// clone it out of the map and lock it without holding a `RefCell` borrow across the `.await`.
     device_clients: RefCell<HashMap<DeviceUID, Rc<Mutex<PluginClient>>>>,
 
-    /// Maps the device UID to the service device ID, so we can pass the correct ID to the device service.
     device_ids: RefCell<HashMap<DeviceUID, ServiceDeviceID>>,
 }
 
@@ -144,11 +120,9 @@ impl DeviceServiceClient {
         ))
     }
 
-    /// The parsed `authorization` value, or `None` when there is no token to send.
-    ///
-    /// Parsing here rather than per request means a token with characters illegal in a
-    /// header refuses the connection outright. Logging and sending the request anyway
-    /// would reach the user as the remote refusing credentials that were never sent.
+    /// Parsed here rather than per request, so a token with characters illegal in a header
+    /// refuses the connection. Sending the request anyway would reach the user as the remote
+    /// refusing credentials that were never sent.
     fn outbound_credentials(
         service_manifest: &ServiceManifest,
         plan: &trust::LinkPlan,
@@ -168,13 +142,9 @@ impl DeviceServiceClient {
         Ok(Some(value))
     }
 
-    /// The token to send, withheld when the link would carry it in the clear off this
-    /// machine.
-    ///
-    /// `LinkPlan` already ties a token to TLS, but a plugin author can override
-    /// that with `tls = false` in their own manifest. Since the manifest is the plugin's
-    /// to write and the token is the user's, a plugin must not be able to turn the user's
-    /// credential into a plaintext broadcast.
+    /// `LinkPlan` already ties a token to TLS, but a plugin author can override that with
+    /// `tls = false`. The manifest is the plugin's to write and the token is the user's, so the
+    /// token is withheld when the link would carry it in the clear off this machine.
     fn outbound_token(
         service_manifest: &ServiceManifest,
         plan: &trust::LinkPlan,
@@ -208,12 +178,8 @@ impl DeviceServiceClient {
         }
     }
 
-    /// Derives the gRPC connection address from a manifest. Shared by `connect` and the main-side
-    /// proxy handle (which needs the address to map device locations without holding the client).
-    ///
-    /// A TCP address is `https` exactly when the link is encrypted, which `LinkPlan`
-    /// decides. Unix sockets stay plain, since the kernel already scopes them to this
-    /// machine.
+    /// `https` exactly when `LinkPlan` says the link is encrypted. Unix sockets stay plain, since
+    /// the kernel already scopes them to this machine.
     pub fn address_from_manifest(
         service_manifest: &ServiceManifest,
         plan: &trust::LinkPlan,
@@ -228,10 +194,7 @@ impl DeviceServiceClient {
         }
     }
 
-    /// Wraps a message in a request carrying this client's credentials.
-    ///
-    /// Every outbound call goes through here, so a new RPC cannot accidentally ship
-    /// without the token.
+    /// Every outbound call goes through here, so a new RPC cannot ship without the token.
     fn request<T>(&self, message: T) -> Request<T> {
         let mut request = Request::new(message);
         if let Some(credentials) = &self.credentials {
@@ -261,9 +224,8 @@ impl DeviceServiceClient {
         }
     }
 
-    /// This allows us to make a few basic requests with our timeout logic before we have the device
-    /// IDs. Populates the per-device clients once at setup (sequential, before any steady-state
-    /// call), so the `RefCell` borrow never overlaps a read.
+    /// Separate from `new` so a few basic requests can run before the device IDs exist. Runs once
+    /// at setup, before any steady-state call, so the `RefCell` borrow never overlaps a read.
     pub async fn with_device_ids(&self, device_ids: Vec<(DeviceUID, ServiceDeviceID)>) {
         let mut device_clients = HashMap::new();
         let mut device_id_map = HashMap::new();
@@ -278,8 +240,8 @@ impl DeviceServiceClient {
         *self.device_ids.borrow_mut() = device_id_map;
     }
 
-    /// For service-wide requests where we want to make sure all devices clients are inactive. Clones
-    /// the `Rc<Mutex>`es out of the map first so the `RefCell` borrow is not held across the locks.
+    /// Clones the `Rc<Mutex>`es out of the map first so the `RefCell` borrow is not held across the
+    /// locks.
     async fn wait_till_all_clients_are_free(&self) {
         let device_clients: Vec<_> = self.device_clients.borrow().values().cloned().collect();
         for device_client in device_clients {
@@ -328,7 +290,7 @@ impl DeviceServiceClient {
     /// instead of stringifying it: see [`credential_refusal`].
     pub async fn health(&self) -> Result<HealthResponse> {
         self.timed(|| "get health status".to_owned(), async {
-            // Health endpoint need not wait for all clients:
+            // Health touches no device, so it skips the wait for the per-device clients.
             let mut service_client = self.service_client.lock().await;
             let request = self.request(HealthRequest {});
             service_client
@@ -340,8 +302,8 @@ impl DeviceServiceClient {
         .await
     }
 
-    /// Performs the gRPC list-devices call and returns the raw (`Send`) response. Mapping to
-    /// `Device` (which is `!Send`) is done by the caller on the main thread via `map_devices`.
+    /// Returns the raw (`Send`) response: `Device` is `!Send`, so the caller maps it on the main
+    /// thread via `map_devices`.
     pub async fn list_devices_raw(&self) -> Result<ListDevicesResponse> {
         self.timed(|| "list devices".to_owned(), async {
             self.wait_till_all_clients_are_free().await;
@@ -395,9 +357,8 @@ impl DeviceServiceClient {
         result
     }
 
-    /// Maps a raw list-devices response into `Device`s. Static (takes `client_address`/`poll_rate`)
-    /// so the main-side proxy handle can map without holding the sidecar-resident client, since
-    /// `Device` is `!Send` and cannot be built on the sidecar and sent back.
+    /// Static so the main-side proxy handle can map without the sidecar-resident client: `Device`
+    /// is `!Send` and cannot be built on the sidecar and sent back.
     pub fn map_devices(
         client_address: &str,
         poll_rate: f64,
@@ -412,6 +373,7 @@ impl DeviceServiceClient {
                     temps: Self::map_device_info_temps(info_res.temps),
                     lighting_speeds: info_res.lighting_speeds,
                     temp_min: info_res.temp_min.map_or(0, safe_u8_temp),
+                    // The defaults `device_info.proto` promises plugins that omit these.
                     temp_max: info_res.temp_max.map_or(100, safe_u8_temp),
                     profile_max_length: info_res.profile_max_length.map_or(17, safe_u8),
                     profile_min_length: info_res.profile_min_length.map_or(2, safe_u8),
@@ -845,9 +807,6 @@ fn safe_u8_temp(value: f64) -> u8 {
 
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
 fn safe_u8(value: u32) -> u8 {
-    // if value < 0 {
-    //     error!("Negative f64 temp number from Device Service detected.");
-    //     return 0;
     if value > 255 {
         error!("High u32 temp number from Device Service detected.");
         return 255;
@@ -861,16 +820,13 @@ mod wait_timeout_tests {
 
     #[test]
     fn wait_timeout_matches_legacy_at_default_poll_rate() {
-        // Regression: at the default poll_rate = 1.0 s the formula
-        // must reproduce the previous hard-coded 8 s value.
         assert_eq!(service_wait_timeout_for(1.0), Duration::from_secs(8));
     }
 
     #[test]
     fn wait_timeout_scales_with_poll_rate() {
-        // The wait must track MISSING_STATUS_THRESHOLD * poll_rate so
-        // a stalled service bail is coincident with a remote client
-        // being declared unresponsive.
+        // The wait tracks MISSING_STATUS_THRESHOLD * poll_rate so a stalled service bails just as a
+        // remote client is declared unresponsive.
         assert_eq!(service_wait_timeout_for(0.5), Duration::from_secs(4));
         assert_eq!(service_wait_timeout_for(5.0), Duration::from_secs(40));
     }
@@ -915,16 +871,14 @@ mod credential_tests {
         std::fs::write(dir.join(trust::TOKEN_FILE_NAME), "cc_secret\n").unwrap();
     }
 
-    /// The plan the daemon would resolve for this manifest, read from the real files.
     async fn plan_for(manifest: &ServiceManifest) -> trust::LinkPlan {
         trust::LinkPlan::resolve(manifest).await
     }
 
     const REMOTE: &str = "192.168.1.100:11987";
 
-    /// Goal: the compatibility rule. Without a token the link is plain `http`, so an
-    /// older daemon and every third-party plugin serving plain h2c on TCP keep working
-    /// after this daemon is upgraded.
+    /// The compatibility rule: an older daemon and every third-party plugin serving plain h2c on
+    /// TCP keep working after this daemon is upgraded.
     #[test]
     fn a_tcp_service_without_a_token_stays_plaintext() {
         crate::rt::test_runtime(async {
@@ -942,9 +896,8 @@ mod credential_tests {
         });
     }
 
-    /// Goal: the other half of the rule. Placing a token is the act that says the remote
-    /// is an upgraded daemon, so it switches the link to `https`. The token must never
-    /// cross a network in the clear, and this is what guarantees it.
+    /// Placing a token says the remote is an upgraded daemon, so it switches the link to `https`:
+    /// the token must never cross a network in the clear.
     #[test]
     fn a_token_switches_the_link_to_tls() {
         crate::rt::test_runtime(async {
@@ -964,9 +917,8 @@ mod credential_tests {
         });
     }
 
-    /// Goal: the escape hatch, both ways. A plugin author knows whether their server
-    /// terminates TLS, so their declaration overrides the token-derived default. This is
-    /// what a remote with `tls_enabled = false` needs.
+    /// A plugin author knows whether their server terminates TLS, so their declaration overrides
+    /// the token-derived default. A remote with `tls_enabled = false` needs this.
     #[test]
     fn the_manifest_tls_field_overrides_the_token() {
         crate::rt::test_runtime(async {
@@ -998,9 +950,6 @@ mod credential_tests {
         });
     }
 
-    /// Goal: the manifest is the plugin's to write and the token is the user's, so a
-    /// plugin declaring `tls = false` must not be able to turn that credential into a
-    /// plaintext broadcast. The token is withheld rather than sent.
     #[test]
     fn a_plaintext_remote_never_receives_the_token() {
         crate::rt::test_runtime(async {
@@ -1016,9 +965,8 @@ mod credential_tests {
         });
     }
 
-    /// Goal: the withholding must not fire where there is nothing to eavesdrop on. A
-    /// loopback peer and a Unix socket never leave this machine, so a token declared
-    /// plaintext there is still sent, which is what a local plugin needs.
+    /// A loopback peer and a Unix socket never leave this machine, so there is nothing to
+    /// eavesdrop on and a local plugin still gets its token.
     #[test]
     fn a_local_plaintext_link_still_carries_the_token() {
         for address in [
@@ -1039,10 +987,8 @@ mod credential_tests {
         }
     }
 
-    /// Goal: a token that cannot become a header must fail the connection, not go out as
-    /// an anonymous request. Sending it unauthenticated earns an `Unauthenticated` from
-    /// the remote, which reads to the user as credentials being refused when in fact none
-    /// were sent, and it repeats on every single RPC instead of once.
+    /// Sent unauthenticated, it would earn an `Unauthenticated` that reads to the user as
+    /// credentials being refused when none were sent, on every RPC instead of once.
     #[test]
     fn an_unusable_token_refuses_the_connection() {
         crate::rt::test_runtime(async {
@@ -1064,8 +1010,7 @@ mod credential_tests {
         });
     }
 
-    /// Goal: the ordinary case still yields a header, so the refusal above is not simply
-    /// rejecting everything.
+    /// Shows the refusal above is not simply rejecting everything.
     #[test]
     fn a_usable_token_becomes_a_bearer_header() {
         crate::rt::test_runtime(async {
@@ -1083,8 +1028,8 @@ mod credential_tests {
         });
     }
 
-    /// Goal: Unix sockets stay plain. The kernel already scopes them to this machine, so
-    /// TLS would add a certificate to manage for no gain.
+    /// The kernel already scopes Unix sockets to this machine, so TLS would add a certificate to
+    /// manage for no gain.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn uds_services_stay_plaintext() {
@@ -1112,9 +1057,8 @@ mod credential_tests {
         anyhow::Error::new(status).context("Failed to get health status")
     }
 
-    /// Goal: a refusal is recognised through the `context` wrapper `health` adds. The
-    /// whole mechanism rests on that downcast reaching past the context, and a plain
-    /// `anyhow!("{status}")` would defeat it silently.
+    /// The whole mechanism rests on the downcast reaching past the `context` wrapper `health`
+    /// adds. A plain `anyhow!("{status}")` would defeat it silently.
     #[test]
     fn a_refusal_is_recognised_through_the_context() {
         let refused = health_error(Status::unauthenticated("put a token in the 'token' file"));
@@ -1129,8 +1073,8 @@ mod credential_tests {
             Some("this token cannot read devices")
         );
 
-        // The shape this replaced, kept to show what is at stake: a status formatted into
-        // a message carries no code, so nothing downstream can tell the two apart.
+        // A status formatted into a message carries no code, so nothing downstream can tell the
+        // two apart.
         let stringified = anyhow!(
             "Failed to get health status: {}",
             Status::unauthenticated("x")
@@ -1138,9 +1082,6 @@ mod credential_tests {
         assert_eq!(credential_refusal(&stringified), None);
     }
 
-    /// Goal: a refusal with nothing to say still reports something, since a third-party
-    /// remote never passes through our `ExplainRefusals` layer. An empty reason would log
-    /// a sentence that stops mid-air.
     #[test]
     fn a_silent_refusal_falls_back_to_the_code() {
         let silent = health_error(Status::unauthenticated(""));
@@ -1149,9 +1090,7 @@ mod credential_tests {
         assert_eq!(reason, Code::Unauthenticated.to_string());
     }
 
-    /// Goal: the negative space, which is what keeps a slow plugin working. Every other
-    /// failure has to stay retryable; classifying one of these as a refusal would drop a
-    /// plugin that is merely still starting up.
+    /// Classifying any of these as a refusal would drop a plugin that is merely still starting up.
     #[test]
     fn other_failures_stay_retryable() {
         for status in [
@@ -1317,8 +1256,7 @@ mod stub_plugin_tests {
         }
     }
 
-    /// Serves `StubPlugin` on a Unix socket at `path` from its own thread and runtime. The
-    /// returned switch silences it.
+    /// The returned switch silences the stub.
     fn serve_stub(path: &std::path::Path) -> Arc<AtomicBool> {
         let silent = Arc::new(AtomicBool::new(false));
         let plugin = StubPlugin {
@@ -1369,7 +1307,6 @@ mod stub_plugin_tests {
         client
     }
 
-    /// The client of a plugin that has gone silent, with a deadline short enough to wait out.
     async fn silent_client(path: &std::path::Path) -> DeviceServiceClient {
         let silent = serve_stub(path);
         let mut client = connected_client(path, DEVICE_UID).await;
@@ -1391,10 +1328,9 @@ mod stub_plugin_tests {
 
     #[test]
     fn a_silent_plugin_fails_every_device_call_at_the_deadline() {
-        // Goal: a peer that accepts a request and never answers cannot hold any call open. A
-        // silent TCP peer leaves the RPC in the retransmit queue for minutes, so the deadline
-        // has to span the RPC as well as the wait for the lock. Method: silence the stub after
-        // connecting, so the locks are free, and run every call but the shutdown against it.
+        // A silent TCP peer leaves the RPC in the retransmit queue for minutes, so the deadline has
+        // to span the RPC as well as the wait for the lock. The stub is silenced after connecting,
+        // so the locks are free.
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("stub.sock");
         crate::rt::test_runtime(async {
@@ -1434,9 +1370,6 @@ mod stub_plugin_tests {
 
     #[test]
     fn a_call_queued_behind_a_silent_one_keeps_its_own_deadline() {
-        // Goal: a duty write for a device whose status is stuck fails on its own deadline
-        // rather than waiting out the stuck call. Method: start the two together on one device
-        // client and require both to end.
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("stub.sock");
         crate::rt::test_runtime(async {
@@ -1456,9 +1389,8 @@ mod stub_plugin_tests {
 
     #[test]
     fn a_plugin_that_comes_back_answers_again() {
-        // Goal: a timeout abandons one RPC, not the client. The device lock is released and the
-        // channel stays usable, so a remote returning from a network drop is picked up by the
-        // next poll. Method: time out against the silent stub, wake it, and call again.
+        // A timeout abandons one RPC, not the client: the device lock is released and the channel
+        // stays usable, so a remote returning from a network drop is picked up by the next poll.
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("stub.sock");
         crate::rt::test_runtime(async {
@@ -1490,10 +1422,9 @@ mod stub_plugin_tests {
 
     #[test]
     fn a_silent_plugin_cannot_hold_up_the_shutdown() {
-        // Goal: the stop that hit SIGKILL: the network drops with the locks free, so the shutdown
-        // RPC itself goes unanswered. Telling a remote we are leaving is best effort, so this
-        // ends on the short budget and is not an error. Method: a wait timeout past the guard
-        // leaves the budget as the only thing that can end the call.
+        // The stop that hit SIGKILL: the network drops with the locks free, so the shutdown RPC
+        // itself goes unanswered. A wait timeout past the guard leaves the budget as the only thing
+        // that can end the call.
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("stub.sock");
         crate::rt::test_runtime(async {
@@ -1506,9 +1437,9 @@ mod stub_plugin_tests {
 
     #[test]
     fn a_stuck_status_cannot_hold_up_the_shutdown() {
-        // Goal: the awake shape of the same stop: a status holds the device lock when the stop
-        // arrives, so the shutdown waits on the lock and never reaches its RPC. The budget has to
-        // cover that wait too. Method: leave a status in flight, then shut down beside it.
+        // The awake shape of the same stop: a status holds the device lock when the stop arrives,
+        // so the shutdown waits on the lock and never reaches its RPC. The budget has to cover
+        // that wait too.
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("stub.sock");
         crate::rt::test_runtime(async {
@@ -1526,9 +1457,7 @@ mod stub_plugin_tests {
 
     #[test]
     fn a_plugin_that_refuses_the_shutdown_is_still_reported() {
-        // Goal: the budget changes nothing for a plugin that answers: its refusal still surfaces
-        // as an error rather than reading like a peer that never replied. Method: the stub
-        // refuses every call by default, so a timeout would be `Ok` and this `Err`.
+        // The stub refuses every call by default, so a timeout would be `Ok` and this `Err`.
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("stub.sock");
         crate::rt::test_runtime(async {
@@ -1544,9 +1473,7 @@ mod stub_plugin_tests {
 
     #[test]
     fn a_status_call_allocates_a_bounded_amount() {
-        // Goal: pin what one steady-state `Status` call costs the client. Method: serve a stub
-        // plugin from another thread, warm the connection with two calls, then count this
-        // thread's allocations over a third.
+        // Two warm-up calls, so the count is of a steady-state call.
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("stub.sock");
         serve_stub(&path);
@@ -1570,9 +1497,7 @@ mod stub_plugin_tests {
 
     #[test]
     fn mapping_a_status_allocates_only_the_two_lists() {
-        // Goal: a device with many channels maps its status without regrowing either list.
-        // Method: map a reply of 10 temps and 10 fans, which would regrow a list started empty
-        // twice, and count the allocations.
+        // 10 temps and 10 fans would regrow a list started empty twice.
         let reply = StubPlugin::reply(10);
         let ((channels, temps), allocations) =
             crate::alloc_count::count_allocations(|| DeviceServiceClient::map_status(reply));

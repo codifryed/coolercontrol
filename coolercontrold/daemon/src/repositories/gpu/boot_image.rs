@@ -18,7 +18,7 @@ const _: () = assert!(MAX_DIR_ENTRIES > 0);
 const LIMINE_FAILURE_MARKERS: [&str; 1] = ["failed for kernel"];
 const UPDATE_INITRAMFS_FAILURE_MARKERS: [&str; 2] = ["Not updating initramfs", "is ro mounted"];
 
-/// What is on disk, gathered once so classification stays pure.
+/// Gathered once so classification stays pure.
 // Independent observations of the disk, not a state machine.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -108,9 +108,8 @@ impl RebuildTool {
         }
     }
 
-    /// The shell command that rebuilds the image of every installed kernel. Tools are called by
-    /// absolute path: `limine-mkinitcpio-hook` puts an interactive `mkinitcpio` wrapper first
-    /// on the systemd PATH.
+    /// Tools are called by absolute path: `limine-mkinitcpio-hook` puts an interactive
+    /// `mkinitcpio` wrapper first on the systemd PATH.
     pub fn command(self) -> &'static str {
         match self {
             Self::TransactionalUpdate => {
@@ -140,7 +139,6 @@ impl RebuildTool {
         }
     }
 
-    /// Output that means the rebuild failed although the tool exited 0.
     pub fn failure_markers(self) -> &'static [&'static str] {
         match self {
             Self::LimineMkinitcpio | Self::LimineDracut => &LIMINE_FAILURE_MARKERS,
@@ -149,7 +147,6 @@ impl RebuildTool {
         }
     }
 
-    /// Finds the first line of `output` carrying a failure marker.
     pub fn failure_line(self, output: &str) -> Option<&str> {
         let markers = self.failure_markers();
         output
@@ -159,7 +156,7 @@ impl RebuildTool {
     }
 }
 
-/// Picks the setup. First match wins, most specific first.
+/// First match wins, most specific first.
 pub fn classify(facts: &BootFacts) -> BootSetup {
     let setup = classify_unchecked(facts);
     match setup {
@@ -314,8 +311,8 @@ fn layout_is(facts: &BootFacts, layouts: &[&str]) -> bool {
         .is_some_and(|layout| layouts.contains(&layout))
 }
 
-/// Reads the facts under `root` (`/` outside tests) with blocking calls. Run it off the runtime
-/// thread. `sdbootutil_installed` needs a command and is left for the caller.
+/// Blocking: run it off the runtime thread. `sdbootutil_installed` needs a command and is left
+/// for the caller.
 pub fn gather_boot_facts_blocking(root: &Path) -> BootFacts {
     assert!(root.is_absolute());
     let at = |path: &str| root.join(path);
@@ -454,8 +451,6 @@ mod tests {
         }
     }
 
-    // Verify declarative and atomic-update systems are refused before any tool is considered,
-    // even when a rebuild tool is also present.
     #[test]
     fn declarative_and_steamos_systems_are_refused() {
         let nixos = BootFacts {
@@ -475,8 +470,7 @@ mod tests {
         assert_eq!(classify(&steamos), BootSetup::Refused(Refusal::SteamOs));
     }
 
-    // Verify a container is refused ahead of the distro and its tools, which only describe the
-    // image, not the host that boots.
+    // The distro and its tools only describe the image, not the host that boots.
     #[test]
     fn a_container_is_refused_before_its_tools() {
         let container = BootFacts {
@@ -492,7 +486,6 @@ mod tests {
         assert_eq!(classify(&nixos), BootSetup::Refused(Refusal::Container));
     }
 
-    // Verify each container marker is read under the root, and a plain tree is no container.
     #[test]
     fn container_markers_are_read_under_the_root() {
         let plain = tempfile::tempdir().unwrap();
@@ -514,8 +507,7 @@ mod tests {
         }
     }
 
-    // Verify ostree systems take a kernel argument through rpm-ostree, and ignore the dracut
-    // that atomic images also ship. Plain ostree is left to the user.
+    // Atomic images also ship dracut, which is ignored.
     #[test]
     fn ostree_takes_a_kernel_argument() {
         let silverblue = BootFacts {
@@ -531,8 +523,6 @@ mod tests {
         assert_eq!(classify(&bootc), BootSetup::Refused(Refusal::Ostree));
     }
 
-    // Verify a read-only root with transactional-update uses it, while a read-write openSUSE
-    // with sdbootutil uses sdbootutil, and one with GRUB falls through to dracut.
     #[test]
     fn opensuse_variants_pick_their_tool() {
         let aeon = BootFacts {
@@ -567,8 +557,7 @@ mod tests {
         );
     }
 
-    // Verify the limine hook wins over stale mkinitcpio presets, which is the reported limine
-    // failure: `mkinitcpio -P` found no presets.
+    // The reported limine failure: `mkinitcpio -P` found no presets.
     #[test]
     fn limine_hooks_win_over_presets() {
         let omarchy = BootFacts {
@@ -595,8 +584,6 @@ mod tests {
         );
     }
 
-    // Verify two generators that both rebuild on kernel updates are refused rather than
-    // guessed between, while a wrapper beside mkinitcpio, as CachyOS has, is not a conflict.
     #[test]
     fn competing_generators_are_refused() {
         let both_hooks = BootFacts {
@@ -634,8 +621,6 @@ mod tests {
         );
     }
 
-    // Verify the Arch dracut flavours: EndeavourOS systemd-boot, the EOS/Garuda/CachyOS
-    // dracut-rebuild helpers, and Arch's own dracut hook.
     #[test]
     fn arch_dracut_flavours_pick_their_tool() {
         let base = BootFacts {
@@ -670,8 +655,8 @@ mod tests {
         );
     }
 
-    // Verify plain mkinitcpio needs both presets and an unmasked hook, and that an Arch box
-    // with neither never falls back to dracut's default output, which no bootloader loads.
+    // An Arch box without presets never falls back to dracut's default output, which no
+    // bootloader loads.
     #[test]
     fn mkinitcpio_needs_presets_and_its_hook() {
         assert_eq!(
@@ -691,8 +676,6 @@ mod tests {
         assert_eq!(classify(&no_presets), BootSetup::Unrecognized);
     }
 
-    // Verify CachyOS's own update-initramfs dispatcher does not outrank the pacman hooks, and
-    // only serves when none of them matched.
     #[test]
     fn cachyos_update_initramfs_is_a_last_resort() {
         let cachyos = BootFacts {
@@ -714,8 +697,7 @@ mod tests {
         );
     }
 
-    // Verify Arch kernel-install needs its pacman script and an explicit layout, since
-    // auto-detection reports bls on limine machines too.
+    // The layout must be explicit: auto-detection reports bls on limine machines too.
     #[test]
     fn arch_kernel_install_needs_an_explicit_layout() {
         let configured = BootFacts {
@@ -738,8 +720,6 @@ mod tests {
         );
     }
 
-    // Verify Debian uses update-initramfs whichever backend owns it, and Debian 13 dracut,
-    // which lacks the wrapper, rebuilds per kernel.
     #[test]
     fn debian_variants_pick_their_tool() {
         assert_eq!(
@@ -758,7 +738,6 @@ mod tests {
         );
     }
 
-    // Verify Fedora uses dracut on BLS and kernel-install only for a UKI layout.
     #[test]
     fn fedora_uses_kernel_install_only_for_ukis() {
         assert_eq!(classify(&fedora()), BootSetup::Rebuild(RebuildTool::Dracut));
@@ -772,8 +751,6 @@ mod tests {
         );
     }
 
-    // Verify Arch helpers (dracut-rebuild, limine-mkinitcpio) are ignored without pacman, and
-    // that a system with no known tool is reported as unrecognized rather than guessed.
     #[test]
     fn unknown_setups_are_not_guessed() {
         let stray_helper = BootFacts {
@@ -789,7 +766,6 @@ mod tests {
         assert_eq!(classify(&alpine), BootSetup::Unrecognized);
     }
 
-    // Verify every command calls its tool by absolute path, so no PATH wrapper intercepts it.
     // ArchDracutHook and DebianDracut start with a shell loop, so their tool is checked inside.
     #[test]
     fn commands_use_absolute_paths() {
@@ -814,11 +790,10 @@ mod tests {
         assert!(RebuildTool::DebianDracut
             .command()
             .contains("/usr/bin/dracut --force"));
+        // update-initramfs has no -q: its getopt rejects the flag and the rebuild exits 2.
         assert!(RebuildTool::UpdateInitramfs.command().contains("-q").not());
     }
 
-    // Verify the limine and update-initramfs lines that hide a failure behind exit 0 are
-    // found, and that ordinary output is not mistaken for one.
     #[test]
     fn failure_lines_behind_exit_zero_are_found() {
         let limine = "==> Building\nERROR: mkinitcpio failed for kernel 6.17.1, skipping.\n";
@@ -837,7 +812,6 @@ mod tests {
         assert_eq!(RebuildTool::Mkinitcpio.failure_line(limine), None);
     }
 
-    // Verify the ID is read unquoted and lowercased, and ID_LIKE is not mistaken for it.
     #[test]
     fn os_release_id_is_parsed() {
         let os_release = "NAME=\"Artix\"\nID_LIKE=arch\nID=\"Artix\"\n";
@@ -845,8 +819,7 @@ mod tests {
         assert_eq!(parse_os_release_id(""), "");
     }
 
-    // Verify only an `ro` option on the `/` line counts, not on other mounts or comments. The
-    // MicroOS line is copied from a real install, which spells it `ro=vfs`.
+    // The MicroOS line is copied from a real install, which spells it `ro=vfs`.
     #[test]
     fn fstab_read_only_root_is_parsed() {
         let microos = "UUID=1 / btrfs ro=vfs 0 0\nUUID=1 /var btrfs defaults,subvol=@/var 0 0\n";
@@ -859,7 +832,6 @@ mod tests {
         assert!(parse_fstab_root_read_only(normal).not());
     }
 
-    // Verify the last uncommented layout wins and quotes are stripped.
     #[test]
     fn kernel_install_layout_is_parsed() {
         assert_eq!(
@@ -872,8 +844,6 @@ mod tests {
         );
     }
 
-    // Verify facts are read from a real tree: an Omarchy-like limine layout with an override
-    // hook and no presets, laid out under a temporary root.
     #[test]
     fn facts_are_gathered_from_a_limine_tree() {
         let root = tempfile::tempdir().unwrap();
@@ -900,7 +870,6 @@ mod tests {
         );
     }
 
-    // Verify a directory counts only with a file of that extension, and a missing one does not.
     #[test]
     fn a_dir_has_an_extension_only_with_such_a_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -911,7 +880,6 @@ mod tests {
         assert!(dir_has_extension(dir.path(), "preset"));
     }
 
-    // Verify a Debian tree with the running kernel in /boot resolves to update-initramfs.
     #[test]
     fn facts_are_gathered_from_a_debian_tree() {
         let root = tempfile::tempdir().unwrap();

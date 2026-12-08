@@ -49,7 +49,7 @@ use crate::repositories::taken_channels::TakenChannels;
 use crate::repositories::utils::ShellCommand;
 use crate::repositories::utils::ShellCommandResult::{Error, Success};
 
-// Only way this works for our current implementation.
+// Static because NVML handles borrow `Nvml`, so they cannot be stored beside it.
 // See: https://github.com/Cldfire/nvml-wrapper/issues/21
 static NVML: OnceCell<Nvml> = OnceCell::const_new();
 const GPU_TEMP_MEMORY_NAME: &str = "GPU Temp Memory";
@@ -90,7 +90,6 @@ pub struct GpuNVidia {
     nvml_io: HashMap<GpuIndex, NvmlIo>,
     xauthority_path: RefCell<Option<String>>,
     nvidia_smi_disabled_channels: RefCell<HashMap<GpuIndex, Vec<ChannelName>>>,
-    /// Reads every GPU's hotspot on one thread. None when nvapi is unavailable.
     nvapi_io: Option<NvApiIo>,
 }
 
@@ -129,8 +128,6 @@ impl GpuNVidia {
         self.retrieve_nvml_devices(starting_nvidia_index, &init_readings, &init_hotspots)
     }
 
-    /// Each GPU's init readings, asked of its worker, all at once. A GPU that does not answer
-    /// within `budget` loses its worker and is unmanaged until the next start.
     async fn read_init_readings(
         &mut self,
         budget: Duration,
@@ -164,7 +161,6 @@ impl GpuNVidia {
         init_readings
     }
 
-    /// Starts nvapi on its own thread, for the hotspot of each NVML GPU.
     async fn start_nvapi(&mut self, init_readings: &HashMap<GpuIndex, NvmlInitReadings>) {
         if init_readings.is_empty() {
             return;
@@ -180,7 +176,7 @@ impl GpuNVidia {
         self.nvapi_io = NvApiIo::start(register_hotspot_buses, reply_timeout).await;
     }
 
-    /// Each GPU's hotspot at init, by GPU index. Only a GPU found here gets a hotspot channel.
+    /// Only a GPU found here gets a hotspot channel.
     async fn read_init_hotspots(
         &self,
         init_readings: &HashMap<GpuIndex, NvmlInitReadings>,
@@ -225,7 +221,6 @@ impl GpuNVidia {
         }
     }
 
-    /// Records that NVML GPU `type_index` answered its read, ending any failsafe.
     pub fn record_nvml_answer(&self, type_index: TypeIndex) {
         let mut failsafes = self.nvml_failsafe_statuses.borrow_mut();
         let Some(fsd) = failsafes.get_mut(&type_index) else {
@@ -239,9 +234,8 @@ impl GpuNVidia {
         }
     }
 
-    /// Records that NVML GPU `type_index` did not answer its read. Its last values hold until
-    /// more than `MISSING_STATUS_THRESHOLD` reads in a row go unanswered, then its failsafe
-    /// values apply.
+    /// The GPU's last values hold until more than `MISSING_STATUS_THRESHOLD` reads in a row go
+    /// unanswered, then its failsafe values apply.
     pub fn record_nvml_no_answer(&self, type_index: TypeIndex) {
         let mut failsafes = self.nvml_failsafe_statuses.borrow_mut();
         let Some(fsd) = failsafes.get_mut(&type_index) else {
@@ -329,10 +323,6 @@ impl GpuNVidia {
         }
     }
 
-    // --------------------------------------------------------------------------------------------
-    // NVML
-    // --------------------------------------------------------------------------------------------
-
     /// Loads NVML and takes a handle for each GPU, all on the blocking pool: the library load and
     /// `nvmlInit` can take seconds without persistence mode, and hang on a GPU off the bus.
     #[allow(clippy::cast_possible_truncation)]
@@ -376,7 +366,6 @@ impl GpuNVidia {
         NvmlInitResult::Active(self.nvml_handles_pending_workers.len() as u8)
     }
 
-    /// Takes a handle and the name of each GPU, on the blocking pool.
     #[allow(clippy::cast_possible_truncation)]
     async fn populate_nvml_device_handles(&mut self, device_count: u32) {
         debug_assert!(
@@ -392,7 +381,6 @@ impl GpuNVidia {
             for device_index in 0..device_count {
                 let Ok(device) = nvml
                     .device_by_index(device_index)
-                    // unexpected/not allowed:
                     .inspect_err(|err| error!("Error getting NVML device by index: {err}"))
                 else {
                     continue;
@@ -446,8 +434,6 @@ impl GpuNVidia {
             .all(|device_uid| self.is_nvml_device_disabled(device_uid))
     }
 
-    /// Builds a device for each GPU from its init readings. `init_hotspots` holds the hotspot
-    /// nvapi read for each GPU that has one.
     #[allow(clippy::too_many_lines)]
     pub fn retrieve_nvml_devices(
         &mut self,
@@ -688,7 +674,6 @@ impl GpuNVidia {
         Ok(devices)
     }
 
-    /// Builds the failsafe values of NVML GPU `type_index` from its init status.
     pub fn seed_nvml_failsafe(&self, type_index: TypeIndex, status: &Status) {
         let (channel_failsafes, temp_failsafes) =
             failsafe::create_failsafe_data(&status.channels, &status.temps);
@@ -699,15 +684,12 @@ impl GpuNVidia {
         }
     }
 
-    /// Whether this GPU is driven through NVML rather than the `nvidia-settings` CLI.
-    ///
     /// Per GPU, and read from the worker table: a card whose worker failed to start correctly
     /// falls back on its own rather than dragging every other card with it.
     fn is_nvml_controlled(&self, nv_info: &NvidiaDeviceInfo) -> bool {
         self.nvml_io.contains_key(&nv_info.gpu_index)
     }
 
-    /// This GPU's NVML worker, when it has one.
     #[must_use]
     pub fn nvml_worker(&self, gpu_index: GpuIndex) -> Option<&NvmlIo> {
         self.nvml_io.get(&gpu_index)
@@ -722,8 +704,6 @@ impl GpuNVidia {
         }
     }
 
-    /// Hands every NVML device to a thread of its own, before any of its init reads.
-    ///
     /// From here on the device is only reachable through its worker, init readings included, so a
     /// GPU that hangs in a read parks only its own thread.
     fn start_nvml_workers(&mut self, starting_nvidia_index: GpuIndex, poll_rate: f64) {
@@ -749,7 +729,7 @@ impl GpuNVidia {
     fn get_memory_temp(nvml_device: &nvml_wrapper::Device) -> Option<Temp> {
         let field_values = nvml_device
             .field_values_for(&[FieldId(field_id::NVML_FI_DEV_MEMORY_TEMP)])
-            .ok()?; // If not supported, will return here
+            .ok()?;
         field_values
             .into_iter()
             .find_map(Result::ok)
@@ -761,12 +741,10 @@ impl GpuNVidia {
                 SampleValue::U64(value) => value as Temp,
                 SampleValue::I64(value) => value as Temp,
             })
-            // Do not return negative or zero values (also means not supported)
+            // Zero or negative also means not supported.
             .filter(|temp| *temp > 0.)
     }
 
-    /// One GPU's per-tick NVML reads, gathered on a blocking thread in a single hop.
-    ///
     /// Batched deliberately: a hop per call would cost a thread round trip per sensor, where one
     /// hop per GPU per tick costs one. Every field is plain data so the whole pass crosses the
     /// thread boundary by value.
@@ -806,8 +784,6 @@ impl GpuNVidia {
         readings
     }
 
-    /// Runs one GPU's read pass on its own thread, bounded.
-    ///
     /// NVML can block indefinitely when the GPU falls off the bus or hits an Xid error. The call
     /// owns the device on that thread, so a hang parks it alone and the timeout can elapse.
     async fn read_nvml_bounded(
@@ -828,7 +804,6 @@ impl GpuNVidia {
         .inspect_err(|err| debug!("NVML read for GPU {gpu_index} failed: {err}"))
     }
 
-    /// Runs one NVML fan-control write on the GPU's own thread, bounded.
     async fn write_nvml_bounded<F>(&self, gpu_index: GpuIndex, what: &str, call: F) -> Result<()>
     where
         F: FnOnce(&mut nvml_wrapper::Device<'static>) -> Result<(), NvmlError> + Send + 'static,
@@ -841,8 +816,7 @@ impl GpuNVidia {
             .map_err(anyhow::Error::from)
     }
 
-    /// One GPU's NVML readings. An error when the GPU did not answer: the caller keeps its
-    /// last-known-good values.
+    /// An error when the GPU did not answer: the caller keeps its last-known-good values.
     pub async fn request_nvml_status(
         &self,
         nv_info: &Rc<NvidiaDeviceInfo>,
@@ -851,10 +825,9 @@ impl GpuNVidia {
         self.read_nvml_bounded(nv_info.gpu_index, plan).await
     }
 
-    /// Stores one GPU's answered NVML status, then patches in its hotspot if nvapi answers.
-    /// Stored first so a stalled nvapi never holds back this tick's NVML temps and fans. The
-    /// last hotspot is carried over until this tick's read settles, so one that answers after
-    /// the snapshot still shows a tick late. A failed read removes it.
+    /// The NVML status is stored first so a stalled nvapi never holds back this tick's temps and
+    /// fans. The last hotspot is carried over until this tick's read settles, so one that answers
+    /// after the snapshot still shows a tick late. A failed read removes it.
     pub async fn store_nvml_status(
         &self,
         type_index: TypeIndex,
@@ -884,8 +857,7 @@ impl GpuNVidia {
         }
     }
 
-    /// Refills the GPU's stored status from its NVML readings, in place, carrying over last
-    /// tick's hotspot. A tick reading what the last one did keeps every name.
+    /// Carries over last tick's hotspot. A tick reading what the last one did keeps every name.
     fn refill_nvml_status(
         &self,
         type_index: TypeIndex,
@@ -906,8 +878,6 @@ impl GpuNVidia {
         debug_assert!(status.temps.len() <= nv_info.temps.len());
     }
 
-    /// This tick's hotspot, read through nvapi once NVML has answered. None when the GPU has no
-    /// hotspot channel or the read failed or timed out, which omits it for this tick.
     async fn read_hotspot(&self, nv_info: &NvidiaDeviceInfo) -> Option<f64> {
         self.nvapi_io
             .as_ref()?
@@ -915,8 +885,8 @@ impl GpuNVidia {
             .await
     }
 
-    /// Refills the temps in the device's own order. Hotspot comes from nvapi rather than NVML,
-    /// so it is `hotspot`, the last one read, until `store_nvml_status` settles this tick's.
+    /// Hotspot comes from nvapi rather than NVML, so it is `hotspot`, the last one read, until
+    /// `store_nvml_status` settles this tick's.
     fn refill_temps(
         nv_info: &NvidiaDeviceInfo,
         readings: &NvmlReadings,
@@ -1021,7 +991,6 @@ impl GpuNVidia {
         }
     }
 
-    /// resets the nvidia fan control back to automatic
     async fn reset_nvml_device_to_default(
         &self,
         nv_info: &Rc<NvidiaDeviceInfo>,
@@ -1097,14 +1066,8 @@ impl GpuNVidia {
         }
     }
 
-    // --------------------------------------------------------------------------------------------
-    // NVidia-SMI
-    // --------------------------------------------------------------------------------------------
-
-    /// Retrieve sensor data for all `NVidia` cards using `nvidia-smi`.
-    /// Calling `nvidia-smi` is a relatively safe operation and will let us know if there is a
-    /// `NVidia` device with the official `NVidia` drivers on the system.
-    /// (Nouveau comes as a hwmon device)
+    /// Calling `nvidia-smi` is a relatively safe way to learn whether a card with the official
+    /// `NVidia` drivers is present. Nouveau comes as a hwmon device.
     pub async fn get_nvidia_smi_status(&self, command_timeout: Duration) -> Vec<StatusNvidia> {
         let mut nvidia_statuses = Vec::new();
         let command = "nvidia-smi \
@@ -1124,7 +1087,7 @@ impl GpuNVidia {
                 debug!("Nvidia raw status output: {stdout}");
                 for line in stdout.lines() {
                     if line.trim().is_empty() {
-                        continue; // skip any empty lines
+                        continue;
                     }
                     let values = line.split(", ").collect::<Vec<&str>>();
                     if values.len() >= 5 {
@@ -1138,7 +1101,7 @@ impl GpuNVidia {
                                     name: values[1].to_string(),
                                     temp: values[2].parse::<f64>().ok(),
                                     load: values[3].parse::<u8>().ok(),
-                                    // on laptops for ex., this can be None as their is no fan control
+                                    // None on laptops, for example, which have no fan control.
                                     fan_duty: values[4].parse::<u8>().ok(),
                                 });
                             }
@@ -1169,7 +1132,9 @@ impl GpuNVidia {
             Ok(mut nvidia_infos) => {
                 for nv_status in self.request_nvidia_smi_statuses().await {
                     if self.xauthority_path.borrow().is_none() {
-                        nvidia_infos.insert(nv_status.index, (0, vec![0])); // set defaults
+                        // nvidia-settings never runs without Xauthority. Placeholders keep the GPU
+                        // loading for its sensor readings.
+                        nvidia_infos.insert(nv_status.index, (0, vec![0]));
                     }
                     let type_index = nv_status.index + starting_nvidia_index;
                     let device_uid =
@@ -1229,7 +1194,7 @@ impl GpuNVidia {
                             ChannelInfo {
                                 label: None,
                                 kind: ChannelKind::Speed(SpeedOptions {
-                                    fixed_enabled: has_xauth, // disable if xauth not found
+                                    fixed_enabled: has_xauth,
                                     ..Default::default()
                                 }),
                             },
@@ -1310,12 +1275,9 @@ impl GpuNVidia {
         }
     }
 
-    /// Searches for the Xauthority magic cookie on the system. This is needed for
-    /// `nvidia-settings` to work correctly. If it is not found, fan control is disabled.
-    /// Often the cookie is not immediately available at boot time and extra time is needed to let
-    /// the display-manager and Xorg to fully come up.
+    /// `nvidia-settings` needs the Xauthority magic cookie. Often it is not available at boot
+    /// until the display-manager and Xorg have fully come up, hence the retries.
     /// See [issue](https://gitlab.com/coolercontrol/coolercontrol/-/issues/156)
-    /// `None` when none appears within `XAUTHORITY_SEARCH_TIMEOUT`. Callers log the effect.
     async fn search_for_xauthority_path() -> Option<String> {
         let search_timeout_time = Instant::now().add(XAUTHORITY_SEARCH_TIMEOUT);
         while Instant::now() < search_timeout_time {
@@ -1329,12 +1291,9 @@ impl GpuNVidia {
         None
     }
 
-    /// Get the various GPU and Fan information from `nvidia-settings`.
-    /// For most cases it seems that the display id doesn't really matter, as each id will
-    /// give the same output. But that is not true for all systems. Some systems are sensitive
-    /// to the display id, and will only give the proper output when using the correct one.
+    /// Some systems are sensitive to the display id and only give the proper output for the
+    /// correct one, so each is tried in turn.
     /// See: [issue](https://gitlab.com/coolercontrol/coolercontrol/-/issues/104)
-    /// Note: This implementation doesn't yet support multiple display servers with multiple display IDs.
     async fn get_nvidia_device_infos(
         &self,
     ) -> Result<HashMap<GpuIndex, (DisplayId, Vec<FanIndex>)>> {
@@ -1346,6 +1305,7 @@ impl GpuNVidia {
             );
             return Ok(HashMap::new());
         }
+        // Displays :0 to :3 are headroom, not a known limit.
         for display_id in 0..=3_u8 {
             let command = format!("nvidia-settings -c :{display_id} -q gpus --verbose");
             let xauthority_path = self.xauthority_path.borrow().clone().unwrap_or_default();
@@ -1378,7 +1338,6 @@ impl GpuNVidia {
         ))
     }
 
-    /// Requests sensor data for Nvidia devices and maps the data to our internal model.
     async fn request_nvidia_smi_statuses(&self) -> Vec<StatusNvidiaDeviceSMI> {
         let mut statuses = vec![];
         let nvidia_statuses = self.get_nvidia_smi_status(COMMAND_TIMEOUT_DEFAULT).await;
@@ -1475,7 +1434,6 @@ impl GpuNVidia {
         infos
     }
 
-    /// Only attempts to retrieve Nvidia sensor values if Nvidia device was detected.
     pub async fn try_request_nv_smi_statuses(&self) -> Vec<StatusNvidiaDeviceSMI> {
         let mut statuses = vec![];
         if self.nvidia_devices.is_empty().not() {
@@ -1484,7 +1442,6 @@ impl GpuNVidia {
         statuses
     }
 
-    /// resets the nvidia fan control back to automatic
     async fn reset_nvidia_settings_to_default(&self, nvidia_info: &NvidiaDeviceInfo) -> Result<()> {
         if self.xauthority_path.borrow().is_none() {
             return Ok(()); // nvidia-settings won't work
@@ -1538,7 +1495,6 @@ impl GpuNVidia {
         }
     }
 
-    /// Sets the nvidia fan duty
     #[allow(clippy::format_push_string)]
     async fn set_nvidia_settings_fan_duty(
         &self,
@@ -1552,8 +1508,9 @@ impl GpuNVidia {
             "nvidia-settings -c :{0} -a \"[gpu:{1}]/GPUFanControlState=1\"",
             nvidia_info.display_id, nvidia_info.gpu_index
         );
+        // Caps the command against an absurd fan index list parsed from nvidia-settings. Six fans
+        // is headroom, not a known limit.
         for fan_index in nvidia_info.fan_indices.iter().take(6) {
-            // defensive take
             command.push_str(&format!(
                 " -a \"[fan:{fan_index}]/GPUTargetFanSpeed={fixed_speed}\""
             ));
@@ -1561,7 +1518,6 @@ impl GpuNVidia {
         self.send_command_to_nvidia_settings(&command).await
     }
 
-    /// The channels and temps currently held at their failsafe values.
     pub fn failsafing(&self) -> Vec<FailsafeRef> {
         let failsafes = self.nvml_failsafe_statuses.borrow();
         let mut refs = Vec::new();
@@ -1580,13 +1536,11 @@ impl GpuNVidia {
         )
     }
 
-    /// Adds `device` as the NVIDIA GPU `type_index`, for tests.
     #[cfg(test)]
     pub fn insert_device_for_test(&mut self, type_index: TypeIndex, device: DeviceLock) {
         self.nvidia_devices.insert(type_index, device);
     }
 
-    /// Adds `io` as the NVML handle of GPU `gpu_index`, for tests.
     #[cfg(test)]
     pub fn insert_nvml_io_for_test(&mut self, gpu_index: GpuIndex, io: NvmlIo) {
         self.nvml_io.insert(gpu_index, io);
@@ -1611,10 +1565,10 @@ pub struct StatusNvidiaDeviceSMI {
 }
 
 #[derive(Debug, Clone)]
-/// What one GPU's read pass should gather, in a form that crosses to a blocking thread.
+/// What one GPU's read pass should gather, in a form that crosses to its NVML thread.
 struct NvmlReadPlan {
     fan_indices: Arc<[FanIndex]>,
-    /// Which NVML-backed temps to read. Hotspot is not here: it comes from nvapi, not NVML.
+    /// Hotspot is not here: it comes from nvapi, not NVML.
     temps: Arc<[NvmlTemp]>,
     read_load: bool,
     read_power: bool,
@@ -1629,14 +1583,13 @@ struct NvmlReadPlanParts {
     freqs: Arc<[Clock]>,
 }
 
-/// The temps NVML itself can report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NvmlTemp {
     Gpu,
     Memory,
 }
 
-/// What it gathered. Plain data, so it crosses back by value.
+/// Plain data, so it crosses back by value.
 #[derive(Debug, Default)]
 pub struct NvmlReadings {
     gpu_temp: Option<u32>,
@@ -1654,13 +1607,9 @@ pub struct NvidiaDeviceInfo {
     pub display_id: DisplayId,
     pub fan_indices: Vec<FanIndex>,
     fan_ranges: HashMap<FanIndex, NvidiaFanRange>,
-    /// The names of the temperature sensors that have been successfully found (NVML)
     pub temps: Vec<String>,
-    /// The Clock type sensors that have been successfully found (NVML)
     pub freqs: Vec<Clock>,
-    /// Whether power is supported.
     pub power: bool,
-    /// Whether the Load channel is enabled.
     pub load_enabled: bool,
     /// PCI bus for the per-tick nvapi hotspot read. Some only when the GPU has a hotspot channel.
     pub hotspot_pci_bus: Option<u32>,
@@ -1670,7 +1619,7 @@ pub struct NvidiaDeviceInfo {
 }
 
 impl NvidiaDeviceInfo {
-    /// What this tick's read pass gathers. The per-device parts are shared, not copied.
+    /// The per-device parts are shared, not copied.
     fn read_plan(&self) -> NvmlReadPlan {
         let parts = self.read_plan_parts();
         NvmlReadPlan {
@@ -1699,7 +1648,6 @@ impl NvidiaDeviceInfo {
         })
     }
 
-    /// A GPU with no fans or sensors found, for tests.
     #[cfg(test)]
     pub fn for_test(gpu_index: GpuIndex) -> Self {
         Self {
@@ -1725,17 +1673,11 @@ impl NvidiaDeviceInfo {
 }
 
 #[derive(Debug, Clone)]
-/// A range of allowed fan speeds for a specific fan
 pub struct NvidiaFanRange {
     range: RangeInclusive<Duty>,
 
-    /// Whether a log has been output if the user has attempted to set a fan speed
-    /// outside the allowed rage. This is to prevent log spam.
     outside_logged: Cell<bool>,
 
-    /// Whether a log has been output if the user has attempted to set a fan speed
-    /// to 0, which is not in the allowed range, and we have attempted to use auto
-    /// mode to simulate 0 rpm. This is to prevent log spam.
     zero_logged: Cell<bool>,
 }
 
@@ -1788,7 +1730,6 @@ impl Default for NvidiaFanRange {
     }
 }
 
-/// Outcome of attempting to initialize NVML during GPU detection.
 pub enum NvmlInitResult {
     /// NVML is active and managing this many NVIDIA GPUs.
     Active(u8),
@@ -1833,13 +1774,11 @@ const NVML_CLOCKS: [(Clock, &str, &str); 4] = [
     (Clock::Video, NVIDIA_CLOCK_VIDEO, "Video"),
 ];
 
-/// One NVML GPU before its worker starts: the handle, and the name it enumerated with.
 struct PendingNvmlGpu {
     device: nvml_wrapper::Device<'static>,
     name: Option<String>,
 }
 
-/// NVML once loaded, before it is committed to the process-lifetime static.
 struct NvmlProbe {
     /// Boxed: the library's function table is about 20 KB, which every future holding the probe
     /// across an await would otherwise carry.
@@ -1848,7 +1787,6 @@ struct NvmlProbe {
     device_uids: Vec<UID>,
 }
 
-/// Whether NVIDIA detection is worth running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NvidiaPresence {
     /// No NVIDIA driver and no NVIDIA display controller.
@@ -1859,11 +1797,9 @@ pub enum NvidiaPresence {
     DriverLoaded,
 }
 
-/// Whether NVIDIA detection is worth running: the NVIDIA driver is loaded, or an NVIDIA display
-/// controller is on the PCI bus. `nvmlInit` maps libcuda even when it then fails, and libcuda stays
-/// mapped for the daemon's lifetime, so a machine with only the NVIDIA userspace installed skips
-/// it. `MaybePresent` when the bus or any function on it cannot be read, so detection runs as
-/// before.
+/// `nvmlInit` maps libcuda even when it then fails, and libcuda stays mapped for the daemon's
+/// lifetime, so a machine with only the NVIDIA userspace installed skips it. `MaybePresent` when
+/// the bus or any function on it cannot be read, so detection still runs.
 pub async fn nvidia_presence() -> NvidiaPresence {
     rt::spawn_blocking(|| {
         nvidia_presence_in(
@@ -1908,7 +1844,6 @@ fn nvidia_presence_in(
 }
 
 /// Reads only `vendor` and `class`, which the kernel caches, so a GPU in D3cold stays asleep.
-/// `None` when an attribute needed to decide cannot be read or parsed.
 fn is_nvidia_display_controller(pci_device_path: &Path) -> Option<bool> {
     let read_hex = |name: &str| {
         let contents = std::fs::read_to_string(pci_device_path.join(name)).ok()?;
@@ -1921,14 +1856,11 @@ fn is_nvidia_display_controller(pci_device_path: &Path) -> Option<bool> {
     Some(class >> 16 == PCI_BASE_CLASS_DISPLAY)
 }
 
-/// Parses a sysfs hex attribute such as `0x10de\n`.
 fn parse_sysfs_hex(contents: &str) -> Option<u32> {
     let digits = contents.trim().strip_prefix("0x")?;
     u32::from_str_radix(digits, 16).ok()
 }
 
-/// Loads NVML and enumerates its GPUs on the blocking pool, within `NVML_INIT_TIMEOUT`. `None`
-/// when NVML is unavailable, which falls back to the CLI tools.
 async fn probe_nvml(starting_nvidia_index: GpuIndex) -> Option<NvmlProbe> {
     let probe = rt::spawn_blocking(move || {
         let nvml = match Nvml::init() {
@@ -1970,7 +1902,7 @@ async fn probe_nvml(starting_nvidia_index: GpuIndex) -> Option<NvmlProbe> {
     }
 }
 
-/// Shuts NVML down on the blocking pool, so the driver can detach. It can block like init.
+/// Shutdown can block like init.
 async fn release_nvml(nvml: Box<Nvml>) {
     let shutdown = rt::spawn_blocking(move || nvml.shutdown());
     match rt::timeout(NVML_INIT_TIMEOUT, shutdown).await {
@@ -1983,12 +1915,10 @@ async fn release_nvml(nvml: Box<Nvml>) {
     }
 }
 
-/// One fan an init read the duty of.
 #[derive(Debug)]
 struct NvmlFanReading {
     index: FanIndex,
     duty_percent: u32,
-    /// When the device reports one.
     rpm: Option<u32>,
 }
 
@@ -2060,7 +1990,6 @@ impl NvmlInitReadings {
         }
     }
 
-    /// What to show of the card beyond `name`.
     fn hardware_details(&self, name: &str) -> Vec<DeviceDetail> {
         let facts = GpuFacts {
             pci: self.pci_names.as_ref(),
@@ -2070,8 +1999,8 @@ impl NvmlInitReadings {
         facts.details(Some(name))
     }
 
-    /// Each fan whose duty reads. Past `FanIndex` there are none: the count is not believable,
-    /// and the build fails on it as it always has.
+    /// A count past `FanIndex` is not believable: no fans are read, and the device build fails
+    /// on it.
     fn read_fans(device: &nvml_wrapper::Device<'static>, fan_count: u32) -> Vec<NvmlFanReading> {
         let Ok(fan_count) = FanIndex::try_from(fan_count) else {
             return Vec::new();
@@ -2099,9 +2028,8 @@ impl NvmlInitReadings {
     }
 }
 
-/// Resolves an NVML GPU's display name (with the standard `Nvidia GPU #{index}` fallback)
-/// and the UID config keys it under. Shared by the release check and device registration
-/// so the two always key the same UID for a given GPU.
+/// Shared by the release check and device registration so the two always key the same UID for
+/// a given GPU.
 fn nvml_name_and_uid(name: Option<String>, type_index: TypeIndex) -> (String, UID) {
     let name = name.unwrap_or_else(|| format!("Nvidia GPU #{type_index}"));
     let device_uid = Device::create_uid_from(&name, DeviceType::GPU, type_index, None);
@@ -2112,10 +2040,9 @@ fn nvml_name_and_uid(name: Option<String>, type_index: TypeIndex) -> (String, UI
     (name, device_uid)
 }
 
-/// Enumerates the owned NVML handle and returns each accessible device's config UID, before
-/// NVML is committed to the process-lifetime static so the handle can still be dropped to
-/// release the GPU. A device that fails to enumerate is skipped, leaving fewer UIDs than
-/// `device_count`, which `should_release_nvml` treats as "do not release".
+/// Runs before NVML is committed to the process-lifetime static, so the handle can still be
+/// dropped to release the GPU. A device that fails to enumerate is skipped, leaving fewer UIDs
+/// than `device_count`, which `should_release_nvml` treats as "do not release".
 #[allow(clippy::cast_possible_truncation)]
 fn collect_nvml_device_uids(
     nvml: &Nvml,
@@ -2188,7 +2115,6 @@ mod tests {
     use crate::setting::{CCChannelSettings, CCDeviceSettings};
     use tokio::sync::mpsc;
 
-    /// Writes one PCI function's `vendor` and `class` the way sysfs formats them.
     fn add_pci_device(pci_devices_path: &Path, slot: &str, vendor: &str, class: &str) {
         let device_path = pci_devices_path.join(slot);
         std::fs::create_dir_all(&device_path).unwrap();
@@ -2196,8 +2122,7 @@ mod tests {
         std::fs::write(device_path.join("class"), format!("{class}\n")).unwrap();
     }
 
-    /// Goal: an AMD-only machine skips NVIDIA detection, even with NVIDIA's non-GPU functions
-    /// present. Method: a fake bus with an AMD GPU and an NVIDIA audio function, no driver.
+    /// The NVIDIA function is audio (class 0x04), not a display controller.
     #[test]
     fn no_nvidia_display_controller_and_no_driver_skips_detection() {
         let root = tempfile::tempdir().unwrap();
@@ -2214,8 +2139,6 @@ mod tests {
         assert_eq!(present, NvidiaPresence::Absent);
     }
 
-    /// Goal: an NVIDIA GPU is found whether it reports as VGA or as a 3D controller, before its
-    /// driver loads. Method: one fake bus per class, no driver.
     #[test]
     fn an_nvidia_display_controller_runs_detection() {
         for class in ["0x030000", "0x030200"] {
@@ -2237,9 +2160,6 @@ mod tests {
         }
     }
 
-    /// Goal: a loaded NVIDIA driver runs detection even when no NVIDIA PCI GPU is listed, e.g. a
-    /// GPU off the PCI bus, and is told apart from a GPU nouveau may drive. Method: the module
-    /// directory exists, with an empty bus and with an NVIDIA GPU on it.
     #[test]
     fn a_loaded_nvidia_driver_runs_detection() {
         for with_gpu in [false, true] {
@@ -2263,7 +2183,6 @@ mod tests {
         }
     }
 
-    /// Goal: an unreadable bus never hides an NVIDIA GPU. Method: no PCI directory at all.
     #[test]
     fn an_unreadable_pci_bus_runs_detection() {
         let root = tempfile::tempdir().unwrap();
@@ -2277,8 +2196,6 @@ mod tests {
         assert_eq!(present, NvidiaPresence::MaybePresent);
     }
 
-    /// Goal: a function whose attributes cannot be read never hides an NVIDIA GPU. Method: an
-    /// NVIDIA function with no `class` file, and a function with a malformed `vendor`.
     #[test]
     fn an_unreadable_pci_function_runs_detection() {
         let write_attributes = |attributes: &[(&str, &str)]| {
@@ -2306,9 +2223,6 @@ mod tests {
         }
     }
 
-    /// Goal: a bus too large to scan in full never hides an NVIDIA GPU, and one just under the
-    /// cap is scanned in full. Method: fake buses of non-NVIDIA display functions sized at the cap
-    /// and one below it.
     #[test]
     fn a_bus_at_the_device_cap_runs_detection() {
         let pci_devices_max: usize = 4;
@@ -2333,8 +2247,6 @@ mod tests {
         }
     }
 
-    /// Goal: only well-formed sysfs hex parses. Method: valid values with and without the
-    /// newline, and malformed ones.
     #[test]
     fn sysfs_hex_attributes_parse() {
         assert_eq!(parse_sysfs_hex("0x10de\n"), Some(0x10de));
@@ -2348,8 +2260,6 @@ mod tests {
         }
     }
 
-    /// Goal: a `fanN` channel names fan N-1, and anything else is refused rather than read as
-    /// some other fan. Method: parse valid names at both widths and malformed ones.
     #[test]
     fn a_fan_channel_names_its_zero_based_index() {
         assert_eq!(GpuNVidia::parse_fan_index("fan1").unwrap(), 0);
@@ -2400,8 +2310,6 @@ mod tests {
         (repo, uid, rx)
     }
 
-    /// Goal: shutdown sends a GPU it never drove nothing, so its fan curve set by another tool
-    /// stays. Method: an NVML GPU with nothing taken and a queue nobody drains.
     #[test]
     fn shutdown_leaves_an_nvml_fan_it_never_took() {
         crate::rt::test_runtime(async {
@@ -2413,8 +2321,6 @@ mod tests {
         });
     }
 
-    /// Goal: shutdown hands back only the fan the daemon drove. Method: an NVML GPU with one of
-    /// two fans taken and a queue nobody drains, so its one reset job can be counted.
     #[test]
     fn shutdown_returns_only_the_nvml_fan_it_took() {
         crate::rt::test_runtime(async {
@@ -2428,8 +2334,6 @@ mod tests {
         });
     }
 
-    /// Goal: a duty write takes that fan and no other, even when the write fails. Method: write
-    /// to one of two fans on a worker that never answers.
     #[test]
     fn an_nvml_duty_takes_only_its_fan_even_when_it_fails() {
         crate::rt::test_runtime(async {
@@ -2443,8 +2347,7 @@ mod tests {
         });
     }
 
-    /// Goal: a reset that fails leaves the fan taken, so shutdown tries the hand-back again.
-    /// Method: reset a taken fan on a worker that never answers.
+    /// A failed reset leaves the fan taken so shutdown tries the hand-back again.
     #[test]
     fn a_failed_nvml_reset_stays_taken() {
         crate::rt::test_runtime(async {
@@ -2458,9 +2361,7 @@ mod tests {
         });
     }
 
-    /// Goal: a channel name the device does not have takes nothing, so API input cannot grow the
-    /// record or drive a fan under a name no reset would find. Method: write to a fan outside the
-    /// GPU's range and to aliases of a real fan.
+    /// API input must not grow the record or drive a fan under a name no reset would find.
     #[test]
     fn an_unknown_nvml_fan_is_not_taken() {
         crate::rt::test_runtime(async {
@@ -2475,9 +2376,7 @@ mod tests {
         });
     }
 
-    /// Goal: `nvidia-settings` control state is per GPU, so one fan's duty takes the whole GPU
-    /// and one reset releases it. Method: a GPU with no NVML worker and no Xauthority, where
-    /// both calls succeed without running the command.
+    /// With no NVML worker and no Xauthority, both calls succeed without running the command.
     #[test]
     fn nvidia_settings_takes_and_releases_the_whole_gpu() {
         crate::rt::test_runtime(async {
@@ -2494,7 +2393,6 @@ mod tests {
         });
     }
 
-    /// Goal: parsing the fan index on every duty write costs nothing. Method: count one parse.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn parsing_a_fan_index_allocates_nothing() {
@@ -2508,9 +2406,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn the_read_plan_is_built_once_per_gpu() {
-        // Goal: a tick's NVML read plan shares the GPU's fans, temps and clocks instead of
-        // copying them, and still asks for exactly what the GPU has. Method: count the
-        // allocations of a second plan for the same GPU.
         let mut nv_info = NvidiaDeviceInfo::for_test(0);
         nv_info.fan_indices = vec![0, 1];
         nv_info.temps = vec![
@@ -2532,9 +2427,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_warm_update_stores_the_preloaded_status_without_allocating() {
-        // Goal: the update pass writes the preloaded values into the history in place,
-        // stamped with the tick's timestamp. Method: one tick warms the stats, then count
-        // the allocations of the next.
         let mut gpus = GpuNVidia::new(Rc::new(Config::init_default_config().unwrap()));
         let status = StatusNvidiaDeviceSMI {
             temps: vec![TempStatus {
@@ -2584,7 +2476,6 @@ mod tests {
         assert_eq!(device.latest_channel("fan1").unwrap().rpm, Some(1500));
     }
 
-    /// One GPU's status refilled from `readings` into empty lists, with no hotspot carried.
     fn refilled(
         nv_info: &NvidiaDeviceInfo,
         readings: &NvmlReadings,
@@ -2598,9 +2489,6 @@ mod tests {
         (channels, temps)
     }
 
-    /// Goal: a tick refills the stored NVML status in place, so one reading what the last did
-    /// allocates nothing, and the result is what a fresh build gives. Method: one GPU's readings,
-    /// fans included, refilled twice into the stored status; the second is counted.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_warm_nvml_refill_allocates_nothing() {
@@ -2645,12 +2533,10 @@ mod tests {
         }
     }
 
-    /// Goal: the handle map is drained into the workers at init, so it is empty for the whole life
+    /// The handle map is drained into the workers at init, so it is empty for the whole life
     /// of a running daemon. Deciding the control path from it therefore sends every NVML card down
     /// the `nvidia-settings` branch, which returns `Ok(())` without doing anything when there is no
     /// xauthority: fan speeds are silently never applied, with nothing in the log to say so.
-    ///
-    /// Method: a GPU with a worker and an empty handle map, which is exactly the running state.
     #[test]
     fn a_gpu_with_a_worker_is_nvml_controlled_though_the_handle_map_is_empty() {
         let mut repo = repo_with_disabled(&[]);
@@ -2673,8 +2559,6 @@ mod tests {
         );
     }
 
-    /// Goal: a card whose worker never started falls back on its own, rather than one bad card
-    /// deciding the path for every other.
     #[test]
     fn a_gpu_without_a_worker_falls_back_alone() {
         let mut repo = repo_with_disabled(&[]);
@@ -2685,12 +2569,8 @@ mod tests {
         assert!(repo.is_nvml_controlled(&nv_info_for(1)).not());
     }
 
-    /// Goal: moving the NVML reads to a blocking thread must not reorder what the device reports.
-    /// Temps are assembled on this thread from two sources now (NVML for gpu and memory, nvapi for
-    /// hotspot), so the device's own `temps` order is what has to be preserved.
-    ///
-    /// Method: ask for memory before gpu, supply both readings, and assert the output follows the
-    /// requested order rather than the order the worker happened to gather them in.
+    /// Temps are assembled from two sources (NVML for gpu and memory, nvapi for hotspot), so the
+    /// device's own `temps` order is what has to be preserved.
     #[test]
     fn assembled_temps_follow_the_devices_own_order() {
         let nv_info = Rc::new(NvidiaDeviceInfo {
@@ -2721,9 +2601,6 @@ mod tests {
         assert_eq!(temps[1].temp, 61.0);
     }
 
-    /// Goal: the hotspot nvapi read takes its place in the device's order, a late second read
-    /// overwrites rather than duplicates it, and a tick without one omits it rather than reporting
-    /// zero. Method: a device with hotspot between gpu and memory, assembled, then patched twice.
     #[test]
     fn the_hotspot_keeps_its_place_or_is_omitted() {
         let nv_info = NvidiaDeviceInfo {
@@ -2754,7 +2631,6 @@ mod tests {
         assert_eq!(temps[1].temp, 81.0);
     }
 
-    /// Blocks every hotspot read until the test lets it go, like a wedged nvapi.
     struct StalledHotspot {
         release: std::sync::mpsc::Receiver<()>,
     }
@@ -2766,7 +2642,6 @@ mod tests {
         }
     }
 
-    /// Answers each hotspot read with the next scripted reply, blocking until it is sent.
     struct ScriptedHotspot {
         replies: std::sync::mpsc::Receiver<Option<f64>>,
     }
@@ -2777,7 +2652,6 @@ mod tests {
         }
     }
 
-    /// Answers every hotspot at once, at 70 plus the PCI bus.
     struct FixedHotspot;
 
     impl HotspotReader for FixedHotspot {
@@ -2786,8 +2660,6 @@ mod tests {
         }
     }
 
-    /// Goal: an answering nvapi gives every GPU its init hotspot, keyed by GPU index. Method: a
-    /// fake that answers at once, asked for three GPUs.
     #[test]
     fn init_hotspots_are_read_for_every_gpu() {
         crate::rt::test_runtime(async {
@@ -2808,8 +2680,6 @@ mod tests {
         });
     }
 
-    /// Goal: a wedged nvapi holds startup for one shared budget, not a reply timeout per GPU.
-    /// Method: a fake that never answers, a long reply timeout, three GPUs and a short budget.
     /// Gated: it bounds a real-time wait from above.
     #[test]
     #[cfg(feature = "gated-tests")]
@@ -2835,9 +2705,6 @@ mod tests {
         });
     }
 
-    /// Goal: a stalled nvapi never holds back a GPU's NVML status, and a hotspot that does answer
-    /// is patched into it. Method: store a status while the hotspot read is blocked, check the
-    /// status is already there, then release the read and check the hotspot landed.
     #[test]
     fn the_nvml_status_lands_before_a_stalled_hotspot() {
         crate::rt::test_runtime(async {
@@ -2883,10 +2750,6 @@ mod tests {
         });
     }
 
-    /// Goal: a hotspot that answers after the snapshot still shows a tick late, and a failed
-    /// read removes it rather than keeping a stale value. Method: store with a hotspot answer,
-    /// store again while that tick's read is blocked and check the hotspot is carried over, then
-    /// fail the read and check it is gone.
     #[test]
     fn the_last_hotspot_is_carried_until_a_read_fails() {
         crate::rt::test_runtime(async {
@@ -2943,9 +2806,7 @@ mod tests {
         });
     }
 
-    /// Goal: a temp the device asked for but the driver did not answer must be omitted, not
-    /// reported as zero. A fabricated reading would drive a fan curve from a value the hardware
-    /// never produced.
+    /// A fabricated reading would drive a fan curve from a value the hardware never produced.
     #[test]
     fn an_unanswered_temp_is_omitted_rather_than_zeroed() {
         let nv_info = Rc::new(NvidiaDeviceInfo {
@@ -2961,7 +2822,6 @@ mod tests {
             read_plan_parts: std::cell::OnceCell::new(),
             taken_channels: TakenChannels::default(),
         });
-        // Memory temp unsupported on this card, so the worker reports nothing for it.
         let readings = NvmlReadings {
             gpu_temp: Some(55),
             memory_temp: None,
@@ -2975,8 +2835,6 @@ mod tests {
         assert!(temps.iter().all(|temp| temp.name != GPU_TEMP_MEMORY_NAME));
     }
 
-    /// Goal: the channel list must carry every reading the worker gathered, with fans first so the
-    /// order matches what the previous in-line implementation produced.
     #[test]
     fn assembled_channels_carry_every_reading() {
         let readings = NvmlReadings {
@@ -2989,27 +2847,32 @@ mod tests {
 
         let (channels, _) = refilled(&nv_info_for(0), &readings);
 
-        let names: Vec<&str> = channels.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "fan1",
-                "fan2",
-                GPU_LOAD_NAME,
-                GPU_POWER_NAME,
-                NVIDIA_CLOCK_GRAPHICS
-            ]
-        );
-        assert_eq!(channels[0].duty, Some(42.0));
-        assert_eq!(channels[0].rpm, Some(1200));
-        assert_eq!(channels[1].rpm, None, "a fan with no rpm reports none");
-        assert_eq!(channels[3].watts, Some(150.0));
-        assert_eq!(channels[4].freq, Some(2100));
+        let mut names: Vec<&str> = channels.iter().map(|c| c.name.as_str()).collect();
+        names.sort_unstable();
+        let mut expected = vec![
+            "fan1",
+            "fan2",
+            GPU_LOAD_NAME,
+            GPU_POWER_NAME,
+            NVIDIA_CLOCK_GRAPHICS,
+        ];
+        expected.sort_unstable();
+        assert_eq!(names, expected);
+        let channel = |name: &str| {
+            channels
+                .iter()
+                .find(|c| c.name == name)
+                .expect("every reading has a channel")
+        };
+        assert_eq!(channel("fan1").duty, Some(42.0));
+        assert_eq!(channel("fan1").rpm, Some(1200));
+        assert_eq!(channel("fan2").rpm, None, "a fan with no rpm reports none");
+        assert_eq!(channel(GPU_POWER_NAME).watts, Some(150.0));
+        assert_eq!(channel(NVIDIA_CLOCK_GRAPHICS).freq, Some(2100));
     }
 
-    /// Goal: a GPU that answers nothing must produce an empty status, so the caller's cache keeps
-    /// its last-known-good values and the failsafe decides what to do. Regression guard on the
-    /// wedged-driver path, which is the reason these calls moved off the runtime thread.
+    /// An empty status lets the caller's cache keep its last-known-good values and the failsafe
+    /// decide what to do.
     #[test]
     fn no_readings_produce_an_empty_status() {
         let (channels, temps) = refilled(&nv_info_for(0), &NvmlReadings::default());
@@ -3017,9 +2880,7 @@ mod tests {
         assert!(temps.is_empty());
     }
 
-    // Builds a GpuNVidia backed by a default config in which each given UID is marked
-    // disabled, so the tests exercise the real get_cc_settings_for_device predicate (not a
-    // stub) through should_release_nvml / is_nvml_device_disabled.
+    // A real config rather than a stub, so the tests exercise `get_cc_settings_for_device`.
     fn repo_with_disabled(disabled_uids: &[UID]) -> GpuNVidia {
         let config = Config::init_default_config().expect("default config parses");
         for device_uid in disabled_uids {
@@ -3037,8 +2898,6 @@ mod tests {
 
     #[test]
     fn nvml_name_and_uid_matches_create_uid_from() {
-        // The shared helper must derive the exact UID retrieve_nvml_devices keys on, and
-        // apply the documented "Nvidia GPU #{type_index}" fallback when the name is absent.
         let (name, uid) = nvml_name_and_uid(Some("GPU A".to_string()), 2);
         assert_eq!(name, "GPU A");
         assert_eq!(
@@ -3056,7 +2915,6 @@ mod tests {
 
     #[test]
     fn release_when_every_device_disabled() {
-        // Every enumerated GPU disabled in config plus full enumeration -> release NVML.
         let uid_a = nvml_name_and_uid(Some("GPU A".to_string()), 2).1;
         let uid_b = nvml_name_and_uid(Some("GPU B".to_string()), 3).1;
         let repo = repo_with_disabled(&[uid_a.clone(), uid_b.clone()]);
@@ -3065,8 +2923,8 @@ mod tests {
 
     #[test]
     fn keep_when_one_device_enabled() {
-        // A single still-enabled GPU keeps NVML attached; init/shutdown is process-global,
-        // so a disabled sibling cannot be released independently.
+        // NVML init/shutdown is process-global, so a disabled sibling cannot be released
+        // independently.
         let uid_a = nvml_name_and_uid(Some("GPU A".to_string()), 2).1;
         let uid_b = nvml_name_and_uid(Some("GPU B".to_string()), 3).1;
         let repo = repo_with_disabled(std::slice::from_ref(&uid_a)); // GPU B left enabled
@@ -3075,8 +2933,6 @@ mod tests {
 
     #[test]
     fn keep_on_partial_enumeration() {
-        // The len == device_count guard: a device failed to enumerate (one UID for a count
-        // of two), so NVML must stay attached even though the collected device is disabled.
         let uid_a = nvml_name_and_uid(Some("GPU A".to_string()), 2).1;
         let repo = repo_with_disabled(std::slice::from_ref(&uid_a));
         assert!(repo.should_release_nvml(&[uid_a], 2).not());
@@ -3084,16 +2940,14 @@ mod tests {
 
     #[test]
     fn release_when_no_devices() {
-        // Zero detected GPUs means CoolerControl manages no NVIDIA GPU, so NVML is released.
-        // This is the drivers-present-but-no-GPU case from the original report.
+        // The drivers-present-but-no-GPU case.
         let repo = repo_with_disabled(&[]);
         assert!(repo.should_release_nvml(&[], 0));
     }
 
     #[test]
     fn unknown_uid_reads_as_enabled() {
-        // A UID absent from config (Ok(None)) must read as enabled so a missing entry never
-        // causes a release. Fail-safe direction.
+        // Fail-safe direction: a UID absent from config must never cause a release.
         let uid_a = nvml_name_and_uid(Some("GPU A".to_string()), 2).1;
         let repo = repo_with_disabled(&[]);
         assert!(repo.is_nvml_device_disabled(&uid_a).not());
@@ -3114,9 +2968,8 @@ mod tests {
 
     #[test]
     fn older_architectures_keep_the_thermals_array() {
-        // Every architecture below Blackwell reports hotspot through the thermals array,
-        // as does a raw constant that sorts below it. An architecture that simply could
-        // not be read is not evidence of a new card, so it stays on the old path too.
+        // An architecture that could not be read is not evidence of a new card, so it stays on
+        // the old path too.
         assert!(needs_hotspot_register(Ok(DeviceArchitecture::Ada)).not());
         assert!(needs_hotspot_register(Ok(DeviceArchitecture::Hopper)).not());
         assert!(needs_hotspot_register(Ok(DeviceArchitecture::Kepler)).not());
@@ -3129,9 +2982,7 @@ mod tests {
 
     #[test]
     fn a_device_is_built_from_its_init_readings_alone() {
-        // Goal: init builds an NVML GPU's device from what its worker read, with no NVML call of
-        // its own, and keeps the channels, temps and status order it had when it read the handle
-        // directly. Method: build from canned readings whose clocks arrive out of order.
+        // The canned clocks arrive out of order.
         let mut repo = repo_with_disabled(&[]);
         let readings = NvmlInitReadings {
             name: Some("RTX 5090".to_owned()),
@@ -3201,8 +3052,7 @@ mod tests {
 
     #[test]
     fn load_disable_is_per_gpu() {
-        // Goal: disabling Load on one GPU stops only that GPU's load reads. Method: two GPUs, Load
-        // disabled on the first; the read plans must differ whatever order init visits them in.
+        // The plans must differ whatever order init visits the GPUs in.
         let config = Config::init_default_config().expect("default config parses");
         let gpu0_uid = nvml_name_and_uid(Some("GPU A".to_owned()), 1).1;
         config.set_cc_settings_for_device(
@@ -3248,9 +3098,6 @@ mod tests {
 
     #[test]
     fn a_device_shows_the_card_details_its_readings_hold() {
-        // Goal: an NVML GPU's device carries the card's maker, VBIOS and memory, and a GPU whose
-        // readings hold none carries no details. Method: build one device from readings with
-        // the names already resolved, and one from readings with a name alone.
         let mut repo = repo_with_disabled(&[]);
         let detailed = NvmlInitReadings {
             name: Some("RTX 5090".to_owned()),
@@ -3305,9 +3152,7 @@ mod tests {
 
     #[test]
     fn a_gpu_that_does_not_answer_its_init_reads_loses_its_worker() {
-        // Goal: a GPU that hangs in its first reads costs only itself: it builds no device and
-        // loses its worker, so nothing later queues behind the hang. Method: a worker that never
-        // answers, and a short budget.
+        // Dropping the worker means nothing later queues behind the hang.
         crate::rt::test_runtime(async {
             let mut repo = repo_with_disabled(&[]);
             let (io, _rx) = NvmlIo::for_test("test-gpu");

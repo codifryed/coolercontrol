@@ -9,8 +9,6 @@
 #include <functional>
 
 /*
-  Incremental text/event-stream frame parser.
-
   readyRead() hands us whatever bytes have arrived, which is not necessarily one
   whole frame: a frame can be split across reads, and several can arrive in one.
   Buffering until the blank-line terminator is what makes a multiplexed stream
@@ -20,8 +18,7 @@ class SseParser {
  public:
   using EventHandler = std::function<void(const QString& name, const QString& data)>;
 
-  // Feeds a chunk and invokes the handler once per complete frame. Comment-only
-  // frames (keep-alive ticks) and frames without data are dropped.
+  // Comment-only frames (keep-alive ticks) and frames without data are dropped.
   void feed(const QByteArray& chunk, const EventHandler& onEvent);
 
  private:

@@ -168,8 +168,7 @@ impl DeviceActor {
         }
     }
 
-    /// Saves an applied setting and deactivates the current Mode, but only when it differs
-    /// from the saved setting. Re-applying the same setting keeps the Mode active.
+    /// Re-applying the saved setting keeps the Mode active.
     async fn save_setting_if_changed(
         &self,
         device_uid: &DeviceUID,
@@ -488,7 +487,6 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                 .await;
                 let _ = respond_to.send(result);
             }
-            /// This hasn't been supported for some time, but may be in the future with Extensions.
             #[allow(unused)]
             DeviceMessage::DeviceSettingPWMMode {
                 device_uid,
@@ -500,20 +498,6 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                     msg: "This feature is not currently supported".to_string(),
                 }
                 .into());
-                // let result = async {
-                //     self.engine
-                //         .set_pwm_mode(&device_uid, &channel_name, pwm_mode)
-                //         .await?;
-                //     let config_setting = Setting {
-                //         channel_name,
-                //         pwm_mode: Some(pwm_mode),
-                //         ..Default::default()
-                //     };
-                //     self.config.set_device_setting(&device_uid, &config_setting);
-                //     self.modes_controller.clear_active_modes().await;
-                //     self.config.save_config_file().await
-                // }
-                // .await;
                 let _ = respond_to.send(result);
             }
             DeviceMessage::DeviceSettingReset {
@@ -544,7 +528,7 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                 let result = async {
                     self.config.set_legacy690_id(&device_uid, is_legacy690);
                     self.config.save_config_file().await?;
-                    // Device is now known. Legacy690Lc devices still require a restart of the daemon.
+                    // Legacy690Lc devices still require a restart of the daemon.
                     if let Some(device) = self.all_devices.get(&device_uid) {
                         if device.borrow().lc_info.is_some() {
                             device.borrow_mut().lc_info.as_mut().unwrap().unknown_asetek = false;
@@ -942,9 +926,8 @@ impl DeviceHandle {
     }
 }
 
-/// Boundary resolution shared by REST and gRPC (both consume these DTOs):
-/// user overrides replace the device name and channel/temp labels. Raw
-/// names remain available via `system_name` (REST only) and the raw channel keys.
+/// Shared by REST and gRPC, which both consume these DTOs. Raw names remain
+/// available via `system_name` (REST only) and the raw channel keys.
 fn apply_name_overrides(overrides: &OverridesController, devices: &mut [DeviceDto]) {
     for device in devices {
         debug_assert!(device.name.is_empty().not());
@@ -993,8 +976,6 @@ mod tests {
 
     const DEVICE_UID: &str = "dev-lcd";
 
-    // Verify a conflict and a user error count as expected refusals, and anything else, such
-    // as an IO failure, as a real failure that keeps its ERROR line.
     #[test]
     fn only_refusals_stay_off_error() {
         let msg = "refused".to_owned();
@@ -1075,9 +1056,6 @@ mod tests {
         }
     }
 
-    /// Goal: an external tool's `log=false` LCD write must neither replace the user's saved
-    /// setting nor deactivate their Mode.
-    /// Methodology: save a temporary write with an active Mode, then check both are untouched.
     #[test]
     #[serial(modes_file)]
     fn temporary_lcd_write_keeps_mode_and_saved_settings() {
@@ -1094,8 +1072,6 @@ mod tests {
         });
     }
 
-    /// Goal: the same LCD write from a user is a real settings change: saved, Mode cleared.
-    /// Methodology: the counterpart of the temporary write test with `log_success` set.
     #[test]
     #[serial(modes_file)]
     fn user_lcd_write_saves_and_clears_mode() {
@@ -1116,8 +1092,6 @@ mod tests {
         });
     }
 
-    /// Goal: re-applying the saved setting is not a deviation, so the Mode stays active.
-    /// Methodology: pre-save the setting, then apply it again as a user write.
     #[test]
     #[serial(modes_file)]
     fn identical_setting_write_keeps_mode() {
@@ -1243,9 +1217,6 @@ mod tests {
         rx.await.unwrap()
     }
 
-    /// Goal: choosing Unmanaged is saved even when the hand-back write fails, so the next start
-    /// does not bring back the old Profile, and the error still reaches the UI. Method: apply
-    /// the Default Profile to a fan whose reset fails, over a saved Graph Profile.
     #[test]
     #[serial(modes_file)]
     fn unmanaged_is_saved_when_its_hand_back_fails() {
@@ -1269,8 +1240,6 @@ mod tests {
         });
     }
 
-    /// Goal: the reset endpoint, used for LCD and lighting, saves its choice the same way.
-    /// Method: reset a fan whose reset fails, over a saved Graph Profile.
     #[test]
     #[serial(modes_file)]
     fn reset_is_saved_when_its_hand_back_fails() {
@@ -1287,9 +1256,6 @@ mod tests {
         });
     }
 
-    /// Goal: only a hand-back is saved on failure. A Profile that did not apply, or a channel the
-    /// device lacks, leaves the config as it was. Method: apply an unknown Profile, then reset an
-    /// unknown channel, and compare the saved settings.
     #[test]
     #[serial(modes_file)]
     fn other_failures_are_not_saved() {
@@ -1315,8 +1281,6 @@ mod tests {
         result.unwrap_err().downcast::<CCError>().ok()
     }
 
-    /// Goal: a setting naming a device, channel or Profile that is not there is the client's
-    /// mistake, answered 404 or 400 rather than 500. Method: send each to a fan device.
     #[test]
     #[serial(modes_file)]
     fn unknown_targets_are_the_clients_mistake() {
@@ -1342,8 +1306,6 @@ mod tests {
 
     #[test]
     fn overrides_replace_device_name_and_labels_in_dtos() {
-        // Goal: GET /devices (and gRPC list_devices) DTOs carry resolved
-        // names: overridden entries change, everything else stays raw.
         crate::rt::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let overrides = OverridesController::init_from(tmp.path().join("overrides.toml")).await;
@@ -1388,7 +1350,6 @@ mod tests {
             assert_eq!(device.name, "Motherboard");
             assert_eq!(device.system_name, "raw-device");
             assert_eq!(device.info.temps.get("temp1").unwrap().label, "Coolant");
-            // No override for fan1: the raw detected label stays.
             assert_eq!(
                 device.info.channels.get("fan1").unwrap().label,
                 Some("Raw Fan".to_string())
@@ -1461,7 +1422,6 @@ mod tests {
         }
     }
 
-    // `rebuild` has no default: a JSON body without a bool in it starts nothing.
     #[tokio::test]
     async fn overdrive_enable_requires_a_rebuild_bool() {
         let json = Some("application/json");
@@ -1477,7 +1437,6 @@ mod tests {
         }
     }
 
-    // Verify the body's bool reaches the actor unchanged, through the real handler.
     #[tokio::test]
     async fn overdrive_enable_passes_rebuild_through() {
         let json = Some("application/json");

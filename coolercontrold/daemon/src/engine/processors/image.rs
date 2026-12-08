@@ -17,11 +17,9 @@ use sha2::Sha256;
 
 pub use cc_image::supported_image_types;
 
-/// Processes an uploaded image for the LCD, offloaded to a blocking thread.
-///
 /// `cc_image::process_image` is synchronous and CPU-bound (decode, resize, re-encode, plus gifski's
 /// worker threads for GIFs). Running it via `crate::rt::spawn_blocking` keeps it off the async
-/// runtime and works on either backend, so `cc_image` itself stays runtime-agnostic.
+/// runtime, so `cc_image` itself stays runtime-agnostic.
 ///
 /// A file that cannot be processed is the uploader's mistake: undecodable or past a limit.
 pub async fn process_image(
@@ -45,18 +43,10 @@ pub async fn process_image(
 
 const SUPPORTED_IMAGE_FORMATS: [&str; 6] = ["jpg", "jpeg", "png", "gif", "tiff", "bmp"];
 // This limits files we try to process to sizes possible to be acceptable to the LCD screen.
-const MAX_SCANNABLE_IMAGE_FILE_SIZE_BYTES: u64 = 50_000_000; // 50MB
+const MAX_SCANNABLE_IMAGE_FILE_SIZE_BYTES: u64 = 50_000_000;
 const MAX_CAROUSEL_ITEMS: usize = 50;
 const CAROUSEL_IMAGE_DIRECTORY: &str = "carousel";
 
-/// Processes images from a specified directory for display on an LCD screen carousel.
-///
-/// This function takes a path to a directory containing image files and processes them
-/// according to the provided LCD screen specifications. It verifies the image files,
-/// processes them to ensure they fit the screen dimensions, and stores the processed
-/// images in a designated location if they do not already exist. The function supports
-/// both static images and animated GIFs, converting all static outputs to PNG format.
-///
 /// The scan runs on the blocking pool: the directory is the user's, maybe on a network or
 /// removable mount, and up to `MAX_CAROUSEL_ITEMS` images of up to 50 MB are each hashed with
 /// SHA-256 and processed.
@@ -70,7 +60,6 @@ pub async fn process_carousel_images(
         .map_err(|err| anyhow!("Carousel image processing failed: {err}"))?
 }
 
-/// `process_carousel_images` as blocking calls.
 fn process_carousel_images_blocking(
     images_path_str: &str,
     lcd_info: &LcdInfo,
@@ -116,9 +105,6 @@ fn process_carousel_images_blocking(
                     path.display(),
                     lcd_info.max_image_size_bytes / 1_000_000 / 2
                 );
-                // This will cause files that are on the edge size-wise to be processed again
-                // on settings-application. Minor inconvenience, but we might want to think of an
-                // alternative at some point.
                 continue;
             }
             std::fs::write(&processed_image_path, processed_image_data)?;
@@ -228,8 +214,6 @@ fn image_digest(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    /// Goal: an upload that cannot be decoded is the client's mistake, not a server error.
-    /// Method: bytes that are no image.
     #[test]
     fn an_undecodable_image_is_a_user_error() {
         cc_fs::test_runtime(async {
@@ -248,8 +232,8 @@ mod tests {
 
     #[test]
     fn a_processed_image_is_named_by_the_sha256_of_its_source() {
-        // Goal: hashing the bytes once read keeps the names earlier processed files were saved
-        // under, so none is processed again. Method: the FIPS 180-2 test vector for "abc".
+        // The digest must keep the names earlier processed files were saved under, so none is
+        // processed again. The FIPS 180-2 test vector for "abc".
         assert_eq!(
             image_digest(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -258,9 +242,6 @@ mod tests {
 
     #[test]
     fn a_panicking_or_failing_image_is_skipped() {
-        // Goal: one malformed image that panics its decoder is skipped like one that fails,
-        // leaving the rest of the Carousel to process. Method: run a processed, a failing and a
-        // panicking image through the per-image guard.
         assert_eq!(skip_on_panic(|| Ok::<_, ()>(7)), Some(7));
         assert_eq!(skip_on_panic(|| Err::<u8, _>("unsupported format")), None);
         assert_eq!(

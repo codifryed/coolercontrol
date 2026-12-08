@@ -18,15 +18,9 @@ const FONT_VARIABLE_BYTES: &[u8] = include_bytes!("../resources/Roboto-Regular.t
 
 pub const DEFAULT_LCD_SHUTDOWN_IMAGE: &[u8] = include_bytes!("../resources/lcd-shutdown.png");
 
-/// Opaque wrapper around the internal ril image used as a reusable template
-/// for LCD single-temp image generation.
 #[derive(Clone)]
 pub struct ImageTemplate(Image<Rgba>);
 
-/// Generates LCD display images for single-temperature gauges.
-///
-/// Holds pre-loaded font resources and provides methods to render temperature
-/// gauge images as PNG bytes.
 pub struct LcdImageGenerator {
     font_mono: Font,
     font_variable: Font,
@@ -45,17 +39,14 @@ impl LcdImageGenerator {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            // Fonts are static byte slices compiled into the binary, so parsing cannot fail.
             font_mono: Font::from_bytes(FONT_MONO_BYTES, 100.0).expect("embedded font is valid"),
             font_variable: Font::from_bytes(FONT_VARIABLE_BYTES, 100.0)
                 .expect("embedded font is valid"),
         }
     }
 
-    /// Generates a single-temperature gauge image and returns the PNG bytes
-    /// along with a reusable template. When an existing `template` is
-    /// provided, the expensive gauge-circle generation is skipped and only
-    /// the temperature text is re-rendered.
+    /// With a `template` the expensive gauge-circle generation is skipped and only the
+    /// temperature text is re-rendered.
     ///
     /// # Errors
     ///
@@ -115,7 +106,6 @@ impl LcdImageGenerator {
         Ok(image)
     }
 
-    /// Renders the colored gauge arc as a foreground pixmap with transparent background.
     #[allow(clippy::cast_precision_loss)]
     fn render_gauge_arc() -> Result<Pixmap> {
         let center_x = 160.0_f32;
@@ -156,8 +146,7 @@ impl LcdImageGenerator {
         Ok(pixmap_fg)
     }
 
-    /// Paints the blue-to-red gradient ring onto a new foreground pixmap.
-    /// Returns the initial paint (for end caps) and the foreground pixmap.
+    /// Also returns the initial paint, which the end caps reuse.
     #[allow(clippy::cast_precision_loss)]
     fn paint_gradient_ring(
         center_x: f32,
@@ -216,8 +205,6 @@ impl LcdImageGenerator {
         Ok((initial_paint, pixmap))
     }
 
-    /// Cuts out the bottom section of the arc and replaces black pixels with
-    /// transparency. This creates the open-ended gauge appearance.
     fn cut_bottom_section(
         pixmap: &mut Pixmap,
         center_x: f32,
@@ -251,7 +238,7 @@ impl LcdImageGenerator {
             None,
         );
 
-        // Replace the black cutout pixels with transparency.
+        // Keys out every pure black pixel, which relies on the ring never containing pure black.
         pixmap
             .pixels_mut()
             .iter_mut()
@@ -260,7 +247,6 @@ impl LcdImageGenerator {
         Ok(())
     }
 
-    /// Adds rounded end caps at the arc endpoints.
     fn add_end_caps(
         pixmap: &mut Pixmap,
         initial_paint: Paint<'_>,
@@ -294,8 +280,7 @@ impl LcdImageGenerator {
         Ok(())
     }
 
-    /// Composites the foreground arc onto a black background and converts to
-    /// the ril Rgba image model for font rasterization.
+    /// ril rasterizes the fonts, so the result is converted to its image model.
     #[allow(clippy::cast_precision_loss)]
     fn composite_to_ril_image(pixmap_foreground: &Pixmap) -> Result<Image<Rgba>> {
         let mut pixmap =
@@ -329,7 +314,6 @@ impl LcdImageGenerator {
         Ok(Image::from_pixels(IMAGE_WIDTH, rgb_pixels))
     }
 
-    /// Draws the temperature label text at the bottom of the gauge.
     fn draw_temp_label(font: &Font, label: &str, image: &mut Image<Rgba>) {
         let temp_label = if label.len() < 8 {
             label
@@ -355,10 +339,8 @@ impl LcdImageGenerator {
 mod tests {
     use super::*;
 
-    /// Goal: reusing the returned template must produce byte-identical PNG output to a
-    /// from-scratch generation, since the template now round-trips through the daemon's
-    /// blocking pool between generations. Method: generate once without a template, again
-    /// with the returned one, and compare the encoded bytes.
+    /// The template round-trips through the daemon's blocking pool between generations, so
+    /// reuse must give byte-identical output to a from-scratch generation.
     #[test]
     fn template_reuse_produces_identical_png() {
         let generator = LcdImageGenerator::new();

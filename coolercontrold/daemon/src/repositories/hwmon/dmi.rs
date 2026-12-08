@@ -31,14 +31,12 @@ const PLACEHOLDERS: [&str; 9] = [
 /// lid in the product version.
 const VENDOR_LENOVO: &str = "lenovo";
 
-/// Whether a canonical device path belongs to the platform bus.
 pub fn is_platform_device(device_path: &str) -> bool {
     device_path.starts_with(PLATFORM_DEVICES_DIR)
 }
 
-/// What the DMI table says of the machine. A field the firmware left blank, or filled with a
-/// placeholder, is None. The serial numbers are left unread: the kernel keeps them to root,
-/// and device info reaches every API client.
+/// A field the firmware left blank, or filled with a placeholder, is None. The serial numbers
+/// are left unread: the kernel keeps them to root, and device info reaches every API client.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DmiInfo {
     pub system_vendor: Option<String>,
@@ -49,12 +47,11 @@ pub struct DmiInfo {
     pub board_version: Option<String>,
     pub bios_version: Option<String>,
     pub bios_date: Option<String>,
-    /// Whether the chassis is a laptop's or a tablet's.
     pub is_portable: bool,
 }
 
 impl DmiInfo {
-    /// The running machine's. All None on a machine without a DMI table, as most ARM boards are.
+    /// All None on a machine without a DMI table, as most ARM boards are.
     pub async fn read(reader: &IdentityReader) -> Result<Self, Stalled> {
         Self::read_from(Path::new(DMI_ID_DIR), reader).await
     }
@@ -77,9 +74,8 @@ impl DmiInfo {
         })
     }
 
-    /// The name of the machine a board sensor sits on: the product for a laptop, whose board
-    /// name is an internal code, and the motherboard for anything else. None when the firmware
-    /// names neither.
+    /// The product for a laptop, whose board name is an internal code, and the motherboard for
+    /// anything else.
     pub fn machine_name(&self) -> Option<&str> {
         if self.is_portable {
             if let Some(product_name) = self.product_name() {
@@ -102,7 +98,6 @@ impl DmiInfo {
         self.system_product.as_deref()
     }
 
-    /// Every field the firmware filled in, system first.
     pub fn details(&self) -> impl Iterator<Item = DeviceDetail> + '_ {
         [
             (DeviceDetailKey::SystemVendor, &self.system_vendor),
@@ -143,7 +138,6 @@ fn without_board_code(machine_name: &str) -> &str {
     }
 }
 
-/// One DMI field, or None when it is absent, blank or a placeholder.
 async fn field(
     dmi_dir: &Path,
     name: &str,
@@ -169,7 +163,6 @@ mod tests {
     use super::*;
     use crate::cc_fs;
 
-    /// Reads a DMI directory holding each `(field, value)`.
     async fn dmi_of(fields: &[(&str, &str)]) -> DmiInfo {
         let dir = tempfile::tempdir().unwrap();
         for (name, value) in fields {
@@ -182,9 +175,6 @@ mod tests {
             .unwrap()
     }
 
-    /// Goal: a desktop is named by its motherboard, not by the product fields a board vendor
-    /// fills with a code or leaves alone.
-    /// Method: the DMI strings of an MSI desktop board.
     #[test]
     fn a_desktop_is_named_by_its_board() {
         cc_fs::test_runtime(async {
@@ -200,8 +190,6 @@ mod tests {
         });
     }
 
-    /// Goal: a laptop is named by its product, since its board name is an internal code.
-    /// Method: a Dell notebook, then a Lenovo one, which keeps its name in the product version.
     #[test]
     fn a_laptop_is_named_by_its_product() {
         cc_fs::test_runtime(async {
@@ -228,9 +216,6 @@ mod tests {
         });
     }
 
-    /// Goal: a field the firmware never filled in is not a name, and the next source is used.
-    /// Method: a laptop with a placeholder product, a Lenovo with a placeholder version, and a
-    /// desktop with nothing usable at all.
     #[test]
     fn a_placeholder_is_not_a_name() {
         cc_fs::test_runtime(async {
@@ -263,8 +248,6 @@ mod tests {
         });
     }
 
-    /// Goal: a machine without a DMI table, as most ARM boards are, has no name and no details.
-    /// Method: an empty DMI directory, and one whose chassis type is not a number.
     #[test]
     fn a_machine_without_dmi_has_nothing_to_say() {
         cc_fs::test_runtime(async {
@@ -278,10 +261,8 @@ mod tests {
         });
     }
 
-    /// Goal: the details are the filled-in fields in a fixed order, placeholders left out, and
-    /// never a serial number, which only root may read.
-    /// Method: a full DMI directory with a placeholder version and the serial files a real one
-    /// has, then compare the whole list.
+    /// Serial numbers must never reach the details: only root may read them. The fixture carries
+    /// the serial files a real DMI directory has.
     #[test]
     fn details_list_the_filled_in_fields_in_order() {
         cc_fs::test_runtime(async {
@@ -324,8 +305,6 @@ mod tests {
         });
     }
 
-    /// Goal: only a device under the platform bus counts as the board's own.
-    /// Method: real paths of a Super-I/O chip, a WMI sensor, a PCI device and a virtual one.
     #[test]
     fn only_a_platform_bus_path_is_a_platform_device() {
         assert!(is_platform_device("/sys/devices/platform/nct6687.2592"));
@@ -337,8 +316,6 @@ mod tests {
         assert!(is_platform_device("").not());
     }
 
-    /// Goal: two sensors on one board stay distinguishable.
-    /// Method: the same machine name with two driver names.
     #[test]
     fn a_board_model_carries_the_driver_name() {
         let board = "ROG STRIX X670E-E GAMING WIFI";
@@ -349,8 +326,6 @@ mod tests {
         assert_ne!(board_model(board, "nct6799"), board_model(board, "asusec"));
     }
 
-    /// Goal: a board code in parentheses is dropped, and nothing else is.
-    /// Method: an MSI board name, then names with a parenthetical that is not a trailing code.
     #[test]
     fn a_board_model_drops_a_trailing_board_code() {
         assert_eq!(

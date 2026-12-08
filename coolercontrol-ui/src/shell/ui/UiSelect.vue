@@ -26,7 +26,7 @@ export interface UiSelectOption {
     label: string
     value: string
     disabled?: boolean
-    /** Options sharing a group are listed together under its heading. */
+    /** A group's options must be adjacent: each run gets a heading, keyed by its label. */
     group?: string
 }
 
@@ -42,14 +42,11 @@ const props = withDefaults(
     { placeholder: '', disabled: false, invalid: false, clearable: false },
 )
 
-// Render the selected label directly instead of relying on SelectValue
-// mirroring the selected item: items re-mount into the portal on open, which
-// briefly empties the mirrored value and collapses the trigger width.
+// Not SelectValue's mirror of the selected item: items re-mount into the portal
+// on open, which briefly empties the mirror and collapses the trigger width.
 const selectedOption = computed(() => props.options.find((option) => option.value === model.value))
 const selectedLabel = computed(() => selectedOption.value?.label)
 
-// Options keep their given order; a group heading is emitted the first time a
-// group is seen. Ungrouped options render exactly as before, with no heading.
 const optionGroups = computed(() => {
     const groups: Array<{ label?: string; options: UiSelectOption[] }> = []
     for (const option of props.options) {
@@ -63,10 +60,9 @@ const optionGroups = computed(() => {
     return groups
 })
 
-// Closing returns focus to the trigger programmatically, and the browser
-// carries the content's focus-visible state over with it, so the ring appears
-// after a mouse pick. Suppress it for exactly that case: a pointer-driven
-// close. Any later keyboard use restores it.
+// Closing refocuses the trigger programmatically and the browser carries the
+// content's focus-visible state over, so the ring would appear after a mouse
+// pick. Suppress it only after a pointer-driven close.
 const suppressRing = ref(false)
 let pointerInteraction = false
 

@@ -53,8 +53,8 @@ const TEMP_TYPE_KEYS: Record<number, string> = {
 
 export type LimitSeverity = 'warning' | 'critical' | 'neutral'
 
-// Which attributes are drawn as limit lines. Hysteresis, the critical low limit and sensor
-// details are only listed: drawn, they crowd the chart without saying anything a reader acts on.
+// Hysteresis, the critical low limit and sensor details are only listed: drawn, they crowd
+// the chart without saying anything a reader acts on.
 const LIMIT_SEVERITY: Partial<Record<ChannelAttributeKind, LimitSeverity>> = {
     TEMP_MAX: 'warning',
     TEMP_CRIT: 'critical',
@@ -131,8 +131,8 @@ export function formatAttributeValue(
     return `${number} ${fanUnit ?? t('common.rpmAbbr')}`
 }
 
-// The attributes worth drawing on the chart. A fan limit or temperature minimum of 0 or less is
-// left off: it sits on the axis, and on some chips it only means the sensor never reported.
+// A fan limit or temperature minimum of 0 or less is left off: it sits on the axis, and on
+// some chips it only means the sensor never reported.
 export function limitLinesFrom(
     attributes: Array<ChannelAttribute>,
     precision: number,

@@ -4,12 +4,8 @@
 -->
 
 <script setup lang="ts">
-// Header shared by the entity pages: the name, then the entity action cluster
-// (apply, duplicate, delete, save) pushed to the right of it. The wider page
-// controls take the row below, right-aligned, so the header keeps the same
-// shape however long the name is.
-// The default slot takes full-width rows below the header (used-by lists,
-// health warnings), which stay inside the root so height observers see them.
+// The default slot's rows (used-by lists, health warnings) stay inside the root
+// so height observers see them.
 </script>
 
 <template>

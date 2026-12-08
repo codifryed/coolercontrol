@@ -11,7 +11,6 @@ import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka
 import { computed } from 'vue'
 import UiGroupedListbox, { type UiOptionGroup } from '@/shell/ui/UiGroupedListbox.vue'
 
-// Multi-select dropdown: a filter-style trigger opening a (grouped) checklist.
 const model = defineModel<string[]>({ required: true })
 const props = withDefaults(
     defineProps<{

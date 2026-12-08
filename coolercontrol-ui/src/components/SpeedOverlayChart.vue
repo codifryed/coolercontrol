@@ -36,8 +36,7 @@ interface Props {
 const props = defineProps<Props>()
 
 const deviceStore = useDeviceStore()
-// We need to use the raw state to watch for changes, as the pinia reactive proxy isn't properly
-// reacting to changes from Vue's shallowRef & triggerRef anymore.
+// Watch the raw state: the pinia proxy does not react to shallowRef and triggerRef changes.
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 const colors = useThemeColorsStore()
@@ -55,9 +54,6 @@ const memberProfiles: Ref<Array<Profile>> = ref(
     ),
 )
 if (baseProfile!.p_type === ProfileType.Mix) {
-    // member profiles are either the Overlay Profile's base profile,
-    // or if the base profile is a Mix Profile, we draw the members as that of the Mix profile.
-    // Mix sub-members are flattened to their Graph sub-members for charting.
     memberProfiles.value = settingsStore.profiles
         .filter((profile) => baseProfile!.member_profile_uids.includes(profile.uid))
         .flatMap((profile) => {
@@ -98,8 +94,7 @@ if (profileTempMax > 50 && currentAxisTempMax > 100) {
 const axisXTempMin: number = currentAxisTempMin
 const axisXTempMax: number = currentAxisTempMax
 
-// Clamp the live temp indicator to the visible axis range so the line and its
-// label stay pinned to the nearest edge instead of disappearing off-chart.
+// Pins the live temp line and its label to the nearest edge instead of leaving the chart.
 const clampTemp = (temp: number): number => Math.min(Math.max(temp, axisXTempMin), axisXTempMax)
 
 interface LineData {
@@ -107,7 +102,7 @@ interface LineData {
 }
 
 const deviceDutyLineData: [LineData, LineData] = [{ value: [] }, { value: [] }]
-// each member profile will have a tempLine and a GraphLine with the same array index
+// Each member profile's tempLine and graphLine share its array index.
 // @ts-ignore
 const tempLineData: [[LineData, LineData]] = []
 const graphLineData: Array<Array<LineData>> = []
@@ -191,8 +186,7 @@ const calcLineShadowSize = (profileIndex: number): number => {
 }
 
 /**
- * This function interpolates an offset profile to a given duty and outputs the calculated offset
- * It is direct port of the Rust function in the backend.
+ * A port of the daemon's interpolate_offset_profile.
  */
 const interpolate_offset_profile = (offset_profile: [number, number][], duty: number): number => {
     let step_below = offset_profile[0]
@@ -207,13 +201,13 @@ const interpolate_offset_profile = (offset_profile: [number, number][], duty: nu
         }
     }
     if (step_below[0] === step_above[0]) {
-        return step_below[1] // temp matches exactly, no duty calculation needed
+        return step_below[1]
     }
     const step_below_duty = step_below[0]
     const step_below_offset = step_below[1]
     const step_above_duty = step_above[0]
     const step_above_offset = step_above[1]
-    // no rounding to make sure we have smooth point transitions
+    // Unlike the daemon, unrounded, for smooth point transitions.
     return (
         step_below_offset +
         ((duty - step_below_duty) / (step_above_duty - step_below_duty)) *
@@ -222,13 +216,12 @@ const interpolate_offset_profile = (offset_profile: [number, number][], duty: nu
 }
 const calcDutyFromBaseProfileDuty = (baseProfileDuty: number): number => {
     const offset = interpolate_offset_profile(props.profile.offset_profile, baseProfileDuty)
-    // we don't limit the duty here because we need to show the near-real interpolation simulation
+    // Unclamped, to show the near-real interpolation.
     return baseProfileDuty + offset
 }
 
 /**
- * This function interpolates a speed profile to a given temperature and outputs the calculated duty
- * It is direct port of the Rust function in the backend.
+ * A port of the daemon's interpolate_profile.
  */
 const interpolate_profile = (speed_profile: [number, number][], temp: number): number => {
     let step_below = speed_profile[0]
@@ -243,13 +236,13 @@ const interpolate_profile = (speed_profile: [number, number][], temp: number): n
         }
     }
     if (step_below[0] === step_above[0]) {
-        return step_below[1] // temp matches exactly, no duty calculation needed
+        return step_below[1]
     }
     const step_below_temp = step_below[0]
     const step_below_duty = step_below[1]
     const step_above_temp = step_above[0]
     const step_above_duty = step_above[1]
-    // no rounding to make sure we have smooth point transitions
+    // Unlike the daemon, unrounded, for smooth point transitions.
     return (
         step_below_duty +
         ((temp - step_below_temp) / (step_above_temp - step_below_temp)) *
@@ -323,7 +316,6 @@ const option = {
     animationDurationUpdate: 200,
 }
 
-// series is dynamic and dependent on member profiles
 for (let i = 0; i < memberProfiles.value.length; i++) {
     option.series.push(
         // @ts-ignore
@@ -378,7 +370,6 @@ for (let i = 0; i < memberProfiles.value.length; i++) {
                     getTempLineColor(i),
                     memberProfiles.value.length > 1 ? 0.05 : 0.25,
                 ),
-                // color: getTempLineColor(i),
                 width: deviceStore.getREMSize(0.5),
                 cap: 'round',
                 shadowColor: calcLineShadowColor(i),
@@ -394,7 +385,6 @@ for (let i = 0; i < memberProfiles.value.length; i++) {
     )
 }
 
-// offset line(s)
 for (let i = 0; i < memberProfiles.value.length; i++) {
     // @ts-ignore
     option.series.push({
@@ -535,8 +525,8 @@ const setGraphOffsetData = (profileIndex: number) => {
         props.profile.offset_profile.length > 0
     ) {
         if (props.profile.offset_profile.length > 1) {
-            // for graph offsets we need to calculate every signle duty point, as the duty can go
-            // up and down outside the original speed profile points
+            // Sampled every 0.1 degree: the offset duty can rise and fall between the speed
+            // profile's points.
             let currentTemp = axisXTempMin
             while (currentTemp < axisXTempMax) {
                 graphOffsetLineData[profileIndex].push({
@@ -557,9 +547,8 @@ const setGraphOffsetData = (profileIndex: number) => {
                 value: [axisXTempMin, calcDutyFromBaseProfileDuty(firstPoint[1])],
             })
         }
-        // We calculate the offset profile based on the base profile's speed profile and allow it
-        // to go out of bounds. This is by far the easiest way to draw a realistic offset line
-        // and keep using line smoothing.
+        // Allowed out of bounds: the easiest way to draw a realistic offset line and keep line
+        // smoothing.
         profile.speed_profile.forEach((point) => {
             graphOffsetLineData[profileIndex].push({
                 value: [point[0], calcDutyFromBaseProfileDuty(point[1])],

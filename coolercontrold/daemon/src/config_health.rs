@@ -22,7 +22,6 @@ use crate::api::CCError;
 use crate::backup::AutoBackups;
 use crate::cc_fs;
 
-/// Where the user reads how to repair a config file.
 const DOCS_URL: &str = "https://docs.coolercontrol.org/daemon/config-files.html";
 
 /// What an invalid file costs the daemon.
@@ -40,11 +39,9 @@ pub enum FileClass {
 /// The file the device repositories depend on: when it is invalid, none is started.
 const DEVICES_CONFIG_FILE_NAME: &str = "config.toml";
 
-/// How many config files the daemon knows.
 pub const CONFIG_FILE_COUNT: usize = 7;
 
-/// Every config file the daemon knows, in display order, with what it costs when
-/// invalid. The one place a file gets its class, so a new file cannot go without one.
+/// In display order. The one place a file gets its class, so a new file cannot go without one.
 pub const CONFIG_FILES: [(&str, FileClass); CONFIG_FILE_COUNT] = [
     (DEVICES_CONFIG_FILE_NAME, FileClass::Control),
     ("config-ui.json", FileClass::Feature),
@@ -56,7 +53,6 @@ pub const CONFIG_FILES: [(&str, FileClass); CONFIG_FILE_COUNT] = [
 ];
 
 impl FileClass {
-    /// The class of a known config file, and none for any other name.
     pub fn of(name: &str) -> Option<Self> {
         CONFIG_FILES
             .iter()
@@ -74,8 +70,7 @@ pub struct FileProblem {
     pub error: String,
 }
 
-/// The invalid config files found at startup. Fixed for the life of the process:
-/// a repair takes effect on the next start.
+/// Fixed for the life of the process: a repair takes effect on the next start.
 #[derive(Debug, Default)]
 pub struct ConfigHealth {
     problems: Box<[FileProblem]>,
@@ -92,8 +87,7 @@ impl ConfigHealth {
         &self.problems
     }
 
-    /// The problem that keeps the file at `path` from being used, if any. A notice does
-    /// not: that file is loaded and saved as usual.
+    /// A notice is skipped: that file is loaded and saved as usual.
     pub fn problem_at(&self, path: &Path) -> Option<&FileProblem> {
         self.problems
             .iter()
@@ -101,8 +95,7 @@ impl ConfigHealth {
             .find(|problem| problem.path == path)
     }
 
-    /// Fails with the error a caller gets for touching an invalid file. Every
-    /// write to a config file passes through here first.
+    /// Every write to a config file passes through here first.
     pub fn ensure_usable(&self, path: &Path) -> Result<(), CCError> {
         let Some(problem) = self.problem_at(path) else {
             return Ok(());
@@ -117,15 +110,14 @@ impl ConfigHealth {
         })
     }
 
-    /// True when a file that device control depends on is invalid.
     pub fn safe_mode(&self) -> bool {
         self.problems
             .iter()
             .any(|problem| problem.class == FileClass::Control)
     }
 
-    /// True when the daemon runs without any device, because `config.toml` is invalid.
-    /// The other control files leave the devices monitored.
+    /// Only an invalid `config.toml` leaves the daemon without devices. The other control files
+    /// leave them monitored.
     pub fn devices_absent(&self) -> bool {
         self.problems
             .iter()
@@ -133,8 +125,7 @@ impl ConfigHealth {
             .any(|problem| problem.name == DEVICES_CONFIG_FILE_NAME)
     }
 
-    /// Logs one ERROR per invalid file, with what the user can do about it. A notice is
-    /// left to the loader, which names each entry it drops.
+    /// A notice is left to the loader, which names each entry it drops.
     pub fn log(&self) {
         for problem in self.problems() {
             if problem.class == FileClass::Notice {
@@ -151,10 +142,8 @@ impl ConfigHealth {
     }
 }
 
-/// SHA-256 of a config file's bytes.
 type Digest = [u8; 32];
 
-/// What a store last saw of its file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Known {
     /// Never read: the store holds no copy of the file to go stale.
@@ -163,23 +152,18 @@ enum Known {
     Read(Digest),
 }
 
-/// A config file one store loads and saves, with what startup found out about it.
-///
-/// It also guards the file against the store's own saves: a save is refused when
-/// the file changed on disk since the store last read or wrote it, such as by a hand
-/// edit or a restore, so that change is kept for the next start to load.
+/// A save is refused when the file changed on disk since the store last read or wrote it, such
+/// as by a hand edit or a restore, so that change is kept for the next start to load.
 #[derive(Debug)]
 pub struct StoreFile {
     path: PathBuf,
     /// Set when the file is invalid: the store starts empty and never saves.
     refusal: Option<CCError>,
-    /// The file as the store last read or wrote it.
     known: Cell<Known>,
     /// Held from the check to the record, so a second save cannot see the first's
     /// write before it is recorded and take it for a change on disk.
     write_lock: tokio::sync::Mutex<()>,
-    /// Backs the config up before a write, when one is due. None in tests and in
-    /// stores that never write.
+    /// None in tests and in stores that never write.
     backups: Option<Rc<AutoBackups>>,
 }
 
@@ -194,7 +178,6 @@ impl StoreFile {
         }
     }
 
-    /// Takes an automatic backup before a write, when one is due.
     #[must_use]
     pub fn with_backups(mut self, backups: Option<Rc<AutoBackups>>) -> Self {
         self.backups = backups;
@@ -205,8 +188,6 @@ impl StoreFile {
         self.backups.clone()
     }
 
-    /// Replaces the file with `contents`. Refused when the file is invalid, or when
-    /// it changed on disk since the store last read or wrote it.
     pub async fn write(&self, contents: String) -> Result<()> {
         self.ensure_usable()?;
         assert!(
@@ -227,13 +208,13 @@ impl StoreFile {
         Ok(())
     }
 
-    /// Records `contents` as the file the store loaded. Every load calls this, so a
-    /// later save can tell a change on disk from the store's own last write.
+    /// Every load calls this, so a later save can tell a change on disk from the store's own
+    /// last write.
     pub fn record_read(&self, contents: &str) {
         self.known.set(Known::Read(digest(contents.as_bytes())));
     }
 
-    /// Records that the file was missing, so a file that appears later is a change.
+    /// So a file that appears later is a change.
     pub fn record_missing(&self) {
         self.known.set(Known::Missing);
     }
@@ -246,8 +227,7 @@ impl StoreFile {
         self.refusal.is_none()
     }
 
-    /// Fails when the file is invalid. Every save checks this first, so an invalid
-    /// file is never overwritten.
+    /// Every save checks this first, so an invalid file is never overwritten.
     pub fn ensure_usable(&self) -> Result<()> {
         match &self.refusal {
             Some(refusal) => Err(refusal.clone().into()),
@@ -255,8 +235,6 @@ impl StoreFile {
         }
     }
 
-    /// Fails with `ConfigFileChanged` when the file on disk is not the one the store
-    /// last read or wrote, a removed file included.
     async fn ensure_unchanged(&self) -> Result<()> {
         assert!(self.refusal.is_none(), "only a usable file is saved");
         let known = match self.known.get() {
@@ -285,7 +263,6 @@ impl StoreFile {
     }
 }
 
-/// True when `err` is a save refused because the file changed on disk.
 pub fn is_changed_on_disk(err: &anyhow::Error) -> bool {
     matches!(
         err.downcast_ref::<CCError>(),
@@ -297,7 +274,6 @@ fn digest(bytes: &[u8]) -> Digest {
     Sha256::digest(bytes).into()
 }
 
-/// What a config file holds on disk.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stored {
     Missing,
@@ -306,7 +282,6 @@ pub enum Stored {
     Present(String),
 }
 
-/// Reads a config file. Fails when the file exists but cannot be read as text.
 pub async fn read_stored(path: &Path) -> Result<Stored> {
     match cc_fs::read_txt(path).await {
         Ok(contents) if contents.trim().is_empty() => Ok(Stored::Blank),
@@ -316,8 +291,6 @@ pub async fn read_stored(path: &Path) -> Result<Stored> {
     }
 }
 
-/// Returns the contents of a config file, writing `default` first when the file
-/// is missing or empty. An unreadable file fails the call and stays as it is.
 pub async fn read_or_init(path: &Path, default: &[u8]) -> Result<String> {
     assert!(default.trim_ascii().is_empty().not());
     let stored = read_stored(path)
@@ -366,9 +339,6 @@ mod tests {
         }
     }
 
-    /// Goal: exactly the three files device control depends on are control files, and
-    /// no name gets a class by default. Method: classify every known file name and one
-    /// unknown name, and check the table lists each file once, never as a notice.
     #[test]
     fn file_class_marks_only_control_files() {
         for name in ["config.toml", "modes.json", "calibrations.json"] {
@@ -393,8 +363,6 @@ mod tests {
         }
     }
 
-    /// Goal: safe mode follows control files only. Method: build the health with no
-    /// problem, a feature problem, and a control problem, and check the flag for each.
     #[test]
     fn safe_mode_needs_a_control_file_problem() {
         assert!(ConfigHealth::new(Vec::new()).safe_mode().not());
@@ -405,8 +373,6 @@ mod tests {
         assert!(with_control.safe_mode());
     }
 
-    /// Goal: pin the JSON a client reads from the health check. Method: serialize one
-    /// problem of each class and compare the fields.
     #[test]
     fn problem_serializes_with_a_snake_case_class() {
         let json = serde_json::to_value(problem("modes.json")).unwrap();
@@ -427,8 +393,6 @@ mod tests {
         }
     }
 
-    /// Goal: a notice is reported but never blocks its file or enters safe mode.
-    /// Method: build the health with one notice and query it.
     #[test]
     fn a_notice_is_listed_but_blocks_nothing() {
         let mut notice = problem("calibrations.json");
@@ -440,8 +404,6 @@ mod tests {
         assert!(health.ensure_usable(Path::new("calibrations.json")).is_ok());
     }
 
-    /// Goal: only the file with a problem is refused, with the typed error that
-    /// names it. Method: look up a broken path and a healthy one.
     #[test]
     fn ensure_usable_refuses_only_the_broken_path() {
         let health = ConfigHealth::new(vec![problem("alerts.json")]);
@@ -458,8 +420,6 @@ mod tests {
             .is_ok());
     }
 
-    /// Goal: only an invalid config.toml leaves the daemon without devices. Method: ask
-    /// for no problem, the other control files, and config.toml.
     #[test]
     fn devices_are_absent_only_for_config_toml() {
         assert!(ConfigHealth::default().devices_absent().not());
@@ -474,8 +434,6 @@ mod tests {
         assert!(absent.devices_absent());
     }
 
-    /// Goal: a store file carries the verdict startup reached for its path. Method:
-    /// build one for a broken path and one for a healthy path from the same health.
     #[test]
     fn store_file_refuses_only_when_its_path_is_broken() {
         let health = ConfigHealth::new(vec![problem("modes.json")]);
@@ -488,10 +446,6 @@ mod tests {
         assert!(healthy.ensure_usable().is_ok());
     }
 
-    /// Goal: a store's save replaces a file only while it is as the store last read
-    /// or wrote it, so a hand edit is never overwritten. Method: read, save, edit the
-    /// file behind the store's back, save again, then put the store's own last write
-    /// back and save once more.
     #[test]
     fn store_file_refuses_a_save_over_a_change_on_disk() {
         cc_fs::test_runtime(async {
@@ -520,9 +474,6 @@ mod tests {
         });
     }
 
-    /// Goal: a removed file counts as a change, and a store that never read its file
-    /// saves without a check. Method: remove a read file and save; then save through
-    /// a store that read nothing.
     #[test]
     fn store_file_treats_a_removal_as_a_change_and_skips_unread_files() {
         cc_fs::test_runtime(async {
@@ -544,8 +495,6 @@ mod tests {
         });
     }
 
-    /// Goal: saves of one file at once never take each other's write for a change on
-    /// disk. Method: run several saves concurrently, then one more.
     #[test]
     fn store_file_saves_at_once_do_not_refuse_each_other() {
         cc_fs::test_runtime(async {
@@ -564,11 +513,9 @@ mod tests {
         });
     }
 
-    /// Goal: a save that starts while another's write has landed on disk, but is not
-    /// yet recorded, is not refused. Without the write lock it compares against the
-    /// old digest and is. Method: poll the first save by hand until its write is on
-    /// disk, start the second, then finish both. Gated: waits on the blocking pool
-    /// with a real-time bound.
+    /// Without the write lock, a save that starts after another's write has landed but before it
+    /// is recorded compares against the old digest and is refused. Gated: waits on the blocking
+    /// pool with a real-time bound.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn store_file_save_waits_for_a_write_in_flight() {
@@ -600,9 +547,6 @@ mod tests {
         });
     }
 
-    /// Goal: a save takes the due backup first, so it holds the file as it was before
-    /// the save, and a refused save takes none. Method: save through a store with a
-    /// backup due, read the backup; then edit the file by hand and save again.
     #[test]
     fn store_file_backs_up_the_old_file_before_a_write() {
         cc_fs::test_runtime(async {
@@ -643,8 +587,6 @@ mod tests {
         });
     }
 
-    /// Goal: an invalid file is refused before it is even compared, and is left as it
-    /// is. Method: save through a store whose file startup found invalid.
     #[test]
     fn store_file_never_writes_an_invalid_file() {
         cc_fs::test_runtime(async {
@@ -663,8 +605,6 @@ mod tests {
         });
     }
 
-    /// Goal: the three on-disk states are told apart. Method: read a missing path, a
-    /// 0-byte file, a whitespace-only file and a file with contents.
     #[test]
     fn read_stored_tells_missing_blank_and_present_apart() {
         cc_fs::test_runtime(async {
@@ -683,8 +623,6 @@ mod tests {
         });
     }
 
-    /// Goal: a missing or empty file gets the default. Method: run `read_or_init` on
-    /// each and check the returned contents and the file both hold the default.
     #[test]
     fn read_or_init_writes_the_default_when_missing_or_blank() {
         cc_fs::test_runtime(async {
@@ -700,8 +638,6 @@ mod tests {
         });
     }
 
-    /// Goal: existing contents, valid or not, are returned and never replaced.
-    /// Method: run `read_or_init` on a file holding junk text and compare the bytes.
     #[test]
     fn read_or_init_keeps_present_contents() {
         cc_fs::test_runtime(async {
@@ -714,9 +650,6 @@ mod tests {
         });
     }
 
-    /// Goal: a file that exists but cannot be read is an error, not a reason to
-    /// write defaults. Method: run `read_or_init` on invalid UTF-8 and on a
-    /// directory, and check the call fails and the target is byte-identical.
     #[test]
     fn read_or_init_fails_and_keeps_an_unreadable_file() {
         cc_fs::test_runtime(async {

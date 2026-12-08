@@ -33,11 +33,10 @@ const minPanelWidthRem = 14
 const panelRef = ref<InstanceType<typeof SplitterPanel>>()
 const remPx = deviceStore.getREMSize(1)
 
-// Sized in px (size-unit) so the saved rem width applies as-is. Percent sizing
-// needed the group's measured width, which is only known after the panel has
-// already registered its default-size, so the saved width was both ignored and
-// then overwritten by the initial resize event. default-size is read once at
-// registration; the store stays the source of truth.
+// Sized in px so the saved rem width applies as is. Percent sizing needs the
+// group's measured width, known only after the panel registers its default-size,
+// so the saved width was ignored and then overwritten by the first resize event.
+// default-size is read once at registration; the store stays the source of truth.
 const minPanelWidthPx = minPanelWidthRem * remPx
 const panelWidthPx = computed(() => settingsStore.mainMenuWidthRem * remPx)
 
@@ -63,9 +62,8 @@ const toggleMainMenu = (): void => {
 }
 provide('toggleMainMenu', toggleMainMenu)
 
-// Section hotkeys: ctrl+N opens the Nth section. Browsers reserve Ctrl+number
-// for tab switching, so the Ctrl+Alt variants exist for web use; plain
-// Ctrl+number works in the Qt app.
+// Browsers reserve Ctrl+number for tab switching, so the Ctrl+Alt variants exist
+// for web use; plain Ctrl+number works in the Qt app.
 const router = useRouter()
 const { openShortcutsDialog } = useShortcutsDialog()
 const SECTION_DIGITS = ['1', '2', '3', '4', '5', '6']
@@ -104,7 +102,6 @@ onUnmounted(() => {
 </script>
 
 <template>
-    <!--Mobile View-->
     <div v-if="isMobile" class="flex h-screen w-full flex-col bg-bg-two text-text-color">
         <ShellSearchPalette />
         <DetectionModal v-model:open="detectionOpen" />
@@ -122,7 +119,6 @@ onUnmounted(() => {
         </div>
         <ShellBottomNav />
     </div>
-    <!--Desktop View-->
     <div v-else class="flex h-screen w-full flex-row bg-bg-two text-text-color">
         <ShellSearchPalette />
         <DetectionModal v-model:open="detectionOpen" />

@@ -85,18 +85,17 @@ const saveFunctionState = async () => {
     currentFunction.value.step_size_min_decreasing = chosenStepSizeMinDecreasing.value
     currentFunction.value.step_size_max_decreasing = chosenStepSizeMaxDecreasing.value
     if (!chosenAsymmetric.value) {
-        // 0 = is symmetric and decreasing values don't apply
+        // 0 encodes symmetric steps.
         currentFunction.value.step_size_min_decreasing = 0
         currentFunction.value.step_size_max_decreasing = 0
     }
     if (chosenFixedStepSize.value) {
-        // 0 = is fixed and max values don't apply (only min is used)
+        // 0 encodes a fixed step: only the min values apply.
         currentFunction.value.duty_maximum = 0
         currentFunction.value.step_size_max_decreasing = 0
     }
-    // All-off hysteresis maps to the Identity type (the engine's no-op fast
-    // path); anything else is Standard. The type is a wire encoding, the UI
-    // presents a single Function concept.
+    // Identity is the engine's no-op fast path. The type is a wire encoding;
+    // the UI presents a single Function concept.
     const hysteresisOff =
         chosenDelay.value === 0 && chosenDeviance.value === 0 && !chosenOnlyDownward.value
     currentFunction.value.f_type = hysteresisOff ? FunctionType.Identity : FunctionType.Standard
@@ -141,13 +140,6 @@ const saveNameFunction = async (newName: string): Promise<boolean> => {
     }
     return false
 }
-
-// const inputArea = ref()
-// nextTick(async () => {
-//     const delay = () => new Promise((resolve) => setTimeout(resolve, 100))
-//     await delay()
-//     inputArea.value.$el.focus()
-// })
 
 const updateFixedStepSize = () => {
     if (!chosenFixedStepSize.value) {
@@ -270,7 +262,6 @@ const deleteFunction = (): void => {
 
 const { openFunctionApplyWizard } = useToolWizards()
 
-// Profiles currently using this function (where-used).
 const usedByProfiles = computed((): Array<{ uid: string; name: string }> =>
     settingsStore.profiles
         .filter((profile) => profile.function_uid === currentFunction.value.uid)
@@ -392,8 +383,6 @@ onMounted(async () => {
         </entity-page-header>
         <ScrollAreaRoot class="min-h-0 flex-1" style="--scrollbar-size: 10px">
             <ScrollAreaViewport class="p-4 h-full w-full">
-                <!-- Responsive card grid: full-width cards when narrow, two
-                     columns when wide, like the overview pages. -->
                 <div class="grid w-full max-w-4xl grid-cols-1 items-start gap-4 xl:grid-cols-2">
                     <UiSettingsCard :title="t('views.functions.stepSizeTitle')">
                         <UiSettingRow

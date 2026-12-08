@@ -37,11 +37,9 @@ use zbus::export::futures_core::Stream;
 
 const DEFAULT_KEEP_ALIVE_INTERVAL_SECONDS: u64 = 30;
 
-/// One merged connection's event source. Boxed so the selected substreams, which have
-/// unrelated concrete types, can share a `Vec`.
+/// Boxed so the selected substreams, which have unrelated concrete types, can share a `Vec`.
 type EventStream = Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>>;
 
-/// What every SSE handler returns: the selected substreams merged onto one connection.
 type SseResponse = NoApi<Sse<KeepAliveStream<SelectAll<EventStream>>>>;
 
 /// Every event `/sse` publishes, pairing the SSE event name with its payload.
@@ -104,8 +102,7 @@ impl From<SseEvent> for Event {
 }
 
 impl SseEvent {
-    /// As `Event::from`, but serializes JSON through `buffer`. A stream that keeps its buffer
-    /// across events serializes without growing it again.
+    /// A stream that keeps `buffer` across events serializes without growing it again.
     fn into_event_with(self, buffer: &mut Vec<u8>) -> Event {
         match self {
             SseEvent::Status(payload) => json_event("status", &payload, buffer),
@@ -133,9 +130,8 @@ fn json_event<T: Serialize>(name: &str, payload: &T, buffer: &mut Vec<u8>) -> Ev
     Event::default().event(name).data(json)
 }
 
-/// Documents the `/sse` 200 response. The handler returns a stream, which aide cannot
-/// describe on its own, so the response is built here from `SseEvent`'s schema plus
-/// literal wire samples.
+/// The handler returns a stream, which aide cannot describe on its own, so the `/sse` 200
+/// response is built here from `SseEvent`'s schema plus literal wire samples.
 pub struct SseStream;
 
 impl OperationOutput for SseStream {
@@ -257,8 +253,8 @@ fn wire_examples() -> IndexMap<String, ReferenceOr<Example>> {
     ])
 }
 
-/// A selectable substream of `/sse`. Named after the legacy endpoint it came from, except
-/// that `Status` and `Health` are separate broadcasters that both fed `/sse/status`.
+/// Named after the legacy endpoint it came from, except that `Status` and `Health` are
+/// separate broadcasters that both fed `/sse/status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Substream {
     Status,
@@ -272,7 +268,6 @@ pub enum Substream {
 }
 
 impl Substream {
-    /// Every substream, the default when `?events=` is absent.
     pub const ALL: [Self; 8] = [
         Self::Status,
         Self::Health,
@@ -316,8 +311,8 @@ pub async fn combined(
     Ok(sse_response(&app_state, &selected))
 }
 
-/// Maps `?events=` to its substreams. Rejects rather than silently ignoring an unknown
-/// token, so a typo surfaces as a 400 instead of a stream that never delivers.
+/// Rejects an unknown token rather than ignoring it, so a typo surfaces as a 400 instead of a
+/// stream that never delivers.
 fn parse_substreams(events: Option<&str>) -> Result<Vec<Substream>, CCError> {
     let Some(events) = events else {
         return Ok(Substream::ALL.to_vec());
@@ -347,7 +342,6 @@ fn parse_substreams(events: Option<&str>) -> Result<Vec<Substream>, CCError> {
     Ok(selected)
 }
 
-/// Builds the merged SSE response for the given substreams.
 fn sse_response(app_state: &AppState, selected: &[Substream]) -> SseResponse {
     debug_assert!(selected.is_empty().not(), "a substream must be selected");
     let mut streams: Vec<EventStream> = Vec::with_capacity(selected.len());
@@ -382,9 +376,9 @@ fn log_stream(log_buf_handle: &LogBufHandle) -> EventStream {
     Box::pin(stream)
 }
 
-/// Live log lines for one subscriber. Bursts arrive pre-coalesced (multi-line) from the
-/// log-buffer actor. A lagged subscriber skips missed lines instead of receiving empty
-/// events; recent history remains available via GET /logs.
+/// Bursts arrive pre-coalesced (multi-line) from the log-buffer actor. A lagged subscriber
+/// skips missed lines instead of receiving empty events; recent history remains available
+/// via GET /logs.
 fn log_lines(log_buf_handle: &LogBufHandle) -> impl Stream<Item = String> + use<> {
     let cancel_token = log_buf_handle.cancel_token();
     BroadcastStream::new(log_buf_handle.broadcaster().subscribe())
@@ -403,7 +397,8 @@ fn status_stream(status_handle: &StatusHandle) -> EventStream {
     Box::pin(stream)
 }
 
-/// One `status` event per broadcast tick. A lagged subscriber gets an empty tick.
+/// One `status` event per broadcast tick. A lagged subscriber gets an empty tick, the visible signal
+/// of a missed status delivery (the UI logs it as an error).
 fn status_events(
     receiver: broadcast::Receiver<Arc<[DeviceStatusDto]>>,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
@@ -440,8 +435,6 @@ fn health_stream(device_health_handle: &DeviceHealthHandle) -> EventStream {
     Box::pin(stream)
 }
 
-/// Maps one tick's device-health transition batch to its named SSE event
-/// (`missing`, `stale-source`, `failsafe`, or `unreachable`).
 fn health_event_to_sse(event: HealthEvent) -> Event {
     match event {
         HealthEvent::Missing(deltas) => SseEvent::Missing(deltas).into(),
@@ -451,8 +444,6 @@ fn health_event_to_sse(event: HealthEvent) -> Event {
     }
 }
 
-/// Full-state `health` event sent to a consumer that lagged the broadcast
-/// buffer, so it converges on the current state.
 fn health_snapshot_to_sse(snapshot: DeviceHealthDto) -> Event {
     SseEvent::Health(snapshot).into()
 }
@@ -522,8 +513,8 @@ mod tests {
     use futures_util::FutureExt;
     use tokio_util::sync::CancellationToken;
 
-    /// One value per variant. The match is exhaustive on purpose: a new `SseEvent` variant
-    /// fails to compile here until it is added, which is what keeps the checks below total.
+    /// The match is exhaustive on purpose: a new `SseEvent` variant fails to compile here
+    /// until it is added, which keeps the checks below total.
     fn sample_of_every_variant() -> Vec<SseEvent> {
         let all = vec![
             SseEvent::Status(SharedStatusResponse {
@@ -568,7 +559,6 @@ mod tests {
             }),
         ];
         for event in &all {
-            // Exhaustiveness check only; the compiler rejects a missing variant here.
             match event {
                 SseEvent::Status(_)
                 | SseEvent::Missing(_)
@@ -587,7 +577,6 @@ mod tests {
         all
     }
 
-    /// The event name a frame carries, read back off the serialized SSE frame.
     fn wire_event_name(event: SseEvent) -> String {
         let frame = format!("{:?}", Event::from(event));
         let start = frame.find("event:").expect("every frame names its event") + "event:".len();
@@ -598,10 +587,8 @@ mod tests {
         rest[..end].trim().to_string()
     }
 
-    // Goal: the name on the wire and the name in the OpenAPI schema can never diverge.
-    // They come from two places (the `From` match and serde's rename_all), and a rename in
-    // only one of them would silently publish an event no client is listening for.
-    // Methodology: for every variant, compare the SSE event field against the serde tag.
+    // The names come from two places (the `into_event_with` match and serde's rename_all); a
+    // rename in only one would silently publish an event no client is listening for.
     #[test]
     fn sse_event_names_match_serde_tags() {
         for event in sample_of_every_variant() {
@@ -614,9 +601,8 @@ mod tests {
         }
     }
 
-    // Goal: pin the exact strings. Both clients match on these literals (`DeviceStore.ts`
-    // dispatch and the Qt `SseParser` handler), so a rename is a breaking change that must
-    // be a deliberate edit here rather than a side effect of renaming a variant.
+    // Both clients match on these literals (`DeviceStore.ts` dispatch and the Qt `SseParser`
+    // handler), so a rename is a breaking change that must be a deliberate edit here.
     #[test]
     fn sse_event_names_are_stable() {
         let names: Vec<String> = sample_of_every_variant()
@@ -642,8 +628,7 @@ mod tests {
         );
     }
 
-    // Goal: a log frame carries raw text, not JSON. It is the one payload that is not
-    // serialized, and wrapping it in quotes would break both clients' log handling.
+    // Wrapping the log line in quotes would break both clients' log handling.
     #[test]
     fn log_event_carries_raw_text() {
         let frame = format!("{:?}", Event::from(SseEvent::Log("plain text".to_string())));
@@ -654,16 +639,12 @@ mod tests {
         );
     }
 
-    // Goal: an absent events= subscribes to everything, so a client that asks for nothing
-    // in particular keeps the old all-streams behavior.
     #[test]
     fn absent_events_selects_every_substream() {
         let selected = parse_substreams(None).expect("absent is valid");
         assert_eq!(selected, Substream::ALL.to_vec());
     }
 
-    // Goal: every token maps to exactly its own substream and nothing else, since a token
-    // that quietly selected the wrong stream would look like a daemon that never sends.
     #[test]
     fn each_token_selects_only_its_substream() {
         let cases = [
@@ -687,16 +668,12 @@ mod tests {
         }
     }
 
-    // Goal: the multi-token form the UI and the legacy /sse/status alias rely on, including
-    // whitespace tolerance and de-duplication of a repeated token.
     #[test]
     fn multiple_tokens_parse_in_order_without_duplicates() {
         let selected = parse_substreams(Some("status, health ,status")).expect("valid");
         assert_eq!(selected, vec![Substream::Status, Substream::Health]);
     }
 
-    // Goal: negative space. A typo must fail loudly at the boundary and name the offending
-    // token, rather than opening a connection that silently delivers nothing.
     #[test]
     fn unknown_token_is_rejected_and_named() {
         let err = parse_substreams(Some("status,bogus")).expect_err("bogus is invalid");
@@ -709,8 +686,6 @@ mod tests {
         );
     }
 
-    // Goal: negative space. `?events=` with no value is a client mistake, not a request for
-    // every stream and not a connection that yields nothing.
     #[test]
     fn empty_events_is_rejected() {
         for empty in ["", "  "] {
@@ -719,10 +694,7 @@ mod tests {
         }
     }
 
-    // Goal: merged substreams both deliver on one connection, tagged with their own event
-    // names, which is the whole point of the combined endpoint.
-    // Methodology: merge the two substreams that can be built without a full AppState,
-    // publish one item on each, and check both arrive with the right event names.
+    // Only the two substreams that can be built without a full AppState are merged.
     #[test]
     fn merged_substreams_deliver_both_event_kinds() {
         crate::rt::test_runtime(async {
@@ -766,10 +738,7 @@ mod tests {
         });
     }
 
-    // Goal: a subscriber that lags the broadcast channel must silently skip missed lines,
-    // never yielding empty items (the old behavior mapped Lagged to empty SSE events).
-    // Methodology: subscribe first, overflow the channel far past capacity, then drain until
-    // the newest line arrives and check everything yielded is a real line with a gap skipped.
+    // Sends far past the channel capacity, so the subscriber lags.
     #[test]
     fn lagged_subscriber_skips_missed_lines() {
         crate::rt::test_runtime(async {
@@ -833,9 +802,8 @@ mod tests {
 
     #[test]
     fn status_events_frame_each_tick_as_event_from_does() {
-        // Goal: reusing the serialization buffer changes no byte on the wire, from one tick to
-        // the next, nor for a lagged subscriber. Method: send two ticks of different sizes, then
-        // lag the channel, and compare each frame with the one `Event::from` renders.
+        // Reusing the serialization buffer must change no byte on the wire, from one tick to
+        // the next, nor for a lagged subscriber.
         let (sender, receiver) = broadcast::channel(2);
         let mut events = std::pin::pin!(status_events(receiver));
         let (large, small) = (status_tick(3), status_tick(1));
@@ -874,9 +842,8 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_status_event_allocates_the_same_for_any_device_count() {
-        // Goal: a subscriber's status event costs a few allocations for the frame, none per
-        // device. Method: warm the buffer on one tick, then count the allocations of receiving
-        // and framing the next, for 1 device and for 20.
+        // A status event costs a few allocations for the frame, none per device. The first
+        // tick warms the buffer.
         let allocations_for = |device_count| {
             let (sender, receiver) = broadcast::channel(2);
             let mut events = std::pin::pin!(status_events(receiver));
@@ -900,10 +867,6 @@ mod tests {
         assert!(twenty_devices <= 5, "{twenty_devices} allocations");
     }
 
-    // Goal: every variant carries a unique title, so client generators name each event type
-    // (`SseStatusEvent`) rather than numbering them by position.
-    // Methodology: read the `SseEvent` branches from the generated spec and compare their
-    // count with the variant count.
     #[test]
     fn every_sse_event_variant_has_a_unique_title() {
         let spec = serde_json::to_value(crate::api::openapi_spec()).expect("the spec serializes");

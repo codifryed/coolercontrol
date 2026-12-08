@@ -4,10 +4,8 @@
 -->
 
 <script setup lang="ts">
-// Styled table shell: consumers supply <tr> rows via the head and default
-// slots. Cell padding/borders are applied here; override with !-utilities.
-// bordered wraps the table (and the optional toolbar slot above it) in a
-// rounded component frame; full-page tables stay frameless.
+// Cell padding and borders come from the :deep styles below; override them
+// with !-utilities.
 withDefaults(defineProps<{ stickyHeader?: boolean; bordered?: boolean }>(), {
     stickyHeader: false,
     bordered: false,

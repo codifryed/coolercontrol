@@ -13,7 +13,8 @@ or `coolercontrol/` (Qt C++).
 - Prefer `.not()` (from `std::ops::Not`) over the `!` operator for boolean negation. It reads
   left-to-right and is the standard style in this codebase.
 - Use plain `pub` visibility. Do not use `pub(crate)` or other restricted visibility modifiers.
-- Comments are short and concise.
+- Comments are decision records: default to none, write one only for a non-obvious why. See
+  [Comments and Commits](#comments-and-commits).
 
 ### Downgrade Compatibility
 
@@ -253,10 +254,22 @@ was logged at a given level.
 
 ### Comments and Commits
 
-- **Always say why.** Code explains what; comments explain why. If a decision is non-obvious,
-  explain the rationale. If an `unsafe` block is required, document exactly why it is sound.
-- **Always say how in tests.** Each test function should open with a comment describing its goal and
-  methodology, so a reader can understand intent without reverse-engineering the assertions.
+- **Comments are the decision record.** Default to writing none. A comment earns its place only by
+  recording a non-obvious decision and its why: an invariant, an ordering dependency, a hardware or
+  kernel quirk, a rejected alternative, an issue reference. This covers `///` and `//!` too.
+- **Never say what.** Do not restate names, types, or the next few lines, narrate steps, or label
+  sections. Exception: each bit-level or offset calculation gets one short line saying what it
+  computes and why.
+- **Never record history.** "Previously", "now", and phase names belong in the commit message.
+- **Never excuse a shortcut.** No `TODO`, `FIXME`, "for now", or "not ideal". Fix the code or open
+  an issue. A workaround for an external bug is a decision record only when it names the cause.
+- **Keep them true.** A change that invalidates a comment updates or deletes it in the same commit.
+- **`unsafe` always gets one.** Document exactly why the block is sound.
+- **Tests are named, not narrated.** The test name states the goal. Add a comment only for what the
+  name and body cannot show: the bug it guards, why these numbers, the math behind an expected
+  value.
+- **Shipped docs are not comments.** `///` on `JsonSchema` types and API handlers becomes the
+  OpenAPI spec; write it for the API consumer.
 - Comments are sentences: capital letter, full stop (or colon if introducing code). End-of-line
   comments may be phrases.
 - Write **descriptive commit messages** explaining why the change was made, not just what changed.

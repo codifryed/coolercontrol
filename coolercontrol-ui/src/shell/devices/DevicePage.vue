@@ -70,8 +70,7 @@ const setDeviceColor = (newColor: Color): void => {
     if (uiSettings.value != null) uiSettings.value.userColor = newColor
 }
 
-// How long this device's status poll takes. Read once per device shown: the daemon's
-// running average barely moves between ticks.
+// Read once per device shown: the daemon's running average barely moves between ticks.
 const stats = shallowRef(defaultStatsResponse())
 watch(
     () => props.deviceUID,
@@ -86,7 +85,6 @@ const pollTimeText = (time: ChannelStats): string =>
         max: formatMilliseconds(time.max),
     })
 
-// Info rows, mirroring the old device-info popover.
 const infoRows = computed((): Array<[string, string]> => {
     const dev = device.value
     if (dev == null) return []
@@ -128,7 +126,6 @@ const infoRows = computed((): Array<[string, string]> => {
     return rows
 })
 
-// Hardware settings, ported from the extension-settings popover.
 const isLiquidctl = computed(() => device.value?.type === DeviceType.LIQUIDCTL)
 const isCustomSensors = computed(() => device.value?.type === DeviceType.CUSTOM_SENSORS)
 // The daemon applies no command delay to CPU devices: they are never written.
@@ -206,9 +203,8 @@ const onUseHwmonChange = (value: boolean): void => {
     })
 }
 
-// Command delay changes require a daemon restart, so commit once the value
-// settles (debounced) instead of on every keystroke or step. Track the last
-// committed value so a clamp/round write-back cannot retrigger a second commit.
+// Command delay changes require a daemon restart, so commit once the value settles.
+// lastDelayIntent stops a clamp/round write-back from retriggering a commit.
 let lastDelayIntent = deviceExtensions.value?.delay_millis ?? 0
 const commitDelay = (): void => {
     const value = Math.min(250, Math.max(0, Math.round(delayMillis.value ?? 0)))
@@ -256,8 +252,6 @@ const sensorLabel = (channelName: string): string =>
     ccSetting.value?.channel_settings.get(channelName)?.label ??
     channelName
 
-// One complete list of the device's channels and sensors, each linking to the
-// page where it is viewed or controlled.
 const sensorLinks = computed((): DeviceSensorLink[] =>
     device.value != null ? deviceSensorLinks(device.value, settingsStore.channelUnit) : [],
 )
@@ -289,7 +283,6 @@ const enableDevice = openManageSensors
 
 <template>
     <div class="flex h-full flex-col overflow-y-auto p-4">
-        <!-- Disabled device: minimal page with re-enable. -->
         <template v-if="isDisabledDevice">
             <h1 class="text-xl font-semibold text-text-color">{{ deviceLabel }}</h1>
             <p class="mt-2 text-base text-text-color-secondary">
@@ -329,7 +322,6 @@ const enableDevice = openManageSensors
                 {{ t('layout.shell.devicesPage.disableUnusedSensors') }}
             </button>
 
-            <!-- Device details -->
             <h2 class="pb-2 pt-4 text-xs uppercase text-text-color-secondary">
                 {{ t('components.deviceInfo.details') }}
             </h2>
@@ -344,7 +336,6 @@ const enableDevice = openManageSensors
                 </div>
             </div>
 
-            <!-- Custom sensors are created and edited from this device page. -->
             <template v-if="isCustomSensors">
                 <h2 class="pb-2 pt-6 text-xs uppercase text-text-color-secondary">
                     {{ t('layout.menu.customSensors') }}
@@ -376,7 +367,6 @@ const enableDevice = openManageSensors
                     </RouterLink>
                 </div>
             </template>
-            <!-- Hardware settings -->
             <template v-if="!isCustomSensors && (hasCommandDelay || hasPerThreadFreq)">
                 <h2 class="pb-2 pt-6 text-xs uppercase text-text-color-secondary">
                     {{ t('components.deviceExtensionSettings.title') }}
@@ -555,7 +545,6 @@ const enableDevice = openManageSensors
                     </div>
                 </div>
             </template>
-            <!-- Complete sensor/channel list; each links to where it is viewed or controlled. -->
             <template v-if="!isCustomSensors && sensorLinks.length > 0">
                 <h2 class="pb-2 pt-6 text-xs uppercase text-text-color-secondary">
                     {{ t('layout.shell.devicesPage.sensors') }}

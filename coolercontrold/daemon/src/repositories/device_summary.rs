@@ -3,12 +3,9 @@
 
 //! The shared shape of every repository's "Initialized ... Devices" log line.
 //!
-//! This is the first line a maintainer reads in a bug report, and it used to be a JSON object
-//! keyed by device name. Two devices of the same model share a name, so the second silently
-//! overwrote the first: a user with two identical AIOs got a line listing one of them, which read
-//! as a device having failed to connect and cost real diagnosis time. An array of objects cannot
-//! collapse, and carrying the UID is what correlates an entry with the user's saved settings and
-//! with every other line in the journal.
+//! An array of objects, not an object keyed by device name: two devices of the same model share
+//! a name, so a keyed map dropped one and the line read as a device having failed to connect.
+//! The UID correlates an entry with the user's saved settings and the rest of the journal.
 
 use std::collections::HashMap;
 
@@ -16,7 +13,6 @@ use serde::Serialize;
 
 use crate::device::{Device, DeviceUID};
 
-/// One device's entry in an "Initialized ... Devices" line.
 #[derive(Debug, Serialize)]
 pub struct DeviceSummary {
     pub name: String,
@@ -28,7 +24,7 @@ pub struct DeviceSummary {
     pub locations: Vec<String>,
     pub channels: Vec<String>,
     pub temps: Vec<String>,
-    /// Hwmon only, omitted entirely for every other repository.
+    /// Hwmon only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chip: Option<String>,
 }
@@ -52,12 +48,10 @@ impl DeviceSummary {
     }
 }
 
-/// Renders devices as a JSON array for the info-level init summary.
 pub fn summarize_devices<'d>(devices: impl IntoIterator<Item = &'d Device>) -> String {
     summarize(devices, None)
 }
 
-/// As `summarize_devices`, with each hwmon device's chip name attached.
 pub fn summarize_devices_with_chips<'d>(
     devices: impl IntoIterator<Item = &'d Device>,
     chips: &HashMap<DeviceUID, String>,
@@ -65,8 +59,7 @@ pub fn summarize_devices_with_chips<'d>(
     summarize(devices, Some(chips))
 }
 
-/// Ordered by name then UID so two runs of the same machine produce comparable lines, which a
-/// `HashMap` iteration order never did.
+/// Ordered by name then UID so two runs of the same machine produce comparable lines.
 fn summarize<'d>(
     devices: impl IntoIterator<Item = &'d Device>,
     chips: Option<&HashMap<DeviceUID, String>>,
@@ -109,9 +102,6 @@ mod tests {
 
     #[test]
     fn identically_named_devices_both_appear() {
-        // Goal: the defect this module exists for. Two AIOs of the same model share a name, and
-        // the old name-keyed map dropped one of them, so a user's log read as if only one device
-        // had connected. Method: two devices with the same name and different UIDs.
         let first = device_named("Asetek 690LC", "uid-a");
         let second = device_named("Asetek 690LC", "uid-b");
         let json = summarize_devices([&first, &second]);
@@ -121,8 +111,6 @@ mod tests {
 
     #[test]
     fn devices_are_ordered_by_name_then_uid() {
-        // Goal: two runs of the same machine produce comparable lines, which HashMap order did
-        // not. Method: devices supplied out of order.
         let zebra = device_named("Zebra", "uid-z");
         let alpha_second = device_named("Alpha", "uid-b");
         let alpha_first = device_named("Alpha", "uid-a");
@@ -134,8 +122,6 @@ mod tests {
 
     #[test]
     fn the_chip_field_is_present_only_for_hwmon() {
-        // Goal: hwmon's extra field rides along without appearing as a null for the other four
-        // repositories. Method: the same device summarized both ways.
         let device = device_named("nct6779", "uid-a");
         assert!(summarize_devices([&device]).contains("chip").not());
         let mut chips = HashMap::new();
@@ -146,8 +132,6 @@ mod tests {
 
     #[test]
     fn no_devices_renders_an_empty_array() {
-        // Goal: the negative space. A machine with no devices of this type must still log valid
-        // JSON. Method: an empty iterator.
         assert_eq!(summarize_devices(Vec::<&Device>::new()), "[]");
     }
 }

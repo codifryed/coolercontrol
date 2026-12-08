@@ -17,7 +17,6 @@ doctest = false
 anyhow = "1.0"
 log = "0.4"
 mime = "0.3"
-# image processing
 image = { version = "0.25.10", default-features = false, features = [
   "rayon",
   "gif",
@@ -33,7 +32,6 @@ gifski = { version = "1.34.0", default-features = false, features = [
 ] }
 imgref = "1.12.3"
 rgb = "0.8.53"
-# LCD image generation
 ril = { version = "0.10.3", default-features = false, features = [
   "png",
   "text",

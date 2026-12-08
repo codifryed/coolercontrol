@@ -57,9 +57,6 @@ impl From<CalibrationEntry> for CalibrationEntryView {
     }
 }
 
-/// Start a calibration diagnosis on the channel. Returns 202 if the
-/// diagnosis was queued, 409 if a diagnosis is already in flight for
-/// the same channel.
 pub async fn start(
     Path(path): Path<DeviceChannelPath>,
     State(AppState {
@@ -73,8 +70,8 @@ pub async fn start(
         .map_err(start_refusal)
 }
 
-/// A start that could not begin. An error that already has a status, such as an unknown
-/// channel, keeps it. Every other refusal is the channel or batch being busy: 409.
+/// An error that already has a status, such as an unknown channel, keeps it. Every other
+/// refusal is the channel or batch being busy: 409.
 fn start_refusal(err: anyhow::Error) -> CCError {
     match err.downcast::<CCError>() {
         Ok(classified) => classified,
@@ -84,8 +81,6 @@ fn start_refusal(err: anyhow::Error) -> CCError {
     }
 }
 
-/// Cancel an in-flight calibration. Returns 404 if no diagnosis was
-/// running for the channel.
 pub async fn cancel(
     Path(path): Path<DeviceChannelPath>,
     State(AppState {
@@ -104,7 +99,6 @@ pub async fn cancel(
     }
 }
 
-/// Get the stored calibration for a channel. 404 when none exists.
 pub async fn get(
     Path(path): Path<DeviceChannelPath>,
     State(AppState {
@@ -120,9 +114,6 @@ pub async fn get(
         })
 }
 
-/// Get the latest calibration status (polling). Always returns 200;
-/// channels that have never been diagnosed and have no persisted
-/// calibration return a `NotStarted` status payload rather than 404.
 pub async fn status(
     Path(path): Path<DeviceChannelPath>,
     State(AppState {
@@ -155,9 +146,6 @@ pub struct StartCalibrationBatchRequest {
     pub concurrency: usize,
 }
 
-/// Begin a calibration batch. 202 once queued, or 409 if a batch is
-/// already active or the request is invalid (empty or over the channel
-/// cap).
 pub async fn batch_start(
     State(AppState {
         calibration_handle, ..
@@ -176,8 +164,6 @@ pub async fn batch_start(
         .map_err(start_refusal)
 }
 
-/// Current calibration batch status. Always 200; the body is `null` when
-/// no batch has run this session.
 pub async fn batch_status(
     State(AppState {
         calibration_handle, ..
@@ -186,7 +172,6 @@ pub async fn batch_status(
     Json(calibration_handle.batch_status().await)
 }
 
-/// Cancel the active batch and stop its queue. 404 when none is active.
 pub async fn batch_cancel(
     State(AppState {
         calibration_handle, ..
@@ -209,10 +194,7 @@ pub struct CalibrationsDto {
     pub calibrations: Vec<CalibrationEntryView>,
 }
 
-/// List every persisted calibration. Always returns 200; an empty
-/// list signals that no channel has been calibrated yet. The UI
-/// consumes this once at app load to mark calibrated channels in the
-/// tree menu without one request per channel.
+/// Lets the UI mark calibrated channels at load without one request per channel.
 pub async fn list(
     State(AppState {
         calibration_handle, ..
@@ -239,11 +221,8 @@ pub struct CalibrationOverridesUpdate {
     pub walk_after_kick_override: Option<bool>,
 }
 
-/// Replace the override fields on the persisted calibration for a
-/// channel. Both fields are set unconditionally from the request body
-/// (PUT-style on the overrides subset). 404 when no calibration is
-/// stored for the channel. Returns the updated calibration so the UI
-/// re-renders without a second GET.
+/// PUT-style: every override is set from the body, so an omitted one is cleared. Deliberate, as
+/// the UI always sends every field. Returns the updated calibration so the UI needs no second GET.
 pub async fn set_overrides(
     Path(path): Path<DeviceChannelPath>,
     State(AppState {
@@ -269,7 +248,6 @@ pub async fn set_overrides(
         })
 }
 
-/// Delete the stored calibration for a channel. 404 when none exists.
 pub async fn delete(
     Path(path): Path<DeviceChannelPath>,
     State(AppState {
@@ -334,7 +312,6 @@ fn validate_map_request(device_duties: &[Duty]) -> Result<(), CCError> {
     Ok(())
 }
 
-/// Applies the stable inverse to each entry, preserving order.
 fn map_device_duties_to_true(
     calibration: &Calibration,
     device_duties: &[Duty],
@@ -353,13 +330,11 @@ fn map_device_duties_to_true(
     Ok(true_duties)
 }
 
-/// Map device duties to the true duties that reproduce them.
-///
 /// A calibrated channel reinterprets every stored duty as true-duty and
 /// runs it back through `true_to_device` on write, so a curve authored
 /// before calibration changes meaning. Feeding its points through here
 /// yields the pre-image: writing those values makes the fan behave as it
-/// did before. Pure computation, so this mutates nothing.
+/// did before.
 pub async fn map_duties(
     Path(path): Path<DeviceChannelPath>,
     State(AppState {
@@ -384,8 +359,6 @@ mod tests {
     use crate::calibration::{CurveKind, DutySample};
     use chrono::Local;
 
-    /// Goal: an unknown channel answers 404 from a start, not the busy 409. Method: map a
-    /// classified error and a plain refusal.
     #[test]
     fn start_refusal_keeps_a_classified_status() {
         let unknown = CCError::NotFound {
@@ -401,8 +374,7 @@ mod tests {
         ));
     }
 
-    /// Uniform 5%-step curve, up == down, top sample at `rpm_max`.
-    /// Mirrors the store's fixture so the inverse saturates at 100.
+    /// The top sample sits at `rpm_max`, so the inverse saturates at 100.
     fn smooth_calibration() -> Calibration {
         let up: Vec<DutySample> = (0..21usize)
             .map(|i| DutySample {
@@ -446,17 +418,12 @@ mod tests {
 
     #[test]
     fn validate_map_request_rejects_an_empty_list() {
-        // Goal: an empty body is a client bug, not an empty-response case.
-        // Method: validate an empty slice and read the rejection reason.
         let msg = user_error_message(validate_map_request(&[]).expect_err("empty is rejected"));
         assert!(msg.contains("empty"), "unexpected message: {msg}");
     }
 
     #[test]
     fn validate_map_request_rejects_over_the_cap() {
-        // Goal: the cap must actually bound the allocation the handler
-        // makes. Method: one entry past MAX_MAP_DUTIES must be refused
-        // while exactly MAX_MAP_DUTIES passes.
         let at_cap = vec![50; MAX_MAP_DUTIES];
         validate_map_request(&at_cap).expect("the cap itself is accepted");
         let over_cap = vec![50; MAX_MAP_DUTIES + 1];
@@ -467,9 +434,6 @@ mod tests {
 
     #[test]
     fn validate_map_request_rejects_a_duty_over_one_hundred() {
-        // Goal: reject rather than clamp, so a caller never receives a
-        // mapping for a duty it did not send. Method: 101 in an
-        // otherwise valid list, and confirm the bounds 0 and 100 pass.
         let msg =
             user_error_message(validate_map_request(&[0, 101, 50]).expect_err("101 is rejected"));
         assert!(msg.contains("101"), "unexpected message: {msg}");
@@ -478,10 +442,8 @@ mod tests {
 
     #[test]
     fn map_device_duties_to_true_preserves_order_and_length() {
-        // Goal: the UI zips the response back onto its curve points by
-        // index, so any reorder or drop would silently corrupt a profile.
-        // Method: map a deliberately unsorted list and re-map each entry
-        // on its own, expecting the same values in the same slots.
+        // The UI zips the response back onto its curve points by index, so any
+        // reorder or drop would silently corrupt a profile.
         let calibration = smooth_calibration();
         let device_duties = [80, 20, 55, 5];
         let mapped = map_device_duties_to_true(&calibration, &device_duties).expect("smooth maps");
@@ -496,9 +458,8 @@ mod tests {
 
     #[test]
     fn map_device_duties_to_true_keeps_zero_and_full_at_the_bounds() {
-        // Goal: off must stay off (zero-RPM fans depend on it) and a
-        // saturated point must not lose headroom. Method: map both
-        // bounds on a fixture whose down-curve tops out at rpm_max.
+        // Off must stay off (zero-RPM fans depend on it), and a saturated point
+        // must not lose headroom.
         let calibration = smooth_calibration();
         let mapped = map_device_duties_to_true(&calibration, &[0, 100]).expect("smooth maps");
         assert_eq!(mapped[0], 0);
@@ -507,11 +468,9 @@ mod tests {
 
     #[test]
     fn map_device_duties_to_true_keeps_a_sub_sustain_duty_off() {
-        // Goal: a duty under the sustain floor stalls the fan, so the
-        // conversion has to keep it stopped. Mapping it to the floor
-        // instead would silently start a fan the user had set to idle.
-        // Method: map a duty below min_sustain_duty, and the floor duty
-        // itself, which does spin and so must stay on.
+        // A duty under the sustain floor stalls the fan; mapping it to the floor
+        // would silently start a fan the user had set to idle. The floor duty itself
+        // does spin, so it must stay on.
         let calibration = smooth_calibration();
         assert!(calibration.min_sustain_duty > 3);
         let mapped = map_device_duties_to_true(&calibration, &[3]).expect("smooth maps");
@@ -523,9 +482,7 @@ mod tests {
 
     #[test]
     fn map_device_duties_to_true_stays_monotonic() {
-        // Goal: a rising curve must stay rising after conversion, or a
-        // converted profile would fight itself as temperature climbs.
-        // Method: map every duty 0..=100 and check the output never dips.
+        // A converted profile that dipped would fight itself as temperature climbs.
         let calibration = smooth_calibration();
         let device_duties: Vec<Duty> = (0..=100).collect();
         let mapped = map_device_duties_to_true(&calibration, &device_duties).expect("smooth maps");
@@ -536,9 +493,8 @@ mod tests {
 
     #[test]
     fn map_device_duties_to_true_conflicts_on_a_stepped_calibration() {
-        // Goal: a stepped channel is written through unmapped, so there
-        // is nothing to convert and converting anyway would change the
-        // fan's behavior. Method: map against a stepped calibration.
+        // A stepped channel is written through unmapped, so converting would change
+        // the fan's behavior.
         let calibration = stepped_calibration();
         let error = map_device_duties_to_true(&calibration, &[50]).expect_err("stepped conflicts");
         match error {
@@ -549,8 +505,6 @@ mod tests {
 
     #[test]
     fn map_duties_dtos_round_trip_through_json() {
-        // Goal: the request and response are the wire contract with the
-        // UI. Method: serialize both, parse back, compare the payloads.
         let request = MapDutiesRequest {
             device_duties: vec![0, 40, 100],
         };

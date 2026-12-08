@@ -105,13 +105,12 @@ echarts.use([
 
 interface Props {
     profileUID: string
-    // Fixed graph height when embedded (e.g. '26rem'); viewport-based when absent.
+    // CSS height (e.g. '26rem'); viewport-based when absent.
     graphHeight?: string
-    // Hides the internal save button; the host page saves via the exposed
-    // saveProfileState (e.g. the channel page's Apply button).
+    // The host page saves via the exposed saveProfileState instead (e.g. the
+    // channel page's Apply button).
     hideSave?: boolean
-    // Channel context when embedded in a channel page; lets charts show the
-    // channel's live Actual duty next to the calculated Target.
+    // Lets charts show the channel's live Actual duty next to the calculated Target.
     channelDeviceUID?: string
     channelName?: string
 }
@@ -120,8 +119,7 @@ const props = defineProps<Props>()
 const emitter: Emitter<Record<EventType, any>> = inject('emitter')!
 
 const deviceStore = useDeviceStore()
-// We need to use the raw state to watch for changes, as the pinia reactive proxy isn't properly
-// reacting to changes from Vue's shallowRef & triggerRef anymore.
+// Watch the raw state: the pinia proxy no longer reacts to Vue's shallowRef and triggerRef.
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 const colors = useThemeColorsStore()
@@ -133,10 +131,9 @@ const { getLimitInfo } = useProfileLimitInfo()
 const contextIsDirty: Ref<boolean> = ref(false)
 const tableDataKey: Ref<number> = ref(0)
 
-// Deleting drops the profile from the store while this page is still mounted,
-// and every render here dereferences it, so hold what was opened and fall back
-// to it. The fallback covers the moment between the delete and the route change
-// that unmounts this page, and the same moment when another client deletes it.
+// Deleting drops the profile from the store while this page is still mounted, and
+// every render dereferences it. The fallback covers the moment until the route change
+// unmounts this page, including when another client deletes it.
 const openedProfile = settingsStore.profiles.find((profile) => profile.uid === props.profileUID)!
 const currentProfile = computed(
     () =>
@@ -158,7 +155,7 @@ const mixFunctionTypeOptions = computed(() => {
 const tempSourceInvalid: Ref<boolean> = ref(false)
 
 interface AvailableTemp {
-    deviceUID: string // needed here as well for the dropdown selector
+    deviceUID: string
     tempName: string
     tempFrontendName: string
     lineColor: string
@@ -223,7 +220,7 @@ const fillTempSources = () => {
             })
         }
         if (deviceSource.temps.length === 0) {
-            continue // when all of a devices temps are hidden
+            continue
         }
         tempSources.value.push(deviceSource)
     }
@@ -271,14 +268,14 @@ const memberProfileOptions: Ref<Array<Profile>> = computed(() =>
         if (profile.p_type === ProfileType.Graph) return true
         if (profile.p_type === ProfileType.Fixed) return true
         if (profile.p_type !== ProfileType.Mix) return false
-        // Exclude Mix profiles that already have Mix sub-members (can't be a child if already a parent)
+        // Mix nesting is one level: a Mix with Mix members cannot be a member.
         const hasMixSubMembers = profile.member_profile_uids.some(
             (uid) => settingsStore.profiles.find((p) => p.uid === uid)?.p_type === ProfileType.Mix,
         )
         if (hasMixSubMembers) return false
-        // Exclude if circular reference (member contains current profile)
+        // Circular reference.
         if (profile.member_profile_uids.includes(props.profileUID)) return false
-        // Exclude if current profile is already a child of another Mix (can't become a parent)
+        // A Mix that is already a member cannot take Mix members.
         const currentIsChildOfAnotherMix = settingsStore.profiles.some(
             (p) =>
                 p.p_type === ProfileType.Mix &&
@@ -332,7 +329,6 @@ const selectedTemp: Ref<number | undefined> = ref()
 const selectedDuty: Ref<number | undefined> = ref()
 const selectedStaticOffset: Ref<number | undefined> = ref()
 
-// String-keyed models for the kit selects.
 const selectedTypeModel = computed<string | undefined>({
     get: () => selectedType.value,
     set: (value) => {
@@ -433,9 +429,6 @@ if (currentProfile.value.offset_profile != null && currentProfile.value.offset_p
     selectedGraphOffset.value = currentProfile.value.offset_profile
 }
 
-//------------------------------------------------------------------------------------------------------------------------------------------
-// User Control Graph
-
 const defaultSymbolSize: number = deviceStore.getREMSize(1.0)
 const defaultSymbolColor: string = colors.themeColors.bg_two
 const selectedSymbolSize: number = deviceStore.getREMSize(1.25)
@@ -447,13 +440,12 @@ const axisXTempMax: Ref<number> = ref(currentProfile.value.temp_max ?? 100)
 const dutyMin: number = 0
 const dutyMax: number = 100
 
-// Clamp the live temp indicator to the visible axis range so the line and its
-// label stay pinned to the nearest edge instead of disappearing off-chart.
+// Pins the live temp line and label to the nearest edge instead of leaving the chart.
 const clampTemp = (temp: number | undefined): number | undefined =>
     temp == null ? temp : Math.min(Math.max(temp, axisXTempMin.value), axisXTempMax.value)
 const offsetMin: number = -100
 const offsetMax: number = 100
-const MIN_TEMP_SEPARATION: number = 1.0 // Minimum temperature separation between adjacent points
+const MIN_TEMP_SEPARATION: number = 1.0
 let firstTimeChoosingTemp: boolean = true
 const staticOffsetPrefix = computed(() =>
     selectedStaticOffset.value != null && selectedStaticOffset.value > 0 ? '+' : '',
@@ -555,10 +547,7 @@ const setTempSourceTemp = (): void => {
 }
 setTempSourceTemp()
 
-// ----- live Actual duty (channel context only) -----
-// The Mix and Overlay editors already draw this line; the Graph editor is
-// the same chart with the same channel context, so it draws it too. Only
-// the actual is shown: the target is the curve itself.
+// Matches the Mix and Overlay editors. Only the actual is drawn: the target is the curve.
 const hasChannelContext = props.channelDeviceUID != null && props.channelName != null
 
 const actualDutyLineData: [{ value: number[] }, { value: number[] }] = [
@@ -713,11 +702,10 @@ const option = {
                 width: 6,
                 type: 'solid',
                 shadowColor: undefined,
-                // size of the blur around the line:
                 shadowBlur: 20,
             },
             emphasis: {
-                disabled: true, // won't work anyway with our draggable graphics that lay on top
+                disabled: true, // the draggable graphics on top block it
             },
             markArea: {
                 silent: true,
@@ -732,8 +720,6 @@ const option = {
                             color: colors.convertColorToRGBA(colors.themeColors.red, 0.0),
                         },
                     ]),
-                    // color: colors.themeColors.red,
-                    // opacity: 0.1,
                 },
                 emphasis: {
                     disabled: true,
@@ -743,7 +729,7 @@ const option = {
                 animationDuration: 300,
                 animationDurationUpdate: 100,
             },
-            // This is for the symbols that don't have draggable graphics on top, aka the last point
+            // Only the last point has no draggable graphic on top.
             cursor: 'no-drop',
             data: data,
         },
@@ -802,7 +788,6 @@ const option = {
             silent: true,
         },
         {
-            // this is used as a non-interactable line area style
             id: 'line-area',
             type: 'line',
             smooth: 0.0,
@@ -884,14 +869,12 @@ const setGraphData = () => {
         initSeriesData()
         firstTimeChoosingTemp = false
     } else {
-        // force points to all fit into the new limits:
         data[0].value[0] = Math.max(selectedTempSource!.tempMin, axisXTempMin.value)
         data[data.length - 1].value[0] = Math.min(selectedTempSource!.tempMax, axisXTempMax.value)
         for (let i = 1; i < data.length - 1; i++) {
             controlPointMotionForTempX(data[i].value[0], i)
         }
     }
-    // set xAxis min and max to +/- 5 from new limits: (semi-zoom)
     if (
         currentProfile.value.temp_min == null &&
         selectedTempSource!.tempMin > axisXTempMin.value + 5
@@ -902,11 +885,9 @@ const setGraphData = () => {
         currentProfile.value.temp_min == null &&
         currentProfile.value.speed_profile.length > 0
     ) {
-        // No Axis range set, but speed profile exists: use current data range
         axisXTempMin.value = currentProfile.value.speed_profile[0][0]
         option.xAxis.min = currentProfile.value.speed_profile[0][0]
     } else if (currentProfile.value.temp_min != null) {
-        // reset axis range:
         const minTemp = Math.max(currentProfile.value.temp_min, graphTempMinLimit)
         option.xAxis.min = minTemp
         axisXTempMin.value = minTemp
@@ -922,7 +903,6 @@ const setGraphData = () => {
         currentProfile.value.temp_max == null &&
         currentProfile.value.speed_profile.length > 0
     ) {
-        // No Axis range set, but speed profile exists: use current data range
         const maxTemp = Math.min(
             currentProfile.value.speed_profile[currentProfile.value.speed_profile.length - 1][0] +
                 5,
@@ -931,12 +911,10 @@ const setGraphData = () => {
         axisXTempMax.value = maxTemp
         option.xAxis.max = maxTemp
     } else if (currentProfile.value.temp_max != null) {
-        // reset axis range:
         const maxTemp = Math.min(currentProfile.value.temp_max, graphTempMaxLimit)
         option.xAxis.max = maxTemp
         axisXTempMax.value = maxTemp
     }
-    // set limited Mark Area
     markAreaData[0] = [{ xAxis: axisXTempMin.value }, { xAxis: selectedTempSource!.tempMin }]
     markAreaData[1] = [
         { xAxis: Math.min(selectedTempSource!.tempMax, 100) },
@@ -968,12 +946,10 @@ const setFunctionGraphData = (): void => {
         option.series[3].smooth = 0.1
         // @ts-ignore
         option.series[0].lineStyle.shadowColor = colors.themeColors.accent
-        // size of the blur around the line:
         option.series[0].lineStyle.shadowBlur = 20
     }
 }
 if (selectedTempSource != null) {
-    // set chosenTemp on startup if set in profile
     for (const availableTempSource of tempSources.value) {
         if (availableTempSource.deviceUID !== selectedTempSource.deviceUID) {
             continue
@@ -1013,7 +989,6 @@ watch(chosenTemp, () => {
 })
 watch(chosenFunction, () => {
     setFunctionGraphData()
-    // needed as the graphics get a bit lost for some reason after ^:
     createGraphicDataFromPointData()
     controlGraph.value?.setOption(option)
 })
@@ -1039,7 +1014,6 @@ watch(rawStore.currentDeviceStatus, () => {
     setTempSourceTemp()
     tempLineData[0].value = [clampTemp(selectedTempSourceTemp.value)!, dutyMin]
     tempLineData[1].value = [clampTemp(selectedTempSourceTemp.value)!, dutyMax]
-    // there is a strange error only on the first time once switches back to a graph profile: Unknown series error
     controlGraph.value?.setOption({
         series: {
             id: 'tempLine',
@@ -1057,7 +1031,6 @@ watch(rawStore.currentDeviceStatus, () => {
 })
 
 watch(settingsStore.allUIDeviceSettings, () => {
-    // update all temp sources:
     fillTempSources()
     selectedTempSource = getCurrentTempSource(
         chosenTemp.value?.deviceUID,
@@ -1078,17 +1051,15 @@ watch(settingsStore.allUIDeviceSettings, () => {
 })
 
 const controlPointMotionForTempX = (posX: number, selectedPointIndex: number): void => {
-    // We use 1 whole degree of separation between points so point index works perfect:
+    // Points sit 1 degree apart, so an index offset equals a degree offset.
     const minActivePosition =
         Math.max(selectedTempSource!.tempMin, axisXTempMin.value) + selectedPointIndex
     const maxActivePosition =
         Math.min(selectedTempSource!.tempMax, axisXTempMax.value) -
         (data.length - (selectedPointIndex + 1))
     if (selectedPointIndex === 0) {
-        // starting point is horizontally fixed
         posX = minActivePosition
     } else if (selectedPointIndex === data.length - 1) {
-        // final point is horizontally fixed
         posX = maxActivePosition
     }
     if (posX < minActivePosition) {
@@ -1097,15 +1068,13 @@ const controlPointMotionForTempX = (posX: number, selectedPointIndex: number): v
         posX = maxActivePosition
     }
     data[selectedPointIndex].value[0] = posX
-    // handle the points above the current point
     for (let i = selectedPointIndex + 1; i < data.length; i++) {
-        const indexDiff = i - selectedPointIndex // index difference = degree difference
+        const indexDiff = i - selectedPointIndex
         const comparisonLimit = posX + indexDiff
         if (data[i].value[0] <= comparisonLimit) {
             data[i].value[0] = comparisonLimit
         }
     }
-    // handle points below the current point
     for (let i = 0; i < selectedPointIndex; i++) {
         const indexDiff = selectedPointIndex - i
         const comparisonLimit = posX - indexDiff
@@ -1116,9 +1085,13 @@ const controlPointMotionForTempX = (posX: number, selectedPointIndex: number): v
     contextIsDirty.value = true
 }
 
+// Duty never falls along the curve: the daemon would raise a falling point to its
+// predecessor's duty anyway (engine/utils.rs normalize_profile).
 const controlPointMotionForDutyY = (posY: number, selectedPointIndex: number): void => {
+    // The last point's duty is locked to mirror the daemon failsafe, a safeguard many drivers and
+    // firmwares enforce too.
     if (selectedPointIndex === data.length - 1) {
-        return // last point is vertically fixed
+        return
     }
     if (posY < dutyMin) {
         posY = dutyMin
@@ -1126,13 +1099,11 @@ const controlPointMotionForDutyY = (posY: number, selectedPointIndex: number): v
         posY = dutyMax
     }
     data[selectedPointIndex].value[1] = posY
-    // handle the points above the current point
     for (let i = selectedPointIndex + 1; i < data.length; i++) {
         if (data[i].value[1] < posY) {
             data[i].value[1] = posY
         }
     }
-    // handle points below the current point
     for (let i = 0; i < selectedPointIndex; i++) {
         if (data[i].value[1] > posY) {
             data[i].value[1] = posY
@@ -1141,7 +1112,6 @@ const controlPointMotionForDutyY = (posY: number, selectedPointIndex: number): v
     contextIsDirty.value = true
 }
 
-//----------------------------------------------------------------------------------------------------------------------
 const controlGraph = ref<InstanceType<typeof VChart> | null>(null)
 
 const setTempAndDutyValues = (dataIndex: number): void => {
@@ -1150,7 +1120,7 @@ const setTempAndDutyValues = (dataIndex: number): void => {
 }
 
 const onPointDragging = (dataIndex: number, posXY: [number, number]): void => {
-    // Point dragging needs to be very fast and efficient. We'll set the points to their allowed positions on drag end
+    // Constraints apply on drag end so dragging stays cheap.
     data[dataIndex].value = posXY
     controlGraph.value?.setOption({
         series: [
@@ -1162,7 +1132,6 @@ const onPointDragging = (dataIndex: number, posXY: [number, number]): void => {
 }
 
 const afterPointDragging = (dataIndex: number, posXY: [number, number]): void => {
-    // what needs to happen AFTER the dragging is done:
     controlPointMotionForTempX(posXY[0], dataIndex)
     controlPointMotionForDutyY(posXY[1], dataIndex)
     controlGraph.value?.setOption({
@@ -1171,13 +1140,11 @@ const afterPointDragging = (dataIndex: number, posXY: [number, number]): void =>
             { id: 'hit-area', data: data },
             { id: 'line-area', data: data },
         ],
-        graphic: data
-            .slice(0, data.length - 1) // no graphic for ending point
-            .map((item, dataIndex) => ({
-                id: dataIndex,
-                type: 'circle',
-                position: controlGraph.value?.convertToPixel('grid', item.value),
-            })),
+        graphic: data.slice(0, data.length - 1).map((item, dataIndex) => ({
+            id: dataIndex,
+            type: 'circle',
+            position: controlGraph.value?.convertToPixel('grid', item.value),
+        })),
         xAxis: { min: axisXTempMin.value, max: axisXTempMax.value },
     })
     tableDataKey.value++
@@ -1206,15 +1173,14 @@ const createWatcherOfTempDutyText = (): WatchStopHandle =>
             }
             controlPointMotionForTempX(newTempAndDuty[0]!, selectedPointIndex.value)
             controlPointMotionForDutyY(newTempAndDuty[1]!, selectedPointIndex.value)
-            data.slice(0, data.length - 1) // no graphic for ending point
-                .forEach(
-                    (pointData, dataIndex) =>
-                        // @ts-ignore
-                        (graphicData[dataIndex].position = controlGraph.value?.convertToPixel(
-                            'grid',
-                            pointData.value,
-                        )),
-                )
+            data.slice(0, data.length - 1).forEach(
+                (pointData, dataIndex) =>
+                    // @ts-ignore
+                    (graphicData[dataIndex].position = controlGraph.value?.convertToPixel(
+                        'grid',
+                        pointData.value,
+                    )),
+            )
             controlGraph.value?.setOption({
                 series: [
                     { id: 'a', data: data },
@@ -1237,7 +1203,7 @@ const createGraphicDataFromPointData = () => {
             shape: {
                 cx: 0,
                 cy: 0,
-                r: selectedSymbolSize / 2 + 3, // a little extra space to make it easier to click
+                r: selectedSymbolSize / 2 + 3, // extra space eases clicking
             },
             cursor: 'grab',
             silent: false,
@@ -1245,7 +1211,7 @@ const createGraphicDataFromPointData = () => {
             draggable: true,
             ondrag: function (eChartEvent: any) {
                 if (eChartEvent?.event?.buttons !== 1) {
-                    return // only apply on left button press
+                    return // left button only
                 }
                 const posXY = (controlGraph.value?.convertFromPixel('grid', [
                     (this as any).x,
@@ -1256,10 +1222,8 @@ const createGraphicDataFromPointData = () => {
                 this.cursor = 'grabbing'
             },
             onmouseup: function () {
-                // We use 'onmouseup' instead of 'ondragend' here because onmouseup is only triggered in ECharts by the release
-                // of the left mouse button, and ondragend is triggered by both left and right mouse buttons,
-                // causing undesired behavior when deleting a selected point.
-                // NOTE: the button number returned in both functions is 0 (none)
+                // Not ondragend: ECharts fires it for right button releases too, which broke
+                // deleting a selected point. Both handlers report button 0, so neither can filter.
                 const posXY = (controlGraph.value?.convertFromPixel('grid', [
                     (this as any).x,
                     (this as any).y,
@@ -1269,7 +1233,7 @@ const createGraphicDataFromPointData = () => {
                 this.cursor = 'grab'
             },
             ondragend: function () {
-                // the only real benefit of ondragend, is that it works even when the point has moved out of scope of the graph
+                // Still fires when the point was dragged outside the graph.
                 const [posX, posY] = (controlGraph.value?.convertFromPixel('grid', [
                     (this as any).x,
                     (this as any).y,
@@ -1287,37 +1251,35 @@ const createGraphicDataFromPointData = () => {
             },
             onmouseover: function (eChartEvent: any) {
                 if (eChartEvent?.event?.buttons !== 0) {
-                    // EChart button numbers are different. 0=None, 1=Left, 2=Right
                     return // only react when no buttons are pressed (better drag UX)
                 }
                 tempDutyTextWatchStopper()
                 setTempAndDutyValues(dataIndex)
-                selectedPointIndex.value = dataIndex // sets the selected point on move over
+                selectedPointIndex.value = dataIndex
                 showTooltip(dataIndex)
                 this.cursor = 'grab'
             },
             onmouseout: function (eChartEvent: any) {
                 if (eChartEvent?.event?.buttons !== 0) {
-                    return // only react when no buttons are pressed (better drag UX)
+                    return
                 }
-                tempDutyTextWatchStopper() // make sure we stop and runny watchers before changing the reference
+                tempDutyTextWatchStopper() // stop the old watcher before replacing it, or it leaks
                 tempDutyTextWatchStopper = createWatcherOfTempDutyText()
                 hideTooltip()
             },
             z: 100,
         }
     }
-    // clear and push
     graphicData.length = 0
     graphicData.push(
         ...data
-            .slice(0, data.length - 1) // no graphic for ending point
+            .slice(0, data.length - 1)
             .map((item, dataIndex) => createGraphicDataForPoint(dataIndex, item.value)),
     )
 }
 
 const createDraggableGraphics = (): void => {
-    // Add shadow circles (which is not visible) to enable drag.
+    // Dragging works through invisible graphic circles over the points.
     createGraphicDataFromPointData()
     controlGraph.value?.setOption({ graphic: graphicData })
     graphicsCreated = true
@@ -1328,7 +1290,6 @@ const addPointToLine = (params: any) => {
         return
     }
     if (data.length >= selectedTempSource!.profileMaxLength) {
-        //  (We'll have to convert the points ourselves to the proper points per device)
         return
     }
     selectedPointIndex.value = undefined
@@ -1336,7 +1297,7 @@ const addPointToLine = (params: any) => {
         params.offsetX,
         params.offsetY,
     ]) as [number, number]) ?? [0, 0]
-    // Clamp duty to min/max (with hi-res graphs, sometimes it went out of max bounds)
+    // Hi-res graphs can convert a click past the duty bounds.
     posXY[1] = Math.min(Math.max(posXY[1], dutyMin), dutyMax)
     let indexToInsertAt = 1
     for (const [i, point] of data.entries()) {
@@ -1346,14 +1307,11 @@ const addPointToLine = (params: any) => {
         }
     }
 
-    // Validate minimum temperature separation from adjacent points
     const prevPoint = data[indexToInsertAt - 1]
     const nextPoint = data[indexToInsertAt]
-    // Ensure new point's duty is between previous and next point's duty
     posXY[1] = Math.max(posXY[1], prevPoint.value[1])
     posXY[1] = Math.min(posXY[1], nextPoint.value[1])
 
-    // Calculate how much room we have to move each adjacent point
     let lowerMinTemp: number
     if (indexToInsertAt - 1 === 0) {
         lowerMinTemp = Math.max(selectedTempSource!.tempMin, axisXTempMin.value)
@@ -1370,17 +1328,13 @@ const addPointToLine = (params: any) => {
     }
     const upperRoom = Math.max(0, upperMaxTemp - nextPoint.value[0])
 
-    // Calculate valid range for the new point
     const minValidPos = prevPoint.value[0] + MIN_TEMP_SEPARATION - lowerRoom
     const maxValidPos = nextPoint.value[0] - MIN_TEMP_SEPARATION + upperRoom
 
-    // Check if there's any valid position for the new point
-    if (minValidPos > maxValidPos) return // No room at all
+    if (minValidPos > maxValidPos) return
 
-    // Clamp click position to valid range
     posXY[0] = Math.max(minValidPos, Math.min(maxValidPos, posXY[0]))
 
-    // Now adjust adjacent points as needed
     const gapToPrev = posXY[0] - prevPoint.value[0]
     const gapToNext = nextPoint.value[0] - posXY[0]
 
@@ -1398,19 +1352,18 @@ const addPointToLine = (params: any) => {
             color: selectedSymbolColor,
         },
     })
-    // best to recreate all the graphics for this
     createGraphicDataFromPointData()
     // @ts-ignore
     option.series[0].data = data
     // @ts-ignore
     option.graphic = graphicData
     controlGraph.value?.setOption(option)
-    // select the new point under the cursor:
     tempDutyTextWatchStopper()
     setTempAndDutyValues(indexToInsertAt)
-    // this needs a bit of time for the graph to refresh before being set correctly:
+    // The graph needs time to refresh before the selection applies. A fixed delay absorbs
+    // rendering timing differences across systems and components.
     setTimeout(() => (selectedPointIndex.value = indexToInsertAt), 50)
-    setTimeout(() => showTooltip(indexToInsertAt), 350) // wait until point animation is complete before showing tooltip
+    setTimeout(() => showTooltip(indexToInsertAt), 350) // after the point animation completes
     tableDataKey.value++
     contextIsDirty.value = true
 }
@@ -1418,7 +1371,7 @@ const addPointToLine = (params: any) => {
 const deletePointFromLine = (params: any) => {
     if (params.componentType !== 'graphic' || params.event?.target?.id == null) {
         if (params.stop) {
-            params.stop() // this stops any context menu from appearing in the graph
+            params.stop() // suppresses the context menu
         }
         return
     }
@@ -1428,14 +1381,13 @@ const deletePointFromLine = (params: any) => {
     }
     const dataIndexToRemove: number = Number(params.event!.target!.id)
     if (dataIndexToRemove === 0 || dataIndexToRemove === data.length - 1) {
-        return // we don't remove first or last points
+        return
     }
     data.splice(dataIndexToRemove, 1)
-    // best to recreate all the graphics for this
     selectedPointIndex.value = undefined
     hideTooltip()
     createGraphicDataFromPointData()
-    // needed to properly remove the graphic from the graph instance:
+    // Full option with replaceMerge, or the removed graphic stays in the chart instance.
     // @ts-ignore
     option.series[0].data = data
     // @ts-ignore
@@ -1444,8 +1396,6 @@ const deletePointFromLine = (params: any) => {
     tableDataKey.value++
     contextIsDirty.value = true
 }
-
-//--------------------------------------------------------------------------------------------------
 
 // Points table position, persisted per profile: where the table sits out of the way depends on
 // the shape of that profile's curve.
@@ -1470,7 +1420,6 @@ const selectPointFromTable = (idx: number) => {
     setTempAndDutyValues(idx)
 }
 
-// Calculate min/max temp for a specific point index (for table editing)
 const getPointTempMin = (idx: number): number => {
     if (selectedTempSource == null) return axisXTempMin.value
     return Math.max(selectedTempSource.tempMin, axisXTempMin.value) + idx
@@ -1483,7 +1432,6 @@ const getPointTempMax = (idx: number): number => {
     return Math.min(selectedTempSource.tempMax, axisXTempMax.value) - (data.length - 1 - idx)
 }
 
-// Update point value from table (reuses existing constraint functions)
 const updatePointFromTable = (idx: number, newTemp: number, newDuty: number): void => {
     selectPointFromTable(idx)
     controlPointMotionForTempX(newTemp, idx)
@@ -1504,7 +1452,6 @@ const refreshGraphAfterTableEdit = (_idx?: number): void => {
     tableDataKey.value++
 }
 
-// Increment/decrement handlers for table cells
 const incrementPointTemp = (idx: number): void => {
     const newTemp = Math.min(data[idx].value[0] + 0.1, getPointTempMax(idx))
     updatePointFromTable(idx, newTemp, data[idx].value[1])
@@ -1516,18 +1463,17 @@ const decrementPointTemp = (idx: number): void => {
 }
 
 const incrementPointDuty = (idx: number): void => {
-    if (idx === data.length - 1) return // Last point duty is fixed
+    if (idx === data.length - 1) return
     const newDuty = Math.min(data[idx].value[1] + 1, dutyMax)
     updatePointFromTable(idx, data[idx].value[0], newDuty)
 }
 
 const decrementPointDuty = (idx: number): void => {
-    if (idx === data.length - 1) return // Last point duty is fixed
+    if (idx === data.length - 1) return
     const newDuty = Math.max(data[idx].value[1] - 1, dutyMin)
     updatePointFromTable(idx, data[idx].value[0], newDuty)
 }
 
-// Scroll wheel handlers for table cells
 const handleTempScroll = (event: WheelEvent, idx: number): void => {
     event.preventDefault()
     if (event.deltaY < 0) incrementPointTemp(idx)
@@ -1540,7 +1486,6 @@ const handleDutyScroll = (event: WheelEvent, idx: number): void => {
     else decrementPointDuty(idx)
 }
 
-// Direct input handlers for table cells
 const handleTempInput = (idx: number, value: number | null): void => {
     if (value == null || Number.isNaN(value) || idx === 0 || idx === data.length - 1) return
     const clampedTemp = Math.max(getPointTempMin(idx), Math.min(value, getPointTempMax(idx)))
@@ -1553,15 +1498,14 @@ const handleDutyInput = (idx: number, value: number | null): void => {
     updatePointFromTable(idx, data[idx].value[0], clampedDuty)
 }
 
-// Press-and-hold repeat functionality for increment/decrement buttons
 let repeatTimeout: ReturnType<typeof setTimeout> | null = null
 let repeatInterval: ReturnType<typeof setInterval> | null = null
-const REPEAT_DELAY = 400 // Initial delay before repeat starts (ms)
-const REPEAT_RATE = 75 // Interval between repeats (ms)
+const REPEAT_DELAY = 400 // ms
+const REPEAT_RATE = 75 // ms
 
 const startRepeat = (action: () => void): void => {
     stopRepeat()
-    action() // Execute immediately on press
+    action()
     repeatTimeout = setTimeout(() => {
         repeatInterval = setInterval(action, REPEAT_RATE)
     }, REPEAT_DELAY)
@@ -1578,48 +1522,37 @@ const stopRepeat = (): void => {
     }
 }
 
-// Add point after the selected index
 const addPointFromTable = (afterIdx: number): void => {
     if (data.length >= selectedTempSource!.profileMaxLength) return
-    if (afterIdx >= data.length - 1) return // Can't add after last point
+    if (afterIdx >= data.length - 1) return
 
-    // Calculate midpoint between current and next point
     const currentPoint = data[afterIdx].value
     const nextPoint = data[afterIdx + 1].value
 
-    // Ensure minimum temperature separation
     const tempGap = nextPoint[0] - currentPoint[0]
     const requiredGap = MIN_TEMP_SEPARATION * 2
 
-    // If gap is too small, try to make room by moving adjacent points
     if (tempGap < requiredGap) {
         const deficit = requiredGap - tempGap
 
-        // Calculate how much room we have to move each point
         let lowerMinTemp: number
         if (afterIdx === 0) {
-            // First point: constrained by temp source min
             lowerMinTemp = Math.max(selectedTempSource!.tempMin, axisXTempMin.value)
         } else {
-            // Middle point: constrained by previous point
             lowerMinTemp = data[afterIdx - 1].value[0] + MIN_TEMP_SEPARATION
         }
         const lowerRoom = Math.max(0, currentPoint[0] - lowerMinTemp)
 
         let upperMaxTemp: number
         if (afterIdx + 1 === data.length - 1) {
-            // Last point: constrained by temp source max
             upperMaxTemp = Math.min(selectedTempSource!.tempMax, axisXTempMax.value)
         } else {
-            // Middle point: constrained by next point
             upperMaxTemp = data[afterIdx + 2].value[0] - MIN_TEMP_SEPARATION
         }
         const upperRoom = Math.max(0, upperMaxTemp - nextPoint[0])
 
-        // Check if we have enough total room
-        if (lowerRoom + upperRoom < deficit) return // Can't make enough room
+        if (lowerRoom + upperRoom < deficit) return
 
-        // Move points to make room
         const lowerMove = Math.min(lowerRoom, deficit)
         const upperMove = deficit - lowerMove
         if (lowerMove > 0) currentPoint[0] -= lowerMove
@@ -1627,7 +1560,6 @@ const addPointFromTable = (afterIdx: number): void => {
     }
 
     const newTemp = (currentPoint[0] + nextPoint[0]) / 2
-    // Ensure new point's duty is between previous and next point's duty
     const newDuty = Math.min(
         Math.max((currentPoint[1] + nextPoint[1]) / 2, currentPoint[1]),
         nextPoint[1],
@@ -1652,10 +1584,9 @@ const addPointFromTable = (afterIdx: number): void => {
     contextIsDirty.value = true
 }
 
-// Remove point at index
 const removePointFromTable = (idx: number): void => {
     if (data.length <= selectedTempSource!.profileMinLength) return
-    if (idx === 0 || idx === data.length - 1) return // Can't remove first/last
+    if (idx === 0 || idx === data.length - 1) return
 
     data.splice(idx, 1)
     selectedPointIndex.value = undefined
@@ -1670,14 +1601,12 @@ const removePointFromTable = (idx: number): void => {
     contextIsDirty.value = true
 }
 
-// Check if point can be removed
 const canRemovePoint = (idx: number): boolean => {
     return (
         data.length > selectedTempSource!.profileMinLength && idx !== 0 && idx !== data.length - 1
     )
 }
 
-// Check if point can be added after this index (considers moving adjacent points to make room)
 const canAddPointAfter = (idx: number): boolean => {
     if (data.length >= selectedTempSource!.profileMaxLength) return false
     if (idx >= data.length - 1) return false
@@ -1689,7 +1618,6 @@ const canAddPointAfter = (idx: number): boolean => {
 
     if (tempGap >= requiredGap) return true
 
-    // Check if we can make room by moving adjacent points
     const deficit = requiredGap - tempGap
 
     let lowerMinTemp: number
@@ -1711,9 +1639,8 @@ const canAddPointAfter = (idx: number): boolean => {
     return lowerRoom + upperRoom >= deficit
 }
 
-// Held at module scope so onUnmounted can reach them. Note this computed re-evaluates
-// whenever selectedType or chosenTemp changes, so it re-enters the branch below repeatedly;
-// releasing the previous observer and timeout first keeps exactly one of each alive.
+// Module scope so onUnmounted can reach them. showGraph re-evaluates on every selectedType
+// or chosenTemp change; releasing the previous observer and timeout first keeps one of each.
 let resizeObserver: ResizeObserver | null = null
 let graphicsTimeout: ReturnType<typeof setTimeout> | null = null
 let debouncedUpdatePosition: _.DebouncedFunc<() => void> | null = null
@@ -1735,12 +1662,12 @@ const showGraph = computed(() => {
         debouncedUpdatePosition?.cancel()
         graphicsCreated = false
         graphicsTimeout = setTimeout(() => {
-            // debounce because we need to wait for the graph to be rendered
+            // Debounced to wait for the graph to render.
             debouncedUpdatePosition = _.debounce(updatePosition, 200, { leading: false })
             resizeObserver = new ResizeObserver(debouncedUpdatePosition)
             resizeObserver.observe(controlGraph.value?.$el)
-            createDraggableGraphics() // we need to create AFTER the element is visible and rendered
-        }, 500) // due to graph resizing, we really need a substantial delay on creation
+            createDraggableGraphics() // only after the element is visible and rendered
+        }, 500) // graph resizing needs a substantial delay
     }
     return shouldShow
 })
@@ -1748,8 +1675,8 @@ const showGraph = computed(() => {
 const showDutyKnob = computed(() => {
     const shouldShow = selectedType.value != null && selectedType.value === ProfileType.Fixed
     if (shouldShow) {
-        selectedDuty.value = currentProfile.value.speed_fixed ?? 50 // reasonable default if not already set
-        selectedPointIndex.value = undefined // clear previous selected graph point
+        selectedDuty.value = currentProfile.value.speed_fixed ?? 50
+        selectedPointIndex.value = undefined
     }
     return shouldShow
 })
@@ -1805,10 +1732,9 @@ const inputNumberTempMax = computed((): number => {
         return axisXTempMax.value
     }
     if (selectedPointIndex.value === 0) {
-        // return selectedTempSource.tempMin // starting point is horizontally fixed
-        return Math.max(selectedTempSource.tempMin, axisXTempMin.value) // starting point is horizontally fixed
+        return Math.max(selectedTempSource.tempMin, axisXTempMin.value)
     } else if (selectedPointIndex.value === data.length - 1) {
-        return Math.min(selectedTempSource.tempMax, axisXTempMax.value) // last point is horizontally fixed
+        return Math.min(selectedTempSource.tempMax, axisXTempMax.value)
     }
     return (
         Math.min(selectedTempSource.tempMax, axisXTempMax.value) -
@@ -1831,14 +1757,6 @@ const inputAxisMaxNumberMin = computed((): number => {
 const inputAxisMaxNumberMax = computed((): number => {
     return graphTempMaxLimit
 })
-
-// const editFunctionEnabled = () => {
-//     return currentProfile.value.uid !== '0' && chosenFunction.value.uid !== '0'
-// }
-// const goToFunction = (): void => {
-//     // router.push({ name: 'function', params: { functionUID: chosenFunction.value.uid } })
-//     // dialogRef.value.close({ functionUID: chosenFunction.value.uid })
-// }
 
 const saveProfileState = async () => {
     if (currentProfile.value.uid === '0') {
@@ -1925,7 +1843,8 @@ const saveProfileState = async () => {
         currentProfile.value.mix_function_type = undefined
         const offsetProfile: Array<[number, number]> = []
         if (chosenOverlayOffsetType.value === 'static') {
-            // static offset uses a single profile point
+            // A static offset is a single point; the daemon applies it at every duty
+            // (interpolate_offset_profile), so the 50 is arbitrary.
             offsetProfile.push([50, selectedStaticOffset.value ?? 0])
         } else {
             for (const point of selectedGraphOffset.value) {
@@ -1987,7 +1906,6 @@ const dutyScrolled = (event: WheelEvent): void => {
         if (selectedDuty.value > dutyMin) selectedDuty.value -= 1
     }
 }
-//----------------------------------------------------------------------------------------------------------------------
 
 const addScrollEventListeners = (): void => {
     // @ts-ignore
@@ -1998,10 +1916,7 @@ const addScrollEventListeners = (): void => {
     document?.querySelector('.duty-knob-input')?.addEventListener('wheel', dutyScrolled)
 }
 const contextIsVerifiedClean = (): boolean => {
-    // Deleting the Profile leaves this view mounted with nothing left to check.
-    // Dereferencing it here would throw inside the route guard and block the redirect.
     if (currentProfile.value == null) return true
-    // For Profiles, we need deep checks to see what's changed, if anything.
     if (currentProfile.value.p_type === ProfileType.Fixed) {
         return currentProfile.value.speed_fixed === selectedDuty.value
     } else if (currentProfile.value.p_type === ProfileType.Graph) {
@@ -2071,10 +1986,9 @@ const duplicateProfile = async (): Promise<void> => {
         point[0],
         point[1],
     ])
-    // saveProfile looks its subject up in the store, so the copy has to be pushed before
-    // it can be persisted. Take it back out when the save fails: a phantom entry would
-    // otherwise sit in the sidebar until a reload, and editing it would call
-    // updateProfile against a UID the daemon has never seen.
+    // saveProfile looks its subject up in the store, so the copy is pushed first. On failure
+    // it comes back out: a phantom entry would sit in the sidebar until a reload, and editing
+    // it would call updateProfile against a UID the daemon has never seen.
     settingsStore.profiles.push(newProfile)
     if (!(await settingsStore.saveProfile(newProfile.uid))) {
         const index = settingsStore.profiles.findIndex((profile) => profile.uid === newProfile.uid)
@@ -2140,9 +2054,7 @@ const deleteProfile = (): void => {
 
 const { openProfileApplyWizard } = useToolWizards()
 
-// Channels currently driven by this profile (where-used).
-// Where-used: speed channels driven by this profile, plus Mix/Overlay profiles
-// that reference it as a member or base (both stored in member_profile_uids).
+// Mix members and Overlay bases are both stored in member_profile_uids.
 interface UsedByItem {
     key: string
     label: string
@@ -2198,9 +2110,9 @@ const updateResponsiveGraphHeight = (): void => {
         return
     }
     if (graphEl != null && controlPanel != null) {
-        // Fill the viewport from wherever the graph starts (works inside the
-        // shell content area). The small bottom inset mirrors the chart's side
-        // padding so the axes sit roughly equidistant from the pane edges.
+        // Measured from the graph's own top so it works inside the shell content area.
+        // The 1rem inset mirrors the chart's side padding so the axes sit roughly
+        // equidistant from the pane edges.
         const top = Math.ceil(graphEl.getBoundingClientRect().top)
         graphEl.style.height = `max(calc(100vh - ${top}px - 1rem), 20rem)`
     }
@@ -2230,7 +2142,6 @@ const updateKnobSize = (): void => {
 }
 
 onMounted(async () => {
-    // Make sure on selected Point change, that there is only one.
     watch(selectedPointIndex, (dataIndex) => {
         for (const [index, pointData] of data.entries()) {
             if (index === dataIndex) {
@@ -2251,13 +2162,12 @@ onMounted(async () => {
         graphReady.value = true
     })
 
-    // handle the graphics on graph resize & zoom
     controlGraph.value?.chart?.on('dataZoom', updatePosition)
     window.addEventListener('resize', updatePosition)
     setTimeout(updateKnobSize)
     window.addEventListener('resize', updateKnobSize)
     addScrollEventListeners()
-    // re-add some scroll event listeners for elements that are rendered on Type change
+    // A type change renders new inputs that need the listeners.
     watch(selectedType, () => {
         nextTick(addScrollEventListeners)
     })
@@ -2271,18 +2181,14 @@ onMounted(async () => {
         if (selectedPointIndex.value != null) {
             setTempAndDutyValues(selectedPointIndex.value)
         }
-        // The calculation for the new graphic points is done before the Axis is updated,
-        // so we need to update the graphic points after that here.
-        // We could update the axis first, and then update the graphic points, but
-        // it doesn't have as smooth an animation.
+        // Graphic positions were computed before the axis updated, so redo them here.
+        // Updating the axis first animates less smoothly.
         controlGraph.value?.setOption({
-            graphic: data
-                .slice(0, data.length - 1) // no graphic for ending point
-                .map((item, dataIndex) => ({
-                    id: dataIndex,
-                    type: 'circle',
-                    position: controlGraph.value?.convertToPixel('grid', item.value),
-                })),
+            graphic: data.slice(0, data.length - 1).map((item, dataIndex) => ({
+                id: dataIndex,
+                type: 'circle',
+                position: controlGraph.value?.convertToPixel('grid', item.value),
+            })),
         })
     })
     watch(axisXTempMax, (newValue: number) => {
@@ -2298,18 +2204,13 @@ onMounted(async () => {
         if (selectedPointIndex.value != null) {
             setTempAndDutyValues(selectedPointIndex.value)
         }
-        // The calculation for the new graphic points is done before the Axis is updated,
-        // so we need to update the graphic points after that here.
-        // We could update the axis first, and then update the graphic points, but
-        // it doesn't have as smooth an animation.
+        // Same ordering as the axisXTempMin watcher.
         controlGraph.value?.setOption({
-            graphic: data
-                .slice(0, data.length - 1) // no graphic for ending point
-                .map((item, dataIndex) => ({
-                    id: dataIndex,
-                    type: 'circle',
-                    position: controlGraph.value?.convertToPixel('grid', item.value),
-                })),
+            graphic: data.slice(0, data.length - 1).map((item, dataIndex) => ({
+                id: dataIndex,
+                type: 'circle',
+                position: controlGraph.value?.convertToPixel('grid', item.value),
+            })),
         })
     })
 
@@ -2360,9 +2261,8 @@ onUnmounted(() => {
     graphicsCreated = false
 })
 
-// Prevent the knob from consuming non-left mouse button clicks (e.g. browser
-// back/forward buttons). Stop the event before it reaches the knob's handler, then
-// manually trigger history navigation so the browser gesture still works.
+// The knob would consume non-left clicks, including the back/forward buttons, so
+// those are stopped before it and history navigation is triggered by hand.
 function onKnobMousedown(e: MouseEvent) {
     if (e.button === 0) return
     e.stopImmediatePropagation()
@@ -2374,7 +2274,6 @@ function onKnobMouseup(e: MouseEvent) {
     else if (e.button === 4) window.history.forward()
 }
 
-// For host pages that embed this editor and drive saving themselves.
 defineExpose({ saveProfileState, contextIsDirty })
 </script>
 
@@ -2581,7 +2480,6 @@ defineExpose({ saveProfileState, contextIsDirty })
         </div>
         <health-warning kind="profile" :entity-uid="props.profileUID" class="w-full mx-2 mb-2" />
     </entity-page-header>
-    <!-- The UI Display: -->
     <div v-if="showGraph" class="flex flex-col w-full">
         <div class="flex flex-row justify-between mt-4 w-full">
             <UiNumberInput
@@ -2644,7 +2542,6 @@ defineExpose({ saveProfileState, contextIsDirty })
                 @zr:click="addPointToLine"
                 @zr:contextmenu="deletePointFromLine"
             />
-            <!-- Points Table Overlay -->
             <div
                 class="absolute z-10 bg-bg-two/90 border border-border-one rounded-lg shadow-lg max-h-[calc(100vh-6rem)] overflow-y-auto"
                 :class="tablePositionClasses"
@@ -2686,12 +2583,10 @@ defineExpose({ saveProfileState, contextIsDirty })
                             }"
                             @click="selectPointFromTable(idx)"
                         >
-                            <!-- Point Index -->
                             <td class="px-2 py-0.5 text-text-color-secondary">
                                 {{ idx + 1 }}
                             </td>
 
-                            <!-- Temperature Cell with +/- buttons -->
                             <td class="pr-2 py-1">
                                 <div
                                     class="flex items-center justify-center gap-0.5"
@@ -2754,7 +2649,6 @@ defineExpose({ saveProfileState, contextIsDirty })
                                 </div>
                             </td>
 
-                            <!-- Duty Cell with +/- buttons -->
                             <td class="px-2 py-0.5">
                                 <div
                                     class="flex items-center justify-center gap-0.5"
@@ -2811,7 +2705,6 @@ defineExpose({ saveProfileState, contextIsDirty })
                                 </div>
                             </td>
 
-                            <!-- Add/Remove Actions -->
                             <td class="px-0.5 py-0.5">
                                 <div class="flex gap-0.5 opacity-0 group-hover:opacity-100">
                                     <UiButton
@@ -2889,13 +2782,11 @@ defineExpose({ saveProfileState, contextIsDirty })
 <style scoped lang="scss">
 #control-graph {
     overflow: hidden;
-    // This is adjusted dynamically on resize with js above
+    // Fallback; updateResponsiveGraphHeight sets it at runtime.
     height: max(calc(100vh - 8rem), 20rem);
-    //width: max(calc(90vw - 17rem), 30rem);
     cursor: default;
 }
 
-// Points table inputs: no native number spinners.
 .table-input::-webkit-outer-spin-button,
 .table-input::-webkit-inner-spin-button {
     -webkit-appearance: none;
@@ -2905,12 +2796,4 @@ defineExpose({ saveProfileState, contextIsDirty })
     -moz-appearance: textfield;
     appearance: textfield;
 }
-
-// This is needed particularly in Tauri, as it moves to multiline flex-wrap as soon as the scrollbar
-//  appears. Other browsers don't do this, so we need to force it to nowrap.
-//.grid-webkit-fix {
-//    @media screen and (min-width: 38rem) {
-//        -webkit-flex-wrap: nowrap;
-//    }
-//}
 </style>

@@ -48,8 +48,7 @@ fn count_one() {
     let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
 }
 
-/// Runs `f` and returns its result with the number of heap allocations (including reallocations)
-/// it made on this thread.
+/// Reallocations count too.
 pub fn count_allocations<R>(f: impl FnOnce() -> R) -> (R, u64) {
     let before = ALLOCATIONS.with(Cell::get);
     let result = f();
@@ -58,8 +57,8 @@ pub fn count_allocations<R>(f: impl FnOnce() -> R) -> (R, u64) {
     (result, after - before)
 }
 
-/// `count_allocations` across awaits. On a single-threaded runtime this counts every task polled
-/// on this thread meanwhile too, which is what a test of a hand-off between local tasks wants.
+/// On a single-threaded runtime this counts every task polled on this thread meanwhile too,
+/// which is what a test of a hand-off between local tasks wants.
 pub async fn count_allocations_async<F: std::future::Future>(future: F) -> (F::Output, u64) {
     let before = ALLOCATIONS.with(Cell::get);
     let result = future.await;
@@ -73,9 +72,6 @@ mod tests {
 
     #[test]
     fn counts_allocations_made_inside_the_closure_only() {
-        // Goal: the counter sees what the closure allocates and nothing else.
-        // A String allocated outside is not counted, a Vec allocated inside is, and
-        // a closure that only reads allocates nothing.
         let outside = String::from("allocated before");
         let ((), none) = count_allocations(|| assert_eq!(outside.len(), 16));
         assert_eq!(none, 0);

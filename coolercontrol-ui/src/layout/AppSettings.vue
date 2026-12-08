@@ -92,9 +92,8 @@ const props = defineProps<Props>()
 
 const { t } = useI18n()
 
-// Panel links land on /settings/:tabNumber; scroll the matching section or
-// card into view. Numeric values are the legacy tab indexes. A section's first
-// card targets the section, so its heading stays in view above it.
+// Numeric keys are the legacy tab indexes. A section's first card targets the
+// section, so its heading stays in view above it.
 const ANCHOR_IDS: Record<string, string> = {
     '0': 'settings-interface',
     interface: 'settings-interface',
@@ -112,15 +111,13 @@ const ANCHOR_IDS: Record<string, string> = {
     logging: 'settings-logging',
     backups: 'settings-backups',
 }
-// Rings the row a search result asked for, then clears itself. Same shape as
-// the device highlight in ManageSensorsView: instant scroll to centre, a 2.5s
-// ring, and an identity re-check so a second search cannot clear the first.
+// Same shape as the device highlight in ManageSensorsView: the identity
+// re-check stops a second search from clearing the first.
 const HIGHLIGHT_MS = 2500
 const highlightId = ref<string | null>(null)
 
-// An unknown param is a row anchor, not a card: it goes straight to
-// getElementById. Both scroll instantly. A card lands at the top so its rows
-// follow below it; a row lands centred, with context on both sides.
+// An unknown param is a row anchor. A card lands at the top so its rows follow
+// below it; a row lands centred, with context on both sides.
 const scrollToSection = (tab: string | undefined): void => {
     const id = ANCHOR_IDS[tab ?? ''] ?? tab
     if (id == null || id === '') return
@@ -152,6 +149,7 @@ if (deviceStore.isQtApp()) {
 const syncFullScreen = async (): Promise<void> => {
     isFullScreen.value = screenfull.isFullscreen
     if (deviceStore.isQtApp()) {
+        // A fixed delay absorbs rendering timing differences across systems.
         await deviceStore.sleep(50)
         // @ts-ignore
         const ipc = window.ipc
@@ -173,7 +171,7 @@ const toggleFullScreen = async (enable: boolean): Promise<void> => {
     await screenfull.toggle(document.body)
 }
 
-// Preview swatches. Compiled themes are read back from their own class so the
+// Compiled themes are read back from their own class so the
 // picker cannot drift from tailwind.config.js; installed themes carry theirs,
 // and Custom shows whatever the user has currently picked.
 const COMPILED_THEME_CLASSES: Record<string, string> = {
@@ -221,7 +219,6 @@ const themeSwatches = computed((): Map<string, ThemeSwatch> => {
     return swatches
 })
 
-// Use computed to respond to language changes
 const themeModeOptions = computed((): UiSelectOption[] => [
     ...BUILT_IN_THEME_MODES.map((mode) => ({
         value: mode as string,
@@ -241,19 +238,15 @@ const themeModeOptions = computed((): UiSelectOption[] => [
 ])
 const changeThemeMode = async (value: string | undefined) => {
     if (value == null) {
-        return // do not update on unselect
+        return
     }
 
-    // Save the original theme mode
     const previousThemeMode = settingsStore.themeMode
 
-    // Update the theme mode in settings store
     settingsStore.themeMode = value
 
-    // Dynamically apply theme changes without page reload
     settingsStore.applyThemeMode()
 
-    // Display success notification
     toast.add({
         severity: 'success',
         summary: t('common.success'),
@@ -261,7 +254,6 @@ const changeThemeMode = async (value: string | undefined) => {
         life: 2000,
     })
 
-    // Trigger theme change event to notify other components
     window.dispatchEvent(
         new CustomEvent('theme-changed', {
             detail: {
@@ -278,8 +270,6 @@ const lineThicknessOptions = ref([
     { optionSize: 4, value: 2.0 },
     { optionSize: 6, value: 3.0 },
 ])
-// Enum values are kept for config compatibility; targets remap to the new
-// shell sections (AppInfo -> Home, Controls -> Cooling, dashboards -> Monitoring).
 const chartLineValue = computed({
     get: () => String(settingsStore.chartLineScale),
     set: (value: string | undefined) => {
@@ -294,13 +284,14 @@ const lineThicknessSelectOptions = computed(() =>
     })),
 )
 
+// Enum values are kept for config compatibility; their targets remap to the new
+// shell sections (AppInfo -> Home, Controls -> Cooling, dashboards -> Monitoring).
 const startupPageOptions = computed(() => [
     { value: StartupPage.AppInfo, label: t('layout.shell.home') },
     { value: StartupPage.Controls, label: t('layout.shell.cooling') },
     { value: StartupPage.HomeDashboard, label: t('models.startupPage.homeDashboard') },
 ])
-// The custom theme carries the same tokens an installed theme does. One hex
-// ref per token, mirrored into the store as `r g b` whenever a picker changes.
+// Pickers edit hex; the store holds `r g b`, mirrored whenever a picker changes.
 const customThemeHex = reactive({ ...defaultCustomTheme }) as Record<keyof ThemeTokens, Color>
 for (const key of THEME_TOKEN_KEYS) {
     customThemeHex[key] = colorStore.rgbToHex(settingsStore.customTheme[key])
@@ -369,7 +360,6 @@ const restartForPending = async (): Promise<void> => {
     }
 }
 
-// Boolean views over non-boolean settings for the kit switch.
 const frequencyGhz = computed({
     get: () => settingsStore.frequencyPrecision === 1000,
     set: (value: boolean) => (settingsStore.frequencyPrecision = value ? 1000 : 1),
@@ -413,10 +403,11 @@ const debugLoggingDescription = computed((): string => {
     }
 })
 
-// Bounded daemon settings: the recommended band, and the hard bounds the lock
-// toggle opens up to. Outside the band the input colors itself as a warning.
+// The FULL bounds are the daemon's clamps (STARTUP_DELAY_SECONDS_MAX, poll_rate in config.rs).
+// Below 2 s the hardware is often not ready; above 20 s nobody needs it.
 const STARTUP_DELAY_SAFE = { min: 2, max: 20 }
 const STARTUP_DELAY_FULL = { min: 0, max: 120 }
+// Sub-second polling costs CPU and USB bandwidth for no visible gain.
 const POLL_RATE_SAFE = { min: 1.0, max: 5.0 }
 const POLL_RATE_FULL = { min: 0.5, max: 5.0 }
 
@@ -455,9 +446,7 @@ watch(pollRateUnlocked, (unlocked) => {
     )
 })
 
-// This interface is used for exporting/importing custom HEX color themes
-// We transition to and from the CustomThemeSettings interface which contains
-// a 'R G B' string value.
+// Hex form of CustomThemeSettings, whose values are `r g b` strings.
 interface CustomColorTheme extends CustomThemeSettings {}
 class CustomColorTheme {
     static fromCustomThemeSettings(customThemeSettings: CustomThemeSettings): CustomColorTheme {
@@ -493,13 +482,12 @@ class CustomColorTheme {
         }
     }
 }
-/** The custom theme as hex, which is what the codec speaks. */
 const customThemeAsHex = (theme: CustomThemeSettings): ThemeHexTokens =>
     Object.fromEntries(
         THEME_TOKEN_KEYS.map((key) => [key, colorStore.rgbToHex(theme[key])]),
     ) as ThemeHexTokens
 
-/** A decoded code over the defaults, since a cct1 code omits the newer tokens. */
+/** Over the defaults, since a cct1 code omits the newer tokens. */
 const themeFromCode = (input: string): CustomColorTheme | null => {
     const decoded = decodeThemeCode(input)
     if (decoded == null) return null
@@ -560,10 +548,6 @@ const applyPastedThemeCode = (): void => {
     })
 }
 
-// DEPRECATED: JSON theme files are no longer offered in the UI. Theme codes are
-// the way to share a custom theme now. The implementation below stays for one
-// release so the removal is a single clean delete, and is referenced once at the
-// end of this block only to keep it compiling.
 const downloadThemeFileName = 'coolercontrol-color-theme.json'
 const downloadThemeHref = computed((): string => {
     const customColorTheme = CustomColorTheme.fromCustomThemeSettings(settingsStore.customTheme)
@@ -597,30 +581,18 @@ const getUploadedJson = (fileInput: any) => {
         const result = JSON.parse(text)
         const customThemeSettings = CustomColorTheme.fromJson(result)
         customThemeSettings.applyCustomColorTheme()
-        // const formatted = JSON.stringify(result, null, 2)
-        // console.log('result', formatted)
     })
 }
-// End of the deprecated JSON theme file support. Delete this block together with
-// the now-unused customTheme.export/import and tooltips.*ThemeFile strings.
 void { downloadThemeHref, downloadThemeDatasetURL, createJsonUploader }
 
 onMounted(() => {
-    // Listen for language change events
     window.addEventListener('language-changed', () => {
-        // When language changes, the computed property will automatically update, no need to manually assign value
-        // themeModeOptions.value = [...] - this line would cause an error
-
-        // Trigger theme options recalculation
         window.dispatchEvent(new CustomEvent('theme-options-updated'))
     })
 })
 
-// Remove event listeners when component is unmounted
 onUnmounted(() => {
-    window.removeEventListener('language-changed', () => {
-        // Cleanup code
-    })
+    window.removeEventListener('language-changed', () => {})
 })
 </script>
 
@@ -631,8 +603,7 @@ onUnmounted(() => {
             <h1 class="pb-3 text-xl font-semibold text-text-color">
                 {{ t('layout.settings.title') }}
             </h1>
-            <!-- One column, two levels: scope headings over one card per group. Row
-             descriptions are the old tooltip strings, shown here only. -->
+            <!-- Row descriptions reuse the old tooltip strings, shown here only. -->
             <div class="flex max-w-4xl flex-col gap-10 pb-8">
                 <UiSettingsSection
                     id="settings-interface"

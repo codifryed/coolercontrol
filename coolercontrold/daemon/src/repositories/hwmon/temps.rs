@@ -19,14 +19,15 @@ use nix::libc;
 use regex::Regex;
 
 const PATTERN_TEMP_INPUT_NUMBER: &str = r"^temp(?P<number>\d+)_input$";
+/// Sub-zero on PC hardware means a broken sensor.
 const TEMP_SANITY_MIN: f64 = 0.0;
+/// GPU sensors legitimately read above 120.
 const TEMP_SANITY_MAX: f64 = 140.0;
 macro_rules! format_temp_input { ($($arg:tt)*) => {{ format!("temp{}_input", $($arg)*) }}; }
 static THINKPAD_GPU_ENXIO_LOGGED: AtomicBool = AtomicBool::new(false);
 static TAS2764_ENODATA_LOGGED: AtomicBool = AtomicBool::new(false);
 const DEVICE_NAME_TAS2764: &str = "tas2764";
 
-/// Initialize all applicable temp sensors
 pub async fn init_temps(
     base_path: &Path,
     device_name: &str,
@@ -75,8 +76,6 @@ pub async fn init_temps(
     Ok(temps)
 }
 
-/// Reads a set of temp channels in one hop.
-///
 /// The device permit is held across the whole pass anyway, so the reads were going to happen back
 /// to back; one round trip is cheaper than one per channel. `on_temp` is called once per channel,
 /// in order, with `None` for a channel that has nothing usable. A callback with the channel rather
@@ -117,7 +116,6 @@ pub async fn read_temps<'a>(
     }
 }
 
-/// Where one channel's temp value lives.
 fn temp_path_for(driver: &HwmonDriverInfo, channel: &HwmonChannelInfo) -> PathBuf {
     channel
         .temp_path
@@ -125,9 +123,8 @@ fn temp_path_for(driver: &HwmonDriverInfo, channel: &HwmonChannelInfo) -> PathBu
         .unwrap_or_else(|| driver.path.join(format_temp_input!(channel.number)))
 }
 
-/// Reads the temp file for one channel and returns its temp, or `None` if the read failed. Pulled
-/// out so the preload loop can acquire the device permit per channel and avoid holding it across
-/// the whole device's temp set.
+/// Per channel so the preload loop can acquire the device permit per channel and not hold it
+/// across the whole device's temp set.
 pub async fn read_one_temp(driver: &HwmonDriverInfo, channel: &HwmonChannelInfo) -> Option<Temp> {
     debug_assert_eq!(channel.hwmon_type, HwmonChannelType::Temp);
     let result = driver
@@ -137,9 +134,8 @@ pub async fn read_one_temp(driver: &HwmonDriverInfo, channel: &HwmonChannelInfo)
     temp_from(driver, channel, result)
 }
 
-/// Turns one raw read into a temp, or `None` when the channel has nothing usable to report. Shared
-/// by the batched pass and the single-channel path so both interpret a failure, and the `ThinkPad`
-/// powered-down carve-out, identically.
+/// Shared by the batched pass and the single-channel path so both interpret a failure, and the
+/// `ThinkPad` powered-down carve-out, identically.
 fn temp_from(
     driver: &HwmonDriverInfo,
     channel: &HwmonChannelInfo,
@@ -201,8 +197,8 @@ pub async fn extract_temp_statuses(driver: &HwmonDriverInfo) -> (Vec<TempStatus>
 }
 
 #[allow(dead_code)]
-/// Concurrent version of `extract_temp_statuses`. Failed reads are
-/// omitted rather than pushed with a fabricated value.
+/// Unused: kept as the reference for a concurrent extract design that may return. Failed reads
+/// are omitted rather than pushed with a fabricated value.
 pub async fn extract_temp_statuses_concurrently(
     driver: &HwmonDriverInfo,
 ) -> (Vec<TempStatus>, bool) {
@@ -241,14 +237,11 @@ pub async fn extract_temp_statuses_concurrently(
     (temps, any_failure)
 }
 
-/// This is used to remove cpu temps, as we already have repos for that that use `HWMon`.
+/// CPU temps are read by the CPU repository, which also uses `HWMon`.
 fn temps_used_by_another_repo(device_name: &str) -> bool {
     CPU_DEVICE_NAMES_ORDERED.contains(&device_name)
 }
 
-/// Whether a chip has nothing for the hwmon repository: its temps belong to the CPU repository,
-/// and its listing names no attribute that fan or power detection reads.
-///
 /// Decided from the listing alone, so such a chip never gets a worker that detection would only
 /// drop again: the CPU repository starts the chip's one worker. zenpower is the CPU chip this
 /// keeps, for its power channels.
@@ -257,7 +250,7 @@ pub fn only_temps_of_another_repo(base_path: &Path, device_name: &str) -> bool {
         return false;
     }
     let Ok(entries) = cc_fs::read_dir(base_path) else {
-        // Detection reports an unreadable directory, as it always has.
+        // Detection reports an unreadable directory.
         return false;
     };
     let offers_channels = entries.filter_map(Result::ok).any(|entry| {
@@ -268,8 +261,6 @@ pub fn only_temps_of_another_repo(base_path: &Path, device_name: &str) -> bool {
     offers_channels.not()
 }
 
-/// Returns whether the temperature sensor is returning valid and sane values
-/// Note: temp sensor readings come in millidegrees by default, i.e. 35.0C == 35000
 async fn sensor_is_usable(
     base_path: &Path,
     channel_number: &u8,
@@ -313,8 +304,8 @@ async fn sensor_is_usable(
     }
 }
 
-/// One temp read in degrees, error intact. Detection needs the errno to tell a transient failure
-/// from a sensor that is simply not readable.
+/// Error intact: detection needs the errno to tell a transient failure from a sensor that is
+/// simply not readable.
 async fn read_temp_degrees(io: &DeviceIo, temp_path: &Path) -> Result<f64> {
     io.read_value(temp_path)
         .await
@@ -340,10 +331,8 @@ fn is_thinkpad_gpu_powerdown(driver_name: &str, err: &anyhow::Error) -> bool {
         .is_some_and(|errno| errno == libc::ENXIO)
 }
 
-/// Emits one info-level log on the first thinkpad dGPU power-down ENXIO
-/// observed in this process. Subsequent ENXIO reads are silent so the
-/// log doesn't fill up while the GPU stays off. The flag is never reset,
-/// so power cycles within the same daemon run are not re-announced.
+/// Logged once so the log does not fill up while the GPU stays off. The flag is never reset, so
+/// power cycles within the same daemon run are not re-announced.
 fn log_thinkpad_gpu_powerdown_once(
     channel_name: &str,
     channel_label: Option<&str>,
@@ -390,20 +379,6 @@ fn check_parsing_32(value: cc_fs::SysfsValue) -> Result<i32> {
     value.parse()
 }
 
-/// Reads the contents of the temp?_label file specified by `base_path` and
-/// `channel_number`, trims any leading or trailing whitespace, and returns the resulting string if it
-/// is not empty.
-///
-/// Arguments:
-///
-/// * `base_path`: A `PathBuf` object representing the base path where the file `temp{}_label` is
-///   located.
-/// * `channel_number`: The `channel_number` parameter is an unsigned 8-bit integer that represents the
-///   channel number. It is used to construct the file path for reading the label.
-///
-/// Returns:
-///
-/// an `Option<String>`.
 async fn get_temp_channel_label(
     base_path: &Path,
     channel_number: &u8,
@@ -427,21 +402,10 @@ async fn get_temp_channel_label(
         })
 }
 
-/// Returns a string that represents a unique channel name/ID.
-///
-/// Arguments:
-///
-/// * `channel_number`: The `channel_number` parameter is a reference to an unsigned 8-bit integer
-///   (`&u8`).
-///
-/// Returns:
-///
-/// * A `String` that represents a unique channel name/ID.
 fn get_temp_channel_name(channel_number: u8) -> String {
     format!("temp{channel_number}")
 }
 
-/// Tests
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,15 +434,12 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     fn find_temp_dir_not_exist() {
         cc_fs::test_runtime(async {
-            // given:
             let test_base_path = Path::new("/tmp/does_not_exist").to_path_buf();
             let device_name = "Test Driver".to_string();
 
-            // when:
             let temps_result =
                 init_temps(&test_base_path, &device_name, &DeviceIo::default()).await;
 
-            // then:
             assert!(temps_result.is_err());
             assert!(temps_result
                 .map_err(|err| err.to_string().contains("No such file or directory"))
@@ -490,28 +451,18 @@ mod tests {
     #[serial]
     fn find_temp() {
         cc_fs::test_runtime(async {
-            // given:
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
-            cc_fs::write(
-                test_base_path.join("temp1_input"),
-                b"30000".to_vec(), // temp
-            )
-            .await
-            .unwrap();
-            cc_fs::write(
-                test_base_path.join("temp1_label"),
-                b"Temp 1".to_vec(), // label
-            )
-            .await
-            .unwrap();
+            cc_fs::write(test_base_path.join("temp1_input"), b"30000".to_vec())
+                .await
+                .unwrap();
+            cc_fs::write(test_base_path.join("temp1_label"), b"Temp 1".to_vec())
+                .await
+                .unwrap();
             let device_name = "Test Driver".to_string();
 
-            // when:
             let temps_result = init_temps(test_base_path, &device_name, &DeviceIo::default()).await;
 
-            // then:
-            // println!("RESULT: {:?}", fans_result);
             assert!(temps_result.is_ok());
             let temps = temps_result.unwrap();
             assert_eq!(temps.len(), 1);
@@ -526,11 +477,8 @@ mod tests {
     #[test]
     #[serial]
     fn extract_temp_all_channels_succeed() {
-        // Verifies a successful read yields one entry per channel and
-        // clears the failure indicator.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: two temp channels, both readable.
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("temp1_input"), b"35000".to_vec())
                 .await
@@ -559,10 +507,8 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (temps, any_failure) = extract_temp_statuses(&driver_info).await;
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(temps.len(), 2);
             assert_eq!(temps[0].name, "temp1");
@@ -572,10 +518,8 @@ mod tests {
         });
     }
 
-    /// Goal: the tick path must read through the driver's descriptor cache, so repeated ticks
-    /// stop paying for a reopen, and must still report the current value. Method: extract twice
-    /// over two channels, asserting one held descriptor per channel and no growth on the second
-    /// pass, then rewrite both files and extract again to confirm the values are live.
+    /// Rewriting the files before a third pass confirms a cached descriptor still reads live
+    /// values.
     #[test]
     #[serial]
     fn extract_temp_reuses_descriptors_across_ticks() {
@@ -638,12 +582,9 @@ mod tests {
     #[test]
     #[serial]
     fn extract_temp_skips_failed_reads_and_signals_failure() {
-        // Verifies a missing sysfs file results in the channel being
-        // omitted and the failure indicator being set. Fabricating 0.0
-        // would be read by downstream as "very cold, drop fan duty".
+        // Fabricating 0.0 would be read by downstream as "very cold, drop fan duty".
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: single temp channel but no sysfs file.
             let test_base_path = &ctx.test_base_path;
             let driver_info = HwmonDriverInfo {
                 path: test_base_path.to_owned(),
@@ -658,10 +599,8 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (temps, any_failure) = extract_temp_statuses(&driver_info).await;
 
-            // then:
             assert!(any_failure);
             assert_eq!(temps.len(), 0);
         });
@@ -670,11 +609,8 @@ mod tests {
     #[test]
     #[serial]
     fn extract_temp_partial_failure_skips_only_failing_channels() {
-        // Verifies working sensors keep serving real values while the
-        // failing sensor is simply absent from the result.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: two temp channels, only the first one readable.
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("temp1_input"), b"50000".to_vec())
                 .await
@@ -700,10 +636,8 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (temps, any_failure) = extract_temp_statuses(&driver_info).await;
 
-            // then:
             assert!(any_failure);
             assert_eq!(temps.len(), 1);
             assert_eq!(temps[0].name, "temp1");
@@ -714,11 +648,8 @@ mod tests {
     #[test]
     #[serial]
     fn extract_temp_all_fail_returns_empty() {
-        // Verifies a device with all failing reads returns an empty vec
-        // rather than one fabricated entry per channel.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: two temp channels, neither readable.
             let test_base_path = &ctx.test_base_path;
             let driver_info = HwmonDriverInfo {
                 path: test_base_path.to_owned(),
@@ -741,21 +672,16 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (temps, any_failure) = extract_temp_statuses(&driver_info).await;
 
-            // then:
             assert!(any_failure);
             assert_eq!(temps.len(), 0);
         });
     }
 
-    // --- extract_temp_statuses: ordering and failures ---
     #[test]
     #[serial]
     fn extract_temp_statuses_preserves_channel_order() {
-        // Verifies the streaming variant invokes the sink once per
-        // successful temp channel in channel-number order.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
@@ -794,11 +720,9 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (statuses, any_failure) = extract_temp_statuses(&driver_info).await;
             let received: Vec<String> = statuses.into_iter().map(|s| s.name).collect();
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(received, vec!["temp1", "temp2", "temp3"]);
         });
@@ -807,8 +731,6 @@ mod tests {
     #[test]
     #[serial]
     fn extract_temp_statuses_skips_failed_channels() {
-        // Verifies the sink is not invoked for a temp channel whose
-        // sysfs file is missing, and any_failure is set.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let test_base_path = &ctx.test_base_path;
@@ -836,11 +758,9 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (statuses, any_failure) = extract_temp_statuses(&driver_info).await;
             let received: Vec<String> = statuses.into_iter().map(|s| s.name).collect();
 
-            // then:
             assert!(any_failure);
             assert_eq!(received, vec!["temp1"]);
         });
@@ -849,8 +769,6 @@ mod tests {
     #[test]
     #[serial]
     fn extract_temp_statuses_empty_when_no_channels() {
-        // Verifies the sink is never invoked when there are no temp
-        // channels, and any_failure is false.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let driver_info = HwmonDriverInfo {
@@ -867,11 +785,8 @@ mod tests {
         });
     }
 
-    // --- is_thinkpad_gpu_powerdown classifier ---
     #[test]
     fn is_thinkpad_gpu_powerdown_true_for_thinkpad_enxio() {
-        // Verifies the canonical case: thinkpad driver name + io::Error
-        // carrying ENXIO is recognized as the dGPU-off signal.
         let err: anyhow::Error = Error::from_raw_os_error(libc::ENXIO).into();
         assert!(is_thinkpad_gpu_powerdown(
             devices::DEVICE_NAME_THINK_PAD,
@@ -881,9 +796,6 @@ mod tests {
 
     #[test]
     fn is_thinkpad_gpu_powerdown_false_for_other_driver() {
-        // Verifies the carve-out is gated on driver name. The same
-        // ENXIO from a non-thinkpad driver must not be silently
-        // converted to 0.0 C; it stays a real failure.
         let err: anyhow::Error = Error::from_raw_os_error(libc::ENXIO).into();
         assert!(is_thinkpad_gpu_powerdown("k10temp", &err).not());
         assert!(is_thinkpad_gpu_powerdown("nct6798", &err).not());
@@ -892,8 +804,6 @@ mod tests {
 
     #[test]
     fn is_thinkpad_gpu_powerdown_false_for_other_errno() {
-        // Verifies the classifier is errno-specific. Other errnos from
-        // thinkpad must propagate as real failures.
         let enodata: anyhow::Error = Error::from_raw_os_error(libc::ENODATA).into();
         let eopnotsupp: anyhow::Error = Error::from_raw_os_error(libc::EOPNOTSUPP).into();
         let eio: anyhow::Error = Error::from_raw_os_error(libc::EIO).into();
@@ -904,9 +814,7 @@ mod tests {
 
     #[test]
     fn is_thinkpad_gpu_powerdown_false_for_parse_error() {
-        // Verifies a non-OS error (e.g. the InvalidData produced by
-        // check_parsing_32 on garbage) is not mistaken for ENXIO. Those
-        // errors carry no raw_os_error.
+        // The InvalidData from `check_parsing_32` carries no raw_os_error.
         let parse_err =
             check_parsing_32(cc_fs::SysfsValue::from_bytes(b"not a number")).unwrap_err();
         assert!(is_thinkpad_gpu_powerdown(devices::DEVICE_NAME_THINK_PAD, &parse_err).not());
@@ -914,14 +822,10 @@ mod tests {
 
     #[test]
     fn is_thinkpad_gpu_powerdown_false_for_non_io_error() {
-        // Verifies an arbitrary anyhow error (no io::Error in the chain)
-        // is rejected, so we never substitute 0 on unrelated failures.
         let err = anyhow::anyhow!("something else went wrong");
         assert!(is_thinkpad_gpu_powerdown(devices::DEVICE_NAME_THINK_PAD, &err).not());
     }
 
-    /// Goal: only ENODATA from a `tas2764` counts as an amplifier that has not sampled yet.
-    /// Method: that error against another errno, other drivers, and a non-io error.
     #[test]
     fn tas2764_enodata_is_an_unsampled_amplifier_and_nothing_else_is() {
         let enodata = || -> anyhow::Error { Error::from_raw_os_error(libc::ENODATA).into() };
@@ -933,8 +837,6 @@ mod tests {
         assert!(is_tas2764_unsampled("tas2764", &anyhow::anyhow!("not an io error")).not());
     }
 
-    /// Goal: an unsampled `tas2764` gives a 0 degree status and stays listed, while the same
-    /// error drops any other driver's channel. Method: an ENODATA read under both driver names.
     #[test]
     fn an_unsampled_tas2764_reads_zero_instead_of_failing() {
         let channel = HwmonChannelInfo {
@@ -956,10 +858,8 @@ mod tests {
     #[test]
     #[serial]
     fn extract_temp_ignores_non_temp_channels() {
-        // Verifies non-Temp channels are ignored even if named similarly.
         cc_fs::test_runtime(async {
             let ctx = setup();
-            // given: one Temp and one non-Temp channel.
             let test_base_path = &ctx.test_base_path;
             cc_fs::write(test_base_path.join("temp1_input"), b"30000".to_vec())
                 .await
@@ -985,10 +885,8 @@ mod tests {
             .with_read_registry()
             .await;
 
-            // when:
             let (temps, any_failure) = extract_temp_statuses(&driver_info).await;
 
-            // then:
             assert!(any_failure.not());
             assert_eq!(temps.len(), 1);
             assert_eq!(temps[0].name, "temp1");
@@ -998,8 +896,7 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_label_is_read_whole_on_the_device_thread() {
-        // Goal: labels come through the device's worker and lose nothing past a `SysfsValue`'s 64
-        // bytes. Method: detect a temp with a long label through a real worker thread.
+        // A label past a `SysfsValue`'s 64 bytes must come through the device's worker whole.
         cc_fs::test_runtime(async {
             let ctx = setup();
             let label = "Package id 0 on the second die of the first socket, long on purpose";
@@ -1017,7 +914,6 @@ mod tests {
         });
     }
 
-    /// Seeds a chip directory holding exactly `files`, each with a plausible value.
     fn chip_dir_with(files: &[&str]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for file in files {
@@ -1028,8 +924,6 @@ mod tests {
 
     #[test]
     fn a_cpu_chip_with_only_temps_offers_nothing_here() {
-        // Goal: k10temp and coretemp, whose temps the CPU repository reads, start no hwmon worker.
-        // Method: list a chip directory with temps, labels and a name but no fan or power file.
         let dir = chip_dir_with(&["name", "temp1_input", "temp1_label", "temp3_input"]);
 
         assert!(only_temps_of_another_repo(dir.path(), "k10temp"));
@@ -1039,8 +933,6 @@ mod tests {
 
     #[test]
     fn a_cpu_chip_with_power_or_fans_is_kept() {
-        // Goal: zenpower keeps its power channels, and a CPU chip with a fan keeps it. Method: list
-        // directories holding each attribute detection reads, beside the chip's temps.
         for file in ["power1_input", "power2_average", "fan1_input", "pwm1"] {
             let dir = chip_dir_with(&["name", "temp1_input", file]);
 
@@ -1053,9 +945,8 @@ mod tests {
 
     #[test]
     fn a_chip_the_cpu_repository_does_not_read_is_never_ruled_out() {
-        // Goal: the listing check applies to CPU chips alone, whose temps go elsewhere. Method: a
-        // temps-only directory under a board chip's name, and a missing directory under a CPU
-        // chip's name, which detection must still get to report.
+        // A missing directory under a CPU chip's name is not ruled out: detection must still get to
+        // report it.
         let dir = chip_dir_with(&["name", "temp1_input"]);
         let missing = dir.path().join("gone");
 
@@ -1065,9 +956,6 @@ mod tests {
 
     #[test]
     fn the_listing_check_names_exactly_what_detection_reads() {
-        // Goal: the check rules out no chip that detection would give a channel, and does not keep
-        // a chip for files detection skips. Method: match detection's attribute names and their
-        // near misses.
         assert!(fans::is_fan_attribute("pwm1"));
         assert!(fans::is_fan_attribute("fan12_input"));
         assert!(fans::is_fan_attribute("pwm1_enable").not());

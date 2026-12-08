@@ -116,7 +116,6 @@ impl DeviceHealthHandle {
         &self.broadcaster
     }
 
-    /// Broadcasts a transition only when there are listeners.
     pub fn broadcast(&self, event: HealthEvent) {
         if self.broadcaster.receiver_count() == 0 {
             return;

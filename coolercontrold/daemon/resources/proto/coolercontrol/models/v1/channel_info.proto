@@ -15,7 +15,7 @@ message ChannelInfo {
   // This is used for presentation (UI/logs) only.
   optional string label = 1;
 
-  // The options available for this channel. This also indicated it's Channel Type.
+  // The options available for this channel. This also indicates its Channel Type.
   oneof options {
     SpeedOptions speed_options = 3;
     LightingModes lighting_modes = 4;

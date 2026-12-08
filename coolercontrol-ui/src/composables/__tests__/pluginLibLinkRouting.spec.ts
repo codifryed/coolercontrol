@@ -1,9 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The plugin library hears every click on a plugin page. These tests pin which link clicks
-// it hands to CoolerControl and which it leaves to the page.
-
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -23,7 +20,7 @@ function setFramed(isFramed: boolean): void {
     })
 }
 
-/** Click a link as a user would, and report whether the library took the click over. */
+/** Returns whether the library took the click over. */
 function click(href: string, init: MouseEventInit = {}, inner = ''): boolean {
     const anchor = document.createElement('a')
     anchor.setAttribute('href', href)

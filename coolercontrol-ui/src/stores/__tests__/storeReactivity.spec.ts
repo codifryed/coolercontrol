@@ -182,7 +182,6 @@ describe('store reactivity', () => {
         expect(selected.value).toBe('mode-b')
         expect(dirty.value).toBe(false)
 
-        // A real edit still marks the page dirty.
         selected.value = 'mode-c'
         await drained()
         expect(dirty.value).toBe(true)
@@ -208,8 +207,6 @@ describe('store reactivity', () => {
         expect(wallClockOnly.value).toBe(false)
         expect(withClock.value).toBe(false)
 
-        // The silence lapses. Nothing about the alert changed, which is the whole
-        // problem: only the computed reading a ref can notice.
         clock.value = silencedUntil
         await nextTick()
         expect(withClock.value).toBe(true)

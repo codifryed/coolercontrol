@@ -22,9 +22,6 @@ export enum HealthState {
 }
 
 /**
- * Why a fan channel can or cannot be driven, as determined by the daemon from
- * evidence it gathered on this machine.
- *
  * The app states the observation; docs.coolercontrol.org states the remedy.
  * Never name a specific kernel module here.
  */
@@ -39,7 +36,6 @@ export enum ChannelVerdict {
     Unverifiable = 'unverifiable',
 }
 
-/** The raw sysfs facts a verdict was computed from. */
 export class ChannelEvidence {
     has_pwm: boolean = false
     pwm_writable: boolean = false
@@ -51,15 +47,13 @@ export class ChannelEvidence {
     has_pwm_enable: boolean = false
 }
 
-/** A verdict bound to the channel it describes. */
 export class ChannelVerdictRef {
     device_uid: UID = ''
     channel_name: string = ''
     verdict: ChannelVerdict = ChannelVerdict.Controllable
     /**
-     * Absent when the reporting repository has no sysfs-level facts. Only the
-     * hwmon repository can measure these; the others report a cause with no
-     * evidence rather than sending zeroed fields that read as measurements.
+     * Absent outside hwmon, the only repository that can measure these:
+     * zeroed fields would read as measurements.
      */
     @Type(() => ChannelEvidence)
     evidence?: ChannelEvidence
@@ -94,9 +88,6 @@ export class TempSource {
     device_uid: UID = ''
 }
 
-/**
- * A config entity's temp-source reference, as tracked by the health registries.
- */
 export class SourceRef {
     entity_type: HealthEntityType = HealthEntityType.CustomSensor
     /** Profile uid, Custom Sensor id, or the owning device uid for an LCD setting. */
@@ -106,14 +97,10 @@ export class SourceRef {
     channel_name?: string
     @Type(() => TempSource)
     source: TempSource = new TempSource()
-    /** Daemon-resolved name of the device owning the referenced temp, when known. */
     source_device_name?: string
 }
 
 /**
- * A device whose driver has stopped answering, so the daemon can neither read from it nor write
- * to it.
- *
  * Deliberately distinct from FailsafeRef. Failsafe means the device is alive, its readings are
  * stale, and safe values are being substituted. Unreachable means the device is not answering at
  * all, so no value can be written to it. Showing the second as the first would tell the user
@@ -122,18 +109,14 @@ export class SourceRef {
 export class UnreachableRef {
     device_uid: UID = ''
     device_name: string = ''
-    /** Consecutive operations that timed out before the daemon gave up on the device. */
     consecutive_timeouts: number = 0
 }
 
-/**
- * A present channel/temp currently serving failsafe values.
- */
 export class FailsafeRef {
     device_uid: UID = ''
     name: string = ''
     kind: FailsafeKind = FailsafeKind.Temp
-    /** Why the node entered failsafe, as logged by the daemon (not localized). */
+    /** Daemon log text, not localized. */
     reason: string = ''
 }
 
@@ -151,8 +134,6 @@ export class UnreachableDelta extends UnreachableRef {
 }
 
 /**
- * Full snapshot from GET /devices/health.
- *
  * Two sections with different meanings. `failsafe`, `missing`, `stale_source`
  * and `firmware_overrides` are current state: conditions that can clear on
  * their own. `channel_capabilities` and `system_findings` are permanent facts
@@ -176,19 +157,15 @@ export class DeviceHealthDTO {
     system_findings: Array<SystemFinding> = []
 }
 
-/**
- * Docs anchors for each verdict. The app never names a module or a fix; it
- * points at documentation the maintainers can correct without a release.
- */
+/** The app never names a module or a fix: maintainers can correct docs without a release. */
 const DOCS_BASE = 'https://docs.coolercontrol.org/hardware-support.html'
 
 const APPLE_DOCS = 'https://docs.coolercontrol.org/devices/apple.html'
 
 /**
- * Devices with a docs page of their own, by the kernel driver's name and by
- * the hwmon name. Their fans are not driven through a pwm file, so the general
- * anchors do not describe them. A Map, not an object: a name must never match
- * an inherited property.
+ * Keyed by driver name and hwmon name. Their fans are not driven through a pwm
+ * file, so the general anchors do not describe them. A Map, not an object: a
+ * name must never match an inherited property.
  */
 const DEVICE_DOCS: ReadonlyMap<string, string> = new Map([
     ['applesmc', `${APPLE_DOCS}#intel-macs`],
@@ -198,12 +175,9 @@ const DEVICE_DOCS: ReadonlyMap<string, string> = new Map([
 ])
 
 /**
- * Where to read more about a verdict. A device with its own docs page is sent
- * there instead of to the general anchor, but only for a verdict that has one:
- * a verdict with nothing to explain gets no link on any device.
- *
- * The driver's name decides, since the device's name may be the user's own.
- * The device's name only stands in when the driver's is missing or unknown.
+ * A device page replaces only an existing general link: a verdict with nothing
+ * to explain gets no link on any device. The driver's name wins, since the
+ * device's name may be the user's own.
  */
 export function verdictDocsLink(
     verdict: ChannelVerdict,
@@ -279,16 +253,11 @@ export class DetectionDTO {
     probed: boolean = false
 }
 
-/** The hardware support page itself, for machine-scope findings. */
 export const HARDWARE_SUPPORT_DOCS = DOCS_BASE
 
-/** Where a user with working-but-uncovered hardware should go. */
 export const FOUND_SOMETHING_THAT_WORKS = `${DOCS_BASE}#found-something-that-works`
 
-/**
- * Display name for a referenced temp: user-set UI names first, then the
- * daemon-resolved device name, which covers devices that are gone.
- */
+/** The daemon-resolved device name covers devices that are gone. */
 export function sourceTempDisplayName(ref: SourceRef, allSettings: AllDeviceSettings): string {
     const sourceSettings = allSettings.get(ref.source.device_uid)
     const tempLabel =
@@ -297,8 +266,7 @@ export function sourceTempDisplayName(ref: SourceRef, allSettings: AllDeviceSett
     return deviceName ? `${deviceName} | ${tempLabel}` : tempLabel
 }
 
-// Translation keys for a lost source. A Custom Sensor reads temps or channels, so its
-// source is named without a metric.
+// A Custom Sensor reads temps or channels, so its source is named without a metric.
 export function missingSourceKey(ref: SourceRef): string {
     return ref.entity_type === HealthEntityType.CustomSensor
         ? 'views.appInfo.missingSource'

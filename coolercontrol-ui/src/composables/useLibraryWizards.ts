@@ -1,9 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Bridge for opening the profile and function creation wizards from new-shell
-// code without a direct PrimeVue import there (dependency discipline).
-
 import { defineAsyncComponent } from 'vue'
 import { useDialog } from '@/shell/dialog'
 import { useI18n } from 'vue-i18n'

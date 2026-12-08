@@ -9,7 +9,6 @@ import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import { mdiCheck } from '@mdi/js'
 import type { UiSelectOption } from '@/shell/ui/UiSelect.vue'
 
-// Always-visible single-select option list (the dropdown variant is UiSelect).
 const model = defineModel<string | undefined>()
 withDefaults(defineProps<{ options: UiSelectOption[]; disabled?: boolean }>(), {
     disabled: false,

@@ -2,10 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // A hidden thank-you to the volunteers who answer hardware and driver questions
-// on Discord, which is the part of getting a fan working that no amount of code
-// in here can do for anyone. Seven quick taps on the rail logo sets the wizards
-// drifting across the screen, seven more sends them away. Session only, nothing
-// persisted and nothing sent anywhere.
+// on Discord. Session only, nothing persisted and nothing sent anywhere.
 //
 // They ride their own overlay rather than replacing any real glyph, so the egg
 // stays one component and the rest of the app never learns it exists.
@@ -36,13 +33,9 @@ export function registerLogoTap(now: number = Date.now()): boolean {
 }
 
 /**
- * One wizard per line, so the roster is edited by editing this list.
- *
- * Deliberately hardcoded English and deliberately absent from `i18n/locales`.
- * These are in-jokes about a support channel that runs in English; translating
- * them would cost eleven translators real effort to produce eleven jokes that
- * do not land. The i18n key sweep only follows translation-function calls, so
- * plain strings here stay invisible to it.
+ * Deliberately hardcoded English and absent from `i18n/locales`: these are
+ * in-jokes about a support channel that runs in English. The i18n key sweep
+ * only follows translation-function calls, so plain strings stay invisible to it.
  */
 export const SAYINGS: readonly string[] = [
     'Run sensors-detect and paste the output',
@@ -93,9 +86,9 @@ export function initialDrift(width: number, height: number, random = Math.random
     }
 }
 
-// The DVD-logo bounce. Bounds come from the caller every frame, so a resize
-// walks a wizard back inside without a listener, and the hue shifts on each
-// wall to keep the corner hit worth waiting for.
+// Bounds come from the caller every frame, so a resize walks a wizard back
+// inside without a listener. The hue shifts on each wall to keep the corner hit
+// worth waiting for.
 export function advanceDrift(drift: Drift, seconds: number, width: number, height: number): Drift {
     const maxX = Math.max(0, width - SPRITE_W)
     const maxY = Math.max(0, height - SPRITE_H)

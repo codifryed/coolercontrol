@@ -9,11 +9,6 @@ export enum LcdModeType {
     CUSTOM = 'Custom',
 }
 
-/**
- * 获取LcdModeType的本地化显示名称
- * @param type LcdModeType枚举值
- * @returns 本地化的显示名称
- */
 export function getLcdModeTypeDisplayName(type: LcdModeType): string {
     const { t } = i18n.global
     switch (type) {

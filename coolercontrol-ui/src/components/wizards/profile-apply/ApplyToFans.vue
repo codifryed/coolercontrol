@@ -28,7 +28,7 @@ const props = defineProps<{
 }>()
 
 interface AvailableChannel {
-    deviceUID: string // needed here as well for the dropdown selector
+    deviceUID: string
     channelName: string
     channelFrontendName: string
     lineColor: string
@@ -43,8 +43,8 @@ interface AvailableChannelSources {
 }
 
 const deviceStore = useDeviceStore()
-// We need to use the raw state to watch for changes, as the pinia reactive proxy isn't properly
-// reacting to changes from Vue's shallowRef & triggerRef anymore.
+// The pinia reactive proxy does not react to changes from Vue's shallowRef and
+// triggerRef, so watch the raw state.
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 const router = useRouter()
@@ -92,7 +92,6 @@ const fillAvailableChannelSources = (): void => {
             }
             for (const channel of device.status.channels) {
                 if (channel.name !== channelName) continue
-                // Duties are preferred to display, with RPMs as backup
                 if (channel.duty != null) {
                     const value = channel.duty
                     const metric = ChannelMetric.Duty
@@ -197,7 +196,8 @@ const updateValues = (): void => {
 const applyProfileToChannels = async (): Promise<void> => {
     const setting = new DeviceSettingWriteProfileDTO(props.profileUID)
     for (const channel of chosenChannels.value) {
-        // we route away from device channels currently open to avoid UI conflicts
+        // The open editor would overwrite the change on its next save, and the page would show
+        // stale data or raise the unsaved-changes prompt.
         if (
             route.params != null &&
             route.params.deviceUID === channel.deviceUID &&
@@ -277,7 +277,6 @@ onMounted(async () => {
             <p class="my-2 text-center text-lg">
                 <span class="font-bold">{{ profileName }}</span>
             </p>
-            <!-- Mode toggle -->
             <div class="flex rounded-lg overflow-hidden border border-border-one self-start">
                 <button
                     class="px-3 py-1 text-sm"
@@ -304,7 +303,6 @@ onMounted(async () => {
                 </button>
             </div>
 
-            <!-- Channel selection mode -->
             <template v-if="selectionMode === 'channel'">
                 <small class="ml-3 font-light text-sm">
                     {{ t('components.wizards.profileApply.channelsApply') }}
@@ -327,7 +325,6 @@ onMounted(async () => {
                 </span>
             </template>
 
-            <!-- Tag selection mode -->
             <template v-else>
                 <small class="ml-3 font-light text-sm">
                     {{ t('components.wizards.profileApply.channelsApply') }}
@@ -371,7 +368,6 @@ onMounted(async () => {
                         >
                     </div>
                 </div>
-                <!-- Summary of chosen channels -->
                 <div v-if="chosenChannels.length > 0" class="mt-2 ml-3">
                     <small class="font-light text-sm text-text-color-secondary">
                         {{ chosenChannels.map((c) => c.channelFrontendName).join(', ') }}

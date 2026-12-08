@@ -37,7 +37,7 @@ export type ChannelAttributeKind =
     | 'POWER_RATED_MIN'
     | 'POWER_RATED_MAX'
 
-// One driver-reported attribute. `name` is the sysfs file name, e.g. temp1_crit.
+// `name` is the sysfs file name, e.g. temp1_crit.
 export interface ChannelAttribute {
     name: string
     kind: ChannelAttributeKind

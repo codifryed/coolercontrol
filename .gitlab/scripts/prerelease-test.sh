@@ -79,7 +79,5 @@ fi
 
 # Distro builds do not deny warnings, and a newer compiler's warnings are not test failures.
 export RUSTFLAGS=""
-# The default suite, as distros run it.
 make -C "${SOURCE_DIR}/coolercontrold" test
-# The gated tests, which depend on the build environment and run only in our CI.
 make -C "${SOURCE_DIR}/coolercontrold" test FEATURES="--features gated-tests"

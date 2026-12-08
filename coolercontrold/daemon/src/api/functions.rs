@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use super::validate_name_string;
 
-/// Retrieves the persisted Function list
 pub async fn get_all(
     State(AppState {
         function_handle, ..
@@ -23,7 +22,6 @@ pub async fn get_all(
         .map_err(handle_error)
 }
 
-/// Set the function order in the array of functions
 pub async fn save_order(
     State(AppState {
         function_handle, ..
@@ -146,7 +144,7 @@ mod tests {
     fn test_validate_function_valid_fixed_step() {
         let mut func = valid_function();
         func.step_size_min = 5;
-        func.step_size_max = 0; // 0 = fixed step size
+        func.step_size_max = 0;
         assert!(validate_function(&func).is_ok());
     }
 
@@ -205,7 +203,7 @@ mod tests {
     fn test_validate_function_decreasing_fixed_step() {
         let mut func = valid_function();
         func.step_size_min_decreasing = 10;
-        func.step_size_max_decreasing = 0; // 0 = fixed step size
+        func.step_size_max_decreasing = 0;
         assert!(validate_function(&func).is_ok());
     }
 
@@ -228,8 +226,6 @@ mod tests {
         assert!(validate_function(&func).is_ok());
     }
 
-    /// Goal: as for Profiles, a Function needs a UID to be stored under.
-    /// Method: validate an otherwise valid Function with an empty UID.
     #[test]
     fn an_empty_uid_is_rejected() {
         let function = Function {

@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * Copies `text` to the clipboard, and says whether it did. The Clipboard API exists
- * only on a secure origin, so over plain HTTP from another host this falls back to a
- * hidden textarea.
- */
+// The Clipboard API exists only on a secure origin, so plain HTTP from another
+// host falls back to a hidden textarea.
 export async function copyText(text: string): Promise<boolean> {
     try {
         await navigator.clipboard.writeText(text)

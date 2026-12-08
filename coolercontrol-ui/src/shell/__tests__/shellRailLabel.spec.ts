@@ -1,12 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Rail labels clip rather than wrap, so a translation wider than the rail is
-// only readable through the tooltip its item hosts. The label has to report
-// that state and keep it current: a stale report is either a missing tooltip
-// or one repeating text that is already on screen. jsdom has no layout, so the
-// two widths the component compares are stubbed on the prototype, which lets it
-// measure on mount exactly as it does in a browser.
+// A clipped rail label is readable only through its item's tooltip, so a stale
+// truncation report hides that tooltip or repeats visible text. jsdom has no
+// layout, so both compared widths are stubbed on the prototype.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'

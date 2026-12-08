@@ -25,9 +25,8 @@ const DEFAULT_DURATION_SECS: u16 = 60;
 const _: () = assert!(DEFAULT_DURATION_SECS <= MAX_DURATION_SECS);
 const _: () = assert!(MAX_DURATION_SECS <= RAM_DURATION_SECS_MAX);
 const EARLY_EXIT_CHECK: Duration = Duration::from_millis(500);
-/// Grace period after a child's declared `--timeout` before the daemon
-/// force-kills it. Belt-and-suspenders against a stuck child whose own
-/// self-termination failed (e.g. blocking syscall, hung GPU driver).
+/// Grace after a child's declared `--timeout` before the daemon force-kills it, for a
+/// child whose own self-termination failed (e.g. blocking syscall, hung GPU driver).
 const WATCHDOG_GRACE_SECS: u64 = 10;
 /// Bound on `child.wait()` during stop. SIGKILL is uninterruptible, so a child
 /// that isn't reaped within this window is stuck in kernel D-state (e.g. buggy
@@ -38,8 +37,6 @@ const STOP_REAP_TIMEOUT_SECS: u64 = 5;
 /// card mostly idle: reporters on RTX 4000-series and newer saw hardly
 /// any load until several render contexts ran concurrently.
 const STRESS_NG_GPU_WORKERS: &str = "4";
-/// Where the kernel exposes DRM devices, and the source of the GPU picker's
-/// render nodes. Overridden in tests.
 const DRM_CLASS_PATH: &str = "/sys/class/drm";
 /// Bound on the GPU enumeration subprocess. Vulkan init is ~100 ms on a
 /// healthy system; anything near this bound means a stuck driver.
@@ -53,7 +50,6 @@ pub enum StressBackend {
     StressNg,
 }
 
-/// Which stress test the watchdog timer is associated with.
 /// Internal to the actor; never crosses the API boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StressKind {
@@ -73,8 +69,6 @@ impl StressKind {
         }
     }
 
-    /// The length this test runs for: the default when none is requested, and never past the
-    /// cap of its kind.
     fn duration_secs(self, requested_secs: Option<u16>) -> u16 {
         let duration_secs_max = match self {
             Self::Cpu | Self::Gpu | Self::Drive => MAX_DURATION_SECS,
@@ -94,9 +88,9 @@ pub struct GpuAdapter {
     pub discrete: bool,
 }
 
-/// A GPU the user can pick, with everything needed to aim either backend at
-/// it. The two backends select differently: the built-in one filters wgpu
-/// adapters by PCI ID, stress-ng opens a DRM render node.
+/// The two backends select differently: the built-in one picks a wgpu
+/// adapter by position with the PCI ID as a guard, stress-ng opens a DRM
+/// render node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuTarget {
     /// Selection key. The PCI slot (`0000:03:00.0`) when the adapter matched
@@ -112,8 +106,6 @@ pub struct GpuTarget {
     pub render_node: Option<String>,
 }
 
-/// A DRM device as sysfs describes it. Only the fields needed to match an
-/// enumerated adapter to its render node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DrmDevice {
     pci_id: String,
@@ -130,9 +122,8 @@ impl std::fmt::Display for StressBackend {
     }
 }
 
-/// Detected stress-ng presence, probed once at startup.
+/// Probed once at startup.
 struct StressNgCaps {
-    /// Path to the stress-ng binary, if found.
     path: Option<PathBuf>,
 }
 
@@ -154,9 +145,8 @@ impl GpuQuery {
         }
     }
 
-    /// Whether this query still has something to say once `reported` has been logged for the
-    /// current outage. A GPU-less machine is listed on every UI load, so a repeat is dropped;
-    /// a Start still warns after a List has only informed.
+    /// A GPU-less machine is listed on every UI load, so a repeat is dropped; a Start still
+    /// warns after a List has only informed.
     const fn worth_reporting_after(self, reported: Option<Self>) -> bool {
         match reported {
             None => true,
@@ -246,10 +236,9 @@ enum StressTestMessage {
     Status {
         respond_to: oneshot::Sender<StressTestStatus>,
     },
-    /// Internal message: a watchdog timer expired. The actor decides whether
-    /// to force-kill (child still running) or just clean up state (child
-    /// already exited within the grace window).
-    WatchdogFired { kind: StressKind },
+    WatchdogFired {
+        kind: StressKind,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -315,14 +304,8 @@ impl StressTestActor {
         }
     }
 
-    /// Spawn a watchdog task that, on expiry, sends a `WatchdogFired` message
-    /// back to the actor. The actor then owns the `Child` and decides whether
-    /// to force-kill (still running) or just clean up (already exited within
-    /// the grace window).
-    ///
-    /// Returns the cancellation token to be cancelled when the child exits
-    /// or is stopped explicitly, so we do not message a no-op back to the
-    /// actor after the fact.
+    /// The returned token is cancelled when the child exits or is stopped, so no stale
+    /// `WatchdogFired` reaches the actor.
     fn spawn_watchdog(
         sender: mpsc::Sender<StressTestMessage>,
         kind: StressKind,
@@ -336,8 +319,6 @@ impl StressTestActor {
             tokio::select! {
                 () = token_clone.cancelled() => {} // child exited normally or stop_*
                 () = tokio::time::sleep(total) => {
-                    // Hand off to the actor. Using the Child handle avoids
-                    // the PID-recycling race a blind kill-by-PID would have.
                     let _ = sender.send(StressTestMessage::WatchdogFired { kind }).await;
                 }
             }
@@ -345,9 +326,6 @@ impl StressTestActor {
         token
     }
 
-    /// Handle a watchdog timer expiry. If the child is still running, kill
-    /// it via the owned `Child` handle and warn. If it already exited within
-    /// the grace window, log at debug and clean up state silently.
     async fn handle_watchdog_fired(&mut self, kind: StressKind) {
         let label = kind.label();
         let (child, duration, backend, watchdog) = match kind {
@@ -390,12 +368,9 @@ impl StressTestActor {
         *backend = None;
     }
 
-    /// SIGKILL the child and reap it with a bounded wait.
-    ///
-    /// A child stuck in kernel D-state cannot be reaped from userspace; logging
-    /// and moving on prevents the actor's message handler from blocking
-    /// indefinitely, which would otherwise queue up subsequent stress-test
-    /// requests and wedge `StopAll` mid-sequence.
+    /// The wait is bounded: a child stuck in kernel D-state cannot be reaped from
+    /// userspace, and blocking here would queue up later stress-test requests and wedge
+    /// `StopAll` mid-sequence.
     async fn kill_and_reap(child: &mut Child, label: &str) {
         let _ = child.kill().await;
         if tokio::time::timeout(Duration::from_secs(STOP_REAP_TIMEOUT_SECS), child.wait())
@@ -422,7 +397,7 @@ impl StressTestActor {
                     Err(anyhow!("{label} stress test failed: {stderr_output}"))
                 }
             }
-            Ok(None) => Ok(()), // still running
+            Ok(None) => Ok(()),
             Err(err) => {
                 warn!("Error checking {label} stress test process: {err}");
                 Ok(())
@@ -430,12 +405,9 @@ impl StressTestActor {
         }
     }
 
-    /// Spawn a stress-ng subprocess with the given arguments.
-    ///
-    /// The daemon pins itself to a single CPU at startup. Child processes
-    /// inherit that restricted affinity. The built-in stress subcommands
-    /// call `reset_cpu_affinity()` internally, but stress-ng does not.
-    /// We use `pre_exec` to reset affinity to all online CPUs before exec.
+    /// The daemon pins itself to a single CPU at startup and child processes inherit
+    /// that affinity. The built-in stress subcommands call `reset_cpu_affinity()`
+    /// themselves; stress-ng does not, so `pre_exec` resets it before exec.
     fn spawn_stress_ng<I, S>(path: &PathBuf, args: I, label: &str) -> Result<Child>
     where
         I: IntoIterator<Item = S>,
@@ -457,7 +429,6 @@ impl StressTestActor {
             .map_err(|e| anyhow!("Failed to start {label} stress-ng subprocess: {e}"))
     }
 
-    /// Spawn a built-in stress subprocess with the given arguments.
     fn spawn_builtin<I, S>(args: I, label: &str) -> Result<Child>
     where
         I: IntoIterator<Item = S>,
@@ -567,9 +538,8 @@ impl StressTestActor {
         }
     }
 
-    /// The GPU picker list, enumerated on first use and cached thereafter.
-    /// Returns an empty list when enumeration fails, which leaves the UI with
-    /// "all GPUs" as its only choice rather than a broken picker.
+    /// Empty when enumeration fails, which leaves the UI with "all GPUs" as its only
+    /// choice rather than a broken picker.
     async fn gpu_targets(&mut self, asked_by: GpuQuery) -> Vec<GpuTarget> {
         if let Some(targets) = self.gpu_targets.as_ref() {
             return targets.clone();
@@ -592,9 +562,8 @@ impl StressTestActor {
         targets
     }
 
-    /// Run the adapter enumeration out of process and pair the result with
-    /// sysfs. Both halves are needed: only wgpu can tell discrete from
-    /// integrated, and only sysfs knows the render nodes.
+    /// Both halves are needed: only wgpu can tell discrete from integrated, and only
+    /// sysfs knows the render nodes.
     async fn enumerate_gpu_targets() -> Result<Vec<GpuTarget>> {
         let bin_path = Self::bin_path()?;
         let child = Command::new(&bin_path)
@@ -634,8 +603,7 @@ impl StressTestActor {
         Ok(targets)
     }
 
-    /// Resolve a caller's GPU selection against the enumerated list. An
-    /// unknown ID is an error: silently falling back to every GPU would load
+    /// An unknown ID is an error: silently falling back to every GPU would load
     /// hardware the user did not ask to load.
     async fn resolve_gpu_target(&mut self, gpu_id: &str) -> Result<GpuTarget> {
         self.gpu_targets(GpuQuery::Start)
@@ -663,9 +631,8 @@ impl StressTestActor {
         let resolved = Self::resolve_backend(backend);
         let mut child = self.spawn_gpu(resolved, duration_secs, target.as_ref())?;
         if let Err(e) = Self::check_early_exit(&mut child, "GPU").await {
-            // The GPU stressor is an optional stress-ng feature and is not
-            // compiled into many distro packages; surface that hint so the
-            // user knows to switch to the built-in backend.
+            // The GPU stressor is an optional stress-ng feature that many distro
+            // packages are not compiled with.
             if resolved == StressBackend::StressNg {
                 return Err(anyhow!(
                     "{e}. The GPU stressor is likely not enabled in the installed \
@@ -950,7 +917,7 @@ impl StressTestActor {
                         token.cancel();
                     }
                 }
-                Ok(None) => {} // still running
+                Ok(None) => {}
                 Err(err) => {
                     warn!("Error checking {label} stress test process: {err}");
                     *child = None;
@@ -964,9 +931,8 @@ impl StressTestActor {
         }
     }
 
-    /// Resolve the backend to use for a test. An explicit choice is honored;
-    /// `None` defaults to built-in for every test type. The user opts into
-    /// stress-ng explicitly via the per-test toggle in the UI.
+    /// Built-in is the default for every test type: the user opts into stress-ng
+    /// explicitly via the per-test toggle in the UI.
     fn resolve_backend(explicit: Option<StressBackend>) -> StressBackend {
         explicit.unwrap_or(StressBackend::BuiltIn)
     }
@@ -1104,8 +1070,7 @@ impl ApiActor<StressTestMessage> for StressTestActor {
     }
 }
 
-/// Defensive validation of a block device path. The API layer also validates,
-/// but the actor must not trust its callers blindly.
+/// The API layer also validates, but the actor must not trust its callers blindly.
 fn validate_device_path(device_path: &str) -> Result<()> {
     if device_path.starts_with("/dev/").not() {
         return Err(anyhow!("Device path must start with /dev/"));
@@ -1119,12 +1084,8 @@ fn validate_device_path(device_path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Find a mount point for the given block device by parsing `/proc/mounts`.
-/// If the device itself is not mounted, checks for mounted partitions
-/// (e.g. `/dev/nvme0n1` -> `/dev/nvme0n1p1`).
 fn find_mount_point(device_path: &str) -> Option<String> {
     let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
-    // First pass: exact match.
     for line in mounts.lines() {
         let mut fields = line.split_whitespace();
         let dev = fields.next()?;
@@ -1133,8 +1094,6 @@ fn find_mount_point(device_path: &str) -> Option<String> {
             return Some(mount.to_string());
         }
     }
-    // Second pass: check partitions of this device (e.g. /dev/sda -> /dev/sda1).
-    // Pick the first mounted partition found.
     for line in mounts.lines() {
         let mut fields = line.split_whitespace();
         let dev = fields.next()?;
@@ -1146,8 +1105,8 @@ fn find_mount_point(device_path: &str) -> Option<String> {
     None
 }
 
-/// Build stress-ng's GPU arguments. stress-ng aims at one device node, so a
-/// selected GPU without one cannot be reached by this backend.
+/// stress-ng aims at one device node, so a selected GPU without one cannot be reached
+/// by this backend.
 ///
 /// # Errors
 ///
@@ -1173,9 +1132,8 @@ fn stress_ng_gpu_args(duration_secs: u16, target: Option<&GpuTarget>) -> Result<
     Ok(args)
 }
 
-/// Build the built-in backend's GPU arguments. It picks the adapter by
-/// position, because two cards of the same model share a PCI ID; the ID
-/// rides along so the subprocess can reject a list that has since shifted.
+/// Picks the adapter by position, because two cards of the same model share a PCI ID;
+/// the ID rides along so the subprocess can reject a list that has since shifted.
 fn builtin_gpu_args(duration_secs: u16, target: Option<&GpuTarget>) -> Vec<String> {
     let mut args = vec![
         "stress-gpu".to_string(),
@@ -1191,8 +1149,6 @@ fn builtin_gpu_args(duration_secs: u16, target: Option<&GpuTarget>) -> Vec<Strin
     args
 }
 
-/// Enumerate the GPUs this machine can stress.
-///
 /// Called from the `stress-gpu-list` subcommand, never from the daemon
 /// itself: it initializes Vulkan, and the daemon keeps GPU drivers out of
 /// its own address space for the same reason the stress runs subprocess out.
@@ -1211,9 +1167,6 @@ pub fn enumerate_gpu_adapters() -> Result<Vec<GpuAdapter>> {
         .collect())
 }
 
-/// Read the DRM devices sysfs knows about, so an enumerated adapter can be
-/// matched to the render node stress-ng needs.
-///
 /// Only `uevent` is read: its contents are cached by the kernel, so this
 /// cannot resume a GPU that runtime-suspended itself.
 fn read_drm_devices(drm_class_path: &Path) -> Vec<DrmDevice> {
@@ -1267,8 +1220,7 @@ fn read_drm_devices(drm_class_path: &Path) -> Vec<DrmDevice> {
     devices
 }
 
-/// Find the `/dev/dri/renderD*` node belonging to a DRM device, if it has
-/// one. Display-only devices and some proprietary drivers do not.
+/// Display-only devices and some proprietary drivers have no render node.
 fn find_render_node(device_dir: &Path) -> Option<String> {
     let entries = std::fs::read_dir(device_dir.join("drm")).ok()?;
     for entry in entries.flatten() {
@@ -1280,8 +1232,6 @@ fn find_render_node(device_dir: &Path) -> Option<String> {
     None
 }
 
-/// Pair each enumerated adapter with its DRM device, discrete cards first.
-///
 /// Ordering is what the UI preselects from: users stress the card with the
 /// cooler on it, not the iGPU that happens to enumerate first. `index` keeps
 /// each target pointing at its original adapter across that reordering.
@@ -1323,8 +1273,6 @@ fn build_gpu_targets(adapters: Vec<GpuAdapter>, drm_devices: &[DrmDevice]) -> Ve
     targets
 }
 
-/// Detect whether the stress-ng binary is installed.
-///
 /// We deliberately do not probe individual stressor capabilities (e.g. the
 /// `--gpu` stressor): the user picks the backend per test type in the UI,
 /// and a missing/broken stressor surfaces via the spawned child's stderr.
@@ -1514,7 +1462,6 @@ impl StressTestHandle {
     }
 }
 
-/// The length a test runs for: the default when none is requested, and never past `max_secs`.
 fn clamp_duration_secs(requested_secs: Option<u16>, max_secs: u16) -> u16 {
     debug_assert!(DEFAULT_DURATION_SECS <= max_secs);
     requested_secs
@@ -1536,9 +1483,6 @@ impl StressTestHandle {
 mod tests {
     use super::*;
 
-    /// Goal: a requested length is honoured up to its test's cap and no further, and the RAM
-    /// test's cap is the longer one.
-    /// Methodology: clamp an absent, a short, a boundary and an oversized request per cap.
     #[test]
     fn a_duration_is_clamped_to_its_tests_cap() {
         assert_eq!(clamp_duration_secs(None, MAX_DURATION_SECS), 60);
@@ -1553,9 +1497,6 @@ mod tests {
         assert_eq!(clamp_duration_secs(Some(3601), RAM_DURATION_SECS_MAX), 3600);
     }
 
-    /// Goal: each test runs under its own cap, the RAM test alone getting the longer one.
-    /// Methodology: an oversized and an absent request through the per-kind seam every start
-    /// path uses.
     #[test]
     fn each_stress_kind_has_its_own_duration_cap() {
         assert_eq!(StressKind::Cpu.duration_secs(Some(u16::MAX)), 600);
@@ -1572,9 +1513,6 @@ mod tests {
         }
     }
 
-    /// Goal: a GPU-less machine must not be warned on every listing, since there is nothing
-    /// for the user to fix, while a stress test that cannot start still warrants a warning.
-    /// Methodology: read the level each query kind reports a failed enumeration at.
     #[test]
     fn only_a_requested_stress_test_warns_about_missing_gpus() {
         assert_eq!(
@@ -1589,9 +1527,6 @@ mod tests {
         );
     }
 
-    /// Goal: enumeration is retried on every listing, so a GPU-less machine must log the failure
-    /// once, while a Start must still warn after a List has only informed.
-    /// Methodology: ask each query kind what it adds to each already reported state.
     #[test]
     fn an_enumeration_failure_is_reported_once_per_outage() {
         assert!(
@@ -1630,7 +1565,6 @@ mod tests {
 
     #[test]
     fn stress_test_status_defaults() {
-        // Confirms the default-state shape that callers (UI, tests) rely on.
         let status = StressTestStatus {
             stress_ng_available: false,
             cpu_active: false,
@@ -1667,7 +1601,6 @@ mod tests {
 
     #[test]
     fn stress_ng_gpu_args_use_several_workers() {
-        // A single worker leaves 4000-series and newer cards nearly idle.
         // No --gpu-devnode means stress-ng picks its own default device,
         // which is what "all GPUs" falls back to for this backend.
         let args = stress_ng_gpu_args(60, None).unwrap();
@@ -1706,9 +1639,7 @@ mod tests {
 
     #[test]
     fn builtin_gpu_args_pass_position_and_pci_id_only_when_targeted() {
-        // Omitting the flags is what keeps "all GPUs" stressing every
-        // adapter. When targeted, position picks between cards of the same
-        // model and the PCI ID is the guard against a shifted list.
+        // Omitting the flags is what keeps "all GPUs" stressing every adapter.
         assert_eq!(
             builtin_gpu_args(60, None),
             ["stress-gpu", "--timeout", "60"]
@@ -1747,8 +1678,6 @@ mod tests {
 
     #[test]
     fn gpu_targets_list_discrete_cards_first() {
-        // The UI preselects the first entry, and users mean the card with a
-        // cooler on it. Enumeration order puts the iGPU first as often as not.
         let targets = build_gpu_targets(
             vec![
                 adapter("8086:a780", "Intel UHD", false),
@@ -1771,10 +1700,8 @@ mod tests {
 
     #[test]
     fn gpu_targets_claim_each_drm_device_once() {
-        // Two identical cards share a PCI ID, and multi-GPU rigs usually run
-        // matching cards. Matching by ID alone would give both the first
-        // card's render node, so stress-ng would load one card twice and
-        // never touch the other.
+        // Matching by PCI ID alone would give two identical cards the first one's render
+        // node, so stress-ng would load one card twice and never touch the other.
         let targets = build_gpu_targets(
             vec![
                 adapter("10de:2684", "RTX 4090", true),
@@ -1802,9 +1729,6 @@ mod tests {
 
     #[test]
     fn gpu_targets_keep_their_adapter_position_through_the_sort() {
-        // The sort reorders the list the user picks from, but the built-in
-        // backend addresses adapters by their enumeration position. Losing
-        // that link would stress whichever card sorted into the slot.
         let targets = build_gpu_targets(
             vec![
                 adapter("8086:a780", "Intel UHD", false),
@@ -1821,9 +1745,7 @@ mod tests {
     #[test]
     fn gpu_targets_fall_back_to_the_pci_id_when_sysfs_has_no_match() {
         // An adapter with no DRM device is still stressable by the built-in
-        // backend, which selects by position. It just cannot be handed to
-        // stress-ng, and `stress_ng_gpu_args` is what refuses that. The
-        // position keeps the key unique when two identical cards land here.
+        // backend, which selects by position.
         let targets = build_gpu_targets(
             vec![
                 adapter("10de:2684", "RTX 4090", true),
@@ -1839,10 +1761,6 @@ mod tests {
 
     #[test]
     fn drm_devices_are_read_from_display_controllers_only() {
-        // /sys/class/drm mixes whole cards with connectors ("card1-DP-1")
-        // and holds non-display DRM devices. Only real GPUs may reach the
-        // picker, and only their uevent may be read: touching other
-        // attributes can resume a runtime-suspended card.
         let root = tempfile::tempdir().unwrap();
         let drm_path = root.path();
         let write_card = |name: &str, class: &str, render: Option<&str>| {
@@ -1895,9 +1813,6 @@ mod tests {
 
     #[test]
     fn stress_kind_labels_match_log_lines() {
-        // The watchdog routes by kind; the label is consumed by user-visible
-        // warn/debug log lines and must match the spelling used elsewhere in
-        // this module (info!("CPU stress subprocess..."), etc.). Pin them.
         assert_eq!(StressKind::Cpu.label(), "CPU");
         assert_eq!(StressKind::Gpu.label(), "GPU");
         assert_eq!(StressKind::Ram.label(), "RAM");
@@ -1918,7 +1833,6 @@ mod tests {
 
     #[test]
     fn resolve_backend_honors_explicit_choice() {
-        // An explicit caller choice always wins.
         assert_eq!(
             StressTestActor::resolve_backend(Some(StressBackend::StressNg)),
             StressBackend::StressNg
@@ -1931,8 +1845,6 @@ mod tests {
 
     #[test]
     fn resolve_backend_defaults_to_built_in() {
-        // None always resolves to built-in, regardless of stress-ng presence:
-        // the user opts into stress-ng explicitly via the per-test UI toggle.
         assert_eq!(
             StressTestActor::resolve_backend(None),
             StressBackend::BuiltIn
@@ -1942,8 +1854,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn validate_device_path_rejects_invalid_inputs() {
-        // Negative space: paths outside /dev, traversal attempts, and missing
-        // devices must all be rejected before we hand them to a subprocess.
         assert!(validate_device_path("/etc/passwd").is_err());
         assert!(validate_device_path("/dev/../etc/passwd").is_err());
         assert!(validate_device_path("/dev/nonexistent_device_xyz").is_err());
@@ -1952,18 +1862,13 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn find_mount_point_parses_proc_mounts() {
-        // find_mount_point reads /proc/mounts which exists on Linux test hosts.
-        // For an obviously-bogus device, the result must be None (not panic).
         let result = find_mount_point("/dev/nonexistent_device_xyz");
         assert!(result.is_none());
     }
 
     #[test]
     fn check_child_still_running_clears_state_and_cancels_watchdog() {
-        // When the child has exited, both the actor's tracking fields and the
-        // watchdog token must be cleared, so a stale SIGKILL cannot land on a
-        // recycled PID later.
-        let mut child: Option<Child> = None; // None branch → no-op
+        let mut child: Option<Child> = None;
         let mut duration = Some(60_u16);
         let mut backend = Some(StressBackend::BuiltIn);
         let mut watchdog = Some(CancellationToken::new());
@@ -1975,7 +1880,6 @@ mod tests {
             &mut watchdog,
             "TEST",
         );
-        // Child was None: nothing should have changed.
         assert!(duration.is_some());
         assert!(backend.is_some());
         assert!(watchdog.is_some());

@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// pinnedIds mixes sensor pins and dashboard UIDs, and what reaches the tray has to be
-// only the former, in the user's order, bounded. Getting this wrong is invisible in the
+// pinnedIds mixes sensor pins and dashboard UIDs. Getting this wrong is invisible in the
 // SPA and only shows up as a wrong or empty tray menu.
 
 // Device.ts uses class-transformer decorators which need the metadata polyfill.

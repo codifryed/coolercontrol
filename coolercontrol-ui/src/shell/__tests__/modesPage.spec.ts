@@ -41,9 +41,7 @@ const mountPage = async () => {
 }
 
 // Full mount for the power profile card: shallowMount stubs drop named slots,
-// and the info icon lives in a named slot. The tooltip directive is the real
-// one, so the test reads the value it receives, and the icon renders as a
-// path-bearing stub. Heavy children are stubbed individually.
+// and the info icon lives in a named slot.
 const mountCard = async () => {
     const { default: ModesPage } = await import('@/shell/cooling/ModesPage.vue')
     return mount(ModesPage, {
@@ -85,8 +83,7 @@ describe('ModesPage power profiles', () => {
     })
 
     // The cooldown is daemon behavior with no setting to configure, so the page itself has to
-    // carry the explanation: an info icon on the card's first row whose tooltip is the
-    // translated cooldown text.
+    // carry the explanation.
     it('documents the cooldown on an info icon', async () => {
         const wrapper = await mountCard()
 

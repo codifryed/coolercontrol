@@ -43,9 +43,6 @@ import { useI18n } from 'vue-i18n'
 import { ChannelStatus, TempStatus } from '@/models/Status.ts'
 import { PluginDto, HasUiDto } from '@/models/Plugins.ts'
 
-/**
- * This is similar to the model_view in the old GUI, where it held global state for all the various hooks and accesses
- */
 export interface ChannelValues {
     temp?: string
     rpm?: string
@@ -57,11 +54,7 @@ export interface ChannelValues {
 export const DEFAULT_NAME_STRING_LENGTH: number = 40
 
 export const useDeviceStore = defineStore('device', () => {
-    // Internal properties that we don't want to be reactive (overhead) ------------------------------------------------
     const devices = new Map<UID, Device>()
-    // const DEFAULT_DAEMON_ADDRESS = 'localhost'
-    // const DEFAULT_DAEMON_PORT = 11987
-    // const DEFAULT_DAEMON_SSL_ENABLED = false
     const CONFIG_DAEMON_ADDRESS = 'daemonAddress'
     const CONFIG_DAEMON_PORT = 'daemonPort'
     const CONFIG_DAEMON_SSL_ENABLED = 'daemonSslEnabled'
@@ -79,13 +72,10 @@ export const useDeviceStore = defineStore('device', () => {
     const dialog = useDialog()
     const toast = useToast()
     const emitter: Emitter<Record<EventType, any>> = inject('emitter')!
-    // This is the threshold for status timestamp differences, which is the only way to determine if the system has been suspended.
     const reloadAfterTimeoutThreshold: number = 30_000 // ms
-    // This is the threshold for determining if the app has been suspended recently enough
     const reloadAfterShownThreshold: number = 7_000 // ms
-    // We watch when the browser suspends or resumes the app, and use this to determine if we need to reload the UI
-    let appShownTimestamp: number = 0 // start of the epoch
-    let appHiddenTimestamp: number = 0 // start of the epoch
+    let appShownTimestamp: number = 0
+    let appHiddenTimestamp: number = 0
     const appStartTime = Date.now()
     const showLoginMessageThreshold: number = 3_000 // ms
     let chromeNetworkErrorCount: number = 0
@@ -94,23 +84,18 @@ export const useDeviceStore = defineStore('device', () => {
     // Set only when no service worker is carrying notifications, so they are never raised twice.
     let inPageNotificationsEnabled: boolean = false
     const { t } = useI18n()
-    // -----------------------------------------------------------------------------------------------------------------
-
-    // Reactive properties ------------------------------------------------
 
     const currentDeviceStatus = shallowRef(new Map<UID, Map<string, ChannelValues>>())
     const loggedIn: Ref<boolean> = ref(false)
     const isDefaultPasswd: Ref<boolean> = ref(true)
     const accessDenied: Ref<boolean> = ref(false)
     const accessDeniedReason: Ref<string> = ref('')
-    // Capped, pre-highlighted log lines (see logLines.ts).
     const logLines: Ref<LogLine[]> = ref([])
-    // One for the whole system. Undefined until loaded.
+    // One for the whole system.
     const amdGpuOverdrive: Ref<AmdGpuOverdriveStatus | undefined> = ref()
     const plugins: Ref<PluginDto[]> = ref([])
     const pluginUiInfo: Ref<Map<string, HasUiDto>> = ref(new Map())
 
-    // Getters ---------------------------------------------------------------------------------------------------------
     function allDevices(): IterableIterator<Device> {
         return devices.values()
     }
@@ -122,7 +107,6 @@ export const useDeviceStore = defineStore('device', () => {
     async function waitAndReload(wait_secs: number = 3): Promise<void> {
         showLoadingOverlay({ text: t('common.restarting') })
         const daemonState = useDaemonState()
-        // make sure daemon has re-connected before reloading
         await waitForDaemon({
             waitSecs: wait_secs,
             isConnected: () => daemonState.connected,
@@ -135,14 +119,12 @@ export const useDeviceStore = defineStore('device', () => {
 
     function reloadUI(force: boolean = false): void {
         if (force && isQtApp()) {
-            // call force refresh in the Qt App, which will clear the cache and reload the UI
+            // Qt's forceRefresh also clears the WebEngine cache.
             // @ts-ignore
             const ipc = window.ipc
             try {
                 ipc.forceRefresh()
             } catch (_) {
-                // This will catch the very first time this logic is used and the Qt app
-                // hasn't been restarted yet. (delete later)
                 console.error(
                     'Could not force refresh the UI. Please restart the desktop application.',
                 )
@@ -218,10 +200,6 @@ export const useDeviceStore = defineStore('device', () => {
         }
     }
 
-    // Private methods ------------------------------------------------
-    /**
-     * Sorts the devices in the DeviceResponseDTO by first type, and then by typeIndex
-     */
     function sortDevices(dto: DeviceResponseDTO): void {
         dto.devices.sort((a, b) => {
             const aTypeOrdinal = Object.values(DeviceType).indexOf(a.type)
@@ -240,14 +218,10 @@ export const useDeviceStore = defineStore('device', () => {
         })
     }
 
-    /**
-     * Sorts channels by channel name
-     */
     function sortChannels(device: Device): void {
         if (device.info?.channels) {
             device.info.channels = new Map<string, ChannelInfo>(
                 [...device.info.channels.entries()].sort(([c1name, c1i], [c2name, c2i]) => {
-                    // sort by channel type first, then by name
                     const channelTypeCompare = getChannelPrio(c1i) - getChannelPrio(c2i)
                     return channelTypeCompare === 0
                         ? c1name.localeCompare(c2name, undefined, {
@@ -270,10 +244,7 @@ export const useDeviceStore = defineStore('device', () => {
         }
     }
 
-    /**
-     * Re-sorts the devices by menuOrder.
-     * This must be called after the settingsStore is loaded.
-     */
+    // Must be called after the settingsStore is loaded.
     function reSortDevicesByMenuOrder(allStatuses: boolean = false): void {
         const settingsStore = useSettingsStore()
         if (settingsStore.menuOrder.length > 0) {
@@ -288,7 +259,6 @@ export const useDeviceStore = defineStore('device', () => {
                 (a: [UID, Device], b: [UID, Device]) => getDeviceIndex(a) - getDeviceIndex(b),
             )
 
-            // Sort channels and temps:
             deviceEntriesToSort.forEach((deviceEntry: [UID, Device]) => {
                 const menuOrderItem = settingsStore.menuOrder.find(
                     (item) => item.id === deviceEntry[0],
@@ -336,8 +306,6 @@ export const useDeviceStore = defineStore('device', () => {
     }
 
     function getChannelPrio(channelInfo: ChannelInfo): number {
-        // freq, power, load, fans, lightings, lcds, others by name only
-        // multiple channels of the same type are sorted by name numerically
         if (channelInfo.speed_options != null) {
             return 11
         } else if (channelInfo.lighting_modes.length > 0) {
@@ -453,7 +421,6 @@ export const useDeviceStore = defineStore('device', () => {
                             resolve(await requestPasswd(++retryCount))
                             return
                         }
-                        // Dialog closed without entering password
                         accessDenied.value = true
                         resolve(false)
                     }, 0)
@@ -463,9 +430,6 @@ export const useDeviceStore = defineStore('device', () => {
     }
 
     function getDaemonAddress(): string {
-        // const defaultAddress: string = isQtApp()
-        //     ? DEFAULT_DAEMON_ADDRESS
-        //     : window.location.hostname
         const defaultAddress: string = window.location.hostname
         return localStorage.getItem(CONFIG_DAEMON_ADDRESS) || defaultAddress
     }
@@ -479,9 +443,6 @@ export const useDeviceStore = defineStore('device', () => {
     }
 
     function getDaemonPort(): number {
-        // const defaultPort: string = isQtApp()
-        //     ? DEFAULT_DAEMON_PORT.toString()
-        //     : window.location.port || (window.location.protocol === 'https:' ? '443' : '80')
         const defaultPort: string =
             window.location.port || (window.location.protocol === 'https:' ? '443' : '80')
         return parseInt(localStorage.getItem(CONFIG_DAEMON_PORT) || defaultPort)
@@ -496,9 +457,6 @@ export const useDeviceStore = defineStore('device', () => {
     }
 
     function getDaemonSslEnabled(): boolean {
-        // const defaultSslEnabled: boolean = isQtApp()
-        //     ? DEFAULT_DAEMON_SSL_ENABLED
-        //     : window.location.protocol === 'https:'
         const defaultSslEnabled: boolean = window.location.protocol === 'https:'
         return localStorage.getItem(CONFIG_DAEMON_SSL_ENABLED) != null
             ? localStorage.getItem(CONFIG_DAEMON_SSL_ENABLED) === 'true'
@@ -521,17 +479,14 @@ export const useDeviceStore = defineStore('device', () => {
         return err.message.includes('network error')
     }
 
-    // Actions -----------------------------------------------------------------------
     async function login(): Promise<boolean> {
         const sessionIsValid = await daemonClient.sessionIsValid()
         if (sessionIsValid) {
             loggedIn.value = true
-            // The daemon's verify-session endpoint guarantees the password is not default
-            // when it returns success, so we trust it over localStorage which may be stale.
+            // A valid session guarantees a non-default password; localStorage may be stale.
             isDefaultPasswd.value = false
             localStorage.setItem('isDefaultPasswd', 'false')
             console.info('Login Session still valid')
-            // Do not show this message on startup:
             if (appAgeMilli() > showLoginMessageThreshold) {
                 toast.add({
                     severity: 'info',
@@ -551,7 +506,6 @@ export const useDeviceStore = defineStore('device', () => {
             isDefaultPasswd.value = true
             localStorage.setItem('isDefaultPasswd', 'true')
             console.info('Login successful')
-            // Do not show this message on startup:
             if (appAgeMilli() > showLoginMessageThreshold) {
                 toast.add({
                     severity: 'info',
@@ -731,7 +685,6 @@ export const useDeviceStore = defineStore('device', () => {
         sortDevices(dto)
         for (const device of dto.devices) {
             if (device.lc_info?.unknown_asetek) {
-                // wait until the Onboarding dialog isn't open without blocking:
                 setTimeout(async () => {
                     const settingsStore = useSettingsStore()
                     while (settingsStore.showOnboarding) {
@@ -802,51 +755,35 @@ export const useDeviceStore = defineStore('device', () => {
         }
     }
 
-    /**
-     * requests and loads all the statuses for each device.
-     */
     async function loadCompleteStatusHistory(): Promise<void> {
         const allStatusesDto = await daemonClient.completeStatusHistory()
         for (const dtoDevice of allStatusesDto.devices) {
-            // not all device UIDs are present locally (composite can be ignored for example)
             if (devices.has(dtoDevice.uid)) {
                 const statuses = devices.get(dtoDevice.uid)!.status_history
-                statuses.length = 0 // clear array if this is a re-sync
-                statuses.push(...dtoDevice.status_history) // shallow copy
+                statuses.length = 0
+                statuses.push(...dtoDevice.status_history)
             }
         }
         updateRecentDeviceStatus()
     }
 
-    /**
-     * Requests the most recent status for all devices and adds it to the current status array.
-     * @return boolean true if only the most recent status was updated. False if all statuses were updated.
-     */
     async function updateStatus(dto: StatusResponseDTO): Promise<boolean> {
         let onlyLatestStatus: boolean = true
         let timeDiffMillis: number = 0
-        // now handled by server side events:
-        // const dto = await daemonClient.recentStatus()
         if (dto.devices.length === 0 || dto.devices[0].status_history.length === 0) {
-            // Since the introduction of SSEs, this shouldn't happen anymore as the
-            // status history is filled, and we're no longer polling for data.
+            // The daemon sends a lagged subscriber an empty tick; this log makes a missed status
+            // delivery visible.
             console.error("Device Statuses are empty, this shouldn't happen anymore.")
-            return onlyLatestStatus // we can't update anything without data
+            return onlyLatestStatus
         }
         if (devices.size > 0) {
-            const device: Device = devices.values().next().value! // get the first device's timestamp
+            const device: Device = devices.values().next().value!
             timeDiffMillis = Math.abs(
                 new Date(device.status.timestamp).getTime() -
                     new Date(dto.devices[0].status_history[0].timestamp).getTime(),
             )
-            // UI Reload use cases:
-            // - Daemon Disconnected (SSE closed - auto SSE retry every second - reload on reconnect)
-            //   - Daemon disconnect is handled below by `daemonState.connected` logic
-            // - App Recently Hidden (doc event - hidden = true, just take a timestamp - start of app suspension)
-            // - App Recently Shown (doc event - hidden = false, if suspended for above the threshold time, reload))
-            //   - App browser suspension is handled near the bottom by watching for the 'visibilitychange' event
-            // - System Sleep (no noticeable event - time difference between last status and current status exceeds threshold (30 seconds) then Reload)
-            //   - System sleep is handled here (no event/time difference):
+            // System sleep raises no event: a gap between status timestamps is the only signal.
+            // Daemon reconnect and browser tab suspension trigger their own reloads.
             if (timeDiffMillis > reloadAfterTimeoutThreshold) {
                 onlyLatestStatus = false
             }
@@ -855,7 +792,6 @@ export const useDeviceStore = defineStore('device', () => {
         if (onlyLatestStatus) {
             sortAllStatusHistory(dto)
             for (const dtoDevice of dto.devices) {
-                // not all device UIDs are present locally (composite can be ignored for example)
                 if (devices.has(dtoDevice.uid)) {
                     const statuses = devices.get(dtoDevice.uid)!.status_history
                     statuses.push(...dtoDevice.status_history)
@@ -866,13 +802,12 @@ export const useDeviceStore = defineStore('device', () => {
         } else {
             const daemonState = useDaemonState()
             if (!daemonState.connected) {
-                // On daemon reconnect a full UI refresh is done.
+                // The reconnect handler reloads the UI.
                 console.info(
                     `[${new Date().toUTCString()}]:\nDevice Statuses are out of sync by ${new Intl.NumberFormat().format(
                         timeDiffMillis,
                     )}ms. Daemon was disconnected, full UI reload incoming.`,
                 )
-                // returning true will prevent a full data request, since the UI will reload anyway:
                 return true
             }
             console.info(
@@ -880,34 +815,13 @@ export const useDeviceStore = defineStore('device', () => {
                     timeDiffMillis,
                 )}ms, reloading all states and statuses.`,
             )
-            // Previously we attempted to only refresh the status data, but there are issues with
-            // array order of the graph and other edge cases when doing this. To avoid having to
-            // handle these edge cases throughout the application, we do a full refresh instead.
-            // This doesn't happen very often, and is pretty fast for the majority of systems.
+            // A full reload, not a status-only resync: a partial refresh broke graph array
+            // order and other edge cases across the app. It is rare and fast.
             reloadUI()
-            // const settingsStore = useSettingsStore()
-            // await settingsStore.loadAlertsAndLogs()
-            // await settingsStore.getActiveModes()
-            // const healthCheck = await health()
-            // daemonState.warnings = healthCheck.details.warnings
-            // daemonState.errors = healthCheck.details.errors
-            // if (daemonState.errors > 0) {
-            //     await daemonState.setStatus(DaemonStatus.ERROR)
-            // } else if (daemonState.warnings > 0) {
-            //     await daemonState.setStatus(DaemonStatus.WARN)
-            // } else {
-            //     await daemonState.setStatus(DaemonStatus.OK)
-            // }
-            // await loadLogs()
-            // await loadCompleteStatusHistory()
         }
         return onlyLatestStatus
     }
 
-    /**
-     * Sorts the status history of all devices so that all consumers have the right order.
-     * @param allStatusesDto
-     */
     function sortAllStatusHistory(allStatusesDto: StatusResponseDTO) {
         const settingsStore = useSettingsStore()
         for (const dtoDevice of allStatusesDto.devices) {
@@ -954,10 +868,9 @@ export const useDeviceStore = defineStore('device', () => {
     }
 
     /**
-     * One connection carrying every daemon event kind. The daemon multiplexes them onto
-     * /sse and tags each with its own event name. Browsers cap concurrent connections per
-     * origin over HTTP/1.1 (6 in Chrome, counted per profile rather than per tab), so one
-     * stream per event kind starved the UI's own REST calls once a second tab was open.
+     * One connection for every event kind. Browsers cap concurrent connections per origin
+     * over HTTP/1.1 (6 in Chrome, per profile rather than per tab), so one stream per event
+     * kind starved the UI's own REST calls once a second tab was open.
      */
     async function updateFromSSE(): Promise<void> {
         const thisStore = useDeviceStore()
@@ -1081,12 +994,11 @@ export const useDeviceStore = defineStore('device', () => {
                     )
                     return
                 case 'notification':
-                    // Only when the service worker is not carrying them for us.
                     if (inPageNotificationsEnabled) showDesktopNotification(data)
                     return
                 default:
-                    // An event kind this client does not know yet. Ignore it rather than
-                    // mis-handling it as a status tick.
+                    // A kind from a newer daemon: ignore it rather than mis-handle it as a
+                    // status tick.
                     console.debug(`Ignoring unknown SSE event: ${eventName}`)
             }
         }
@@ -1106,24 +1018,21 @@ export const useDeviceStore = defineStore('device', () => {
                     await handleEvent(event.event, event.data)
                 },
                 async onclose() {
-                    // attempt to re-establish connection automatically (resume/restart)
                     await daemonState.setConnected(false)
                     thisStore.loggedIn = false
                     chromeNetworkErrorCount = 0
                     await sleep(1000)
                     await startSSE()
                 },
-                // @ts-ignore
                 // changing onerror to async causes spam retry loop
+                // @ts-ignore
                 onerror(err: any) {
                     if (
                         isChromeNetworkError(err) &&
                         chromeNetworkErrorCount < chromeNetworkErrorThreshold
                     ) {
-                        // net::ERR_NETWORK_CHANGED
-                        // https://issues.chromium.org/issues/41465264
-                        // There is an issue with docker and chrome, where chrome interprets
-                        // docker network activity as a network change, and throws a network error.
+                        // net::ERR_NETWORK_CHANGED: Chrome reads Docker network activity as a
+                        // network change. https://issues.chromium.org/issues/41465264
                         console.warn('Chrome Network error. Retrying...')
                         chromeNetworkErrorCount++
                         return
@@ -1157,9 +1066,8 @@ export const useDeviceStore = defineStore('device', () => {
             console.info('Notification permission denied by user.')
             return
         }
-        // Try Service Worker first for background-independent notifications.
-        // Falls back to the page's own stream when SW is unavailable (self-signed SSL,
-        // insecure context, or browser without SW support).
+        // A service worker keeps notifications independent of the page. It is unavailable with
+        // self-signed SSL, an insecure context, or no SW support, hence the in-page fallback.
         // It subscribes to notifications alone: the full stream would push a status tick
         // per second at it forever just to catch the occasional notification.
         const notificationsUrl = `${daemonClient.daemonURL}sse?events=notifications`
@@ -1183,7 +1091,6 @@ export const useDeviceStore = defineStore('device', () => {
                 console.warn('Service Worker registration failed, using in-page fallback:', err)
             }
         }
-        // No worker, so raise notifications from the page's own stream instead.
         inPageNotificationsEnabled = true
         console.info('Handling notifications in-page.')
     }
@@ -1196,7 +1103,6 @@ export const useDeviceStore = defineStore('device', () => {
         shutdown: '/icons/shutdown.png',
     }
 
-    // Raised from the shared /sse stream when no service worker is carrying them.
     function showDesktopNotification(data: string): void {
         try {
             const notification = JSON.parse(data)
@@ -1225,7 +1131,6 @@ export const useDeviceStore = defineStore('device', () => {
                 }
             }
             for (const channel of device.status.channels) {
-                // This gives us both "load" and "speed" channels
                 if (deviceStatuses.has(channel.name)) {
                     deviceStatuses.get(channel.name)!.duty = channel.duty?.toFixed(0)
                     deviceStatuses.get(channel.name)!.rpm = channel.rpm?.toFixed(0)
@@ -1246,10 +1151,9 @@ export const useDeviceStore = defineStore('device', () => {
 
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) {
-            // app suspension starts shortly after this
             appHiddenTimestamp = Date.now()
         } else {
-            // app resume starts when the app has been hidden for a while (a second is too short to suspend)
+            // A brief hide does not suspend the app, so only a long one needs a reload.
             appShownTimestamp = Date.now()
             if (appShownTimestamp - appHiddenTimestamp > reloadAfterShownThreshold) {
                 console.info(`App resumed after ${reloadAfterShownThreshold}ms, reloading UI`)

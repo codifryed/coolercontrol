@@ -3,10 +3,9 @@
 
 //! Async runtime facade.
 //!
-//! Centralizes the runtime entry, task spawning, timers, and shutdown-signal handling behind one
-//! module so the underlying runtime can be swapped without touching call sites. The backend is a
-//! tokio current-thread runtime with a `LocalSet` (`runtime`, `test_runtime`, `spawn`, `sleep`,
-//! `sleep_until`, `interval`, `timeout`, `shutdown_signal`, `log_ignored_driver_override`).
+//! One module for the runtime entry, task spawning, timers and shutdown-signal handling, so the
+//! runtime can be swapped without touching call sites. The backend is a tokio current-thread
+//! runtime with a `LocalSet`.
 //!
 //! Only main-thread code goes through this facade; the sidecar thread uses its own Tokio runtime
 //! directly. Channels (`tokio::sync`) and `CancellationToken` are reactor-agnostic and are used
@@ -16,9 +15,7 @@ pub mod reply;
 mod tokio_rt;
 pub use tokio_rt::*;
 
-/// Runtime-agnostic blocking-join failure (the spawned closure panicked or the join was cancelled).
-/// The backend's native join error is kept as a string so its concrete type never leaks past the
-/// facade. Returned by `spawn_blocking`.
+/// The backend's join error is kept as a string so its concrete type never leaks past the facade.
 #[derive(Debug)]
 pub struct JoinError(String);
 
@@ -36,9 +33,9 @@ impl std::fmt::Display for JoinError {
 
 impl std::error::Error for JoinError {}
 
-/// Lets every other ready task run before the caller continues. This wakes the current task and
-/// returns `Pending` once, which puts it at the back of the run queue without allocating. Unlike
-/// tokio's own, it needs no runtime, so `poll_to_end` can drive it in allocation counts.
+/// Wakes the current task and returns `Pending` once, which puts it at the back of the run queue
+/// without allocating. Unlike tokio's own, it needs no runtime, so `poll_to_end` can drive it in
+/// allocation counts.
 pub async fn yield_now() {
     let mut yielded = false;
     std::future::poll_fn(|cx| {
@@ -53,9 +50,8 @@ pub async fn yield_now() {
     .await;
 }
 
-/// Polls `future` to completion with a waker that does nothing, and counts the polls. For futures
-/// whose only pending points wake themselves, like `yield_now`, so a test can count their
-/// allocations without a runtime, whose own setup allocates.
+/// For futures whose only pending points wake themselves, like `yield_now`, so a test can count
+/// their allocations without a runtime, whose own setup allocates.
 #[cfg(test)]
 pub fn poll_to_end<F: std::future::Future>(future: F) -> (F::Output, u32) {
     let mut future = std::pin::pin!(future);

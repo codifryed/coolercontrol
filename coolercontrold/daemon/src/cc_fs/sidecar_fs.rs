@@ -13,39 +13,31 @@ use anyhow::Result;
 use std::fs::Permissions;
 use std::path::Path;
 
-/// Reads the entire contents of a text file into a UTF-8 encoded string.
 pub async fn read_txt(path: impl AsRef<Path>) -> Result<String> {
     Ok(tokio::fs::read_to_string(path).await?)
 }
 
-/// Writes the given string `txt` to a file at the given `path`.
 pub async fn write_string(path: impl AsRef<Path>, txt: String) -> Result<()> {
     write(path, txt.into_bytes()).await
 }
 
-/// Opens (or creates/truncates) the file at `path` and writes all of `data` to it.
 pub async fn write(path: impl AsRef<Path>, data: Vec<u8>) -> Result<()> {
     tokio::fs::write(path, data).await?;
     Ok(())
 }
 
-/// Recursively creates a directory and all of its missing parent components.
 pub async fn create_dir_all(path: impl AsRef<Path>) -> Result<()> {
     Ok(tokio::fs::create_dir_all(path).await?)
 }
 
-/// Removes a file from the filesystem.
 pub async fn remove_file(path: impl AsRef<Path>) -> Result<()> {
     Ok(tokio::fs::remove_file(path).await?)
 }
 
-/// Sets the permissions for the given path.
 pub async fn set_permissions(path: impl AsRef<Path>, perm: Permissions) -> Result<()> {
     Ok(tokio::fs::set_permissions(path, perm).await?)
 }
 
-/// Replaces the file at `path` with `data` in a file that is private from its first byte.
-///
 /// A write in place keeps the mode of the file it truncates, so a secret written over a
 /// readable file is readable until its mode is set. This writes a private tmp sibling and
 /// renames it over the target, whatever the mode of the file it replaces.
@@ -54,10 +46,7 @@ pub async fn write_private_atomic(path: impl AsRef<Path>, data: Vec<u8>) -> Resu
     tokio::task::spawn_blocking(move || super::write_private_atomic_blocking(&path, &data)).await?
 }
 
-/// Initialize and run a Tokio runtime for tests of sidecar-resident code.
-///
-/// A runtime like the sidecar's, for the auth/session/token tests that exercise these helpers. As
-/// with the other runtimes, tests must run single-threaded (`serial_test`).
+/// A runtime like the sidecar's, for tests of sidecar-resident code.
 #[allow(dead_code)]
 pub fn test_runtime<F: std::future::Future>(future: F) -> F::Output {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -74,10 +63,6 @@ mod tests {
     use std::ops::Not;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    /// Goal: a secret replacing a readable file never sits in that file: the target is a
-    /// new private file, not the old one rewritten. Method: write over a 0644 file and
-    /// check the content, the mode, that the inode changed, and that no tmp is left; then
-    /// write where no file exists.
     #[test]
     fn write_private_atomic_replaces_a_readable_file_with_a_private_one() {
         test_runtime(async {

@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Kit toast: a drop-in replacement for PrimeVue's useToast() rendered by
-// shell/ui/UiToast.vue. Same `.add({ severity, summary, detail, life })` shape
-// so call sites only swap the import path.
+// Drop-in replacement for PrimeVue's useToast(): same
+// `.add({ severity, summary, detail, life })` shape, so call sites only swap the
+// import path.
 import { reactive } from 'vue'
 
 export interface ToastMessage {
@@ -19,10 +19,8 @@ export interface StoredToast extends ToastMessage {
 }
 
 const DEFAULT_LIFE = 3000
-// Errors carry diagnostic text users need time to read and copy, so they get a
-// longer floor. The countdown pauses while the stack is hovered/focused, so
-// this is a minimum rather than a cap; untouched errors still expire, keeping
-// error storms self-clearing.
+// Errors carry diagnostic text users need time to read and copy. A floor, not a
+// cap: untouched errors still expire, keeping error storms self-clearing.
 const ERROR_MIN_LIFE = 10000
 
 const toasts = reactive<StoredToast[]>([])
@@ -65,16 +63,14 @@ const add = (message: ToastMessage): void => {
     let life = message.life ?? DEFAULT_LIFE
     const isError = message.severity === 'error' || message.severity === 'danger'
     if (isError && life > 0) life = Math.max(life, ERROR_MIN_LIFE)
-    // life <= 0 stays sticky (no timer).
     if (life > 0) {
         timers.set(id, { remaining: life, startedAt: Date.now() })
         startTimer(id)
     }
 }
 
-// Freeze every countdown while the stack is hovered or focused so users can
-// read and copy without racing the timer; resume restarts each from the time
-// that was left.
+// Frozen while the stack is hovered or focused, so users can read and copy
+// without racing the timer.
 const pauseAll = (): void => {
     if (paused) return
     paused = true

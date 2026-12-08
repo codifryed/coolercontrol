@@ -12,11 +12,10 @@ export interface TourStep {
 
 export const TOUR_KEY_PREFIX = 'components.onboarding.'
 
-// The one walk, over the navigation rail (the shell's primary nav) plus the
-// header's Modes switcher. Section steps fold in concepts that used to have
-// their own old-shell menu items (profiles/functions -> Cooling,
-// dashboards/alerts -> Monitoring, lighting/LCD/custom sensors -> Devices).
-// The caller drops any anchor the current shell does not render.
+// Section steps fold in concepts that have no rail item of their own
+// (profiles/functions -> Cooling, dashboards/alerts -> Monitoring,
+// lighting/LCD/custom sensors -> Devices). The caller drops any anchor the
+// current shell does not render.
 export const TOUR_STEPS: readonly TourStep[] = Object.freeze([
     // Search leads: the walk opens with the way out of being lost.
     { selector: '#shell-search', key: 'search', placement: 'bottom-start' },

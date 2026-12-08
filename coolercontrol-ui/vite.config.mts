@@ -9,11 +9,9 @@ import vue from '@vitejs/plugin-vue'
 import svgLoader from 'vite-svg-loader'
 import loadVersion from 'vite-plugin-package-version'
 import legacy from '@vitejs/plugin-legacy'
-// https://vitejs.dev/config/
 
-// Emits reflect-metadata as a separate asset and loads it via script src
-// before the module entry, so decorator metadata APIs are available before
-// any bundled code runs. A src tag (not inline) is required by the Qt app's CSP.
+// Loads reflect-metadata before the module entry so decorator metadata exists before
+// any bundled code runs. A src tag, not inline, because the Qt app's CSP requires it.
 function reflectMetadataPlugin(): Plugin {
     const fileName = 'assets/Reflect.js'
     const reflectPath = fileURLToPath(
@@ -49,10 +47,8 @@ function reflectMetadataPlugin(): Plugin {
     }
 }
 
-// Experimental UI features gated to specific branch builds. Each feature lists
-// the git branches it is enabled on, or '*' to enable it on every branch. Any
-// other branch (and builds where the branch cannot be detected) leaves it off,
-// so main and release builds stay clean. Consumed at runtime via src/features.ts.
+// Features listed per git branch, '*' for all. Any other branch is off, so main and
+// release builds stay clean.
 const FEATURE_BRANCHES: Record<string, string[]> = {
     coolingWizard: ['*'],
 }
@@ -81,8 +77,7 @@ function buildFeatureFlags(): Record<string, boolean> {
 
 // The dev server proxies the daemon so the UI and its API share one origin, as they do when
 // the daemon serves the UI. The daemon refuses cookie-authenticated writes from any other
-// origin, and the proxy is how dev passes that check without an exception in the daemon.
-// Everything is proxied except what vite serves itself: its own paths and public/, which is
+// origin, and the proxy passes that check without an exception in the daemon. public/ is
 // read here so a new public file needs no edit.
 const DAEMON_URL = process.env.CC_DAEMON_URL ?? 'http://localhost:11987'
 
@@ -148,8 +143,7 @@ export default defineConfig({
         rollupOptions: {
             // reka-ui bundles its own @vueuse/core whose built output places
             // /* #__PURE__ */ comments where Rolldown flags them as invalid.
-            // It is a third-party artifact we cannot fix, so silence only that
-            // warning for that dependency; our own annotations still warn.
+            // Silenced for that dependency only; our own annotations still warn.
             onLog(level, log, handler) {
                 if (
                     level === 'warn' &&
@@ -170,8 +164,6 @@ export default defineConfig({
             },
             scss: {
                 api: 'modern-compiler',
-                // This is temporary and lots of changes are happening for CC 2.0
-                // silenceDeprecations: ['global-builtin', 'import'],
             },
         },
     },

@@ -1,18 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * Strict allowlist for plugin fetch paths. Anchored, no metacharacters
- * that could escape origin: pathname is /[A-Za-z0-9._~/-]+, an optional
- * query of [A-Za-z0-9._~=&%/-]*, and an optional fragment.
- */
 const PLUGIN_PATH_RE = /^\/[A-Za-z0-9._~/-]*(\?[A-Za-z0-9._~=&%/-]*)?(#[A-Za-z0-9._~/-]*)?$/
 
 /**
- * Validate a plugin fetch path. Returns the sanitized path or null if invalid.
- * Rejects path traversal, protocol-relative paths, backslashes, and any
- * character outside a conservative allowlist. The strict regex bounds the
- * input so the resulting URL cannot redirect off-origin.
+ * The strict allowlist bounds the input so the resulting URL cannot redirect off-origin.
  */
 export function validatePluginFetchPath(path: string): string | null {
     if (typeof path !== 'string' || !PLUGIN_PATH_RE.test(path)) {
@@ -32,12 +24,10 @@ export function validatePluginFetchPath(path: string): string | null {
 }
 
 const ALLOWED_METHODS = new Set(['GET', 'POST'])
+// The daemon's data proxy needs the session cookie and forwards Authorization to the plugin's
+// own server (api/plugins.rs proxy_plugin_data).
 const ALLOWED_HEADER_NAMES = new Set(['content-type', 'authorization'])
 
-/**
- * Build a safe RequestInit from untrusted plugin options.
- * Only allows GET/POST methods, string bodies for POST, and Content-Type/Authorization headers.
- */
 export function buildSafeOptions(options: unknown): RequestInit {
     const safeOptions: RequestInit = { credentials: 'include' }
     if (options == null || typeof options !== 'object') {

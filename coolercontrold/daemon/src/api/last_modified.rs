@@ -21,7 +21,6 @@ use std::sync::LazyLock;
 use std::task::{ready, Context, Poll};
 use tower::Service;
 
-/// When the embedded assets were last modified, from build.rs.
 const ASSETS_MODIFIED_UNIX_SECS: u64 =
     match u64::from_str_radix(env!("CC_ASSETS_MODIFIED_UNIX_SECS"), 10) {
         Ok(unix_secs) => unix_secs,
@@ -39,9 +38,8 @@ pub const ASSETS_ETAG_GZIP: &str = env!("CC_ASSETS_ETAG_GZIP");
 static ASSETS_LAST_MODIFIED: LazyLock<String> =
     LazyLock::new(|| http_date(ASSETS_MODIFIED_UNIX_SECS));
 
-/// Wraps a static file service: each file it serves gets the build's validators, and a
-/// request that already holds them gets a 304. An `If-None-Match` holding the gzip tag
-/// matches too, since only the outer layer knows which coding it sends.
+/// An `If-None-Match` holding the gzip tag matches too, since only the outer layer knows which
+/// coding it sends.
 ///
 /// One pair for every file means any change revalidates all of them, which is cheap: the
 /// hashed bundles are pinned and only a few unhashed files remain. The match is exact, as nginx
@@ -55,9 +53,8 @@ pub struct LastModified<S> {
     inner: S,
     /// Backed by static bytes, so the clone per request copies a pointer.
     date: HeaderValue,
-    /// Static too.
     etag: HeaderValue,
-    /// Static too. Only matched here; api/base.rs sends it.
+    /// Only matched here; api/base.rs sends it.
     gzip_etag: HeaderValue,
 }
 
@@ -126,7 +123,6 @@ where
 }
 
 pin_project! {
-    /// The inner service's future, finished by [`apply_validators`].
     pub struct LastModifiedFuture<F> {
         #[pin]
         inner: F,
@@ -156,13 +152,11 @@ where
     }
 }
 
-/// Whether `request` is a conditional GET or HEAD that holds the current validators. Other
-/// methods ignore the condition, as RFC 9110 specifies.
+/// Only GET and HEAD honor the condition, as RFC 9110 specifies.
 ///
 /// An `If-None-Match` decides alone (RFC 9110 13.2.2), so a pinned date cannot vouch for an
-/// outdated copy. It holds the build when it names any of `etags`, or is `*`, which matches
-/// any current file (RFC 9110 13.1.2): only a 200 becomes a 304, so a missing path is not
-/// matched. Without one, `If-Modified-Since` must be exactly `last_modified`.
+/// outdated copy. `*` matches any current file (RFC 9110 13.1.2): only a 200 becomes a 304, so a
+/// missing path is not matched.
 fn holds_validator<B>(
     request: &Request<B>,
     last_modified: &HeaderValue,
@@ -182,8 +176,7 @@ fn holds_validator<B>(
     headers.get(IF_MODIFIED_SINCE) == Some(last_modified)
 }
 
-/// Whether the `If-None-Match` value `tags` names `etag`, compared weakly as RFC 9110 asks.
-/// A lone `*` names every tag.
+/// Compared weakly, as RFC 9110 asks of `If-None-Match`.
 fn lists_etag(tags: &HeaderValue, etag: &HeaderValue) -> bool {
     if tags.as_bytes().trim_ascii() == b"*" {
         return true;
@@ -194,9 +187,7 @@ fn lists_etag(tags: &HeaderValue, etag: &HeaderValue) -> bool {
     })
 }
 
-/// Adds the validators to a served file, or turns it into a 304 when the client holds them.
-/// Anything but a 200 passes through. The 304 keeps the response's own header map, and its
-/// static body is dropped unread.
+/// The 304 keeps the response's own header map, and its static body is dropped unread.
 fn apply_validators<B>(
     response: Response<B>,
     (last_modified, etag): (HeaderValue, HeaderValue),
@@ -230,7 +221,6 @@ where
     Response::from_parts(parts, Body::empty())
 }
 
-/// `unix_secs` as an HTTP date (IMF-fixdate), such as `Sun, 06 Nov 1994 08:49:37 GMT`.
 fn http_date(unix_secs: u64) -> String {
     assert!(
         unix_secs <= HTTP_DATE_MAX_UNIX_SECS,
@@ -274,7 +264,6 @@ mod tests {
         builder.body(Body::empty()).unwrap()
     }
 
-    /// A GET for `/index.html` carrying `if_none_match` and, optionally, a date.
     fn tagged_request(if_none_match: &str, if_modified_since: Option<&str>) -> Request<Body> {
         let mut request = request(Method::GET, "/index.html", if_modified_since);
         let tags = HeaderValue::from_str(if_none_match).unwrap();
@@ -282,7 +271,6 @@ mod tests {
         request
     }
 
-    /// `request` through a real `ServeDir` over `TEST_ASSETS`, wrapped.
     async fn serve(request: Request<Body>) -> Response<Body> {
         let etags = (TEST_ETAG, TEST_ETAG_GZIP);
         LastModified::with_values(ServeDir::new(&TEST_ASSETS), TEST_LAST_MODIFIED, etags)
@@ -298,8 +286,7 @@ mod tests {
             .to_vec()
     }
 
-    // Goal: the header is a valid IMF-fixdate at both ends of its range. Method: the
-    // example date from RFC 9110, the epoch, and the last representable second.
+    // The example date from RFC 9110, the epoch, and the last representable second.
     #[test]
     fn test_http_date() {
         assert_eq!(http_date(784_111_777), TEST_LAST_MODIFIED);
@@ -310,17 +297,12 @@ mod tests {
         );
     }
 
-    // Goal: negative space for the bound. A year past 9999 cannot fit the format. Method:
-    // format the second after the last representable one and expect the assertion.
     #[test]
     #[should_panic(expected = "four-digit years only")]
     fn test_http_date_rejects_five_digit_years() {
         http_date(HTTP_DATE_MAX_UNIX_SECS + 1);
     }
 
-    // Goal: the production values are the build's time, formatted as a header can carry it,
-    // and its content hash as a quoted strong ETag. Method: compare the build.rs values with
-    // what `LastModified::new` carries.
     #[test]
     fn test_assets_last_modified_is_the_build_time() {
         assert_eq!(*ASSETS_LAST_MODIFIED, http_date(ASSETS_MODIFIED_UNIX_SECS));
@@ -341,9 +323,6 @@ mod tests {
         );
     }
 
-    // Goal: negative space for the constructor. A weak, unquoted or empty tag, a shared tag,
-    // or a date that is not an IMF-fixdate is refused before any request. Method: each bad
-    // value through `with_values`, caught as a panic.
     #[test]
     fn test_with_values_rejects_malformed_validators() {
         let cases = [
@@ -363,8 +342,6 @@ mod tests {
         }
     }
 
-    // Goal: a plain request gets the full body, its content type, and both validators.
-    // Method: an unconditional GET through a real `ServeDir`.
     #[tokio::test]
     async fn test_served_file_carries_last_modified() {
         let response = serve(request(Method::GET, "/index.html", None)).await;
@@ -375,9 +352,6 @@ mod tests {
         assert_eq!(body_bytes(response).await, b"original");
     }
 
-    // Goal: a GET or HEAD that holds the current validator gets an empty 304 that repeats
-    // it and carries no content type. Method: GET and HEAD with the exact date through a
-    // real `ServeDir`.
     #[tokio::test]
     async fn test_matching_validator_is_not_modified() {
         for method in [Method::GET, Method::HEAD] {
@@ -391,9 +365,6 @@ mod tests {
         }
     }
 
-    // Goal: a client holding the current ETag, plain or gzip, gets a 304, and so does `*`.
-    // Method: each tag alone, weak, and inside a list, then `*` bare and padded, each with no
-    // date.
     #[tokio::test]
     async fn test_matching_etag_is_not_modified() {
         for tags in [
@@ -412,10 +383,8 @@ mod tests {
         }
     }
 
-    // Goal: the upgrade under a pinned SOURCE_DATE_EPOCH. The date still matches but the
-    // content changed, so the stale ETag must win and the body be sent. Method: a
-    // mismatching ETag, a prefix of the current one, another coding's tag, and a `*` that is
-    // only part of a tag, each with the matching date.
+    // The upgrade under a pinned SOURCE_DATE_EPOCH: the date still matches but the content
+    // changed, so the stale ETag must win.
     #[tokio::test]
     async fn test_mismatching_etag_overrides_matching_date() {
         for tags in ["\"old\"", "\"0123abc\"", "\"0123abcd-br\"", "\"*\""] {
@@ -426,9 +395,8 @@ mod tests {
         }
     }
 
-    // Goal: anything but an exact match gets the full body. Method: an older date (an
-    // upgrade), a newer one (a downgrade, which a date comparison would wrongly 304), and
-    // garbage.
+    // An older date is an upgrade. A newer one is a downgrade, which a date comparison would
+    // wrongly 304.
     #[tokio::test]
     async fn test_other_validators_get_the_body() {
         for since in [
@@ -443,10 +411,6 @@ mod tests {
         }
     }
 
-    // Goal: only a served file is validated. A 404 and a directory redirect keep their status
-    // and gain no validator, and a method the condition does not apply to is not a 304.
-    // Method: the current date on a missing path, a directory, and a POST, then `*` on the
-    // missing path.
     #[tokio::test]
     async fn test_validator_skips_non_files_and_other_methods() {
         for (path, status) in [
@@ -473,10 +437,7 @@ mod tests {
         assert_ne!(response.status(), StatusCode::NOT_MODIFIED);
     }
 
-    // Goal: the wrapper adds no allocation to the request it wraps, and a 304 costs less than
-    // serving the file. Method: count one request through a bare `ServeDir`, turned into an
-    // axum response as a router would, against the same request wrapped, for a 200 and a 304
-    // by date and by ETag.
+    // The bare `ServeDir` response is turned into an axum response, as a router would.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn test_wrapper_adds_no_allocations() {

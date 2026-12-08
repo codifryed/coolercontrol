@@ -13,11 +13,9 @@ const props = withDefaults(defineProps<{ value?: string; severity?: Severity }>(
     severity: 'primary',
 })
 
-// Themed tokens, not the palette hues. The hues are fixed globals that no theme
-// overrides, so a tag drawn from them keeps one color under every theme and skips the
-// contrast floor `themes.spec.ts` holds the status colors to. On the light themes that
-// gap is visible: `green` stays #00ff7f where `success` darkens to #166534 to stay
-// readable.
+// Themed tokens, not the palette hues: no theme overrides the hues, so they skip
+// the contrast floor `themes.spec.ts` holds status colors to. On light themes
+// `green` stays #00ff7f where `success` darkens to #166534.
 const severities: Record<Severity, string> = {
     primary: 'bg-accent/40',
     secondary: 'bg-border-one',

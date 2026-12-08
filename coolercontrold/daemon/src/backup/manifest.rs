@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The `manifest.toml` written into every backup.
-//!
-//! It makes a backup self-describing: `list` renders it and `restore` reads it
+//! The manifest makes a backup self-describing: `list` renders it and `restore` reads it
 //! to warn on a daemon-version mismatch before overwriting live config.
 
 use std::path::Path;
@@ -14,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::cc_fs;
 
-/// File name of the manifest inside a backup directory.
 pub const MANIFEST_FILE_NAME: &str = "manifest.toml";
 
 /// Bumped only when the manifest schema changes in a non-additive way.
@@ -51,7 +48,6 @@ impl Reason {
     }
 }
 
-/// Metadata describing the contents and origin of a single backup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
     pub format_version: u32,
@@ -86,20 +82,17 @@ impl Manifest {
         }
     }
 
-    /// Renders the manifest as a TOML string.
     pub fn to_toml(&self) -> Result<String> {
         Ok(toml_edit::ser::to_document(self)
             .context("Serializing backup manifest")?
             .to_string())
     }
 
-    /// Parses a manifest from a TOML string.
     pub fn from_toml(contents: &str) -> Result<Self> {
         toml_edit::de::from_str(contents).context("Parsing backup manifest")
     }
 
-    /// Reads the manifest of the backup in `dir`; none when it is missing or
-    /// unreadable.
+    /// `None` when the manifest is missing or unreadable.
     pub async fn read(dir: &Path) -> Option<Self> {
         let contents = cc_fs::read_txt(dir.join(MANIFEST_FILE_NAME)).await.ok()?;
         Self::from_toml(&contents).ok()
@@ -110,9 +103,6 @@ impl Manifest {
 mod tests {
     use super::*;
 
-    /// Goal: a manifest must survive a TOML round-trip byte-for-value so `list`
-    /// and `restore` read back exactly what `backup` wrote. Method: build a
-    /// manifest, render to TOML, parse it back, and assert every field matches.
     #[test]
     fn manifest_round_trips_through_toml() {
         let manifest = Manifest::new(
@@ -133,9 +123,6 @@ mod tests {
         assert_eq!(parsed.files, vec!["config.toml", "alerts.json"]);
     }
 
-    /// Goal: a manifest written before reasons existed still parses, as a manual
-    /// backup, and each reason is stored under its display name. Method: parse a
-    /// reason-less manifest, then render one manifest per reason and read it back.
     #[test]
     fn reason_defaults_to_manual_and_stores_its_name() {
         let old = "format_version = 1\ndaemon_version = \"4.0.0\"\n\

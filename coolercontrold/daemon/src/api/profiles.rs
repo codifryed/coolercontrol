@@ -9,7 +9,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::ops::Not;
 
-/// Retrieves the persisted Profile list
 pub async fn get_all(
     State(AppState { profile_handle, .. }): State<AppState>,
 ) -> Result<Json<ProfilesDto>, CCError> {
@@ -20,7 +19,6 @@ pub async fn get_all(
         .map_err(handle_error)
 }
 
-/// Set the profile order in the array of profiles
 pub async fn save_order(
     State(AppState { profile_handle, .. }): State<AppState>,
     Json(profiles_dto): Json<ProfilesDto>,
@@ -96,13 +94,13 @@ pub fn validate_profile(profile: &Profile) -> Result<(), CCError> {
 
 fn validate_graph(profile: &Profile) -> Result<(), CCError> {
     if profile.function_uid.is_empty() {
-        // A Valid function_uid is verified upon entity creation/update
+        // Only presence here; the actor's `verify_graph_profile` checks that it exists.
         return Err(CCError::UserError {
             msg: "A Graph profile must have a Function".to_string(),
         });
     }
     if profile.temp_source().is_none() {
-        // A Valid temp_source is verified upon entity creation/update
+        // Only presence here; the actor's `verify_graph_profile` checks that it exists.
         return Err(CCError::UserError {
             msg: "A Graph profile must have a Temp Source".to_string(),
         });
@@ -242,8 +240,6 @@ mod tests {
         }
     }
 
-    /// Goal: firmware curves take the steps as sent, so a duty over 100 is refused at the API.
-    /// Method: validate a curve topping out at 100, then one with 101.
     #[test]
     fn a_graph_duty_above_100_is_rejected() {
         assert!(validate_profile(&graph_profile(vec![(20.0, 0), (60.0, 100)])).is_ok());
@@ -253,8 +249,6 @@ mod tests {
         ));
     }
 
-    /// Goal: axis bounds the config loader would clamp are refused, not changed on restart.
-    /// Method: validate the widest allowed bounds, then each bound one step past it.
     #[test]
     fn graph_axis_bounds_must_survive_a_restart() {
         let with_bounds = |min: f64, max: f64| {
@@ -274,8 +268,6 @@ mod tests {
         assert!(with_bounds(0.0, 201.0).is_err());
     }
 
-    /// Goal: offsets the config loader would clamp are refused, not changed on restart.
-    /// Method: validate the extreme allowed steps, then each value one step past its range.
     #[test]
     fn overlay_offsets_must_survive_a_restart() {
         let with_offsets = |offset_profile: Vec<(u8, i8)>| {

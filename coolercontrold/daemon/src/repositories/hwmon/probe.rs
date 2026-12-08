@@ -23,9 +23,6 @@ const _: () = assert!(DETECT_PROBE_PASSES > 0);
 /// needs more than an immediate re-issue to recover.
 const DETECT_PROBE_DELAY: Duration = Duration::from_millis(150);
 
-/// Re-reads an attribute that failed transiently, so one blip cannot cost the channel for the
-/// session. Returns the value, or the last error once the passes are spent.
-///
 /// Gating on `cc_fs::is_transient` is what bounds startup: the ordinary "not readable" errnos are
 /// not transient, so a board full of unreadable attributes pays one read each and no delay.
 pub async fn read_until_ok<T>(path: &Path, mut read: impl AsyncFnMut() -> Result<T>) -> Result<T> {
@@ -60,9 +57,6 @@ mod tests {
         Error::from_raw_os_error(nix::libc::EINTR).into()
     }
 
-    /// Goal: a transient failure must not cost the channel. A dropped channel is gone for the
-    /// session, so the probe has to re-read. Method: fail once, then succeed, asserting both the
-    /// verdict and that it actually re-read.
     #[test]
     fn a_transient_failure_is_re_probed() {
         cc_fs::test_runtime(async {
@@ -85,8 +79,7 @@ mod tests {
         });
     }
 
-    /// Goal: the re-probe must be bounded, or a device that is genuinely gone stalls startup.
-    /// Method: fail every pass and assert the pass count is exactly the budget.
+    /// Unbounded, a device that is genuinely gone would stall startup.
     #[test]
     fn re_probing_is_bounded_by_the_pass_budget() {
         cc_fs::test_runtime(async {
@@ -105,10 +98,6 @@ mod tests {
         });
     }
 
-    /// Goal: this is what keeps startup bounded. An attribute that is simply not readable is the
-    /// common case on a populated board and must cost one read and no delay, not
-    /// `DETECT_PROBE_PASSES` reads spaced by `DETECT_PROBE_DELAY`. Method: fail with ENODATA and
-    /// assert a single pass.
     #[test]
     fn a_non_transient_failure_is_not_re_probed() {
         cc_fs::test_runtime(async {

@@ -54,8 +54,7 @@ echarts.use([
 
 const props = defineProps<{
     profileUID: UID
-    // Optional channel context (set when embedded in a channel page): adds the live Actual duty
-    // line, so the fan's real output can be compared with what this overlay is asking for.
+    // Set on a channel page, to compare the fan's live Actual duty with this overlay's output.
     channelDeviceUID?: string
     channelName?: string
 }>()
@@ -64,8 +63,7 @@ const emit = defineEmits<{
 }>()
 
 const deviceStore = useDeviceStore()
-// The raw state, as the other live charts do: the pinia proxy does not react to the shallowRef
-// the status stream publishes with triggerRef.
+// The pinia proxy does not react to the shallowRef the status stream publishes with triggerRef.
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 const colors = useThemeColorsStore()
@@ -79,9 +77,6 @@ const selectedDuty: Ref<number | undefined> = ref()
 const selectedOffset: Ref<number | undefined> = ref()
 const selectedPointIndex: Ref<number | undefined> = ref()
 const tableDataKey: Ref<number> = ref(0)
-
-//------------------------------------------------------------------------------------------------------------------------------------------
-// User Control Graph
 
 const defaultSymbolSize: number = deviceStore.getREMSize(1.0)
 const defaultSymbolColor: string = colors.themeColors.bg_two
@@ -301,18 +296,15 @@ const option = {
                 width: 6,
                 type: 'solid',
                 shadowColor: undefined,
-                // size of the blur around the line:
                 shadowBlur: 20,
             },
             emphasis: {
-                disabled: true, // won't work anyway with our draggable graphics that lay on top
+                disabled: true, // the draggable graphics on top block it
             },
-            // This is for the symbols that don't have draggable graphics on top, aka the last point
             cursor: 'no-drop',
             data: data,
         },
         {
-            // Invisible wide line for easier click hit detection
             id: 'hit-area',
             type: 'line',
             smooth: 0.0,
@@ -329,7 +321,6 @@ const option = {
             data: data,
         },
         {
-            // this is used as a non-interactable line area style
             id: 'line-area',
             type: 'line',
             smooth: 0.0,
@@ -346,7 +337,7 @@ const option = {
                     0,
                     1,
                     0,
-                    0, // this point is set once graph is rendered
+                    0, // set once the graph is rendered
                     [
                         {
                             offset: 0,
@@ -377,14 +368,12 @@ const option = {
 }
 
 const controlPointMotionForDutyX = (posX: number, selectedPointIndex: number): void => {
-    // We use 1 whole degree of separation between points so point index works perfect:
+    // Points stay at least 1% duty apart, so the index bounds each point's range.
     const minActivePosition = dutyMin + selectedPointIndex
     const maxActivePosition = dutyMax - (data.length - (selectedPointIndex + 1))
     if (selectedPointIndex === 0) {
-        // starting point is horizontally fixed
         posX = minActivePosition
     } else if (selectedPointIndex === data.length - 1) {
-        // final point is horizontally fixed
         posX = maxActivePosition
     }
     if (posX < minActivePosition) {
@@ -393,15 +382,13 @@ const controlPointMotionForDutyX = (posX: number, selectedPointIndex: number): v
         posX = maxActivePosition
     }
     data[selectedPointIndex].value[0] = posX
-    // handle the points above the current point
     for (let i = selectedPointIndex + 1; i < data.length; i++) {
-        const indexDiff = i - selectedPointIndex // index difference = 1% duty difference
+        const indexDiff = i - selectedPointIndex
         const comparisonLimit = posX + indexDiff
         if (data[i].value[0] <= comparisonLimit) {
             data[i].value[0] = comparisonLimit
         }
     }
-    // handle points below the current point
     for (let i = 0; i < selectedPointIndex; i++) {
         const indexDiff = selectedPointIndex - i
         const comparisonLimit = posX - indexDiff
@@ -422,12 +409,7 @@ const controlPointMotionForOffsetY = (posY: number, selectedPointIndex: number):
     emit('changed', collectPoints())
 }
 
-//----------------------------------------------------------------------------------------------------------------------
-// ----- live Base / Target / Actual duties -----
-//
-// Both of these are duties, and this chart's x-axis IS duty, so they are vertical lines on it
-// rather than the horizontal ones the Mix chart draws. The base duty is not drawn: it is the
-// input this curve reads, and a third line made the chart too busy to read.
+// The base duty is not drawn: a third live line made the chart too busy to read.
 
 interface LineValue {
     value: Array<number>
@@ -445,8 +427,6 @@ const tempOf = (tempSource?: { device_uid: string; temp_name: string }): number 
     return temp != null ? Number(temp) : undefined
 }
 
-// What the profile this overlay sits on top of is asking for right now: the input to the curve,
-// and half of the Target below.
 const liveBaseDuty = (): number | undefined => {
     const baseUID = currentProfile.value?.member_profile_uids[0]
     if (baseUID == null) return undefined
@@ -455,8 +435,7 @@ const liveBaseDuty = (): number | undefined => {
     return currentProfileDuty(base, settingsStore.profiles, tempOf)
 }
 
-// The overlay's own output: the base duty plus the offset the edited curve applies to it. Read
-// from the chart's points rather than the saved profile, so the line follows an unsaved edit.
+// Reads the chart's points, not the saved profile, so the line follows an unsaved edit.
 const liveTargetDuty = (baseDuty: number | undefined): number | undefined => {
     if (baseDuty == null) return undefined
     const offsetPoints = data.map((point): [number, number] => [point.value[0], point.value[1]])
@@ -482,7 +461,6 @@ const actualDutyColor = (): string =>
               ?.sensorsAndChannels.get(props.channelName!)?.color
         : undefined) || colors.themeColors.text_color
 
-// A vertical line spanning the offset axis, or empty when the duty is unknown.
 const setVerticalLine = (line: [LineValue, LineValue], duty: number | undefined): void => {
     if (duty == null) {
         line[0].value = []
@@ -496,15 +474,13 @@ const setVerticalLine = (line: [LineValue, LineValue], duty: number | undefined)
 const markData = (duty: number | undefined, offset: number): Array<object> =>
     duty == null ? [] : [{ coord: [duty, offset], value: duty }]
 
-// Where each label is anchored on the offset axis: mirrored near the two ends, far enough in that
-// the text clears the axis lines, far enough out that neither crowds the curve around zero.
+// Mirrored near the offset axis ends: clear of the axis lines and of the curve around zero.
 const TARGET_LABEL_OFFSET = 80
 const ACTUAL_LABEL_OFFSET = -80
 
 const dutyLabel = (key: string) => ({
     position: 'top' as const,
     fontSize: deviceStore.getREMSize(1.0),
-    // Rotated to read up the line it belongs to, like the temp label on a graph profile.
     rotate: 90,
     offset: [0, -2],
     formatter: (params: any): string =>
@@ -513,7 +489,6 @@ const dutyLabel = (key: string) => ({
     shadowBlur: 10,
 })
 
-// Recomputes both lines into their shared arrays and hands back the duties the labels need.
 const currentLiveDuties = (): { target: number | undefined; actual: number | undefined } => {
     const target = liveTargetDuty(liveBaseDuty())
     const actual = liveActualDuty()
@@ -522,8 +497,7 @@ const currentLiveDuties = (): { target: number | undefined; actual: number | und
     return { target, actual }
 }
 
-// Called on every status tick and after any edit to the curve; the series read the same arrays,
-// so a full setOption elsewhere redraws the current values.
+// The series share these arrays, so a full setOption elsewhere also redraws the current values.
 const updateLiveLines = (): void => {
     const { target: targetDuty, actual: actualDuty } = currentLiveDuties()
     controlGraph.value?.setOption({
@@ -542,10 +516,8 @@ const updateLiveLines = (): void => {
     })
 }
 
-// The two live series: Target dashed in the accent (what this profile asks for, before the
-// channel's Function), Actual in the channel's own color. Seeded with the current duties so the
-// lines are there on the first paint: the chart has no option to merge into until vue-echarts
-// commits this one, so a setOption before then has no series to find.
+// Seeded with the current duties so the lines show on first paint: until vue-echarts commits
+// this option, a setOption has no series to find.
 const initialDuties = currentLiveDuties()
 for (const line of [
     {
@@ -587,7 +559,6 @@ for (const line of [
     })
 }
 
-//----------------------------------------------------------------------------------------------------------------------
 const controlGraph = ref<InstanceType<typeof VChart> | null>(null)
 
 const setDutyAndOffsetValues = (dataIndex: number): void => {
@@ -596,7 +567,7 @@ const setDutyAndOffsetValues = (dataIndex: number): void => {
 }
 
 const onPointDragging = (dataIndex: number, posXY: [number, number]): void => {
-    // Point dragging needs to be very fast and efficient. We'll set the points to their allowed positions on drag end
+    // Kept cheap: points snap to their allowed positions on drag end.
     data[dataIndex].value = posXY
     controlGraph.value?.setOption({
         series: [
@@ -608,7 +579,6 @@ const onPointDragging = (dataIndex: number, posXY: [number, number]): void => {
 }
 
 const afterPointDragging = (dataIndex: number, posXY: [number, number]): void => {
-    // what needs to happen AFTER the dragging is done:
     controlPointMotionForDutyX(posXY[0], dataIndex)
     controlPointMotionForOffsetY(posXY[1], dataIndex)
     controlGraph.value?.setOption({
@@ -681,7 +651,7 @@ const createGraphicDataFromPointData = () => {
             shape: {
                 cx: 0,
                 cy: 0,
-                r: selectedSymbolSize / 2 + 3, // a little extra space to make it easier to click
+                r: selectedSymbolSize / 2 + 3, // margin to ease clicking
             },
             cursor: 'grab',
             silent: false,
@@ -689,7 +659,7 @@ const createGraphicDataFromPointData = () => {
             draggable: true,
             ondrag: function (eChartEvent: any) {
                 if (eChartEvent?.event?.buttons !== 1) {
-                    return // only apply on left button press
+                    return
                 }
                 const posXY = (controlGraph.value?.convertFromPixel('grid', [
                     (this as any).x,
@@ -700,10 +670,8 @@ const createGraphicDataFromPointData = () => {
                 this.cursor = 'grabbing'
             },
             onmouseup: function () {
-                // We use 'onmouseup' instead of 'ondragend' here because onmouseup is only triggered in ECharts by the release
-                // of the left mouse button, and ondragend is triggered by both left and right mouse buttons,
-                // causing undesired behavior when deleting a selected point.
-                // NOTE: the button number returned in both functions is 0 (none)
+                // Not ondragend: ECharts fires it for the right button too, which broke deleting a
+                // selected point. Neither handler reports the button (both give 0).
                 const posXY = (controlGraph.value?.convertFromPixel('grid', [
                     (this as any).x,
                     (this as any).y,
@@ -713,7 +681,7 @@ const createGraphicDataFromPointData = () => {
                 this.cursor = 'grab'
             },
             ondragend: function () {
-                // the only real benefit of ondragend, is that it works even when the point has moved out of scope of the graph
+                // Only ondragend fires when the point is dragged outside the graph.
                 const [posX, posY] = (controlGraph.value?.convertFromPixel('grid', [
                     (this as any).x,
                     (this as any).y,
@@ -726,27 +694,26 @@ const createGraphicDataFromPointData = () => {
             },
             onmouseover: function (eChartEvent: any) {
                 if (eChartEvent?.event?.buttons !== 0) {
-                    // EChart button numbers are different. 0=None, 1=Left, 2=Right
-                    return // only react when no buttons are pressed (better drag UX)
+                    // buttons: 0=None, 1=Left, 2=Right
+                    return
                 }
                 dutyOffsetTextWatchStopper()
                 setDutyAndOffsetValues(dataIndex)
-                selectedPointIndex.value = dataIndex // sets the selected point on move over
+                selectedPointIndex.value = dataIndex
                 showTooltip(dataIndex)
                 this.cursor = 'grab'
             },
             onmouseout: function (eChartEvent: any) {
                 if (eChartEvent?.event?.buttons !== 0) {
-                    return // only react when no buttons are pressed (better drag UX)
+                    return
                 }
-                dutyOffsetTextWatchStopper() // make sure we stop and runny watchers before changing the reference
+                dutyOffsetTextWatchStopper()
                 dutyOffsetTextWatchStopper = createWatcherOfDutyOffsetText()
                 hideTooltip()
             },
             z: 100,
         }
     }
-    // clear and push
     graphicData.length = 0
     graphicData.push(
         ...data.map((item, dataIndex) => createGraphicDataForPoint(dataIndex, item.value)),
@@ -754,7 +721,6 @@ const createGraphicDataFromPointData = () => {
 }
 
 const createDraggableGraphics = (): void => {
-    // Add shadow circles (which is not visible) to enable drag.
     createGraphicDataFromPointData()
     controlGraph.value?.setOption({ graphic: graphicData })
     graphicsCreated = true
@@ -772,7 +738,7 @@ const addPointToLine = (params: any) => {
         params.offsetX,
         params.offsetY,
     ]) as [number, number]) ?? [0, 0]
-    // Clamp offset to min/max (with hi-res graphs, sometimes it went out of max bounds)
+    // On hi-res graphs the converted offset can land past the axis bounds.
     posXY[1] = Math.min(Math.max(posXY[1], offsetMin), offsetMax)
     let indexToInsertAt = 1
     for (const [i, point] of data.entries()) {
@@ -788,7 +754,6 @@ const addPointToLine = (params: any) => {
             color: selectedSymbolColor,
         },
     })
-    // best to recreate all the graphics for this
     createGraphicDataFromPointData()
     // @ts-ignore
     option.series[0].data = data
@@ -817,12 +782,11 @@ const addPointToLine = (params: any) => {
         true,
     )
     controlGraph.value?.setOption(option)
-    // select the new point under the cursor:
     dutyOffsetTextWatchStopper()
     setDutyAndOffsetValues(indexToInsertAt)
-    // this needs a bit of time for the graph to refresh before being set correctly:
+    // Deferred until the graph has refreshed, or the selection does not take.
     setTimeout(() => (selectedPointIndex.value = indexToInsertAt), 50)
-    setTimeout(() => showTooltip(indexToInsertAt), 350) // wait until point animation is complete before showing tooltip
+    setTimeout(() => showTooltip(indexToInsertAt), 350) // after the point animation
     updateLiveLines()
     tableDataKey.value++
     emit('changed', collectPoints())
@@ -831,7 +795,7 @@ const addPointToLine = (params: any) => {
 const deletePointFromLine = (params: any) => {
     if (params.componentType !== 'graphic' || params.event?.target?.id == null) {
         if (params.stop) {
-            params.stop() // this stops any context menu from appearing in the graph
+            params.stop() // suppresses the context menu
         }
         return
     }
@@ -841,14 +805,13 @@ const deletePointFromLine = (params: any) => {
     }
     const dataIndexToRemove: number = Number(params.event!.target!.id)
     if (dataIndexToRemove === 0 || dataIndexToRemove === data.length - 1) {
-        return // we don't remove first or last points
+        return
     }
     data.splice(dataIndexToRemove, 1)
-    // best to recreate all the graphics for this
     selectedPointIndex.value = undefined
     hideTooltip()
     createGraphicDataFromPointData()
-    // needed to properly remove the graphic from the graph instance:
+    // Needed to remove the deleted point's graphic from the chart instance.
     // @ts-ignore
     option.series[0].data = data
     // @ts-ignore
@@ -881,14 +844,9 @@ const deletePointFromLine = (params: any) => {
     emit('changed', collectPoints())
 }
 
-//--------------------------------------------------------------------------------------------------
-// Points Table Overlay
-
-// Minimum duty separation between points (1%)
 const MIN_DUTY_SEPARATION = 1
 
-// Points table position, persisted per profile: where the table sits out of the way depends on
-// the shape of that profile's curve.
+// Persisted per profile: where the table sits out of the way depends on that profile's curve.
 const tablePosition = computed({
     get: () => settingsStore.pointsTablePosition(props.profileUID),
     set: (position: OverlayPosition) =>
@@ -899,14 +857,12 @@ const cycleTablePosition = () => {
     tablePosition.value = tablePosition.value === 'top-left' ? 'bottom-right' : 'top-left'
 }
 
-// Select point from table
 const selectPointFromTable = (idx: number): void => {
     dutyOffsetTextWatchStopper()
     selectedPointIndex.value = idx
     setDutyAndOffsetValues(idx)
 }
 
-// Calculate min/max duty for a specific point index (for table editing)
 const getPointDutyMin = (idx: number): number => {
     return dutyMin + idx
 }
@@ -917,7 +873,6 @@ const getPointDutyMax = (idx: number): number => {
     return dutyMax - (data.length - 1 - idx)
 }
 
-// Update point value from table (reuses existing constraint functions)
 const updatePointFromTable = (idx: number, newDuty: number, newOffset: number): void => {
     selectPointFromTable(idx)
     controlPointMotionForDutyX(newDuty, idx)
@@ -939,7 +894,6 @@ const refreshGraphAfterTableEdit = (): void => {
     tableDataKey.value++
 }
 
-// Increment/decrement handlers for table cells
 const incrementPointDuty = (idx: number): void => {
     const newDuty = Math.min(data[idx].value[0] + 1, getPointDutyMax(idx))
     updatePointFromTable(idx, newDuty, data[idx].value[1])
@@ -960,7 +914,6 @@ const decrementPointOffset = (idx: number): void => {
     updatePointFromTable(idx, data[idx].value[0], newOffset)
 }
 
-// Scroll wheel handlers for table cells
 const handleDutyTableScroll = (event: WheelEvent, idx: number): void => {
     event.preventDefault()
     if (event.deltaY < 0) incrementPointDuty(idx)
@@ -973,7 +926,6 @@ const handleOffsetTableScroll = (event: WheelEvent, idx: number): void => {
     else decrementPointOffset(idx)
 }
 
-// Direct input handlers for table cells
 const handleDutyTableInput = (idx: number, value: number | null): void => {
     if (value == null || Number.isNaN(value) || idx === 0 || idx === data.length - 1) return
     const clampedDuty = Math.max(getPointDutyMin(idx), Math.min(value, getPointDutyMax(idx)))
@@ -986,15 +938,14 @@ const handleOffsetTableInput = (idx: number, value: number | null): void => {
     updatePointFromTable(idx, data[idx].value[0], clampedOffset)
 }
 
-// Press-and-hold repeat functionality for increment/decrement buttons
 let repeatTimeout: ReturnType<typeof setTimeout> | null = null
 let repeatInterval: ReturnType<typeof setInterval> | null = null
-const REPEAT_DELAY = 400 // Initial delay before repeat starts (ms)
-const REPEAT_RATE = 75 // Interval between repeats (ms)
+const REPEAT_DELAY = 400 // ms
+const REPEAT_RATE = 75 // ms
 
 const startRepeat = (action: () => void): void => {
     stopRepeat()
-    action() // Execute immediately on press
+    action()
     repeatTimeout = setTimeout(() => {
         repeatInterval = setInterval(action, REPEAT_RATE)
     }, REPEAT_DELAY)
@@ -1011,24 +962,19 @@ const stopRepeat = (): void => {
     }
 }
 
-// Add point after the selected index
 const addPointFromTable = (afterIdx: number): void => {
     if (data.length >= profileMaxLength) return
-    if (afterIdx >= data.length - 1) return // Can't add after last point
+    if (afterIdx >= data.length - 1) return
 
-    // Calculate midpoint between current and next point
     const currentPoint = data[afterIdx].value
     const nextPoint = data[afterIdx + 1].value
 
-    // Ensure minimum duty separation
     const dutyGap = nextPoint[0] - currentPoint[0]
     const requiredGap = MIN_DUTY_SEPARATION * 2
 
-    // If gap is too small, try to make room by moving adjacent points
     if (dutyGap < requiredGap) {
         const deficit = requiredGap - dutyGap
 
-        // Calculate how much room we have to move each point
         let lowerMinDuty: number
         if (afterIdx === 0) {
             lowerMinDuty = dutyMin
@@ -1045,10 +991,8 @@ const addPointFromTable = (afterIdx: number): void => {
         }
         const upperRoom = Math.max(0, upperMaxDuty - nextPoint[0])
 
-        // Check if we have enough total room
-        if (lowerRoom + upperRoom < deficit) return // Can't make enough room
+        if (lowerRoom + upperRoom < deficit) return
 
-        // Move points to make room
         const lowerMove = Math.min(lowerRoom, deficit)
         const upperMove = deficit - lowerMove
         if (lowerMove > 0) currentPoint[0] -= lowerMove
@@ -1100,10 +1044,9 @@ const addPointFromTable = (afterIdx: number): void => {
     emit('changed', collectPoints())
 }
 
-// Remove point at index
 const removePointFromTable = (idx: number): void => {
     if (data.length <= profileMinLength) return
-    if (idx === 0 || idx === data.length - 1) return // Can't remove first/last
+    if (idx === 0 || idx === data.length - 1) return
 
     data.splice(idx, 1)
     selectedPointIndex.value = undefined
@@ -1119,12 +1062,10 @@ const removePointFromTable = (idx: number): void => {
     emit('changed', collectPoints())
 }
 
-// Check if point can be removed
 const canRemovePoint = (idx: number): boolean => {
     return data.length > profileMinLength && idx !== 0 && idx !== data.length - 1
 }
 
-// Check if point can be added after this index
 const canAddPointAfter = (idx: number): boolean => {
     if (data.length >= profileMaxLength) return false
     if (idx >= data.length - 1) return false
@@ -1136,7 +1077,6 @@ const canAddPointAfter = (idx: number): boolean => {
 
     if (dutyGap >= requiredGap) return true
 
-    // Check if we can make room by moving adjacent points
     const deficit = requiredGap - dutyGap
     let lowerMinDuty: number
     if (idx === 0) {
@@ -1156,8 +1096,6 @@ const canAddPointAfter = (idx: number): boolean => {
 
     return lowerRoom + upperRoom >= deficit
 }
-
-//--------------------------------------------------------------------------------------------------
 
 const dutyScrolled = (event: WheelEvent): void => {
     if (selectedDuty.value == null) return
@@ -1180,6 +1118,7 @@ const updateResponsiveGraphHeight = (): void => {
     const controlPanel = document.getElementById('control-panel')
     if (graphEl != null && controlPanel != null) {
         const panelHeight = controlPanel.getBoundingClientRect().height
+        // 56 px is one row of controls; taller means the panel wrapped.
         if (panelHeight > 56) {
             graphEl.style.height = `max(calc(100vh - (${panelHeight}px + 4.5rem)), 20rem)`
         } else {
@@ -1239,17 +1178,13 @@ const updatePosition = (): void => {
     })
 }
 
-// Static anchors inside the plot, like the Graph editor's table. Values were
-// measured against the rendered grid; insets are constant (fixed tick format,
-// rem-scaled fonts and paddings).
+// Measured against the rendered grid; insets stay constant (fixed tick format, rem-scaled fonts
+// and paddings).
 const tablePositionClasses = computed(() => ({
     'left-[8.75rem] top-[3.25rem]': tablePosition.value === 'top-left',
-    // Clears the x-axis name and the last duty label, which sit below and right of the plot area:
-    // the graph editors' 7rem right offset, and enough bottom to stay off the axis line.
+    // Clears the x-axis name and the last duty label below and right of the plot area.
     'bottom-[7rem] right-[7rem]': tablePosition.value === 'bottom-right',
 }))
-
-//----------------------------------------------------------------------------------------------------------------------
 
 const addScrollEventListeners = (): void => {
     // @ts-ignore
@@ -1258,25 +1193,20 @@ const addScrollEventListeners = (): void => {
     document?.querySelector('.offset-input')?.addEventListener('wheel', offsetScrolled)
 }
 
-// Held at module scope so onUnmounted can reach them. The observer is created inside a
-// delayed timeout, so unmounting before it fires would otherwise strand an observer that
-// nothing can ever disconnect.
+// Module scope so onUnmounted can reach them: the observer is created in a delayed timeout, and
+// unmounting before it fires would strand an observer nothing can disconnect.
 let resizeObserver: ResizeObserver | null = null
 let debouncedUpdatePosition: _.DebouncedFunc<() => void> | null = null
-// The drag circles only exist once createDraggableGraphics has run. A
-// position-only update before that asks ECharts to create a graphic with no
-// type, which throws and leaves the layer broken. The shell swaps its whole
-// tree at 768px, so a narrow drag remounts this view and lands in that window
-// on every resize event until the circles are back.
+// A position-only update before createDraggableGraphics asks ECharts to create a graphic with no
+// type, which throws and leaves the layer broken. The shell swaps its whole tree at 768px, so a
+// narrow drag remounts this view and hits that window on every resize until the circles are back.
 let graphicsCreated = false
 let graphicsTimeout: ReturnType<typeof setTimeout> | null = null
 
 onMounted(async () => {
-    // The live lines follow the status stream: Base moves with its temp source, Actual with the
-    // fan. Their first values are already in the option, so nothing is drawn here.
+    // First values are already in the option, so nothing is drawn here.
     watch(rawStore.currentDeviceStatus, () => updateLiveLines())
 
-    // Make sure on selected Point change, that there is only one.
     watch(selectedPointIndex, (dataIndex) => {
         for (const [index, pointData] of data.entries()) {
             if (index === dataIndex) {
@@ -1294,18 +1224,17 @@ onMounted(async () => {
     window.addEventListener('resize', updateResponsiveGraphHeight)
     setTimeout(updateResponsiveGraphHeight)
 
-    // handle the graphics on graph resize & zoom
     controlGraph.value?.chart?.on('dataZoom', updatePosition)
     window.addEventListener('resize', updatePosition)
     addScrollEventListeners()
 
     graphicsTimeout = setTimeout(() => {
-        // debounce because we need to wait for the graph to be rendered
+        // Debounced: positions are only valid once the graph has rendered.
         debouncedUpdatePosition = _.debounce(updatePosition, 200, { leading: false })
         resizeObserver = new ResizeObserver(debouncedUpdatePosition)
         resizeObserver.observe(controlGraph.value?.$el)
-        createDraggableGraphics() // we need to create AFTER the element is visible and rendered
-    }, 500) // due to graph resizing, we really need a substantial delay on creation
+        createDraggableGraphics() // needs the element visible and rendered
+    }, 500) // the graph resizes after mount, so creation needs a long delay
 })
 onUnmounted(() => {
     window.removeEventListener('resize', updateResponsiveGraphHeight)
@@ -1336,7 +1265,6 @@ onUnmounted(() => {
                 @zr:click="addPointToLine"
                 @zr:contextmenu="deletePointFromLine"
             />
-            <!-- Points Table Overlay -->
             <div
                 class="absolute z-10 bg-bg-two/90 border border-border-one rounded-lg shadow-lg max-h-[calc(100vh-6rem)] overflow-y-auto"
                 :class="tablePositionClasses"
@@ -1377,12 +1305,10 @@ onUnmounted(() => {
                             }"
                             @click="selectPointFromTable(idx)"
                         >
-                            <!-- Point Index -->
                             <td class="px-2 py-0.5 text-text-color-secondary">
                                 {{ idx + 1 }}
                             </td>
 
-                            <!-- Duty Cell with +/- buttons -->
                             <td class="pr-2 py-1">
                                 <div
                                     class="flex items-center justify-center gap-0.5"
@@ -1445,7 +1371,6 @@ onUnmounted(() => {
                                 </div>
                             </td>
 
-                            <!-- Offset Cell with +/- buttons -->
                             <td class="pr-2 py-1">
                                 <div
                                     class="flex items-center justify-center gap-0.5"
@@ -1495,7 +1420,6 @@ onUnmounted(() => {
                                 </div>
                             </td>
 
-                            <!-- Action buttons (add/remove) -->
                             <td class="px-1 py-0.5">
                                 <div class="flex gap-0.5 opacity-0 group-hover:opacity-100">
                                     <UiButton
@@ -1535,11 +1459,10 @@ onUnmounted(() => {
 <style scoped lang="scss">
 #control-graph {
     overflow: hidden;
-    // This is adjusted dynamically on resize with js above
+    // Initial value: updateResponsiveGraphHeight overrides it.
     height: max(calc(100vh - 8rem), 20rem);
 }
 
-// Points table inputs: no native number spinners.
 .table-input::-webkit-outer-spin-button,
 .table-input::-webkit-inner-spin-button {
     -webkit-appearance: none;

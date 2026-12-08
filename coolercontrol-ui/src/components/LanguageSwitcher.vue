@@ -47,8 +47,7 @@ const localeOptions = [
     { name: '한국어', code: 'ko' },
 ]
 
-// Named with what it currently resolves to, so the entry is not a mystery and
-// a user can see which language following the system will actually give them.
+// Names what following the system resolves to, so the entry is not a mystery.
 const systemLabel = computed(() => {
     const detected = detectSystemLanguage()
     const name = localeOptions.find((option) => option.code === detected)?.name ?? detected
@@ -105,7 +104,6 @@ function changeLanguage(value: string | undefined) {
             }
         },
         reject: () => {
-            // Canceled, so put the select back on the stored setting.
             currentLanguage.value = settingsStore.language
         },
     })

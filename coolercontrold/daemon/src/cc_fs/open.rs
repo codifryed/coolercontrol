@@ -3,9 +3,6 @@
 
 use std::fs::OpenOptions;
 
-/// Creates a new set of `std::fs::OpenOptions`.
-///
-/// All options are initially set to false.
 pub fn open_options() -> OpenOptions {
     OpenOptions::new()
 }

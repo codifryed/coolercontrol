@@ -5,9 +5,6 @@ import type { UID } from '@/models/Device'
 import { ChannelExtensionNames } from '@/models/SpeedOptions.ts'
 import { plainToInstance, Transform, Type } from 'class-transformer'
 
-/**
- * General settings specific to CoolerControl
- */
 export class CoolerControlSettingsDTO {
     apply_on_boot: boolean = true
     no_init: boolean = false
@@ -24,15 +21,11 @@ export class CoolerControlSettingsDTO {
     debug_logging: boolean = false
 }
 
-/**
- * General settings specific to CoolerControl that affect specific devices
- */
 export class CoolerControlDeviceSettingsDTO {
     uid: UID
     name: string
     disable: boolean = false
 
-    // Specialized settings (extensions) that apply to a specific device.
     extensions: DeviceExtensions = new DeviceExtensions()
 
     // We need a special transformer for this collection mapping to work
@@ -64,39 +57,30 @@ export class CCChannelSettings {
     label?: string
     disabled: boolean = false
 
-    // Specialized settings (extensions) that apply to a specific device channel.
     extension?: ChannelExtensions
 }
 
-// since TS doesn't have the same kind of enum power as Rust, we include all options
+// Flat, with every option: TS has no data-carrying enums like Rust's.
 export class DeviceExtensions {
-    // Whether to enable Direct Access for the liquidctl driver,
-    // which will cause liquidctl to ignore the HWMon kernel driver
+    // Makes liquidctl ignore the hwmon kernel driver.
     direct_access: boolean = false
 
-    // The delay in milliseconds to force between applying settings to this device.
-    // This is to help with communication issues with some devices that may not handle
-    // multiple settings applied in quick succession. (The driver does not always handle this)
+    // Some devices, and not always their drivers, mishandle settings applied in quick succession.
     delay_millis: number = 0
 
-    // Whether a CPU device gets a frequency channel for each of its threads.
     per_thread_freq: boolean = false
 }
 
-// since TS doesn't have the same kind of enum power as Rust, we include all options
+// Flat, with every option: TS has no data-carrying enums like Rust's.
 export class ChannelExtensions {
-    // Whether to use the device channel's internal hardware fan curve functionality.
     auto_hw_curve_enabled?: boolean
 
-    // Whether to use the AMDGPU RDNA3/4 features.
-    // Whether to use the internal HW Curve feature, instead of setting regular
-    // flat curves. Using this reduces functionality.
+    // AMDGPU RDNA3/4: the firmware curve replaces flat curve writes and reduces functionality.
     hw_fan_curve_enabled?: boolean
 }
 
-// The channel must expose a firmware-curve extension AND carry the matching
-// toggle. Each extension has its own flag, so the pairing matters: a stale
-// flag from the other extension does not count.
+// Each extension has its own flag, so the pairing matters: a stale flag from
+// the other extension does not count.
 export function isFirmwareCurveEnabled(
     extensionName: ChannelExtensionNames | undefined,
     extensions: ChannelExtensions | undefined,

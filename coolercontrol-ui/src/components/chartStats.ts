@@ -22,7 +22,6 @@ export function isSyntheticStatus(status: Status): boolean {
     return true
 }
 
-// One chart or table line: a device channel read as one data type.
 export interface LineKey {
     deviceUID: UID
     channelName: string
@@ -49,12 +48,11 @@ export function foldChannelStats(stats: ChannelStats, value: number): void {
     stats.count = newCount
 }
 
-// Everything the stats code needs to know about a data type, so a new type is one entry. The
-// functions take the frequency precision setting: 1 for MHz, 1000 for GHz.
+// The functions take the frequency precision setting: 1 for MHz, 1000 for GHz.
 interface DataTypeStats {
-    // The status field holding the value. Temps are in status.temps, the rest in its channels.
+    // Temps are in status.temps, the rest in its channels.
     statusField: 'temp' | 'duty' | 'rpm' | 'freq' | 'watts'
-    // Where lifetime stats live. Load is a duty on the wire; temps have their own map.
+    // Load is a duty on the wire; temps have their own map.
     statField: ChannelStatField | null
     decimals: (precision: number) => number
     // Jitter is usually a fraction of the value's own resolution, so it gets one more decimal.
@@ -111,7 +109,7 @@ export const DATA_TYPE_STATS: Record<DataType, DataTypeStats> = {
     },
 }
 
-// Folds one device status into the response, as the daemon's record_stats does each tick.
+// Mirrors the daemon's record_stats tick.
 export function foldStatusIntoStats(dto: StatsResponseDTO, deviceUID: UID, status: Status): void {
     let device = dto.devices.find((d) => d.uid === deviceUID)
     if (device == null) {
@@ -135,7 +133,6 @@ export function foldStatusIntoStats(dto: StatsResponseDTO, deviceUID: UID, statu
     }
 }
 
-// The daemon's raw lifetime stats for one line, or undefined when it has none yet.
 export function lifetimeStatsOf(dto: StatsResponseDTO, line: LineKey): ChannelStats | undefined {
     const device = dto.devices.find((d) => d.uid === line.deviceUID)
     if (device == null) return undefined
@@ -150,7 +147,6 @@ export function toDisplayUnits(value: number, dataType: DataType, precision: num
     return dataType === DataType.FREQ ? value / precision : value
 }
 
-// Lifetime stats converted to display units, or null when nothing has been observed.
 export function lifetimeToDisplay(
     stats: ChannelStats | undefined,
     dataType: DataType,
@@ -177,8 +173,6 @@ export function statUnitSuffix(
     return ` ${t(DATA_TYPE_STATS[dataType].unitKey(precision))}`
 }
 
-// ----- window stats: what a time chart currently shows -----
-
 export interface WindowStats {
     min: number
     max: number
@@ -188,9 +182,8 @@ export interface WindowStats {
     jitter: number | null
 }
 
-// Stats over the samples inside [tMin, tMax] that hold a real reading (`valid[i] === 1`), or
-// null when there are none. The arrays are one chart line and its time row, index aligned.
-// Jitter only pairs neighbours that are both readings, so a gap never counts as a jump.
+// The arrays are one chart line and its time row, index aligned. Jitter only pairs neighbours
+// that are both readings, so a gap never counts as a jump.
 export function windowStats(
     time: ArrayLike<number>,
     values: ArrayLike<number>,
@@ -237,7 +230,7 @@ export interface SampleRange {
     last: number
 }
 
-// The first and last times of an ascending time row inside [tMin, tMax], or null when none are.
+// Assumes an ascending time row.
 export function sampleRange(
     time: ArrayLike<number>,
     tMin: number,
@@ -279,12 +272,9 @@ export interface WindowStatsPayload {
     lines: Array<WindowLineStats>
     // The chart's samples inside the x scale's range, which can end between two samples.
     sampleRange: SampleRange | null
-    // The x scale's range in seconds.
     spanSeconds: number
-    // True when the user zoomed in, so the window is the visible range, not the time range.
     zoomed: boolean
-    // Each y scale's current [min, max] in chart units, keyed by scale. Tells whether a limit
-    // line is on the chart.
+    // In chart units; tells whether a limit line is on the chart.
     scaleRanges: Partial<Record<ScaleKey, [number, number]>>
 }
 
@@ -297,8 +287,7 @@ const LINE_DASH: Record<DataType, Array<number>> = {
     [DataType.WATTS]: [6, 3, 2, 6],
 }
 
-// The dash pattern a time chart line is drawn with. A pump's lines other than its speed are
-// dashed like a load.
+// A pump's lines other than its speed are dashed like a load.
 export function lineDash(line: LineKey): Array<number> {
     const isSpeed = line.dataType === DataType.RPM || line.dataType === DataType.FREQ
     if (!isSpeed && line.channelName.toLowerCase().includes('pump')) {

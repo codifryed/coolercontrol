@@ -42,19 +42,12 @@ const deviceStore = useDeviceStore()
 const settingsStore = useSettingsStore()
 const router = useRouter()
 
-// const selectedProfileName: string =
-//     settingsStore.profiles.find((profile) => profile.uid === props.selectedProfileUID)?.name ??
-//     'Unknown'
-// const currentProfileMessage: string = `${t('components.wizards.fanControl.editCurrentProfile')}: "${selectedProfileName}"`
 const currentProfileMessage: string = t('components.wizards.fanControl.editCurrentProfile')
 const profilesLength: number = settingsStore.profiles.length
 
 const selectedFunctionUID: UID =
     settingsStore.profiles.find((profile) => profile.uid === props.selectedProfileUID)
         ?.function_uid ?? '0'
-// const selectedFunctionName: string =
-//     settingsStore.functions.find((fun) => fun.uid === selectedFunctionUID)?.name ?? 'Unknown'
-// const currentFunctionMessage: string = `${t('components.wizards.fanControl.editCurrentFunction')}: "${selectedFunctionName}"`
 const currentFunctionMessage: string = t('components.wizards.fanControl.editCurrentFunction')
 
 const redirectProfileAndClose = () => {
@@ -76,7 +69,6 @@ const resetSettings = async (): Promise<void> => {
     const setting = new DeviceSettingWriteProfileDTO('0')
     await settingsStore.saveDaemonDeviceSettingProfile(props.deviceUID, props.channelName, setting)
     if (!props.isControlView && !props.isControlFlowView) {
-        // Only redirect if we are not on the control view or control flow view
         await router.push({
             name: 'device-speed',
             params: { deviceUID: props.deviceUID, channelName: props.channelName },
@@ -89,8 +81,6 @@ const channelLabel =
     settingsStore.allUIDeviceSettings
         .get(props.deviceUID)
         ?.sensorsAndChannels.get(props.channelName)?.name ?? props.channelName
-
-// Non-controllable channels should never make it to this wizard
 </script>
 
 <template>

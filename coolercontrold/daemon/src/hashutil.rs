@@ -4,7 +4,6 @@
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
-/// Encode a byte slice as a lowercase hex string.
 pub fn to_lower_hex(bytes: &[u8]) -> String {
     bytes
         .iter()
@@ -55,7 +54,7 @@ mod tests {
         assert_eq!(to_lower_hex(&[0xde, 0xad, 0xbe, 0xef]), "deadbeef");
     }
 
-    /// Goal: the fingerprint format is a contract with two other places, the desktop
+    /// The fingerprint format is a contract with two other places, the desktop
     /// app's display and the `tls_pin` file a user edits by hand. Drifting from it would
     /// silently stop pins from matching.
     #[test]

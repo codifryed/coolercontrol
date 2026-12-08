@@ -11,12 +11,11 @@ import { ErrorResponse } from '@/models/ErrorResponse.ts'
 import type { UID } from '@/models/Device.ts'
 
 /**
- * Start / cancel / clear for one channel's calibration, shared by the settings
- * popover panel and the curve dialog so the guards and the wording cannot drift
- * between them.
+ * Shared by the settings popover and the curve dialog so the guards and the
+ * wording cannot drift between them.
  *
- * An Active alert watching the channel makes the daemon reject a sweep, so
- * `blockingAlert` names it and callers disable their start buttons on it.
+ * The daemon rejects a sweep while an Active alert watches the channel, so
+ * callers disable their start buttons on `blockingAlert`.
  * `clear` confirms first: a sweep costs minutes of fan noise to reproduce.
  */
 export function useCalibrationActions(deviceUID: UID, channelName: string) {
@@ -51,7 +50,6 @@ export function useCalibrationActions(deviceUID: UID, channelName: string) {
         return !failed(result, 'components.channelExtensionSettings.calibration.cancelError')
     }
 
-    /** Resolves true only once the user confirmed and the delete succeeded. */
     async function clear(channelLabel: string): Promise<boolean> {
         const confirmed = await new Promise<boolean>((resolve) => {
             confirm.require({

@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Per-channel diagnosis sweep that produces a `Calibration`.
-//! Owns the temporal workflow: pre-flight, snapshot, sweep, classify,
-//! persist, restore. All I/O routes through [`DiagnosisHost`] so the
-//! sweep is testable against a mock; the engine provides the prod impl.
+//! Per-channel diagnosis sweep that produces a `Calibration`. All I/O routes
+//! through [`DiagnosisHost`] so the sweep is testable against a mock.
 
 use super::curve::{
     classify_curve, derive_scalars, Calibration, CurveKind, DerivedScalars, DutySample,
@@ -23,7 +21,6 @@ use std::collections::VecDeque;
 use std::ops::Not;
 use tokio_util::sync::CancellationToken;
 
-/// Tunable parameters for a single diagnosis run.
 #[derive(Debug, Clone)]
 pub struct DiagnosisSettings {
     pub start_temp_max_c: f64,
@@ -47,7 +44,6 @@ pub struct DiagnosisSettings {
     pub saturation_extreme_duty_min: Duty,
     /// Relative tolerance (percent of largest sample in the window).
     pub stability_tolerance_percent: u8,
-    /// Inner busy-wait granularity while watching the status timestamp.
     pub status_poll_interval_ms: u32,
     /// Fraction of `step_settle_cap_ms` to wait for the RPM value to
     /// change after a write before accepting the cache. A timestamp
@@ -77,22 +73,17 @@ impl Default for DiagnosisSettings {
     }
 }
 
-/// Reasons a diagnosis can fail. The API layer maps these onto REST
-/// error codes and `calibration_failed` SSE events.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DiagnosisFailure {
-    /// Pre-flight temperature crossed the gate. `sensor` names the
-    /// hottest reading, which may belong to an unrelated device;
-    /// `others_over_limit` counts additional sensors also over the gate.
+    /// `sensor` names the hottest reading, which may belong to an unrelated
+    /// device; `others_over_limit` counts additional sensors also over the gate.
     PreflightTempTooHigh {
         observed: f64,
         limit: f64,
         sensor: String,
         others_over_limit: usize,
     },
-    /// Temp crossed abort mid-sweep. Channel was zeroed and snapshot
-    /// restored. `sensor` names the hottest reading; `others_over_limit`
-    /// counts additional sensors also over the gate.
+    /// Channel was zeroed and snapshot restored.
     TempAbortedAt {
         observed: f64,
         limit: f64,
@@ -100,23 +91,19 @@ pub enum DiagnosisFailure {
         others_over_limit: usize,
     },
     Cancelled,
-    /// Preflight: an enabled alert is already Active on this channel. The
-    /// alert was not triggered by the sweep, so the fan itself is suspect;
-    /// calibration refuses to run on it.
+    /// An alert already Active before the sweep was not caused by it, so the fan
+    /// itself is suspect and calibration refuses to run.
     BlockedByAlert {
         alert_name: String,
     },
-    /// Hardware write failed; preserves the repo error verbatim.
     WriteFailed(String),
-    /// Restore failed after the sweep. The calibration is kept if
-    /// persistence already happened, discarded otherwise.
+    /// Restore failed after the sweep. The calibration stays in memory
+    /// but the engine does not save it to disk.
     RestoreFailed(String),
     /// Disk persistence failed; snapshot has already been restored.
     PersistFailed(String),
 }
 
-/// Snapshotted channel setting. Captured before the sweep, restored
-/// afterwards (success or fail).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsSnapshot {
     pub device_uid: DeviceUID,
@@ -131,13 +118,11 @@ pub enum SnapshotKind {
     Profile(ProfileUID),
 }
 
-/// Progress event broadcast as `calibration_progress` SSE.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiagnosisProgress {
     pub device_uid: DeviceUID,
     pub channel_name: ChannelName,
     pub phase: DiagnosisPhase,
-    /// 0 at preflight, 100 on `Finalizing`.
     pub percent: u8,
     pub current_duty: Option<Duty>,
     pub current_rpm: Option<RPM>,
@@ -151,10 +136,8 @@ pub enum DiagnosisPhase {
     Finalizing,
 }
 
-/// Hottest temperature across all devices, paired with the identity of
-/// the sensor it came from. Drives the pre-flight gate and mid-sweep
-/// abort; `sensor` names the offending reading (often an unrelated CPU
-/// or GPU) so a temp failure tells the user which sensor to cool.
+/// `sensor` names the offending reading (often an unrelated CPU or GPU) so a
+/// temp failure tells the user which sensor to cool.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HottestTemp {
     pub celsius: f64,
@@ -169,15 +152,11 @@ pub struct HottestTemp {
     pub over_limit_count: usize,
 }
 
-/// Actionable note appended to every temp-gate failure. Covers both a
-/// genuinely warm system and the common case of a faulty board sensor
-/// that reads high and blocks calibration until it is disabled.
+/// Covers both a genuinely warm system and the common case of a faulty board
+/// sensor that reads high and blocks calibration until it is disabled.
 pub const CALIBRATION_TEMP_HINT: &str =
     "Disable inaccurate sensors or let the system cool, then retry.";
 
-/// Trailing clause naming how many other sensors are over the gate.
-/// Empty when the hottest sensor is the only one over the limit, so the
-/// message stays short in the common single-sensor case.
 #[must_use]
 pub fn others_over_limit_note(others_over_limit: usize) -> String {
     match others_over_limit {
@@ -187,54 +166,42 @@ pub fn others_over_limit_note(others_over_limit: usize) -> String {
     }
 }
 
-/// I/O dependencies for the diagnoser. Engine provides the prod impl;
-/// tests provide mocks with synthetic curves and no-op sleeps.
 #[async_trait(?Send)]
 pub trait DiagnosisHost {
     async fn current_rpm(&self, device_uid: &UID, channel_name: &str) -> Option<RPM>;
 
-    /// Watched by the settle loop to confirm a fresh cache refresh
-    /// landed before sampling RPM. Returns `None` until the first
-    /// status arrives.
+    /// `None` until the first status arrives.
     async fn latest_status_timestamp_ms(&self, device_uid: &UID) -> Option<i64>;
 
     /// Per-step settle cap. Should be `write_timeout + read_timeout`
     /// so a step never waits longer than the daemon's own I/O budget.
     fn step_settle_cap_ms(&self, device_uid: &UID) -> u32;
 
-    /// Status-cache poll period for the device's repository. Used by
-    /// `measure_settled_kick_duration` to bucket the calibrated
-    /// `kick_duration_ms` to a multiple of the poll period so
-    /// identical-model fans land on the same value despite cache-
-    /// alignment jitter. Default of 1 s matches the daemon's typical
-    /// `poll_rate`; the prod impl reads the live setting.
+    /// Buckets the calibrated `kick_duration_ms` to a multiple of the poll
+    /// period, so identical-model fans land on the same value despite
+    /// cache-alignment jitter. The 1 s default matches the daemon's typical
+    /// `poll_rate`.
     fn poll_period_ms(&self, _device_uid: &UID) -> u32 {
         1000
     }
 
-    /// Enable manual (direct duty) control on the channel before the
-    /// sweep writes any duty. On hwmon this sets `pwm_enable=1`; a
-    /// board left in automatic mode (every channel Unmanaged, so the
-    /// firmware drives its own fan curve) rejects or ignores raw duty
-    /// writes on some drivers until then. Non-controllable device
-    /// types treat this as a no-op.
+    /// On hwmon this sets `pwm_enable=1`; a board left in automatic mode (every
+    /// channel Unmanaged, so the firmware drives its own fan curve) rejects or
+    /// ignores raw duty writes on some drivers until then. A no-op for
+    /// non-controllable device types.
     async fn enter_manual_control(&self, device_uid: &UID, channel_name: &str) -> Result<()>;
 
     /// Writes raw duty, bypassing dispatch (channel is `under_diagnosis`).
     async fn write_raw_duty(&self, device_uid: &UID, channel_name: &str, duty: Duty) -> Result<()>;
 
-    /// Lowest non-zero duty the channel can actually be driven at.
-    /// Duties in `1..floor` are clamped up by the driver or firmware, so
-    /// the sweep skips that band instead of sampling one operating point
-    /// a dozen times. Default `0` means "no floor", which reproduces the
-    /// pre-floor duty sequences exactly.
+    /// Lowest non-zero duty the channel can be driven at. Duties in `1..floor`
+    /// are clamped up by the driver or firmware, so the sweep skips that band
+    /// instead of sampling one operating point a dozen times. `0` means no floor.
     fn duty_floor(&self, _device_uid: &UID, _channel_name: &str) -> Duty {
         0
     }
 
-    /// Hottest temp across all devices with the offending sensor's
-    /// identity, plus how many sensors are at or above `limit_celsius`.
-    /// Drives the pre-flight gate and mid-sweep abort.
+    /// Also counts how many sensors are at or above `limit_celsius`.
     async fn hottest_temp(&self, limit_celsius: f64) -> HottestTemp;
 
     fn snapshot_setting(&self, device_uid: &UID, channel_name: &str) -> SettingsSnapshot;
@@ -248,12 +215,9 @@ pub trait DiagnosisHost {
     fn emit_progress(&self, _progress: DiagnosisProgress) {}
 }
 
-/// Run a single calibration diagnosis on `(device_uid, channel_name)`.
-/// On success the produced `Calibration` is inserted in-memory and
-/// returned; the caller flushes via `store.save_to_disk()` if desired
-/// (keeps the diagnoser free of filesystem deps for tests). On any
-/// failure the snapshotted setting is restored and `under_diagnosis`
-/// is cleared.
+/// Inserts the `Calibration` in-memory only; the caller flushes via
+/// `store.save_to_disk()`, which keeps the diagnoser free of filesystem deps
+/// for tests.
 pub async fn run_diagnosis<H: DiagnosisHost + ?Sized>(
     state: &FanStateMap,
     store: &CalibrationStore,
@@ -267,15 +231,10 @@ pub async fn run_diagnosis<H: DiagnosisHost + ?Sized>(
     run_preflight(host, settings, &device_uid, &channel_name).await?;
 
     let snapshot = host.snapshot_setting(&device_uid, &channel_name);
-    // Reset FanState to Off so a stale Kicking timer can't write the
-    // prior sustain over the sweep, and so the post-sweep restore
-    // dispatches a fresh kick under the new mapping.
     state.begin_diagnosis(key.clone());
 
-    // Enable manual control before any duty write. A channel left in
-    // automatic mode (all channels Unmanaged) rejects or ignores raw
-    // duty writes on some drivers. The post-sweep restore returns the
-    // channel to its prior mode. Failure here aborts before the sweep.
+    // Before any duty write: a channel left in automatic mode rejects or
+    // ignores raw duty writes on some drivers.
     if let Err(err) = host.enter_manual_control(&device_uid, &channel_name).await {
         state.set_under_diagnosis(key, false);
         let _ = host.restore_setting(&snapshot).await;
@@ -418,9 +377,8 @@ async fn run_preflight<H: DiagnosisHost + ?Sized>(
     Ok(())
 }
 
-/// Emit the final progress event, clear `under_diagnosis` BEFORE restore
-/// (so the restore path's dispatch isn't no-op'd), persist the new
-/// calibration in-memory, then surface any restore error.
+/// Clears `under_diagnosis` BEFORE restore, or the restore path's dispatch
+/// would be skipped.
 #[allow(clippy::too_many_arguments)]
 async fn finalize_diagnosis<H: DiagnosisHost + ?Sized>(
     host: &H,
@@ -494,8 +452,6 @@ fn build_calibration(
     }
 }
 
-/// Assembles the record for a sweep that produced usable scalars.
-///
 /// A record rejected by `derive_warnings` still persists, as `Stepped`
 /// carrying the warning, so the popover can explain why the channel is
 /// back to passthrough after a reload.
@@ -552,30 +508,19 @@ fn build_smooth_calibration(
 /// even higher duty that spins up faster.
 const KICK_MEASUREMENT_TRUE_DUTY: Duty = 1;
 
-/// Measure how long the dispatcher must hold the actual kick duty
-/// (as `true_to_device_smooth` would compute it for the worst-case
-/// low true-duty) before the fan settles into a stable RPM band. The
-/// dispatcher then drops to the calibrated sustain. Returns a value
-/// bucketed to the device's poll-period so identical-model fans land
-/// on the same calibrated `kick_duration` regardless of cache-tick
-/// alignment.
+/// Measures how long the dispatcher must hold its worst-case kick duty before
+/// the fan settles into a stable RPM band. The result is bucketed up to the
+/// next multiple of the device poll period, plus one period of safety, so
+/// identical-model fans land on the same `kick_duration` regardless of
+/// cache-tick alignment.
 ///
-/// Steps:
-/// 1. Build a provisional `Calibration` from the sweep data and
-///    force `kick_boost_override = Some(true)` so the test mirrors
-///    the worst-case (largest) kick the dispatcher will write.
-/// 2. Compute the dispatcher's `mapped.kick` for `KICK_MEASUREMENT_TRUE_DUTY`.
-/// 3. Stop the fan, sleep, then write the computed kick duty.
-/// 4. Watch the status cache until the RPM both crosses `start_rpm_min`
-///    AND stabilizes within the diagnoser's relaxed tolerance window
-///    (the mid-sweep non-extreme value). The kick measurement only
-///    needs to know the fan is past its spin-up transient, so we do
-///    not pay the tight-extremes cost here; firmware-kick fans dither
-///    20-30 RPM at the kick duty and would otherwise inflate the
-///    measured time-to-stable for no dispatch benefit.
-/// 5. Bucket the elapsed time up to the next multiple of the device
-///    poll period, plus one extra period of safety, clamped to
-///    `[poll_period, cap_ms]`.
+/// `kick_boost_override` is forced on so the measurement mirrors the largest
+/// kick the dispatcher will write.
+///
+/// Stability uses the relaxed mid-sweep tolerance: the measurement only needs
+/// the fan past its spin-up transient, and firmware-kick fans dither 20-30 RPM
+/// at the kick duty, which the tight tolerance would turn into an inflated
+/// time-to-stable for no dispatch benefit.
 async fn measure_settled_kick_duration<H>(
     host: &H,
     settings: &DiagnosisSettings,
@@ -632,12 +577,11 @@ where
                 .current_rpm(device_uid, channel_name)
                 .await
                 .unwrap_or(0);
-            // Gate on `start_rpm_min` so "stably at 0 RPM" never
-            // satisfies the exit (a broken tach or never-spinning fan
-            // must time out at cap_ms instead of returning a tiny
-            // duration). Below the threshold we don't push the sample,
-            // so the stability window stays free of "fan not yet
-            // spinning" noise.
+            // Gated on `start_rpm_min` so "stably at 0 RPM" never satisfies
+            // the exit: a broken tach or never-spinning fan must time out at
+            // cap_ms instead of returning a tiny duration. Samples below the
+            // threshold are not pushed, keeping "not yet spinning" noise out
+            // of the window.
             if rpm >= settings.start_rpm_min
                 && push_and_check_stable(
                     &mut window,
@@ -661,10 +605,8 @@ where
     Ok(cap_ms)
 }
 
-/// Up-sweep then down-sweep, returning both curves and the down-sweep
-/// stability flags. Mid-sweep failures short-circuit; the caller still
-/// restores the snapshot. Down-sweep is skipped when the up-curve
-/// never crossed `start_rpm_min` (the passthrough + `NoTachometer` path).
+/// The down-sweep is skipped when the up-curve never crossed `start_rpm_min`
+/// (the passthrough + `NoTachometer` path).
 async fn perform_sweep<H>(
     host: &H,
     settings: &DiagnosisSettings,
@@ -707,11 +649,9 @@ where
     Ok((up_curve, down_curve, down_stable))
 }
 
-/// Next duty on the up-sweep, `None` once 100 has been sampled. From 0
-/// the sweep jumps straight to `duty_floor`: the band below it is
+/// From 0 the sweep jumps straight to `duty_floor`: the band below it is
 /// clamped up by the driver, so sampling it would re-measure the floor's
-/// operating point a dozen times. A floor of 0 reduces to the plain
-/// dense step, which is the pre-floor behavior.
+/// operating point a dozen times.
 fn next_up_duty(duty: Duty, duty_floor: Duty) -> Option<Duty> {
     if duty >= 100 {
         return None;
@@ -727,13 +667,9 @@ fn next_up_duty(duty: Duty, duty_floor: Duty) -> Option<Duty> {
     Some(duty.saturating_add(step).min(100))
 }
 
-/// Up-sweep: dense (2%) steps below `UP_SWEEP_DENSE_RANGE_END_DUTY`,
-/// sparse (5%) above, returning a sample list ascending from duty 0
-/// to 100. The first non-zero step pauses for `kick_duration_default_ms`
-/// so firmware kicks decay before sampling. Aborts early once duty
-/// reaches `UNRESPONSIVE_ABORT_DUTY` without any sample crossing
-/// `start_rpm_min`: the partial list signals the abort to
-/// `perform_sweep` which then skips the down-sweep.
+/// Aborts once duty reaches `UNRESPONSIVE_ABORT_DUTY` with no sample crossing
+/// `start_rpm_min`; the partial list tells `perform_sweep` to skip the
+/// down-sweep.
 async fn perform_up_sweep<H>(
     host: &H,
     settings: &DiagnosisSettings,
@@ -755,9 +691,8 @@ where
             "up-sweep sample bound"
         );
         let in_dense = duty < UP_SWEEP_DENSE_RANGE_END_DUTY;
-        // First non-zero step on a firmware-kick fan: the kick fires
-        // when duty leaves 0%, spiking RPM well above the steady-state.
-        // Sleep post-write inside sweep_step so the kick has time to
+        // On a firmware-kick fan the kick fires when duty leaves 0%, spiking
+        // RPM well above the steady-state. The extra post-write sleep lets it
         // decay before settle_and_sample's stability window starts.
         let extra_post_write_settle_ms = if first_non_zero_duty == Some(duty) {
             settings.kick_decay_settle_ms
@@ -791,11 +726,9 @@ where
     Ok(samples)
 }
 
-/// Next duty on the down-sweep, `None` once 0 has been sampled. The
-/// walk lands exactly on `duty_floor` before dropping to 0, since the
-/// floor is the sample that becomes the sustain floor and the band below
-/// it is unreachable. A floor of 0 reduces to the plain decrement, which
-/// is the pre-floor behavior.
+/// The walk lands exactly on `duty_floor` before dropping to 0: the floor is
+/// the sample that becomes the sustain floor, and the band below it is
+/// unreachable.
 fn next_down_duty(duty: Duty, zone_top: Duty, duty_floor: Duty) -> Option<Duty> {
     if duty == 0 {
         return None;
@@ -811,11 +744,8 @@ fn next_down_duty(duty: Duty, zone_top: Duty, duty_floor: Duty) -> Option<Duty> 
     Some(duty.saturating_sub(step).max(duty_floor))
 }
 
-/// Down-sweep: sparse 5% steps from 100 to `kick_in_duty +
-/// KICK_ZONE_BUFFER_PERCENT`, dense 2% steps below. Samples and parallel
-/// stability flags both returned ascending. Cap-exhausted (unstable)
-/// samples mark firmware-kick oscillation; the sustain floor must sit
-/// above them (see `derive_min_stable_duty`).
+/// Cap-exhausted (unstable) samples mark firmware-kick oscillation; the
+/// sustain floor must sit above them (see `derive_min_stable_duty`).
 async fn perform_down_sweep<H>(
     host: &H,
     settings: &DiagnosisSettings,
@@ -861,10 +791,6 @@ where
     Ok(sample_pairs.into_iter().unzip())
 }
 
-/// One step of the sweep: write `duty`, adaptively settle, return the
-/// stabilized RPM. `extra_post_write_settle_ms` adds a wait after the
-/// write, before settle starts, so firmware-kick transients can decay
-/// without polluting the stability window.
 async fn sweep_step<H>(
     host: &H,
     settings: &DiagnosisSettings,
@@ -882,9 +808,9 @@ where
     if cancellation.is_cancelled() {
         return Err(DiagnosisFailure::Cancelled);
     }
-    // Snapshot the cached RPM before issuing the write. The settle
-    // loop uses this to confirm a fresh post-write read has landed
-    // (the value must change, not just the status timestamp).
+    // The settle loop compares against the pre-write RPM to confirm a fresh
+    // post-write read landed: the value must change, not just the status
+    // timestamp.
     let pre_write_rpm = host
         .current_rpm(device_uid, channel_name)
         .await
@@ -896,11 +822,9 @@ where
         host.sleep_millis(extra_post_write_settle_ms).await;
     }
 
-    // Tight tolerance for any 2%-step (dense) region: ramp-up from
-    // rest and kick-in zone on the down-sweep both need more careful
-    // stabilization than the middle of the range. Also pin the
-    // saturation tail (duty >= saturation_extreme_duty_min) to the
-    // tight tolerance, matching the prior fixed-index behavior.
+    // Dense (2%) regions need tighter stabilization than the middle of the
+    // range: ramp-up from rest and the kick-in zone on the down-sweep. The
+    // saturation tail gets the same tight tolerance.
     let is_extreme = in_dense || duty >= settings.saturation_extreme_duty_min;
     let abs_tolerance_rpm = if is_extreme {
         settings.stability_tolerance_rpm_extremes
@@ -938,10 +862,6 @@ where
     Ok((rpm, was_stable))
 }
 
-/// Adaptive per-step settle. Sleeps `min_settle_ms`, then samples on
-/// each status-refresh tick and declares stable when the window
-/// agrees within tolerance. Caps at `step_settle_cap_ms`; on cap,
-/// returns the median of whatever the window holds.
 async fn settle_and_sample<H: DiagnosisHost + ?Sized>(
     host: &H,
     settings: &DiagnosisSettings,
@@ -1000,8 +920,8 @@ async fn settle_and_sample<H: DiagnosisHost + ?Sized>(
             }
         }
         if waited_ms >= cap_ms {
-            // Cap exhausted. `was_stable = false` lifts the sustain
-            // floor in `derive_min_stable_duty`.
+            // `was_stable = false` lifts the sustain floor in
+            // `derive_min_stable_duty`.
             if window.is_empty() {
                 window.push_back(rpm);
             }
@@ -1051,8 +971,6 @@ fn push_and_check_stable(
     window.len() == window_size && is_stable(window, abs_tolerance_rpm, pct_tolerance)
 }
 
-/// Wait until the host's status timestamp advances or `cap_ms` elapses.
-/// Cancellation surfaces immediately as `Cancelled`.
 async fn wait_for_fresh_status<H: DiagnosisHost + ?Sized>(
     host: &H,
     settings: &DiagnosisSettings,
@@ -1079,7 +997,8 @@ async fn wait_for_fresh_status<H: DiagnosisHost + ?Sized>(
     }
 }
 
-/// Window agreement within `max(abs_tolerance, pct_tolerance%)`.
+/// The absolute tolerance covers low RPM, where the percent rounds to
+/// almost nothing; the percent covers high RPM.
 fn is_stable(window: &VecDeque<RPM>, abs_tolerance_rpm: RPM, pct_tolerance: u8) -> bool {
     let Some(&max) = window.iter().max() else {
         return false;
@@ -1095,8 +1014,8 @@ fn is_stable(window: &VecDeque<RPM>, abs_tolerance_rpm: RPM, pct_tolerance: u8) 
     spread <= tolerance
 }
 
-/// Median of the window. The window is small (default 3), so sorting
-/// a clone is the simplest correct approach.
+/// The window is small (default 3), so sorting a clone is the simplest
+/// correct approach.
 fn median_of(window: &VecDeque<RPM>) -> RPM {
     if window.is_empty() {
         return 0;
@@ -1106,12 +1025,9 @@ fn median_of(window: &VecDeque<RPM>) -> RPM {
     buf[buf.len() / 2]
 }
 
-/// Map a sweep step to a 0..=100 percent based on the current duty.
-/// Duty progress is the only thing that monotonically advances across
-/// a variable-resolution sweep (sample count is data-dependent), so we
-/// use it as the progress signal. Up-sweep climbs duty 0 -> 100 (mapped
-/// to percent 0 -> 50); down-sweep walks duty 100 -> 0 (mapped to
-/// percent 50 -> 100).
+/// Duty is the only thing that advances monotonically across a
+/// variable-resolution sweep (sample count is data-dependent). The up-sweep
+/// maps to percent 0 -> 50, the down-sweep to 50 -> 100.
 fn progress_percent(phase: DiagnosisPhase, duty: Duty) -> u8 {
     let duty_u32 = u32::from(duty);
     let percent = match phase {
@@ -1151,17 +1067,11 @@ mod tests {
         // that has not yet refreshed after a duty write.
         stale_reads_remaining: Cell<usize>,
         stale_rpm: Cell<RPM>,
-        // Records each enter_manual_control call and the step_counter at
-        // call time, so tests can assert manual control was entered
-        // before any duty write. `fail_manual_control` forces the call
-        // to error, exercising the abort-and-restore path.
+        // `step_at_manual_control` is the step_counter at call time, so tests can
+        // assert manual control was entered before any duty write.
         manual_control_calls: RefCell<Vec<(String, String)>>,
         step_at_manual_control: Cell<Option<usize>>,
         fail_manual_control: Cell<bool>,
-        // Lowest non-zero duty the sweep is told it can reach.
-        // Swings `current_rpm` by +/- `unstable_swing_rpm` on alternating
-        // reads while the written duty is below `unstable_below_duty`, so
-        // the settle window never agrees and the step is flagged unstable.
         duty_floor: Cell<Duty>,
         unstable_below_duty: Cell<Duty>,
         unstable_swing_rpm: Cell<RPM>,
@@ -1173,9 +1083,8 @@ mod tests {
 
     impl MockHost {
         fn new() -> Self {
-            // step_cap_ms sized to ride out 5+ stale reads at the new
-            // longer min_settle_ms. `fresh_read_cap` is 50% of cap, so
-            // 2500 ms keeps the stale-fallback from firing prematurely.
+            // step_cap_ms rides out 5+ stale reads: `fresh_read_cap` is 50% of
+            // cap, so 2500 ms keeps the stale fallback from firing prematurely.
             Self {
                 rpm_for_duty: RefCell::new(std::collections::HashMap::new()),
                 duty_writes: RefCell::new(Vec::new()),
@@ -1203,19 +1112,12 @@ mod tests {
             }
         }
 
-        /// Force the next `count` `current_rpm` calls to return `value`,
-        /// simulating a cache that has not refreshed since a duty write.
-        /// After `count` calls, normal `rpm_for_duty` lookup resumes.
         fn with_stale_reads(self, count: usize, value: RPM) -> Self {
             self.stale_reads_remaining.set(count);
             self.stale_rpm.set(value);
             self
         }
 
-        /// Configure the host to map device-duty -> RPM linearly: RPM
-        /// = 20 * duty, so duty 0 -> 0 RPM and duty 100 -> 2000 RPM.
-        /// Populates every duty in 0..=100 since the new sweep visits
-        /// 2%-step values too.
         fn with_smooth_fan(self) -> Self {
             for duty in 0u8..=100 {
                 self.rpm_for_duty
@@ -1225,8 +1127,6 @@ mod tests {
             self
         }
 
-        /// Configure the host as a stepped fan with three RPM
-        /// plateaus by duty percentage.
         fn with_stepped_fan(self) -> Self {
             for duty in 0u8..=100 {
                 let rpm = if duty < 25 {
@@ -1241,10 +1141,8 @@ mod tests {
             self
         }
 
-        /// Configure a fan behind a hardware duty clamp, RDNA3-style:
-        /// duty 0 is truly off (Zero RPM), and every non-zero duty below
-        /// `floor` is driven at `floor` instead. Reports `floor` to the
-        /// sweep so it can skip the clamped band.
+        /// RDNA3-style hardware duty clamp: duty 0 is truly off (Zero RPM), and
+        /// every non-zero duty below `floor` is driven at `floor`.
         fn with_clamped_fan(self, floor: Duty) -> Self {
             self.duty_floor.set(floor);
             for duty in 0u8..=100 {
@@ -1256,20 +1154,16 @@ mod tests {
             self
         }
 
-        /// Make every read below `below_duty` swing by `swing_rpm` around
-        /// the true value on alternating calls, so the settle window never
-        /// converges and the step returns `was_stable = false`. Models a
-        /// tach whose readings are unreliable, which is what
-        /// `derive_min_stable_duty` reads as an oscillating fan.
+        /// Reads below `below_duty` swing by `swing_rpm` on alternating calls, so
+        /// the settle window never converges and the step returns
+        /// `was_stable = false`: the unreliable tach `derive_min_stable_duty`
+        /// reads as an oscillating fan.
         fn with_unstable_reads_below(self, below_duty: Duty, swing_rpm: RPM) -> Self {
             self.unstable_below_duty.set(below_duty);
             self.unstable_swing_rpm.set(swing_rpm);
             self
         }
 
-        /// Configure the host as an unresponsive fan (RPM=0 at every
-        /// duty). The diagnoser persists a passthrough calibration
-        /// carrying `NoTachometer` in the warnings.
         fn with_dead_fan(self) -> Self {
             for duty in 0u8..=100 {
                 self.rpm_for_duty.borrow_mut().insert(duty, 0);
@@ -1379,9 +1273,6 @@ mod tests {
         }
 
         async fn sleep_millis(&self, ms: u32) {
-            // Advance the synthetic status timestamp so the diagnoser's
-            // settle loop sees a fresh "cache refresh" each sleep. Real
-            // sleep is a no-op for tests.
             self.status_timestamp_ms
                 .set(self.status_timestamp_ms.get() + i64::from(ms.max(1)));
         }
@@ -1398,9 +1289,6 @@ mod tests {
     #[test]
     fn happy_path_smooth_fan_produces_smooth_calibration() {
         crate::rt::test_runtime(async {
-            // Goal: a synthetic smooth fan completes the sweep, the
-            // diagnoser classifies the curve as Smooth, persists a
-            // Calibration into the store, and restores the snapshot.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_smooth_fan();
@@ -1425,9 +1313,8 @@ mod tests {
             assert_eq!(host.snapshots_taken.borrow().len(), 1);
             assert_eq!(host.restores_applied.borrow().len(), 1);
             assert!(state.is_under_diagnosis(&key("dev-a", "fan1")).not());
-            // Manual control must be entered exactly once, before any duty
-            // write (step_counter still 0). Boards left in automatic mode
-            // otherwise reject the sweep's raw writes.
+            // step_counter still 0: manual control was entered before any duty
+            // write.
             assert_eq!(host.manual_control_calls.borrow().len(), 1);
             assert_eq!(host.step_at_manual_control.get(), Some(0));
         });
@@ -1436,10 +1323,6 @@ mod tests {
     #[test]
     fn manual_control_failure_aborts_before_sweep_and_restores() {
         crate::rt::test_runtime(async {
-            // Goal: when entering manual control fails (a driver rejects
-            // pwm_enable=1), the diagnosis aborts before writing any duty,
-            // restores the snapshot, clears under_diagnosis, and persists
-            // no calibration. The failure surfaces as WriteFailed.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_smooth_fan();
@@ -1473,10 +1356,6 @@ mod tests {
     #[test]
     fn stepped_fan_produces_stepped_calibration() {
         crate::rt::test_runtime(async {
-            // Goal: a synthetic stepped fan (sparse RPM plateaus) is
-            // classified Stepped and persisted; the dispatch layer then
-            // leaves the channel in passthrough mode (covered by curve
-            // and dispatch tests).
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_stepped_fan();
@@ -1503,9 +1382,6 @@ mod tests {
     #[test]
     fn preflight_temp_too_high_short_circuits() {
         crate::rt::test_runtime(async {
-            // Goal: when ambient temp already exceeds the pre-flight
-            // gate, the diagnoser refuses to start. No writes, no
-            // snapshot, no calibration persisted.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_smooth_fan();
@@ -1535,10 +1411,7 @@ mod tests {
                 panic!("expected PreflightTempTooHigh, got {err:?}");
             };
             assert!((observed - 80.0).abs() < f64::EPSILON);
-            // The offending sensor identity must reach the failure so the
-            // notification and UI can name it, not just the number.
             assert_eq!(sensor, "mock-device | mock-temp");
-            // The lone mock sensor is the only one over the limit.
             assert_eq!(*others_over_limit, 0);
             assert!(host.duty_writes.borrow().is_empty());
             assert!(host.snapshots_taken.borrow().is_empty());
@@ -1549,16 +1422,10 @@ mod tests {
     #[test]
     fn bios_controlled_fan_persists_with_not_controllable_warning() {
         crate::rt::test_runtime(async {
-            // Goal: a fan stuck at a constant non-zero RPM regardless of
-            // duty (BIOS / firmware override) must produce a saved
-            // calibration with NotControllable in warnings and curve_kind
-            // forced to Stepped.
             use crate::calibration::CalibrationWarning;
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new();
-            // Every duty maps to a constant 1200 RPM, simulating a fan
-            // that spins but does not respond to PWM changes.
             for duty in 0u8..=100 {
                 host.rpm_for_duty.borrow_mut().insert(duty, 1200);
             }
@@ -1594,18 +1461,14 @@ mod tests {
 
     #[test]
     fn unreliable_tach_disables_the_mapping_instead_of_pinning_full_duty() {
-        // Goal: end-to-end regression for the reported failure. When the
-        // tach reads unreliably, the down-sweep settle window misses on
-        // every step below the top few, so `derive_min_stable_duty` stops
-        // its walk near duty 100 and reports that as `min_stable_duty`
-        // with no warning at all. `true_to_device_smooth` clamps both kick
-        // and sustain to that floor, so the fan ran at ~full duty for
-        // every true-duty the user set. Method: an otherwise healthy
-        // linear fan whose reads swing +/- 400 RPM below duty 90; assert
-        // the record comes back as passthrough and says why, so nothing is
-        // written from the bad model. Without the gate this fixture
-        // produces `Smooth`, no warnings, a stable floor of 90, and
-        // `true_to_device` answering 90% at true-duty 1, 30 and 70 alike.
+        // Regression: when the tach reads unreliably, the down-sweep settle
+        // window misses on every step below the top few, so
+        // `derive_min_stable_duty` stops its walk near duty 100 and reports that
+        // as `min_stable_duty` with no warning. `true_to_device_smooth` clamps
+        // kick and sustain to that floor, so the fan ran at ~full duty for every
+        // true-duty the user set. Without the gate this fixture produces
+        // `Smooth`, no warnings, a stable floor of 90, and `true_to_device`
+        // answering 90% at true-duty 1, 30 and 70 alike.
         crate::rt::test_runtime(async {
             use crate::calibration::CalibrationWarning;
             let state = FanStateMap::new();
@@ -1652,10 +1515,6 @@ mod tests {
     #[test]
     fn dead_fan_persists_no_tachometer_warning() {
         crate::rt::test_runtime(async {
-            // Goal: a fan whose RPM never crosses the start floor must
-            // persist a passthrough calibration carrying NoTachometer so
-            // the popover shows the warning on reopen and the user can
-            // re-calibrate or clear from there.
             use crate::calibration::CalibrationWarning;
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
@@ -1692,13 +1551,6 @@ mod tests {
     #[test]
     fn dead_fan_aborts_at_unresponsive_threshold_and_skips_down_sweep() {
         crate::rt::test_runtime(async {
-            // Goal: a fan with no RPM response must abort the up-sweep at
-            // UNRESPONSIVE_ABORT_DUTY (50%) and skip the down-sweep
-            // entirely. The persisted Calibration is still the passthrough
-            // NoTachometer record (same end-state as a full dead-fan sweep)
-            // but produced in ~half the up-sweep steps and zero down-sweep
-            // steps. Asserts the step-count bound to lock the speed gain
-            // against regression.
             use crate::calibration::curve::UNRESPONSIVE_ABORT_DUTY;
             use crate::calibration::CalibrationWarning;
             let state = FanStateMap::new();
@@ -1719,8 +1571,6 @@ mod tests {
             .await
             .expect("dead fan still persists passthrough on early abort");
 
-            // Up-sweep stopped at UNRESPONSIVE_ABORT_DUTY (no higher duty
-            // was written by the diagnoser).
             let max_up_duty = calibration
                 .up_curve
                 .iter()
@@ -1729,10 +1579,8 @@ mod tests {
                 .expect("up-curve has at least one sample");
             assert_eq!(max_up_duty, UNRESPONSIVE_ABORT_DUTY);
 
-            // Down-sweep was skipped entirely.
             assert!(calibration.down_curve.is_empty());
 
-            // End-state matches the existing dead-fan passthrough.
             assert!(
                 calibration
                     .warnings
@@ -1743,10 +1591,8 @@ mod tests {
             assert_eq!(calibration.curve_kind, CurveKind::Stepped);
             assert_eq!(calibration.rpm_max, 0);
 
-            // The total duty writes are bounded: 26 up-sweep steps (0, 2,
-            // ..., 50) plus the restore. Pre-change behaviour was ~51 up
-            // + ~51 down = ~102 writes. Bound at 32 to detect regression
-            // while leaving room for restore-path writes.
+            // 26 up-sweep steps (0, 2, ..., 50); a bound of 32 leaves room for
+            // restore-path writes.
             assert!(
                 host.step_counter.get() <= 32,
                 "early abort should bound step_counter, got {}",
@@ -1762,9 +1608,6 @@ mod tests {
     #[test]
     fn temp_abort_mid_sweep_zeros_channel_and_restores_snapshot() {
         crate::rt::test_runtime(async {
-            // Goal: a temperature climb past the abort gate during the
-            // sweep terminates the run, writes 0 to the channel for
-            // safety, restores the snapshot, and clears under_diagnosis.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_smooth_fan();
@@ -1808,9 +1651,6 @@ mod tests {
     #[test]
     fn cancellation_short_circuits_and_restores_snapshot() {
         crate::rt::test_runtime(async {
-            // Goal: a pre-triggered cancellation makes the sweep bail
-            // before the first write completes. The snapshot is still
-            // restored.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_smooth_fan();
@@ -1862,10 +1702,6 @@ mod tests {
     #[test]
     fn cancel_during_kick_measurement_is_not_persisted() {
         crate::rt::test_runtime(async {
-            // Goal: a cancel that lands after the sweep, during the kick
-            // measurement, aborts the run like a mid-sweep cancel. A clean
-            // run first counts the writes; the kick duty is the last one,
-            // so the second run cancels on that write.
             let settings = DiagnosisSettings::default();
             let kick_write_step = kick_write_step(&settings).await;
 
@@ -1896,9 +1732,6 @@ mod tests {
     #[test]
     fn write_failure_during_kick_measurement_is_not_persisted() {
         crate::rt::test_runtime(async {
-            // Goal: writes worked for the whole sweep, so a write failure on
-            // the kick duty is a real fault and aborts the run. A clean run
-            // first counts the writes; the kick duty is the last one.
             let settings = DiagnosisSettings::default();
             let kick_write_step = kick_write_step(&settings).await;
 
@@ -1928,9 +1761,6 @@ mod tests {
     #[test]
     fn write_failure_during_sweep_surfaces_as_write_failed() {
         crate::rt::test_runtime(async {
-            // Goal: a hardware write error mid-sweep terminates with
-            // WriteFailed carrying the inner error message; snapshot is
-            // restored and no calibration is persisted.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_smooth_fan();
@@ -1958,11 +1788,6 @@ mod tests {
     #[test]
     fn restore_failure_surfaces_after_persistence() {
         crate::rt::test_runtime(async {
-            // Goal: even when the snapshot restore fails, the
-            // calibration produced by a successful sweep is persisted to
-            // the store. The error surfaces as RestoreFailed so the
-            // caller (and UI) can warn the user; calibration data is not
-            // lost.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_smooth_fan();
@@ -1994,11 +1819,6 @@ mod tests {
     #[test]
     fn under_diagnosis_flag_set_during_sweep() {
         crate::rt::test_runtime(async {
-            // Goal: the under_diagnosis flag must be set for the
-            // duration of the sweep so the engine's dispatch becomes a
-            // no-op on that channel. We observe this from inside a
-            // probe trait method (`write_raw_duty`) by reading the
-            // state map mid-sweep through a shared Rc.
             struct ProbingHost {
                 inner: MockHost,
                 state_seen_during_writes: RefCell<Vec<bool>>,
@@ -2078,11 +1898,6 @@ mod tests {
     #[test]
     fn progress_events_cover_preflight_sweep_and_finalize() {
         crate::rt::test_runtime(async {
-            // Goal: a successful diagnosis emits at least one preflight
-            // event, one or more per-sweep events with monotonically
-            // non-decreasing percent for the up-sweep half, and a final
-            // finalizing event at 100%. This is what SSE clients consume
-            // to render the progress bar.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_smooth_fan();
@@ -2120,11 +1935,8 @@ mod tests {
                 .iter()
                 .filter(|e| e.phase == DiagnosisPhase::DownSweep)
                 .count();
-            // The sweep is variable-resolution now, so we don't pin the
-            // exact count. We just sanity-check that the up- and down-
-            // sweeps each emit at least a dozen samples (dense + sparse
-            // combined gives ~25-30 per direction) and that they are
-            // similar in magnitude (within 2x).
+            // The sweep is variable-resolution, so the exact count is not pinned:
+            // dense + sparse combined gives ~25-30 per direction.
             assert!(
                 up_event_count >= 12,
                 "expected at least 12 up-sweep events, got {up_event_count}"
@@ -2134,12 +1946,8 @@ mod tests {
                 "expected at least 12 down-sweep events, got {down_event_count}"
             );
 
-            // The progress bar must rise monotonically across the entire
-            // sweep, including the down-sweep half. Earlier the down-sweep
-            // used `idx + 1` for its step counter and so counted DOWN from
-            // 100% to ~52% (because the down-sweep iterates in reverse).
-            // This walks every event in order and asserts non-decreasing
-            // percent, which catches that class of regression.
+            // Regression: the down-sweep once derived percent from its step index
+            // and, iterating in reverse, counted DOWN from 100% to ~52%.
             let mut last_percent: u8 = 0;
             for event in events.iter() {
                 assert!(
@@ -2151,9 +1959,6 @@ mod tests {
                 );
                 last_percent = event.percent;
             }
-            // The up-sweep half tops out at ~50%; the down-sweep then must
-            // climb the remaining half. Pin the boundary so the bar always
-            // reaches the second half during the down-sweep.
             let first_down = events
                 .iter()
                 .find(|e| e.phase == DiagnosisPhase::DownSweep)
@@ -2178,12 +1983,6 @@ mod tests {
     #[test]
     fn pre_diagnosis_kicking_state_is_cleared_at_sweep_start() {
         crate::rt::test_runtime(async {
-            // Goal: when a re-calibration starts on a channel that was
-            // mid-kick from a prior dispatch, the sweep must reset
-            // FanState to Off. Otherwise a deferred complete_kick task
-            // spawned by the prior dispatch would observe Kicking and
-            // write the old sustain duty over the diagnoser's raw write
-            // mid-sweep.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             state.replace(
@@ -2210,8 +2009,7 @@ mod tests {
             .await
             .expect("happy path");
 
-            // After the sweep, FanState must be Off (the sweep ended at 0%)
-            // and under_diagnosis must be cleared.
+            // The sweep ended at 0%, so FanState stays Off.
             let entry = state.entry(&key("dev-a", "fan1"));
             assert_eq!(entry.state, FanState::Off);
             assert!(entry.under_diagnosis.not());
@@ -2221,12 +2019,9 @@ mod tests {
     #[test]
     fn stale_cache_does_not_lock_in_pre_write_value() {
         crate::rt::test_runtime(async {
-            // Goal: when the cache returns the pre-write RPM for several
-            // status updates after a duty write (e.g. main-loop read
-            // failed or was coalesced away), the diagnoser must wait for
-            // the value to actually change before treating samples as
-            // valid. Otherwise the sweep would record the stale RPM as
-            // the post-write reading, biasing the calibration curve.
+            // A main-loop read that failed or was coalesced away leaves the
+            // pre-write RPM in the cache for several status updates; recording it
+            // would bias the calibration curve.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_smooth_fan().with_stale_reads(5, 800);
@@ -2245,11 +2040,8 @@ mod tests {
             .await
             .expect("smooth fan diagnoses successfully even with stale reads");
 
-            // The synthetic smooth fan returns rpm = 20 * duty. With
-            // with_stale_reads(5, 800) the first 5 current_rpm calls
-            // return 800. The early samples (low duty, real rpm < 200)
-            // must therefore NOT contain a stale 800; settle must have
-            // waited for the cache to refresh to the post-write value.
+            // rpm = 20 * duty, so real samples at duty <= 10 are at most 200; a
+            // stale 800 among them means settle did not wait for the cache refresh.
             let first = result
                 .up_curve
                 .iter()
@@ -2275,24 +2067,17 @@ mod tests {
 
     #[test]
     fn is_stable_returns_true_when_window_fits_absolute_tolerance() {
-        // Goal: when the spread across the window is at or below the
-        // absolute RPM tolerance, the step is considered settled even
-        // for very low RPMs where the percent tolerance would round to
-        // zero.
+        // The absolute tolerance covers very low RPMs, where the percent
+        // tolerance rounds to zero.
         let mut window: VecDeque<RPM> = VecDeque::with_capacity(3);
         window.push_back(100);
         window.push_back(125);
         window.push_back(115);
-        // spread = 25, default abs tolerance = 30 -> stable.
         assert!(is_stable(&window, 30, 3));
     }
 
     #[test]
     fn is_stable_extreme_tolerance_is_stricter() {
-        // Goal: at the sweep extremes the caller passes the tighter
-        // 15-RPM floor; a 25-RPM spread that would pass under the
-        // 30-RPM general tolerance must fail under the extreme one
-        // so the diagnoser keeps waiting for the truly settled value.
         let mut window: VecDeque<RPM> = VecDeque::with_capacity(3);
         window.push_back(100);
         window.push_back(125);
@@ -2300,8 +2085,6 @@ mod tests {
         assert!(is_stable(&window, 15, 3).not());
     }
 
-    /// Full up-sweep duty sequence for a floor, walked by the same
-    /// stepping function `perform_up_sweep` uses.
     fn up_sweep_duties(duty_floor: Duty) -> Vec<Duty> {
         let mut duties = vec![0];
         let mut duty = 0;
@@ -2312,7 +2095,6 @@ mod tests {
         duties
     }
 
-    /// Same for the down-sweep, from 100 to 0.
     fn down_sweep_duties(zone_top: Duty, duty_floor: Duty) -> Vec<Duty> {
         let mut duties = vec![100];
         let mut duty = 100;
@@ -2325,11 +2107,8 @@ mod tests {
 
     #[test]
     fn duty_floor_zero_reproduces_the_original_sweep_sequences() {
-        // Goal: regression lock. A floor of 0 (every device except an
-        // RDNA3/4 card with Zero RPM, and any driver with an enforced
-        // minimum) must walk exactly the duties the sweep walked before
-        // the floor existed: dense 2% steps to 30, sparse 5% to 100 on
-        // the way up, and the mirror image coming down.
+        // Floor 0 covers every device except an RDNA3/4 card with Zero RPM and
+        // any driver with an enforced minimum.
         let expected_up: Vec<Duty> = (0u8..=30)
             .step_by(2)
             .chain((35u8..=100).step_by(5))
@@ -2346,11 +2125,7 @@ mod tests {
 
     #[test]
     fn duty_floor_skips_the_clamped_band() {
-        // Goal: with a floor of 15 (a typical RDNA3 FAN_CURVE_SPEED
-        // minimum), the up-sweep samples 0 for the off-state and then
-        // jumps straight to the floor, and the down-sweep lands on the
-        // floor before dropping to 0. Sampling 1..15 would re-measure
-        // the floor's operating point over and over.
+        // 15 is a typical RDNA3 FAN_CURVE_SPEED minimum.
         let up = up_sweep_duties(15);
         assert_eq!(&up[..4], &[0, 15, 17, 19]);
         assert!(up.iter().any(|&d| (1..15).contains(&d)).not(), "{up:?}");
@@ -2364,12 +2139,9 @@ mod tests {
     #[test]
     fn clamped_fan_derives_scalars_at_the_floor() {
         crate::rt::test_runtime(async {
-            // Goal: on a fan whose driver clamps every non-zero duty
-            // below 15% up to 15%, the sweep must never write into the
-            // clamped band and the derived scalars must land on the
-            // floor itself. Without the floor, 7 of the dense up-samples
-            // measured the same operating point and the scalars came out
-            // at the first dense step (2%) instead of 15%.
+            // Without the floor, 7 of the dense up-samples measured the same
+            // operating point and the scalars came out at the first dense step
+            // (2%) instead of 15%.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_clamped_fan(15);
@@ -2403,9 +2175,6 @@ mod tests {
     #[test]
     fn up_sweep_uses_dense_steps_before_kick_in() {
         crate::rt::test_runtime(async {
-            // Goal: the up-sweep walks 2% steps below UP_SWEEP_DENSE_RANGE_END_DUTY
-            // (30%) and 5% above, regardless of where the fan kicks in.
-            // 2%-aligned duties must appear below 30%, 5%-aligned beyond.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_smooth_fan();
@@ -2425,14 +2194,12 @@ mod tests {
             .expect("smooth fan diagnoses");
 
             let duties: Vec<Duty> = result.up_curve.iter().map(|s| s.duty).collect();
-            // Every 2%-aligned duty 0..=28 must be present (dense range).
             for expected in (0u8..=28).step_by(2) {
                 assert!(
                     duties.contains(&expected),
                     "dense duty {expected} missing: {duties:?}"
                 );
             }
-            // Above the dense range, the walker steps by 5.
             let post_dense: Vec<Duty> = duties.iter().copied().filter(|&d| d >= 30).collect();
             let consecutive_5_gap = post_dense.windows(2).any(|w| w[1] - w[0] == 5);
             assert!(
@@ -2444,7 +2211,6 @@ mod tests {
                 100,
                 "up_curve must end at duty 100"
             );
-            // A non-2%-aligned, non-5%-aligned mid-range duty must NOT appear.
             assert!(
                 duties.contains(&47).not(),
                 "duty 47 should not be sampled: {duties:?}"
@@ -2455,12 +2221,10 @@ mod tests {
     #[test]
     fn up_sweep_stays_dense_through_firmware_kick_artifact() {
         crate::rt::test_runtime(async {
-            // Goal: a firmware-kick fan that briefly spikes RPM at the first
-            // non-zero duty (e.g. 850 RPM at 2% then settles to 300 RPM at
-            // 4-28%) must still get dense sampling through the entire 0-30%
-            // range. Old code would see the 850 RPM "kick-in", flip to sparse,
-            // and miss the floor. New code is dense-by-duty so the firmware
-            // kick decay is captured cleanly.
+            // A firmware-kick fan spikes at the first non-zero duty (850 RPM at
+            // 2%, then 300 RPM at 4-28%). Switching to sparse steps at that first
+            // RPM reading would miss the floor, so the dense range is fixed by
+            // duty.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new();
@@ -2492,14 +2256,12 @@ mod tests {
             .expect("firmware-kick fan diagnoses");
 
             let duties: Vec<Duty> = result.up_curve.iter().map(|s| s.duty).collect();
-            // Every dense duty from 0 to 28 must be captured.
             for expected in (0u8..=28).step_by(2) {
                 assert!(
                     duties.contains(&expected),
                     "firmware-kick fan missed dense duty {expected}: {duties:?}"
                 );
             }
-            // The 850 RPM spike at duty 2 is preserved verbatim.
             let sample_at_2 = result
                 .up_curve
                 .iter()
@@ -2515,13 +2277,6 @@ mod tests {
     #[test]
     fn kick_duration_is_measured_and_bounded() {
         crate::rt::test_runtime(async {
-            // The saved kick_duration_ms must be the result of the live
-            // measurement, not just the default. Asserts the value is
-            // within [poll_period, cap_ms], is a multiple of the poll
-            // period (bucketing eliminates cache-alignment jitter so
-            // identical-model fans land on the same calibrated value),
-            // and is at least one poll period (always one period of
-            // safety on top of the measured time-to-stable).
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_smooth_fan();
@@ -2564,8 +2319,6 @@ mod tests {
     #[test]
     fn kick_duration_falls_back_to_default_on_dead_fan() {
         crate::rt::test_runtime(async {
-            // Dead fan has no derivable min_start_duty, so kick_duration
-            // skips measurement and uses the configured default.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_dead_fan();
@@ -2591,12 +2344,8 @@ mod tests {
     #[test]
     fn down_sweep_uses_dense_steps_in_kick_in_zone() {
         crate::rt::test_runtime(async {
-            // Goal: the down-sweep walks duty 100 -> 0. 5%-steps above the
-            // kick-in zone (kick_in_duty + KICK_ZONE_BUFFER_PERCENT), 2%-
-            // steps inside the zone and continuing to 0. With kick-in at
-            // duty 4 on the up-sweep (smooth synthetic), zone_top = 14;
-            // duties below 14 must appear at 2%-step spacing and duties
-            // above at 5%-step spacing.
+            // The smooth fixture kicks in at duty 4 on the up-sweep, so
+            // zone_top = 14.
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
             let host = MockHost::new().with_smooth_fan();
@@ -2618,9 +2367,7 @@ mod tests {
             let duties: Vec<Duty> = result.down_curve.iter().map(|s| s.duty).collect();
             assert!(duties.contains(&0), "down_curve must include 0");
             assert!(duties.contains(&100), "down_curve must include 100");
-            // Inside the dense zone: a 2%-step duty must appear.
             assert!(duties.contains(&8), "down_curve missing duty 8: {duties:?}");
-            // Outside the dense zone (above zone_top): a 5%-step duty must appear.
             assert!(
                 duties.contains(&50),
                 "down_curve missing duty 50: {duties:?}"
@@ -2630,21 +2377,16 @@ mod tests {
 
     #[test]
     fn is_stable_returns_true_when_window_fits_percent_tolerance() {
-        // Goal: at higher RPMs, the percent tolerance dominates and
-        // small absolute drift around a fast-spinning fan is treated
-        // as stable.
         let mut window: VecDeque<RPM> = VecDeque::with_capacity(3);
         window.push_back(2000);
         window.push_back(2020);
         window.push_back(2050);
-        // spread = 50, 3% of 2050 = 61, larger of (30, 61) = 61, spread <= 61.
+        // spread = 50; 3% of 2050 = 61, which beats the absolute 30.
         assert!(is_stable(&window, 30, 3));
     }
 
     #[test]
     fn is_stable_returns_false_when_window_exceeds_tolerance() {
-        // Goal: while the fan is still ramping (samples diverging),
-        // stability must return false so the diagnoser keeps waiting.
         let mut window: VecDeque<RPM> = VecDeque::with_capacity(3);
         window.push_back(0);
         window.push_back(400);
@@ -2654,9 +2396,6 @@ mod tests {
 
     #[test]
     fn median_of_returns_middle_element_after_sort() {
-        // Goal: median ignores arrival order and returns the middle
-        // RPM, dampening single outlier reads when stability has
-        // already been observed.
         let mut window: VecDeque<RPM> = VecDeque::with_capacity(3);
         window.push_back(1500);
         window.push_back(900);
@@ -2667,10 +2406,9 @@ mod tests {
     #[test]
     fn cancellation_during_settle_short_circuits_step() {
         crate::rt::test_runtime(async {
-            // Goal: cancellation triggered mid-step is observed inside the
-            // settle loop, not just at step boundaries. This keeps the
-            // diagnoser responsive on slow devices where a single step
-            // can otherwise wait up to step_settle_cap_ms.
+            // A single step can wait up to step_settle_cap_ms on slow devices, so
+            // cancellation is checked inside the settle loop, not just at step
+            // boundaries.
             struct CancellingHost {
                 inner: MockHost,
                 cancel_on_status_check: Rc<RefCell<Option<CancellationToken>>>,
@@ -2681,8 +2419,6 @@ mod tests {
                     self.inner.current_rpm(d, c).await
                 }
                 async fn latest_status_timestamp_ms(&self, d: &UID) -> Option<i64> {
-                    // Trip the cancel on the very first status check inside
-                    // settle_and_sample so the loop bails before sampling.
                     if let Some(token) = self.cancel_on_status_check.borrow_mut().take() {
                         token.cancel();
                     }
@@ -2715,13 +2451,7 @@ mod tests {
             let store = CalibrationStore::empty();
             let cancellation = CancellationToken::new();
             let cancel_on_status_check = Rc::new(RefCell::new(Some(cancellation.clone())));
-            // Force the timestamp NOT to advance, so the inner status loop
-            // keeps spinning until cancellation is observed. Use a tiny cap
-            // to ensure the test would take forever without the cancel hook.
             let inner = MockHost::new().with_smooth_fan();
-            // freeze timestamps: override sleep to NOT advance ts. We do
-            // this by giving cap that is much larger than the single
-            // cancellation check we expect.
             inner.step_cap_ms.set(60_000);
             let host = CancellingHost {
                 inner,

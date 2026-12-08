@@ -18,7 +18,6 @@ export function knownChartType(saved: string): ChartType {
     return known.includes(saved) ? (saved as ChartType) : ChartType.TIME_CHART
 }
 
-// Get localized chart type names
 export function getLocalizedChartType(type: ChartType): string {
     const { t } = i18n.global
     switch (type) {
@@ -40,7 +39,6 @@ export enum DataType {
     WATTS = 'Watts',
 }
 
-// Get localized data type names
 export function getLocalizedDataType(type: DataType): string {
     const { t } = i18n.global
     switch (type) {
@@ -75,45 +73,38 @@ export class Dashboard {
     uid: UID = uuidV4()
     name: string
 
-    // Type of chart this dashboard has
     chartType: ChartType = ChartType.TIME_CHART
 
-    // time range for chart, if time-chart
     timeRangeSeconds: number = 60
 
-    // Left-side duty/temp scale we call the Degree Scale.
-    // Right-side rpm/mhz scale we call the Frequency Scale.
+    // Degree Scale: the left-side duty/temp axis. Frequency Scale: the right-side rpm/mhz axis.
 
-    // auto-scale or static scale...
     autoScaleDegree: boolean = false
     autoScaleFrequency: boolean = true
     autoScaleWatts: boolean = true
 
-    // These are the scale min & maxes used when using a static Degree Axis Scale
     degreeMax: number = 100
     degreeMin: number = 0
 
-    // These are the scale min & maxes used when using a static Frequency Axis Scale
-    // These values stay in Mhz/rpms units and are not affected by frequency precision
+    // Mhz/rpm units, unaffected by frequency precision.
     frequencyMax: number = 10_000
     frequencyMin: number = 0
 
     wattsMax: number = 800
     wattsMin: number = 0
 
-    // Time Chart only: a table of each line's now/min/max/avg under the chart.
+    // Time Chart only.
     showStatsLegend: boolean = false
 
-    // Individual channel charts: draw the driver's limits (max, critical, fan min/max).
+    // Individual channel charts only.
     showLimitLines: boolean = true
 
-    // Selected data types to filter by
     dataTypes: Array<DataType> = []
 
-    // Selected tag names to filter by (resolved to channels at runtime)
+    // Resolved to channels at runtime.
     selectedTags: Array<string> = []
 
-    // Selected Raw deviceUID and channel names to filter by (not user-level names)
+    // Raw names, not user-level names.
     @Type(() => DashboardDeviceChannel)
     deviceChannelNames: Array<DashboardDeviceChannel> = []
 
@@ -121,10 +112,9 @@ export class Dashboard {
         this.name = dashboardName
     }
 
-    // Dashboards build by default when there are none (first-run)
     static default(): Array<Dashboard> {
         const newDashboard = new Dashboard('System')
-        // very first default dashbaord to have these filters for initial UX (not overloaded)
+        // Filtered so the first-run dashboard is not overloaded.
         newDashboard.dataTypes = [DataType.TEMP, DataType.DUTY, DataType.LOAD]
         return [newDashboard]
     }

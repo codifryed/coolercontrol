@@ -1,11 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, megadjc and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Safe shell command execution with timeout and output limits.
-//!
-//! Based on the daemon's `ShellCommand` pattern, adapted for synchronous use
-//! in the detection library.
-
 use std::io::{self, ErrorKind, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -32,20 +27,17 @@ const PIPE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(100);
 const _: () = assert!(PIPE_POLL_INTERVAL.as_millis() < PIPE_DRAIN_GRACE.as_millis());
 
-/// Result of a shell command execution.
 pub enum ShellCommandResult {
     Success { stdout: String, stderr: String },
     Error(String),
 }
 
-/// Safe shell command wrapper with timeout and output limiting.
 pub struct ShellCommand {
     command: String,
     timeout: Duration,
 }
 
 impl ShellCommand {
-    /// Create a new shell command with the given timeout.
     #[must_use]
     pub fn new(command: &str, timeout: Duration) -> Self {
         Self {
@@ -54,9 +46,6 @@ impl ShellCommand {
         }
     }
 
-    /// Execute the command synchronously with timeout enforcement.
-    /// Kills the process if the timeout is exceeded.
-    /// Captures stdout/stderr (truncated to `MAX_OUTPUT_LENGTH_BYTES`).
     #[must_use]
     pub fn run(&self) -> ShellCommandResult {
         debug!("Running shell command: {}", self.command);
@@ -241,8 +230,7 @@ mod capture_tests {
 
     #[test]
     fn limit_cuts_on_a_char_boundary() {
-        // Goal: a limit that lands inside a char does not panic. `truncate` would.
-        // Method: offset a run of four byte chars through every alignment against the limit.
+        // Four byte chars are offset through every alignment against the limit.
         for padding_bytes in 0..4 {
             let mut output = "a".repeat(padding_bytes);
             output.push_str(&"\u{1F600}".repeat(MAX_OUTPUT_LENGTH_BYTES));
@@ -254,9 +242,7 @@ mod capture_tests {
 
     #[test]
     fn whitespace_does_not_hide_a_cut() {
-        // Goal: output cut at the capture size is marked, even if trimming brings it within the
-        // limit.
-        // Method: fill a capture with whitespace at its end, and with a newline at its start.
+        // Trimming brings each capture within the limit, and the cut must still be marked.
         let mut trailing = vec![b'x'; MAX_OUTPUT_LENGTH_BYTES];
         trailing.push(b' ');
         assert!(captured_to_string(&trailing).ends_with("...[truncated]"));
@@ -267,8 +253,6 @@ mod capture_tests {
 
     #[test]
     fn drain_keeps_the_start_of_a_pipe_and_reads_all_of_it() {
-        // Goal: memory stays bounded, and the child is never left blocked on a full pipe.
-        // Method: drain far more than the capture holds and check nothing is left to read.
         let captured = Mutex::new(Vec::new());
         let mut pipe = Cursor::new(vec![b'x'; OUTPUT_CAPTURE_BYTES * 8]);
         drain_pipe(&mut pipe, &captured);
@@ -280,8 +264,6 @@ mod capture_tests {
 
     #[test]
     fn a_missing_pipe_captures_nothing() {
-        // Goal: a child without a pipe gives empty output, and is not an error.
-        // Method: spawn a reader on `None` and read what it kept.
         let reader = PipeReader::spawn(None::<Cursor<Vec<u8>>>).unwrap();
         assert!(reader.output().is_empty());
     }
@@ -337,9 +319,6 @@ mod tests {
 
     #[test]
     fn output_past_the_pipe_buffer_does_not_hang() {
-        // Goal: a child that writes more than a pipe holds exits instead of blocking until the
-        // timeout, and what comes back stays within the limit.
-        // Method: write just past the pipe buffer and then 1 MiB, to each stream.
         for size_bytes in [PIPE_BUFFER_BYTES + 1024, 1024 * 1024] {
             for redirect in ["", ">&2"] {
                 let script = format!("{{ {}; }} {redirect}", fill_script(size_bytes));
@@ -357,9 +336,8 @@ mod tests {
 
     #[test]
     fn neither_pipe_starves_the_other() {
-        // Goal: both pipes are read at once. A reader that finished one pipe before starting the
-        // other deadlocks with a child blocked on the other pipe.
-        // Method: overfill stdout, then stderr, then stdout, so either read order would block.
+        // Overfills stdout, then stderr, then stdout: a reader that finished one pipe before
+        // starting the other would block in either order.
         let fill = fill_script(PIPE_BUFFER_BYTES + 1024);
         let script = format!("{fill}; {{ {fill}; }} >&2; {fill}");
         let start = Instant::now();
@@ -370,8 +348,7 @@ mod tests {
 
     #[test]
     fn long_non_ascii_output_stays_within_the_limit() {
-        // Goal: a limit that lands inside a char neither panics nor overruns.
-        // Method: overfill a pipe with a two byte char, offset so the limit lands inside one.
+        // Offset so the limit lands inside a two byte char.
         for padding in ["", "a"] {
             let script = format!(
                 "printf '{padding}'; yes é | tr -d '\\n' | head -c {}",
@@ -388,9 +365,8 @@ mod tests {
 
     #[test]
     fn timeout_kills_the_child_and_keeps_output_read_so_far() {
-        // Goal: a child that overruns is killed at the timeout, and its output is not lost.
-        // Method: the child writes its pid to stderr then becomes a long sleep. The error must
-        // carry that pid, and that process must be gone.
+        // The child writes its pid to stderr, then becomes a long sleep: the error must carry
+        // that pid, and that process must be gone.
         let start = Instant::now();
         let result = ShellCommand::new("echo $$ >&2; exec sleep 60", TIMEOUT_SHORT).run();
         assert!(start.elapsed() < ELAPSED_MAX);
@@ -404,9 +380,7 @@ mod tests {
 
     #[test]
     fn exit_status_is_trusted_when_a_descendant_holds_the_pipes() {
-        // Goal: a child that exits 0 is a success, even though a background process it left
-        // behind still holds its pipes, and that process is not killed.
-        // Method: background a sleep past the timeout and report its pid in a file.
+        // The background sleep outlasts the timeout.
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pid");
         let script = format!("sleep 15 & echo $! > '{}'", pid_file.display());
@@ -420,9 +394,7 @@ mod tests {
 
     #[test]
     fn timeout_covers_reads_held_open_by_a_descendant() {
-        // Goal: killing the child ends the run at the timeout, even with a process of its own
-        // still holding the pipes.
-        // Method: the shell waits on a sleep past the timeout. Killing the shell leaves the sleep.
+        // Killing the shell leaves its sleep holding the pipes.
         let start = Instant::now();
         let result = ShellCommand::new("sleep 10; true", TIMEOUT_SHORT).run();
         assert!(start.elapsed() < ELAPSED_MAX);
@@ -431,9 +403,7 @@ mod tests {
 
     #[test]
     fn a_descendant_that_keeps_writing_cannot_hold_the_caller() {
-        // Goal: the wait ends soon after the child exits, even if a pipe never goes quiet.
-        // Method: leave a writer that outlasts ELAPSED_MAX, then kill it. `timeout` ends it if an
-        // assert fails first.
+        // The writer outlasts ELAPSED_MAX. `timeout` ends it if an assert fails first.
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pid");
         let script = format!("timeout 10 yes & echo $! > '{}'", pid_file.display());
@@ -451,12 +421,10 @@ mod tests {
 
     #[test]
     fn a_descendant_can_still_write_after_the_caller_returns() {
-        // Goal: nothing here ends a descendant. Closing the read end would kill it with SIGPIPE at
-        // its next write.
-        // Method: background a job that writes only once the caller has returned, and writes
-        // twice, as a reader that gives up does so only once the first write wakes it. It then
-        // touches a marker it never reaches if a write kills it. One child exits, the other is
-        // killed at the timeout.
+        // Closing the read end would kill a descendant with SIGPIPE at its next write. The job
+        // writes twice, as a reader that gives up does so only once the first write wakes it,
+        // then touches a marker it never reaches if a write kills it. One child exits, the
+        // other is killed at the timeout.
         for (foreground, timeout) in [("", TIMEOUT_GENEROUS), ("exec sleep 60", TIMEOUT_SHORT)] {
             let dir = tempfile::tempdir().unwrap();
             let gate = dir.path().join("returned");
@@ -474,8 +442,6 @@ mod tests {
 
     #[test]
     fn closing_the_pipes_does_not_end_the_wait() {
-        // Goal: the status is still the child's own when its pipes reach their end first.
-        // Method: close both pipes, outlive that, then exit with a known code.
         let failing = ShellCommand::new("exec >&- 2>&-; sleep 0.2; exit 3", TIMEOUT_GENEROUS);
         assert!(matches!(failing.run(), ShellCommandResult::Error(_)));
         let passing = ShellCommand::new("exec >&- 2>&-; sleep 0.2; exit 0", TIMEOUT_GENEROUS);
@@ -484,11 +450,6 @@ mod tests {
 
     #[test]
     fn shell_is_spawned_by_absolute_path() {
-        // Goal: the shell never depends on $PATH. A service manager may hand the daemon a
-        // PATH holding only its own directory, and a bare "sh" then fails to spawn. This
-        // is the only copy: the daemon spawns the same constant.
-        // Method: pin the constant as absolute, and require it to exist and be executable
-        // on the machine running the suite.
         use std::os::unix::fs::PermissionsExt;
         let shell = std::path::Path::new(SHELL);
         assert!(shell.is_absolute(), "{SHELL} must be an absolute path");
@@ -532,7 +493,6 @@ mod tests {
 
     #[test]
     fn test_output_truncation() {
-        // Generate output larger than MAX_OUTPUT_LENGTH_BYTES
         let cmd = ShellCommand::new(
             "python3 -c 'print(\"A\" * 5000)' 2>/dev/null || python -c 'print(\"A\" * 5000)' 2>/dev/null || printf '%0.sA' $(seq 1 5000)",
             Duration::from_secs(5),

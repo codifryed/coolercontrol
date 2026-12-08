@@ -65,7 +65,6 @@ export const tooltipPlugin = (
         }
         tooltip.innerHTML = contentHTML
         showTooltip() // need to show the tooltip before getting the element's size
-        // handle tooltip positioning:
         const leftOffset =
             u.cursor.left! < u.width * 0.9 - tooltip.offsetWidth ? 10 : -(tooltip.offsetWidth + 10)
         tooltip.style.left = leftOffset + u.cursor.left + 'px'
@@ -73,17 +72,13 @@ export const tooltipPlugin = (
         if (showAll) {
             const remainingHeight = u.height * 0.95 - tooltip.offsetHeight
             if (remainingHeight < 20) {
-                // static position at topif tooltip is almost >= graph height
                 tooltip.style.top = '10px'
             } else if (u.cursor.top! < remainingHeight) {
-                // dynamic position below cursor position if tooltip hasn't reached the bottom
                 tooltip.style.top = 10 + u.cursor.top + 'px'
             } else {
-                // static position on the bottom when the tooltip has reached the bottom
                 tooltip.style.top = remainingHeight + 10 + 'px'
             }
         } else {
-            // dynamic position below or above the cursor position
             const topOffset =
                 u.cursor.top! < u.height * 0.95 - tooltip.offsetHeight
                     ? 10
@@ -123,21 +118,18 @@ export const tooltipPlugin = (
                     const isPercentScale: boolean = series.scale == SCALE_KEY_PERCENT
                     const isRpmScale: boolean = series.scale == SCALE_KEY_RPM
                     const isWattScale: boolean = series.scale == SCALE_KEY_WATTS
-                    // Calculate Cursor values once for all series:
                     if (
                         upperPercentLimit == -1 &&
                         isPercentScale &&
                         percentScaleMax != null &&
                         percentScaleMin != null
                     ) {
-                        // Calculate Percent series' value range once for all series
                         const percentCursorValue = u.posToVal(c.top ?? 0, SCALE_KEY_PERCENT)
                         const percentScaleRange = percentScaleMax - percentScaleMin
                         const percentSeriesValueRange = percentScaleRange * standardHeightPercent
                         const percentSeriesValueRangeSplit = percentSeriesValueRange / 2
                         lowerPercentLimit = percentCursorValue - percentSeriesValueRangeSplit
                         upperPercentLimit = percentCursorValue + percentSeriesValueRangeSplit
-                        // keeps upper and lower boundaries within the canvas area:
                         if (lowerPercentLimit < percentScaleMin + percentSeriesValueRangeSplit) {
                             lowerPercentLimit = percentScaleMin
                             upperPercentLimit = percentScaleMin + percentSeriesValueRange
@@ -154,14 +146,12 @@ export const tooltipPlugin = (
                         rpmScaleMax != null &&
                         rpmScaleMin != null
                     ) {
-                        // Calculate RPM series' value range once for all series
                         const rpmCursorValue = u.posToVal(c.top ?? 0, SCALE_KEY_RPM)
                         const rpmScaleRange = rpmScaleMax - rpmScaleMin
                         const rpmSeriesValueRange = rpmScaleRange * standardHeightPercent
                         const rpmSeriesValueRangeSplit = rpmSeriesValueRange / 2
                         lowerRpmLimit = rpmCursorValue - rpmSeriesValueRangeSplit
                         upperRpmLimit = rpmCursorValue + rpmSeriesValueRangeSplit
-                        // keeps upper and lower boundaries within the canvas area:
                         if (lowerRpmLimit < rpmScaleMin + rpmSeriesValueRangeSplit) {
                             lowerRpmLimit = rpmScaleMin
                             upperRpmLimit = rpmScaleMin + rpmSeriesValueRange
@@ -175,14 +165,12 @@ export const tooltipPlugin = (
                         wattScaleMax != null &&
                         wattScaleMin != null
                     ) {
-                        // Calculate Watt series' value range once for all series
                         const wattCursorValue = u.posToVal(c.top ?? 0, SCALE_KEY_WATTS)
                         const wattScaleRange = wattScaleMax - wattScaleMin
                         const wattSeriesValueRange = wattScaleRange * standardHeightPercent
                         const wattSeriesValueRangeSplit = wattSeriesValueRange / 2
                         lowerWattLimit = wattCursorValue - wattSeriesValueRangeSplit
                         upperWattLimit = wattCursorValue + wattSeriesValueRangeSplit
-                        // keeps upper and lower boundaries within the canvas area:
                         if (lowerWattLimit < wattScaleMin + wattSeriesValueRangeSplit) {
                             lowerWattLimit = wattScaleMin
                             upperWattLimit = wattScaleMin + wattSeriesValueRange
@@ -191,26 +179,22 @@ export const tooltipPlugin = (
                             upperWattLimit = wattScaleMax
                         }
                     }
-                    // Check if series is in range of the cursor
                     if (
                         isPercentScale &&
                         (seriesValue < lowerPercentLimit || seriesValue > upperPercentLimit)
                     ) {
-                        // Out of range for the percent scale
                         continue
                     }
                     if (
                         isRpmScale &&
                         (seriesValue < lowerRpmLimit || seriesValue > upperRpmLimit)
                     ) {
-                        // out of range for the rpm scale
                         continue
                     }
                     if (
                         isWattScale &&
                         (seriesValue < lowerWattLimit || seriesValue > upperWattLimit)
                     ) {
-                        // out of range for the watt scale
                         continue
                     }
                 }
@@ -271,7 +255,6 @@ export const tooltipPlugin = (
             init: [
                 (u: uPlot, _: uPlot.Options, __: uPlot.AlignedData) => {
                     u.over.appendChild(tooltip)
-                    // u.over.tabIndex = -1 // required for key handlers
                     u.over.addEventListener(
                         'mousedown',
                         (e) => {
@@ -328,7 +311,6 @@ export const columnHighlightPlugin = () => {
                     })
                     underEl.appendChild(highlightEl)
                     underEl.appendChild(highlightEl2)
-                    // show/hide highlight on enter/exit
                     overEl.addEventListener('mouseenter', () => {
                         highlightEl.style.display = 'block'
                         highlightEl2.style.display = 'block'
@@ -342,7 +324,6 @@ export const columnHighlightPlugin = () => {
             setCursor: [
                 (u: uPlot) => {
                     if (u.series.length < 2) {
-                        // in case there are no series-types selected
                         return
                     }
                     const currIdx = u.cursor.idx ?? 0
@@ -388,8 +369,6 @@ export const mouseWheelZoomPlugin = () => {
     return {
         hooks: {
             ready: (u: uPlot) => {
-                // This delay fixes a bug on initial startup where it appears that rendering hasn't
-                // completely finished and scrolling has incorrect bounds.
                 function sleep(ms: number) {
                     return new Promise((resolve) => setTimeout(resolve, ms))
                 }
@@ -458,10 +437,7 @@ export const mouseWheelZoomPlugin = () => {
                         })
                     })
 
-                    // panning
                     u.over.addEventListener('contextmenu', (e) => {
-                        // u.over.addEventListener('mousedown', (e) => {
-                        //     if (e.button == 1) {
                         u.over.style.cursor = 'move'
                         e.preventDefault()
 
@@ -469,7 +445,6 @@ export const mouseWheelZoomPlugin = () => {
                         const xMax = u.data[0][u.data[0].length - 1]!
 
                         const left0 = e.clientX
-                        //	let top0 = e.clientY
 
                         const scXMin0 = u.scales.x.min!
                         const scXMax0 = u.scales.x.max!
@@ -481,20 +456,16 @@ export const mouseWheelZoomPlugin = () => {
                             e.preventDefault()
 
                             const left1 = e.clientX
-                            //	let top1 = e.clientY
 
                             const dx = xUnitsPerPx * (left1 - left0)
                             let nMin = scXMin0 - dx
                             let nMax = scXMax0 - dx
 
-                            // clamp:
                             if (nMin < xMin) {
                                 nMin = xMin
-                                // panning on edges, never allow range to be smaller
                                 nMax = xMin + xRange
                             } else if (nMax > xMax) {
                                 nMax = xMax
-                                // panning on edges, never allow range to be smaller
                                 nMin = xMax - xRange
                             }
                             u.batch(() => {
@@ -513,7 +484,6 @@ export const mouseWheelZoomPlugin = () => {
 
                         document.addEventListener('mousemove', onmove)
                         document.addEventListener('mouseup', onup)
-                        // }
                     })
                 })
             },
@@ -535,8 +505,6 @@ interface LabelBox {
     y2: number
 }
 
-// Dashed horizontal lines for driver-reported limits, labelled at the right edge. A line off
-// its scale's current range is not drawn. A label that would overlap another shifts left.
 export const limitLinesPlugin = (
     getLines: () => Array<DrawnLimitLine>,
     getLabelBackground: () => string,
@@ -559,7 +527,6 @@ export const limitLinesPlugin = (
             placed.find((p) => box.x1 < p.x2 && box.x2 > p.x1 && box.y1 < p.y2 && box.y2 > p.y1)
         for (const { line, y } of visible) {
             const textWidth = ctx.measureText(line.label).width
-            // Below the line when there is no room above it.
             const baseline = y - 3 * pxRatio - lineHeight < top ? y + lineHeight : y - 3 * pxRatio
             let right = left + width - 6 * pxRatio
             let box: LabelBox = { x1: 0, x2: 0, y1: 0, y2: 0 }

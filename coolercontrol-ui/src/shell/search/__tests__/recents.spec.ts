@@ -43,7 +43,6 @@ describe('recents', () => {
         expect(recentIds()).toEqual([])
     })
 
-    // A hand-edited or half-written value must not take the palette down with it.
     it('ignores unparseable storage', () => {
         localStorage.setItem('search-recents', '{not json')
         expect(recentIds()).toEqual([])

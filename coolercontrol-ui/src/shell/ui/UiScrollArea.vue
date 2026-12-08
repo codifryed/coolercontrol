@@ -8,8 +8,8 @@ import { ScrollAreaRoot, ScrollAreaScrollbar, ScrollAreaThumb, ScrollAreaViewpor
 import { computed, onMounted, ref } from 'vue'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 
-// `surface` picks the colour the edge fades blend into, so the cue is seamless on
-// whichever background hosts the scroll area (panels sit on bg-one, dialogs bg-two).
+// `surface` must match the host background so the fades blend: panels sit on
+// bg-one, dialogs on bg-two.
 const props = withDefaults(defineProps<{ horizontal?: boolean; surface?: 'one' | 'two' }>(), {
     horizontal: false,
     surface: 'one',
@@ -25,7 +25,6 @@ const thumbClasses =
     'before:absolute before:top-1/2 before:left-1/2 before:-translate-x-1/2 ' +
     'before:-translate-y-1/2 before:w-full before:h-full before:min-w-2 before:min-h-[44px]'
 
-// Edge fades signal that content continues above/below when the panel overflows.
 const viewportRef = ref<InstanceType<typeof ScrollAreaViewport>>()
 const showTopFade = ref(false)
 const showBottomFade = ref(false)
@@ -37,7 +36,7 @@ const measure = (): void => {
     showBottomFade.value = el.scrollTop + el.clientHeight < el.scrollHeight - 1
 }
 
-// Scroll updates position; the two observers catch panel resize and content growth.
+// The child observer catches content growth, which does not resize the viewport.
 useEventListener(() => viewportRef.value?.viewportElement, 'scroll', measure, { passive: true })
 useResizeObserver(() => viewportRef.value?.viewportElement, measure)
 useResizeObserver(
@@ -46,14 +45,12 @@ useResizeObserver(
 )
 onMounted(measure)
 
-// The scrolling element, for callers that save and restore the offset.
 const viewport = (): HTMLElement | undefined => viewportRef.value?.viewportElement
 defineExpose({ viewport })
 
-// Hold the panel colour solid near the edge, then fade across several rows so the
-// cue reads clearly rather than veiling only the last pixel. The bottom fade is
-// taller so a visible band survives above the browser's link status bar, which
-// overlaps the panel's lower edge.
+// Solid near the edge, then a fade across several rows, so the cue reads rather
+// than veiling only the last pixel. The bottom fade is taller so a band survives
+// above the browser's link status bar, which overlaps the panel's lower edge.
 const fadeBase =
     'pointer-events-none absolute inset-x-0 z-[1] transition-opacity duration-150 ease-out'
 const fadeStops = (direction: 'top' | 'bottom'): string => {
@@ -75,8 +72,7 @@ const bottomFadeStyle = computed(() => fadeStops('top'))
         </ScrollAreaViewport>
         <!-- 1px overhang: fractional viewport heights leave the edge pixel only
              partially covered, letting a hairline of content pass through. -->
-        <!-- data-fade lets callers measure the washed-out bands, so scrolling
-             something into view can keep clear of them (see ShellPanel). -->
+        <!-- data-fade: ShellPanel measures these bands to scroll items clear of them. -->
         <div
             data-fade="top"
             class="-top-px h-14"

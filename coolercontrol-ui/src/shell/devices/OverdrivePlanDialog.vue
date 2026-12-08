@@ -18,8 +18,6 @@ import {
     overdrivePlanTakesTime,
 } from '@/models/AmdGpuOverdrive.ts'
 
-// Shows exactly what enabling or disabling runs as root before it runs. Closes with
-// `{ rebuild }` when the user goes ahead, and with nothing when they back out.
 const { t } = useI18n()
 
 const dialogRef: Ref<DynamicDialogInstance> = inject('dialogRef')!

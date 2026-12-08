@@ -43,7 +43,7 @@ const newSpeedProfile: Ref<Array<[number, number]>> = ref([])
 const newOffsetProfile: Ref<Array<[number, number]>> = ref([])
 const newTempMin: Ref<number | undefined> = ref()
 const newTempMax: Ref<number | undefined> = ref()
-const selectedFunctionUID: Ref<UID> = ref('0') // Default Function as default
+const selectedFunctionUID: Ref<UID> = ref('0')
 const newFunction: Ref<Function | undefined> = ref()
 
 const setFunctionUID = (funUID: UID): void => {

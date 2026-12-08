@@ -88,7 +88,6 @@ GUARDED_SERVICES = ("coolercontrold", "lactd")
 
 CONTROL_DUTY = 20
 LADDER_DUTIES = (25, 30, 40, 50, 70, 100)
-# Consecutive one second readings that decide a verdict.
 SPIN_CONFIRM_SECONDS = 3
 STOP_CONFIRM_SECONDS = 3
 # Readings from before the last commit takes effect must not decide a verdict.
@@ -129,8 +128,6 @@ def thin_filler():
 
 @dataclass
 class Operation:
-    """One sysfs write, with its errno and the kernel messages it produced."""
-
     trial: str
     label: str
     path: str
@@ -329,8 +326,6 @@ class DynamicDebug:
 
 
 class FanCtrl:
-    """The gpu_od/fan_ctrl interface for one AMD GPU."""
-
     def __init__(self, sysfs, device_path, hwmon_path):
         self.sysfs = sysfs
         self.device_path = device_path
@@ -349,10 +344,7 @@ class FanCtrl:
         self.duty_max = 0
         self.point_count = 0
 
-    # ---------------------------------------------------------------- reading
-
     def probe(self):
-        """Reads limits and zero RPM support. Returns an error message, or None."""
         zero_rpm = self.sysfs.read(self.zero_rpm_path) or ""
         self.zero_rpm_supported = HEADER_ZERO_RPM_ENABLE in zero_rpm
         stop_temp = self.sysfs.read(self.zero_rpm_stop_temp_path) or ""
@@ -413,8 +405,6 @@ class FanCtrl:
         return temps
 
     def read_fan(self):
-        """(pwm 0-255, rpm) as integers, or None where unreadable."""
-
         def as_int(raw):
             try:
                 return int(raw.strip())
@@ -437,8 +427,6 @@ class FanCtrl:
         zero_rpm_lines = zero_rpm.split()
         zero_rpm_value = zero_rpm_lines[1] if len(zero_rpm_lines) > 1 else None
         return {"points": points, "zero_rpm_enable": zero_rpm_value}
-
-    # ---------------------------------------------------------------- writing
 
     def clamp_duty(self, duty):
         return max(self.duty_min, min(self.duty_max, duty))
@@ -484,7 +472,7 @@ class FanCtrl:
         return self.commit(self.zero_rpm_path, "c\n", "fan_zero_rpm_enable commit")
 
     def reset_to_auto(self):
-        """Firmware automatic mode. Each 'r' commits by itself in the kernel."""
+        """Each 'r' commits by itself in the kernel."""
         self.commit(self.zero_rpm_path, "r\n", "fan_zero_rpm_enable reset")
         if self.zero_rpm_stop_temp_supported:
             self.commit(
@@ -493,9 +481,6 @@ class FanCtrl:
                 "fan_zero_rpm_stop_temperature reset",
             )
         self.commit(self.fan_curve_path, "r\n", "fan_curve reset")
-
-
-# -------------------------------------------------------------------------------- observing
 
 
 def hottest(temps):
@@ -509,7 +494,6 @@ def pwm_percent(pwm):
 
 
 def observe(fan, seconds, label):
-    """Watches the fan until it spins for SPIN_CONFIRM_SECONDS or the window ends."""
     log.info(f"  observing '{label}' for up to {seconds}s")
     samples = []
     spin_streak = 0
@@ -558,7 +542,6 @@ def observe(fan, seconds, label):
 
 
 def arm(fan, timeout):
-    """Resets to firmware automatic and waits for the firmware to stop the fan."""
     log.info("  arming: reset to firmware automatic, then wait for 0 RPM")
     fan.reset_to_auto()
     if fan.sysfs.dry_run:
@@ -581,12 +564,7 @@ def arm(fan, timeout):
     return False, timeout
 
 
-# -------------------------------------------------------------------------------- trials
-
-
 class Trial:
-    """Records the steps of one trial and the uploads each one caused."""
-
     def __init__(self, name, fan, args):
         self.name = name
         self.fan = fan
@@ -596,7 +574,6 @@ class Trial:
         self.arm_seconds = None
 
     def step(self, kind, label, writes, seconds):
-        """Runs the writes, then observes. Returns the verdict."""
         thin_filler()
         log.info(f"[{self.name}] {label}")
         start_op = len(self.fan.sysfs.operations)
@@ -640,7 +617,6 @@ def control_duty(fan):
 
 
 def run_control(trial):
-    """CoolerControl's sequence, then the steps that find what restarts a stuck fan."""
     fan, args = trial.fan, trial.args
     duty = control_duty(fan)
 
@@ -790,9 +766,6 @@ def run_trial(name, fan, args, boot):
     return trial
 
 
-# -------------------------------------------------------------------------------- setup
-
-
 def verify_root(dry_run):
     if dry_run:
         return
@@ -850,7 +823,6 @@ def use_device_path(device_path_arg):
 
 
 def find_amdgpu_hwmon(device_filter):
-    """(hwmon_path, device_path) for the first amdgpu card with a PMFW fan curve."""
     for name_file in sorted(glob.glob("/sys/class/hwmon/hwmon*/name")):
         try:
             if "amdgpu" not in Path(name_file).read_text():
@@ -906,9 +878,6 @@ def read_context(sysfs, hwmon_path, device_path):
     return context
 
 
-# -------------------------------------------------------------------------------- summary
-
-
 def describe_steps(trial, dynamic_debug_on):
     def uploads(step):
         return step["uploads"] if dynamic_debug_on else "?"
@@ -920,7 +889,6 @@ def describe_steps(trial, dynamic_debug_on):
 
 
 def conclude(trials, dynamic_debug_on, boot):
-    """Turns the trial verdicts into the findings worth reporting."""
     findings = {}
     by_name = {trial.name: trial for trial in trials}
     control = by_name.get(CONTROL)
@@ -1013,9 +981,6 @@ def print_summary(trials, operations, dynamic_debug_on, boot):
             )
     thin_filler()
     return conclude(trials, dynamic_debug_on, boot)
-
-
-# -------------------------------------------------------------------------------- main
 
 
 def parse_args():

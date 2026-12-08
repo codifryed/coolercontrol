@@ -1,11 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, megadjc and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! TOML chip database loader and chip registry.
-//!
-//! Loads chip definitions from compiled-in TOML data files and optional
-//! runtime override files, providing a unified chip database for detection.
-
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -15,10 +10,7 @@ use serde::Deserialize;
 /// Far above the ~15 distinct drivers the compiled database names today.
 const MAX_DISTINCT_DRIVERS: usize = 64;
 
-/// Every driver the compiled database names, sorted and deduplicated.
-///
-/// Parsed once, on first use, so callers that only need the names do not
-/// re-parse the TOML each time.
+/// Sorted and deduplicated.
 #[must_use]
 pub fn compiled_drivers() -> &'static [String] {
     static DRIVERS: LazyLock<Box<[String]>> =
@@ -26,13 +18,11 @@ pub fn compiled_drivers() -> &'static [String] {
     &DRIVERS
 }
 
-/// Compiled-in TOML data files.
 const TOML_NATIONAL_SEMI: &str = include_str!("../data/superio_national_semi.toml");
 const TOML_SMSC: &str = include_str!("../data/superio_smsc.toml");
 const TOML_WINBOND: &str = include_str!("../data/superio_winbond.toml");
 const TOML_ITE: &str = include_str!("../data/superio_ite.toml");
 
-/// Raw TOML structure for a chip family file.
 #[derive(Debug, Deserialize)]
 struct TomlChipFamily {
     family: TomlFamilyMeta,
@@ -60,7 +50,6 @@ struct TomlChipEntry {
     features: Vec<String>,
 }
 
-/// A single chip entry in the database.
 #[derive(Debug, Clone)]
 pub struct ChipEntry {
     pub name: String,
@@ -72,7 +61,6 @@ pub struct ChipEntry {
 }
 
 impl ChipEntry {
-    /// Check if this chip's device ID matches a read value.
     #[must_use]
     pub fn matches_id(&self, id: u16) -> bool {
         if self.devid > 0xFF {
@@ -84,14 +72,12 @@ impl ChipEntry {
         }
     }
 
-    /// Check if this chip has an actionable kernel driver.
     #[must_use]
     pub fn has_driver(&self) -> bool {
         !self.driver.is_empty()
     }
 }
 
-/// A chip family with its entry password sequence and chip entries.
 #[derive(Debug, Clone)]
 pub struct ChipFamily {
     pub name: String,
@@ -101,7 +87,6 @@ pub struct ChipFamily {
 }
 
 impl ChipFamily {
-    /// Get the entry sequence for the given address port.
     #[must_use]
     pub fn entry_sequence(&self, addr_port: u16) -> &[u8] {
         match addr_port {
@@ -112,14 +97,12 @@ impl ChipFamily {
     }
 }
 
-/// The complete chip database.
 #[derive(Debug, Clone)]
 pub struct ChipDatabase {
     pub families: Vec<ChipFamily>,
 }
 
 impl ChipDatabase {
-    /// Load the compiled-in chip database from TOML data files.
     #[must_use]
     pub fn load_compiled() -> Self {
         debug!("Loading compiled chip database");
@@ -158,8 +141,6 @@ impl ChipDatabase {
         Self { families }
     }
 
-    /// The distinct drivers named by any chip, sorted. Driverless chips are left out.
-    ///
     /// # Panics
     ///
     /// If the database names more than `MAX_DISTINCT_DRIVERS` drivers.
@@ -178,10 +159,6 @@ impl ChipDatabase {
         drivers
     }
 
-    /// Load and merge an optional override file from the given path.
-    /// Entries with matching `devid` replace compiled defaults.
-    /// New entries are appended to their chip family.
-    /// Invalid entries are logged as warnings and skipped.
     pub fn load_override(&mut self, path: &Path) {
         debug!("Loading override file: {}", path.display());
         let content = match std::fs::read_to_string(path) {
@@ -203,7 +180,6 @@ impl ChipDatabase {
     }
 
     fn merge_family(&mut self, override_family: ChipFamily) {
-        // Find the matching family by name
         let existing = self
             .families
             .iter_mut()
@@ -211,7 +187,6 @@ impl ChipDatabase {
 
         if let Some(family) = existing {
             for override_chip in override_family.chips {
-                // Replace existing chip with matching devid, or append
                 if let Some(existing_chip) = family
                     .chips
                     .iter_mut()
@@ -240,12 +215,9 @@ impl ChipDatabase {
         }
     }
 
-    /// Find a chip matching the given 16-bit device ID across all families.
     /// Prefers 16-bit (more specific) matches over 8-bit matches.
-    /// Returns the family index and chip entry reference.
     #[must_use]
     pub fn find_chip(&self, id: u16) -> Option<(usize, &ChipEntry)> {
-        // First pass: 16-bit matches only (more specific)
         for (family_idx, family) in self.families.iter().enumerate() {
             for chip in &family.chips {
                 if chip.devid > 0xFF && chip.matches_id(id) {
@@ -253,7 +225,6 @@ impl ChipDatabase {
                 }
             }
         }
-        // Second pass: 8-bit matches (less specific)
         for (family_idx, family) in self.families.iter().enumerate() {
             for chip in &family.chips {
                 if chip.devid <= 0xFF && chip.matches_id(id) {
@@ -264,7 +235,6 @@ impl ChipDatabase {
         None
     }
 
-    /// Find all chips matching the given ID in a specific family.
     #[must_use]
     pub fn find_chips_in_family(&self, family_idx: usize, id: u16) -> Vec<&ChipEntry> {
         self.families
@@ -314,9 +284,6 @@ mod tests {
         );
     }
 
-    /// Goal: the driver list names each Super-I/O driver once, including the
-    /// out-of-tree `nct6687`, and never the empty name of a driverless chip.
-    /// Method: read the compiled list and check its shape and key members.
     #[test]
     fn compiled_drivers_are_distinct_and_named() {
         let drivers = compiled_drivers();
@@ -403,7 +370,6 @@ mod tests {
             logdev: 0x09,
             features: vec![],
         };
-        // 8-bit match compares high byte of read ID
         assert!(chip.matches_id(0xE100));
         assert!(chip.matches_id(0xE1FF));
         assert!(!chip.matches_id(0xE200));
@@ -412,7 +378,6 @@ mod tests {
     #[test]
     fn test_find_chip() {
         let db = ChipDatabase::load_compiled();
-        // IT8686E should be found
         let result = db.find_chip(0x8686);
         assert!(result.is_some(), "IT8686E should be in the database");
         let (_, chip) = result.unwrap();

@@ -3,10 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-/** Why a backup was taken. */
 export type BackupReason = 'manual' | 'startup' | 'upgrade' | 'change' | 'pre-restore'
 
-/** A config backup, as `GET /backups` lists it. */
 export interface BackupInfo {
     /** The time it was taken, under `auto/` for an automatic backup. */
     name: string

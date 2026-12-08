@@ -19,7 +19,6 @@ use std::ops::Not;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// Where lm-sensors looks for its configuration.
 const DEFAULT_ETC_DIR: &str = "/etc";
 const PRIMARY_CONFIG_FILE: &str = "sensors3.conf";
 /// Only consulted when the primary file is absent, never in addition to it.
@@ -33,28 +32,24 @@ const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
 /// A `chip` statement may name many chips, but not thousands.
 const MAX_STATEMENT_TOKENS: usize = 256;
 
-/// The `label` and `ignore` statements of every parsed configuration file, in parse order.
 #[derive(Debug, Default)]
 pub struct SensorsConf {
     chip_blocks: Vec<ChipBlock>,
     files_read: usize,
 }
 
-/// One `chip` statement and the statements that follow it, up to the next `chip`.
 #[derive(Debug)]
 struct ChipBlock {
-    /// The file the block came from, named when we report acting on it.
     source: Rc<Path>,
-    /// The chip patterns the block applies to. A block matches if any of them does. Empty when
-    /// the `chip` statement itself was malformed, which makes the block inert.
+    /// A block matches if any of them does. Empty when the `chip` statement itself was
+    /// malformed, which makes the block inert.
     patterns: Vec<ChipPattern>,
-    /// Feature name to label, in file order. The first entry for a feature wins.
+    /// In file order. The first entry for a feature wins.
     labels: Vec<(String, String)>,
-    /// Feature names to hide.
     ignores: Vec<String>,
 }
 
-/// A chip name pattern from a `chip` statement. `None` means `*`, matching anything.
+/// `None` means `*`, matching anything.
 #[derive(Debug, PartialEq, Eq)]
 struct ChipPattern {
     prefix: Option<String>,
@@ -64,8 +59,6 @@ struct ChipPattern {
 }
 
 impl SensorsConf {
-    /// Reads the standard lm-sensors configuration files. Never fails: an unusable configuration
-    /// yields an empty result.
     pub async fn load() -> Self {
         Self::load_from(Path::new(DEFAULT_ETC_DIR)).await
     }
@@ -90,8 +83,6 @@ impl SensorsConf {
         loaded
     }
 
-    /// The label configured for a feature, e.g. `temp1`, of a chip, with the file that set it.
-    ///
     /// Across blocks the last one parsed wins, within a block the first statement wins. That
     /// ordering is `sensors_get_label`'s, which walks the blocks backwards and their statements
     /// forwards. It is positional: a later `chip "nct6687-*"` beats an earlier exact match. The
@@ -106,14 +97,11 @@ impl SensorsConf {
         })
     }
 
-    /// Just the label, dropping the source, for the assertions that only check what was parsed.
     #[cfg(test)]
     pub fn label(&self, chip: &ChipName, feature: &str) -> Option<&str> {
         self.label_source(chip, feature).map(|(label, _)| label)
     }
 
-    /// The configuration file that hides this feature, if any of them does.
-    ///
     /// Order does not matter here, unlike for labels: no statement un-ignores a feature, so the
     /// first match found is as good as any. The file is reported so that a user with a directory
     /// full of them can find the statement.
@@ -135,7 +123,6 @@ impl SensorsConf {
             .filter(move |block| block.matches(chip))
     }
 
-    /// Builds a configuration straight from text, for tests that need one without a file tree.
     #[cfg(test)]
     pub fn from_config_text(contents: &str) -> Self {
         Self {
@@ -184,10 +171,8 @@ impl ChipPattern {
     }
 }
 
-/// The configuration files to read, in the order lm-sensors reads them.
-///
-/// One of `sensors3.conf` or `sensors.conf`, never both, then every regular file in `sensors.d`
-/// sorted by name. Note that the directory is not filtered by extension.
+/// In the order lm-sensors reads them: one of `sensors3.conf` or `sensors.conf`, never both, then
+/// every regular file in `sensors.d` sorted by name. The directory is not filtered by extension.
 fn config_file_paths(etc_dir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let primary = etc_dir.join(PRIMARY_CONFIG_FILE);
@@ -247,8 +232,8 @@ async fn read_config_file(path: &Path) -> Option<String> {
         .ok()
 }
 
-/// Turns one configuration file into its chip blocks. Statements we cannot make sense of are
-/// reported and dropped, as the grammar's own error production does.
+/// Statements we cannot make sense of are reported and dropped, as the grammar's own error
+/// production does.
 fn parse(contents: &str, path: &Path) -> Vec<ChipBlock> {
     let source: Rc<Path> = Rc::from(path);
     let mut blocks: Vec<ChipBlock> = Vec::new();
@@ -271,7 +256,6 @@ fn parse(contents: &str, path: &Path) -> Vec<ChipBlock> {
     }
 }
 
-/// Where a statement came from, for the log lines about it.
 struct Location<'a> {
     source: &'a Rc<Path>,
     line: u32,
@@ -431,18 +415,15 @@ enum Token {
     Name(String),
     /// A character that cannot begin a name, such as an operator in a `compute` expression.
     Other(char),
-    /// A lexical error, such as a string with no closing quote.
     Invalid,
 }
 
-/// What the tokenizer found: a token, the end of a statement, or the end of the file.
 enum Lexed {
     Token(Token),
     EndOfStatement,
     EndOfInput,
 }
 
-/// Tokenizer for the configuration grammar, following `conf-lex.l`.
 struct Lexer<'a> {
     rest: &'a str,
     line: u32,
@@ -456,8 +437,8 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Fills `statement` with the tokens up to the end of the line, and reports whether the input
-    /// is exhausted. Statements end at a newline; a backslash before one continues them.
+    /// Returns whether the input is exhausted. Statements end at a newline; a backslash before one
+    /// continues them.
     fn read_statement(&mut self, statement: &mut Vec<Token>) -> bool {
         statement.clear();
         loop {
@@ -507,8 +488,7 @@ impl<'a> Lexer<'a> {
         self.advance(line_end);
     }
 
-    /// Consumes a backslash that continues the statement onto the next line. Only blanks may sit
-    /// between it and the newline.
+    /// Only blanks may sit between the backslash and the newline.
     fn skip_escaped_newline(&mut self) -> bool {
         let after_blanks = self.rest[1..].trim_start_matches([' ', '\x0c', '\r', '\t', '\x0b']);
         if after_blanks.starts_with('\n').not() {
@@ -530,8 +510,6 @@ impl<'a> Lexer<'a> {
         Token::Name(name.to_owned())
     }
 
-    /// Reads a double quoted string with its escapes.
-    ///
     /// A newline before the closing quote is an error, including an escaped one: a string cannot
     /// span lines. The newline is left in place so that it still ends the statement and the next
     /// line is parsed normally.
@@ -626,9 +604,6 @@ mod tests {
         }
     }
 
-    /// Goal: the statements we care about must survive a realistically shaped file, including
-    /// the syntax around them. Method: one file with comments, quoting, continuation and the
-    /// statements we discard, then check what came out.
     #[test]
     fn parses_labels_and_ignores() {
         let conf = parsed(
@@ -664,9 +639,8 @@ mod tests {
         assert_eq!(conf.label(&it8686, "temp1"), Some("Water In"));
     }
 
-    /// Goal: precedence must be positional, since that is what lm-sensors does and what a user's
-    /// existing file was written against. Method: a specific block followed by a wildcard block,
-    /// and two labels for one feature inside a single block.
+    /// Positional, since that is what lm-sensors does and what a user's existing file was written
+    /// against.
     #[test]
     fn resolves_by_position_not_by_specificity() {
         let conf = parsed(
@@ -686,9 +660,7 @@ mod tests {
         assert_eq!(conf.label(&nct6687(), "temp3"), Some("Only Here"));
     }
 
-    /// Goal: the first statement inside a block must win, which is the opposite of the rule
-    /// between blocks and is the part the man page gets wrong. Method: two labels for one
-    /// feature in one block, with no other block in play.
+    /// The opposite of the rule between blocks, and the part the man page gets wrong.
     #[test]
     fn keeps_the_first_statement_within_a_block() {
         let conf = parsed(
@@ -702,9 +674,6 @@ mod tests {
         assert_eq!(conf.label(&nct6687(), "temp1"), Some("First Wins"));
     }
 
-    /// Goal: every wildcard form must match what it should and nothing else, because a pattern
-    /// that matches too much silently relabels unrelated hardware. Method: parse each form and
-    /// check it against chips that should and should not match.
     #[test]
     fn matches_chip_patterns() {
         let cases: Vec<(&str, ChipPattern)> = vec![
@@ -792,8 +761,6 @@ mod tests {
             .not());
     }
 
-    /// Goal: a pattern we cannot parse must be rejected outright rather than half understood.
-    /// Method: the malformed forms a hand-written file is likely to contain.
     #[test]
     fn rejects_unparsable_chip_patterns() {
         for text in [
@@ -809,9 +776,6 @@ mod tests {
         }
     }
 
-    /// Goal: one bad statement must cost only that statement. A configuration file is
-    /// hand-written and a typo in it must not disarm the rest. Method: a file where every kind
-    /// of malformed statement is surrounded by good ones.
     #[test]
     fn skips_malformed_statements_and_keeps_going() {
         let conf = parsed(
@@ -834,15 +798,11 @@ mod tests {
         assert_eq!(conf.label(&nct6687(), "temp2"), None);
         assert_eq!(conf.label(&nct6687(), "temp3"), None);
         assert_eq!(conf.label(&nct6687(), "temp7"), None);
-        // Recovery: the statements after the broken ones still apply.
         assert_eq!(conf.label(&nct6687(), "temp8"), Some("Good Again"));
         assert!(conf.ignore_source(&nct6687(), "temp9").is_some());
         assert!(conf.ignore_source(&nct6687(), "temp4").is_some().not());
     }
 
-    /// Goal: a `chip` statement with an unusable name must not capture the labels that follow it,
-    /// which in lm-sensors would land on the previous chip and relabel it. Method: a good block
-    /// followed by a typo'd one whose labels must go nowhere.
     #[test]
     fn an_unusable_chip_statement_swallows_its_own_labels() {
         let conf = parsed(
@@ -857,9 +817,8 @@ mod tests {
         assert_eq!(conf.label(&nct6687(), "temp1"), Some("Correct"));
     }
 
-    /// Goal: sub-feature ignores must not be mistaken for feature ignores, because
-    /// `ignore fan1_input` means something narrower than `ignore fan1` and only on newer
-    /// lm-sensors. Method: both forms in one block.
+    /// `ignore fan1_input` means something narrower than `ignore fan1`, and only on newer
+    /// lm-sensors.
     #[test]
     fn does_not_act_on_subfeature_ignores() {
         let conf = parsed(
@@ -877,9 +836,6 @@ mod tests {
         assert!(conf.ignore_source(&nct6687(), "fan3").is_some());
     }
 
-    /// Goal: a feature name that merely contains an underscore must still work, or chips with a
-    /// vid feature would silently lose their ignore. Method: the two real feature names that
-    /// carry underscores.
     #[test]
     fn keeps_feature_names_that_contain_underscores() {
         let conf = parsed(
@@ -894,9 +850,6 @@ mod tests {
         assert!(conf.ignore_source(&nct6687(), "beep_enable").is_some());
     }
 
-    /// Goal: the file search order decides which of two conflicting labels a user sees, so it
-    /// must match lm-sensors exactly. Method: an `/etc` tree holding every file in the search
-    /// order at once, each labelling the same feature.
     #[test]
     fn reads_files_in_the_documented_order() {
         crate::rt::test_runtime(async {
@@ -930,7 +883,6 @@ mod tests {
             // Extensionless files in the directory count, and hidden ones do not.
             assert_eq!(conf.label(&nct6687(), "temp2"), Some("Only Fifty"));
             assert_eq!(conf.files_read, 3);
-            // An ignore names the file it came from, which is the point of reporting one.
             assert_eq!(
                 conf.ignore_source(&nct6687(), "fan4")
                     .and_then(|path| path.file_name())
@@ -940,8 +892,6 @@ mod tests {
         });
     }
 
-    /// Goal: the legacy file must be read only when the primary one is absent, never both.
-    /// Method: the same tree without `sensors3.conf`.
     #[test]
     fn falls_back_to_the_legacy_file_only_when_alone() {
         crate::rt::test_runtime(async {
@@ -958,9 +908,6 @@ mod tests {
         });
     }
 
-    /// Goal: a machine with no lm-sensors configuration must produce nothing at all, since that
-    /// is the common case and it must stay free. Method: an empty tree, and a directory holding
-    /// something that is not a regular file.
     #[test]
     fn an_absent_configuration_is_empty() {
         crate::rt::test_runtime(async {
@@ -977,8 +924,6 @@ mod tests {
         });
     }
 
-    /// Goal: the tokenizer must agree with the lexer on the awkward cases, since every parse
-    /// result rests on it. Method: drive the statements that exercise each rule.
     #[test]
     fn tokenizes_the_awkward_cases() {
         // A quoted string keeps what looks like a comment, and its escapes.
@@ -998,7 +943,6 @@ mod tests {
         assert_eq!(conf.label(&nct6687(), "crlf"), None);
         assert_eq!(conf.label(&nct6687(), "temp1"), Some("crlf"));
 
-        // An empty file is not an error.
         assert!(parsed("").chip_blocks.is_empty());
         assert!(parsed("\n\n# only a comment\n").chip_blocks.is_empty());
     }

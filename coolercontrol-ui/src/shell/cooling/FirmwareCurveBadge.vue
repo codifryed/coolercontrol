@@ -4,8 +4,7 @@
 -->
 
 <script setup lang="ts">
-// Marks a channel whose curve the device firmware runs rather than the daemon,
-// which otherwise is only visible inside the channel's Settings popover.
+// A firmware-run curve is otherwise only visible inside the channel's Settings popover.
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import { mdiChip } from '@mdi/js'

@@ -29,7 +29,6 @@ const rowIcon = (kind: FlowRow['kind']): string => {
         class="flex w-fit max-w-full flex-col rounded-lg border border-border-one bg-bg-two px-4 py-2.5 text-sm"
     >
         <div v-for="(row, index) in rows" :key="index" class="flex h-7 items-stretch">
-            <!-- CSS-drawn connector lines: one fixed-width cell per depth. -->
             <span v-for="(seg, ci) in row.connectors" :key="ci" class="relative w-4 shrink-0">
                 <span
                     v-if="seg === 'through' || seg === 'branch'"

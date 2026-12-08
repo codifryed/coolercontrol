@@ -1,9 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Per-thread frequency channels take their own violet band, so turning them on must leave every
-// other CPU color where it was, and the threads must stay inside the band in thread order.
-
 import 'reflect-metadata'
 import { describe, expect, it } from 'vitest'
 import { plainToInstance } from 'class-transformer'

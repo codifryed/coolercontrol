@@ -25,7 +25,7 @@ void parseFrame(const QString& frame, const SseParser::EventHandler& onEvent) {
     }
     const auto colonIndex = line.indexOf(':');
     if (colonIndex < 0) {
-      continue;  // A bare field name carries no value we use.
+      continue;
     }
     const auto field = line.left(colonIndex);
     if (field == "event") {
@@ -33,7 +33,6 @@ void parseFrame(const QString& frame, const SseParser::EventHandler& onEvent) {
     } else if (field == "data") {
       dataLines.append(fieldValue(line, colonIndex));
     }
-    // id and retry are not used by this client.
   }
   if (dataLines.isEmpty()) {
     return;
@@ -45,7 +44,6 @@ void parseFrame(const QString& frame, const SseParser::EventHandler& onEvent) {
 
 void SseParser::feed(const QByteArray& chunk, const EventHandler& onEvent) {
   m_buffer.append(chunk);
-  // Normalize the line endings so one terminator search covers both forms.
   m_buffer.replace("\r\n", "\n");
   qsizetype terminator = m_buffer.indexOf("\n\n");
   while (terminator >= 0) {

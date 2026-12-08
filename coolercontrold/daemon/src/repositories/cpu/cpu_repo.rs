@@ -55,8 +55,8 @@ const CPU_FREQ_THREAD_PREFIX: &str = "CPU Freq Thread ";
 /// processor takes on x86 today.
 const CPUINFO_MAX_BYTES: usize = MAX_LOGICAL_CPUS * 8 * 1024;
 
-/// A CPU device and what it was built from. The association is kept rather than recovered from
-/// `type_index`, so the `+ 1` that numbers a device lives in `device_type_index` alone.
+/// The association is kept rather than recovered from `type_index`, so the `+ 1` that numbers a
+/// device lives in `device_type_index` alone.
 struct CpuDevice {
     association: CpuAssociation,
     type_index: u8,
@@ -64,7 +64,7 @@ struct CpuDevice {
     driver: Rc<HwmonDriverInfo>,
 }
 
-/// One CPU device's status as a tick reads it, kept across ticks so a tick allocates nothing.
+/// Kept across ticks so a tick allocates nothing.
 #[derive(Default)]
 struct CpuStatusBuffers {
     channels: Vec<ChannelStatus>,
@@ -73,19 +73,16 @@ struct CpuStatusBuffers {
     read_temps: Vec<Option<Temp>>,
 }
 
-/// A CPU Repository for CPU status
 pub struct CpuRepo {
     config: Rc<Config>,
     /// Owns the lm-sensors labels for the CPU chips, which the hwmon repo leaves to us.
     overrides: Rc<OverridesController>,
     devices: HashMap<UID, CpuDevice>,
-    /// What cpuinfo says about this machine's processors. Empty until `initialize_devices` reads
-    /// it, which every other path here runs after.
+    /// Empty until `initialize_devices` reads cpuinfo, which every other path here runs after.
     topology: CpuTopology,
     /// Read every poll for the package frequencies.
     cpuinfo: cc_fs::ProcFile,
-    /// Holds the latest load sample for every processor, taken once per poll and shared by all
-    /// packages.
+    /// One sample per poll, shared by all packages.
     cpu_percent_collector: CpuPercentCollector,
     /// Keyed by association, so a zone-keyed device cannot be confused with the socket whose
     /// physical id happens to be the same number.
@@ -126,7 +123,6 @@ impl CpuRepo {
         })
     }
 
-    /// Writes each device's preloaded status into its history, stamped `timestamp`.
     fn store_preloaded_statuses(&self, timestamp: DateTime<Local>) {
         let preloaded_statuses_map = self.preloaded_statuses.borrow();
         for cpu_device in self.devices.values() {
@@ -145,8 +141,6 @@ impl CpuRepo {
         }
     }
 
-    /// The temp label to show for a CPU sensor.
-    ///
     /// A label from the user's lm-sensors configuration is used exactly as written, without the
     /// title-casing or the `CPU Temp` prefix we add to driver labels: the user already said what
     /// they want this sensor called, and it is shown under the CPU device either way.
@@ -170,8 +164,6 @@ impl CpuRepo {
         format!("{CPU_TEMP_NAME} {label_base}")
     }
 
-    /// Drops every channel the user hides: those disabled in `CoolerControl`, and those the
-    /// lm-sensors configuration ignores.
     async fn retain_visible_channels(
         &self,
         channels: Vec<HwmonChannelInfo>,
@@ -190,9 +182,8 @@ impl CpuRepo {
         Ok(channels)
     }
 
-    /// Drops the CPU channels the user's lm-sensors configuration ignores. Relabelling and hiding
-    /// `coretemp` sensors are both common things to do in that file, so the CPU repository
-    /// honours it exactly as the hwmon one does.
+    /// Relabelling and hiding `coretemp` sensors are both common in the lm-sensors configuration,
+    /// so the CPU repository honours it exactly as the hwmon one does.
     fn drop_ignored_channels(&self, chip: Option<&ChipName>, channels: &mut Vec<HwmonChannelInfo>) {
         channels.retain(|channel| {
             let Some(source) = self
@@ -211,7 +202,6 @@ impl CpuRepo {
         });
     }
 
-    /// Reads cpuinfo and takes what it says about this machine's processors.
     async fn set_topology(&mut self, cpuinfo_path: &Path) -> Result<()> {
         let cpu_info_data = cc_fs::read_txt(cpuinfo_path).await?;
         let apple_silicon_model = apple_silicon::board_model().await;
@@ -232,8 +222,6 @@ impl CpuRepo {
         Ok(())
     }
 
-    /// Takes one load sample for every processor, which all packages share for this poll.
-    ///
     /// A sample per package would give every package after the first a near zero interval. The
     /// processor map is refreshed here when processors went offline or came online, so load
     /// follows them at runtime.
@@ -247,7 +235,6 @@ impl CpuRepo {
         }
     }
 
-    /// Re-reads which physical id each online processor belongs to.
     async fn refresh_processor_owners(&self) {
         let Ok(cpu_info_data) = cc_fs::read_txt(CPUINFO_PATH).await else {
             debug!("Could not read cpuinfo to refresh the online processors");
@@ -257,7 +244,7 @@ impl CpuRepo {
             Ok(Some(processor_counts)) => {
                 info!("Processor counts have changed and been updated to: {processor_counts:?}");
             }
-            Ok(None) => (), // The same processors are online, so nothing to update.
+            Ok(None) => (),
             Err(err) => error!("Could not refresh the online processors: {err}"),
         }
     }
@@ -267,7 +254,6 @@ impl CpuRepo {
         temps::init_temps(path, include_all_devices, io).await
     }
 
-    /// Counts a driver's devices, and for `coretemp` checks whether any zone is offline.
     async fn driver_census(
         driver_name: &str,
         potential_cpu_paths: &[(String, PathBuf)],
@@ -360,9 +346,6 @@ impl CpuRepo {
         channels
     }
 
-    /// The load of one package: the average of its own online processors, from the sample taken
-    /// once per poll by `sample_cpu_load`.
-    ///
     /// Every status carries every channel the device has, so a package with no reading this poll
     /// reports 0 rather than leaving the channel out. That happens when all its processors are
     /// offline, which is a true 0, or for the one poll after they come back online.
@@ -372,15 +355,14 @@ impl CpuRepo {
             .unwrap_or(0.0)
     }
 
-    /// The frequencies of every package, read fresh from cpuinfo.
     async fn collect_freq(&self) -> HashMap<PhysicalID, CpuFreqs> {
         let mut freqs = HashMap::new();
         self.collect_freq_into(&mut freqs).await;
         freqs
     }
 
-    /// `collect_freq` into `freqs`, keeping its room, except on Apple Silicon, which replaces
-    /// it. A failed read leaves it empty.
+    /// Keeps the room `freqs` has, except on Apple Silicon, which replaces it. A failed read
+    /// leaves it empty.
     async fn collect_freq_into(&self, freqs: &mut HashMap<PhysicalID, CpuFreqs>) {
         if let Some(apple_silicon) = &self.apple_silicon {
             *freqs = apple_silicon.read_freqs().await;
@@ -396,7 +378,6 @@ impl CpuRepo {
         }
     }
 
-    /// The cpuinfo frequency a single-CPU frequency channel reports, by its name.
     fn freq_named(freqs: &CpuFreqs, name: &str) -> Option<Mhz> {
         match name {
             SINGLE_CPU_FREQ_AVG_NAME => Some(freqs.avg),
@@ -407,7 +388,7 @@ impl CpuRepo {
     }
 
     /// The load channel exists only if the package had a load reading at initialization. From
-    /// then on `collect_load` reports it in every poll, as with every other channel.
+    /// then on `package_load` reports it in every poll, as with every other channel.
     fn init_cpu_load(&self, physical_id: PhysicalID) -> Option<HwmonChannelInfo> {
         self.topology
             .package_load_percent(&self.cpu_percent_collector.percents(), physical_id)?;
@@ -454,7 +435,6 @@ impl CpuRepo {
         }
     }
 
-    /// Every channel a CPU device has, for this poll. See `read_status`.
     async fn request_status(
         &self,
         association: CpuAssociation,
@@ -471,8 +451,8 @@ impl CpuRepo {
         (buffers.channels, buffers.temps)
     }
 
-    /// Every channel a CPU device has, for this poll, refilled into `buffers` in place. Last
-    /// tick's status is read from `preloaded_statuses`, so `buffers` must not be that status.
+    /// Last tick's status is read from `preloaded_statuses`, so `buffers` must not be that
+    /// status.
     ///
     /// Load, frequency and power exist only on a device tied to a processor, so a zone-keyed
     /// device reports its temps alone. That is enforced by the channels it was built with, and
@@ -491,7 +471,6 @@ impl CpuRepo {
             read_temps,
         } = buffers;
         let mut refill = StatusRefill::new(channels, temps);
-        // Only temps, which are read below, belong to a zone-keyed device.
         if let Some(physical_id) = association.physical_id() {
             self.refill_socket_channels(physical_id, association, driver, freqs, init, &mut refill)
                 .await;
@@ -516,9 +495,9 @@ impl CpuRepo {
         });
     }
 
-    /// Reads one device's status for this poll into its spare buffers, then swaps them with last
-    /// tick's, which become the spare. So `read_status` sees last tick's status unchanged, and a
-    /// tick reading the same channels as the one before last keeps every name.
+    /// Reads into the device's spare buffers, then swaps them with last tick's, so `read_status`
+    /// sees last tick's status unchanged, and a tick reading the same channels as the one before
+    /// last keeps every name.
     async fn preload_status(
         &self,
         association: CpuAssociation,
@@ -551,7 +530,6 @@ impl CpuRepo {
         self.spare_statuses.borrow_mut().insert(association, spare);
     }
 
-    /// The load, frequency and power channels of a device tied to a processor.
     async fn refill_socket_channels(
         &self,
         physical_id: PhysicalID,
@@ -595,9 +573,6 @@ impl CpuRepo {
         }
     }
 
-    /// Every temp channel the device has, for this poll, in channel order, each passed to
-    /// `on_temp`. `read_temps` holds each channel's read, in the same order.
-    ///
     /// Every status carries every channel, so a temp that could not be read is still reported.
     /// An offline core's temp is removed with the core, but the core is only parked in an idle
     /// state on the same die as the rest, so it takes the hottest temp the device read this
@@ -627,8 +602,6 @@ impl CpuRepo {
         }
     }
 
-    /// The watts to report for a power channel this poll.
-    ///
     /// Every status carries every channel the device has, so a failed counter read, or a
     /// processor with no counter, reports 0 rather than leaving the channel out. After
     /// initialization `use_cached_value_if_zero` swaps that 0 for the last reading. A failed read
@@ -639,8 +612,6 @@ impl CpuRepo {
             .unwrap_or(0.0)
     }
 
-    /// The watts a power channel has drawn since the last tick.
-    ///
     /// Returns `None` when this processor has no energy counter, so there is no previous count to
     /// take a delta from. Every device that carries a power channel is seeded with a counter at
     /// initialization, so this is a guard and not an expected path.
@@ -681,12 +652,10 @@ impl CpuRepo {
         }
     }
 
-    /// Refills the package's frequency channels from its cpuinfo frequencies, and its thread
-    /// channels from `thread_freqs`.
-    ///
-    /// Every status carries every channel, so a package cpuinfo has no frequency for this poll
-    /// reports 0 MHz. That only happens with every processor of the package offline, where 0 is
-    /// the true value. A thread taken offline since startup reports 0 MHz the same way.
+    /// Frequency drives no control and every status carries every channel, so a frequency that
+    /// could not be read reports 0 MHz, Apple clusters included. For a package that only happens
+    /// with every processor offline, where 0 is the true value. A thread taken offline since
+    /// startup reports 0 MHz the same way.
     fn refill_freqs(
         driver: &HwmonDriverInfo,
         freqs: Option<&CpuFreqs>,
@@ -781,7 +750,6 @@ impl CpuRepo {
         hwmon_devices
     }
 
-    /// Ties a CPU hwmon device to a processor, or returns `None` when it is to be skipped.
     fn associate_cpu_device(
         &self,
         device_name: &str,
@@ -822,9 +790,6 @@ impl CpuRepo {
         Some(association)
     }
 
-    /// Builds the hwmon driver info for an associated CPU device, with its `per_thread_freq`
-    /// state, or returns `None` when the device cannot be numbered or named, or the user disabled
-    /// it.
     async fn init_cpu_device(
         &self,
         device_name: &str,
@@ -840,7 +805,6 @@ impl CpuRepo {
             );
             return None;
         };
-        // cpu_info is set first, filling in model names:
         let Some(cpu_name) = self.topology.model_name(association.physical_id()) else {
             error!("No CPU model name found. Skipping {device_name} device.");
             return None;
@@ -896,9 +860,6 @@ impl CpuRepo {
         Some((driver, per_thread_freq))
     }
 
-    /// Every channel of a CPU device before the user's hidden ones are dropped, with its
-    /// `per_thread_freq` state. Load, frequencies, power and threads only exist on a device tied
-    /// to a package.
     async fn init_channels(
         &self,
         path: &Path,
@@ -934,9 +895,6 @@ impl CpuRepo {
         (channels, per_thread_freq)
     }
 
-    /// Adds a frequency channel for each of the package's threads when `enabled`, and returns
-    /// the device's `per_thread_freq` state.
-    ///
     /// `None` when the package cannot show them: Apple Silicon reads clusters, not cpuinfo, and
     /// a package with more threads than fit the device's channel limit beside `channels` would
     /// have names refused by its history.
@@ -993,14 +951,13 @@ impl CpuRepo {
         *self.thread_freqs.borrow_mut() = vec![None; len].into_boxed_slice();
     }
 
-    /// Whether a CPU channel is read from its hwmon device. Frequencies come from cpuinfo, so a
-    /// slot for them would only register a `freqN_input` that does not exist.
+    /// Frequencies come from cpuinfo, so a slot for them would only register a `freqN_input`
+    /// that does not exist.
     fn reads_sysfs(channel: &HwmonChannelInfo) -> bool {
         channel.hwmon_type != HwmonChannelType::Freq
     }
 
-    /// The CPU device of an Apple Silicon machine, which has no CPU hwmon device to build one
-    /// from. None on any other machine, and when the user disabled the device.
+    /// An Apple Silicon machine has no CPU hwmon device to build one from.
     async fn init_apple_silicon_cpu_device(&self) -> Option<HwmonDriverInfo> {
         let apple_silicon = self.apple_silicon.as_ref()?;
         let cluster_channels = apple_silicon.cluster_channels();
@@ -1045,7 +1002,6 @@ impl CpuRepo {
         }
     }
 
-    /// The device's model, from its own attribute or its PCI ids, and its identifier.
     async fn read_model_and_id(
         path: &Path,
         device_name: &str,
@@ -1072,7 +1028,6 @@ impl CpuRepo {
         locations
     }
 
-    /// The kernel driver behind a CPU device, as its device info shows it.
     async fn driver_info(driver: &HwmonDriverInfo, identity: &IdentityReader) -> DriverInfo {
         if driver.name == apple_silicon::DRIVER_NAME {
             DriverInfo {
@@ -1431,7 +1386,6 @@ impl Repository for CpuRepo {
     }
 }
 
-/// A thread's frequency channel, named by its processor id and labelled with its core.
 fn thread_freq_channel(thread: &PackageThread) -> HwmonChannelInfo {
     let name = format!("{CPU_FREQ_THREAD_PREFIX}{}", thread.processor_id);
     let label = thread.core_id.map_or_else(
@@ -1448,7 +1402,6 @@ fn thread_freq_channel(thread: &PackageThread) -> HwmonChannelInfo {
     }
 }
 
-/// The processor id a thread frequency channel's name ends with. `None` for any other channel.
 fn thread_processor_id(channel_name: &str) -> Option<usize> {
     channel_name
         .strip_prefix(CPU_FREQ_THREAD_PREFIX)?
@@ -1495,7 +1448,6 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     use std::rc::Rc;
 
-    /// A repository holding what the given cpuinfo says, which is all these tests need of it.
     /// No temp file and no cpuinfo read: the parsing itself is covered in `topology`.
     #[cfg(feature = "gated-tests")]
     fn repo_from_cpuinfo(cpu_info_data: &str) -> CpuRepo {
@@ -1506,8 +1458,6 @@ mod tests {
         cpu_repo
     }
 
-    /// Goal: only frequency channels are kept out of the read table, since cpuinfo feeds them.
-    /// Method: one channel of each kind a CPU device can have.
     #[test]
     fn only_cpu_frequencies_skip_the_read_table() {
         for (hwmon_type, reads_sysfs) in [
@@ -1524,8 +1474,6 @@ mod tests {
         }
     }
 
-    /// Goal: a thread channel is named by its kernel processor id and labelled with its core,
-    /// or by its name alone when cpuinfo names no core. Method: a thread of each kind.
     #[test]
     fn thread_freq_channels_are_named_by_processor_and_labelled_by_core() {
         let with_core = thread_freq_channel(&PackageThread {
@@ -1546,8 +1494,7 @@ mod tests {
         assert_eq!(without_core.label.as_deref(), Some("CPU Freq Thread 3"));
     }
 
-    /// Goal: only a thread channel's name yields a processor id, so package and Apple cluster
-    /// channels are never read from the thread buffer. Method: each kind of frequency name.
+    /// Package and Apple cluster channels must never be read from the thread buffer.
     #[test]
     fn only_thread_channels_name_a_processor() {
         assert_eq!(thread_processor_id("CPU Freq Thread 0"), Some(0));
@@ -1557,10 +1504,7 @@ mod tests {
         assert_eq!(thread_processor_id("CPU Freq Thread x"), None);
     }
 
-    /// Goal: thread channels take their own processor's value, a thread missing from this poll
-    /// reports 0 MHz, and every channel is in every status in channel order. Method: package and
-    /// thread channels refilled from a poll with every thread, then one with thread 3 offline,
-    /// and a thread past the buffer.
+    /// Thread 9 is past the buffer, and thread 3 goes offline in the second poll.
     #[test]
     fn thread_freqs_are_refilled_by_processor_id() {
         let freq_channel = |name: &str| HwmonChannelInfo {
@@ -1612,9 +1556,7 @@ mod tests {
         assert_eq!(offline[2].freq, Some(0));
     }
 
-    /// Goal: a package's frequency channels are numbered within its device, so any physical id
-    /// builds them, and a package with no frequency builds none. Method: the lowest physical id,
-    /// the first one that overflowed the old `physical_id * 64` numbering, and the highest.
+    /// Physical id 4 is the first that overflowed the old `physical_id * 64` numbering.
     #[test]
     fn freq_channels_are_numbered_within_the_device() {
         for physical_id in [0, 4, PhysicalID::MAX] {
@@ -1627,16 +1569,13 @@ mod tests {
         assert!(CpuRepo::init_cpu_freq(1, &mut HashMap::new()).is_err());
     }
 
-    /// Goal: a package gets a load channel only if it had a load reading at initialization, and
-    /// once it has one the channel is in every status, even in a poll with no reading, since the
-    /// rest of the app expects each timestamp to carry the same metrics. Method: the dual Xeon
-    /// repo with a sample covering only package 0, as when package 1 is offline.
+    /// The rest of the app expects each timestamp to carry the same metrics. The sample covers
+    /// only package 0, as when package 1 is offline.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn test_load_is_reported_in_every_poll() {
         cc_fs::test_runtime(async {
-            // given:
             let cpu_repo = repo_from_cpuinfo(fixtures::INTEL_DOUBLE_CPU);
             cpu_repo.cpu_percent_collector.set_percents(
                 (0..16)
@@ -1648,30 +1587,25 @@ mod tests {
                     .collect(),
             );
 
-            // when:
             let package_0 = cpu_repo.package_load(0);
             let package_1 = cpu_repo.package_load(1);
 
-            // then:
             assert_eq!(package_0, 50.0);
             assert_eq!(package_1, 0.0);
-            // then: had this been the sample at initialization, only package 0 gets the channel.
+            // Had this been the sample at initialization, only package 0 gets the channel.
             assert!(cpu_repo.init_cpu_load(0).is_some());
             assert!(cpu_repo.init_cpu_load(1).is_none());
         });
     }
 
-    /// Goal: a device is keyed by its association, not by arithmetic on its device number. A zone
-    /// device's number used to be turned back into a physical id as `type_index - 1`, which is a
-    /// number no processor owns, so nothing keyed by physical id may be reached through it.
-    /// Method: a driver carrying a load channel, asked for as a socket and as a zone, with a
-    /// cached status planted under the socket that the zone must not reach.
+    /// A zone device's number used to be turned back into a physical id as `type_index - 1`,
+    /// which is a number no processor owns, so nothing keyed by physical id may be reached
+    /// through it.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn test_status_is_keyed_by_association_not_device_number() {
         cc_fs::test_runtime(async {
-            // given: package 0 fully loaded, and a driver with a load channel.
             let cpu_repo = repo_from_cpuinfo(fixtures::INTEL_DOUBLE_CPU);
             cpu_repo.cpu_percent_collector.set_percents(
                 (0..16)
@@ -1692,22 +1626,19 @@ mod tests {
             };
             let mut freqs = HashMap::new();
 
-            // when: the processor's own device.
             let (channels, _) = cpu_repo
                 .request_status(CpuAssociation::Socket(0), &driver, &mut freqs, false)
                 .await;
 
-            // then: it reports the load of the processor it is tied to.
             assert_eq!(channels.len(), 1);
             assert_eq!(channels[0].duty, Some(50.0));
 
-            // when: a zone device numbered so that the old `type_index - 1` would land on
-            // physical id 0.
+            // A zone device numbered so that the old `type_index - 1` would land on physical
+            // id 0.
             let (channels, _) = cpu_repo
                 .request_status(CpuAssociation::Zone(0), &driver, &mut freqs, false)
                 .await;
 
-            // then: nothing keyed by physical id is reported for it, not even a 0.
             assert!(channels.is_empty());
         });
     }
@@ -1719,11 +1650,8 @@ mod tests {
         }
     }
 
-    /// Goal: a poll reads into the spare buffers while last tick's status stays readable, then
-    /// the two swap. So a poll reading the same temps as the one before last keeps every name,
-    /// and a poll that reads nothing still keeps the last known temps. Method: a zone device with
-    /// two temps on a temp dir through three polls, checking the first poll's buffers become the
-    /// spare and then the status again, then a fourth poll with every temp unreadable.
+    /// The name pointers show the first poll's buffers become the spare, then the status again.
+    /// The fourth poll has every temp unreadable.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -1786,10 +1714,6 @@ mod tests {
         });
     }
 
-    /// Goal: every temp channel is in every status. An unreadable temp takes the hottest temp
-    /// read on the same device, since an offline core is parked on the same die as the rest. With
-    /// nothing read at all, as for an Intel package with every core offline, each keeps its last
-    /// known value. Method: three channels against each combination of reads and cache.
     #[test]
     fn test_fill_missing_temps() {
         let names = ["temp1", "temp2", "temp3"];
@@ -1807,7 +1731,6 @@ mod tests {
             temps
         };
 
-        // then: all read, so nothing is filled and the cache is ignored.
         assert_eq!(
             fill(&[Some(50.0), Some(45.0), Some(40.0)], &last_known),
             vec![
@@ -1816,7 +1739,6 @@ mod tests {
                 temp("temp3", 40.0)
             ]
         );
-        // then: an offline core takes the hottest temp read this poll, not its last value or 0.
         assert_eq!(
             fill(&[Some(50.0), None, Some(40.0)], &last_known),
             vec![
@@ -1825,18 +1747,12 @@ mod tests {
                 temp("temp3", 40.0)
             ]
         );
-        // then: nothing read, so every temp keeps its last known value.
         assert_eq!(fill(&[None, None, None], &last_known), last_known.to_vec());
-        // then: nothing read and nothing known, as at initialization, reports nothing.
         assert!(fill(&[None, None, None], &[]).is_empty());
     }
 
-    /// Goal: a package's frequency channels are in every status, and report 0 MHz in a poll
-    /// where cpuinfo has no frequency for it because every processor is offline. Method: a
-    /// driver with the three frequency channels, with and without a frequency for package 1.
     #[test]
     fn test_offline_package_reports_zero_mhz() {
-        // given:
         let driver = HwmonDriverInfo {
             channels: ["CPU Freq Avg", "CPU Freq Max", "CPU Freq Min"]
                 .into_iter()
@@ -1869,27 +1785,20 @@ mod tests {
             channels
         };
 
-        // then: online, so the real frequencies are reported.
         let online = refilled(cpu_freqs.get(&1));
         let freqs: Vec<Option<u32>> = online.iter().map(|status| status.freq).collect();
         assert_eq!(freqs, vec![Some(1900), Some(3000), Some(800)]);
-        // then: offline, so each channel is still there, at 0 MHz.
         let offline = refilled(None);
         let names: Vec<&str> = offline.iter().map(|status| status.name.as_str()).collect();
         assert_eq!(names, vec!["CPU Freq Avg", "CPU Freq Max", "CPU Freq Min"]);
         assert!(offline.iter().all(|status| status.freq == Some(0)));
     }
 
-    /// Goal: on Apple Silicon the frequency channels are fed by the clusters and never by
-    /// cpuinfo, and each cluster channel carries its own clock. Method: a repo holding a fake
-    /// cpufreq directory of two clusters, read through the calls a poll makes, with no cpuinfo
-    /// file to fall back on.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn test_apple_silicon_frequencies_come_from_its_clusters() {
         cc_fs::test_runtime(async {
-            // given:
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
             let policies = [
@@ -1931,7 +1840,6 @@ mod tests {
                 CpuRepo::new(test_config, Rc::new(OverridesController::empty())).unwrap();
             cpu_repo.apple_silicon = Some(apple_silicon);
 
-            // when:
             let cpu_freqs = cpu_repo.collect_freq().await;
             let mut statuses = Vec::new();
             let mut temps = Vec::new();
@@ -1948,7 +1856,6 @@ mod tests {
                 .await;
             drop(refill);
 
-            // then:
             let freqs: Vec<(&str, Option<u32>)> = statuses
                 .iter()
                 .map(|status| (status.name.as_str(), status.freq))
@@ -1966,16 +1873,12 @@ mod tests {
         });
     }
 
-    /// Goal: the power channel is in every status, even when the counter read fails, and the gap
-    /// must not skew the next reading. After initialization the reported value is the last one
-    /// cached, not 0. Method: a seeded repo with a failed read, a good read after it, and the
-    /// cache fallback applied the way `request_status` applies it, at and after initialization.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn test_power_is_reported_in_every_poll() {
         cc_fs::test_runtime(async {
-            // given: a seeded counter at 10 joules, a one second poll, and 42 watts cached.
+            // A seeded counter at 10 joules, a one second poll, and 42 watts cached.
             let mut cpu_repo = repo_from_cpuinfo(fixtures::INTEL_DOUBLE_CPU);
             cpu_repo.poll_rate = 1.0;
             cpu_repo.energy_counters.insert(0, Cell::new(10.0));
@@ -1990,23 +1893,19 @@ mod tests {
                 .borrow_mut()
                 .insert(socket_0, (vec![cached], Vec::new()));
 
-            // then: a failed read reports 0 and leaves the stored count alone.
             assert_eq!(cpu_repo.power_watts_or_zero(0, None), 0.0);
             assert_eq!(cpu_repo.energy_counters.get(&0).unwrap().get(), 10.0);
-            // then: the next good read measures from the count before the gap.
+            // The next good read measures from the count before the gap.
             assert_eq!(cpu_repo.power_watts_or_zero(0, Some(25.0)), 15.0);
-            // then: a processor with no counter reports 0 too.
             assert_eq!(cpu_repo.power_watts_or_zero(1, Some(25.0)), 0.0);
 
-            // then: after initialization the 0 becomes the last cached reading.
             let mut watts = 0.0;
             cpu_repo.use_cached_value_if_zero(&mut watts, false, socket_0, "CPU Power");
             assert_eq!(watts, 42.0);
-            // then: during initialization there is no cache to use yet, so 0 stands.
             let mut watts = 0.0;
             cpu_repo.use_cached_value_if_zero(&mut watts, true, socket_0, "CPU Power");
             assert_eq!(watts, 0.0);
-            // then: a zone device numbered the same as this socket cannot read its cache.
+            // A zone device numbered the same as this socket cannot read its cache.
             let mut watts = 0.0;
             cpu_repo.use_cached_value_if_zero(
                 &mut watts,
@@ -2018,24 +1917,18 @@ mod tests {
         });
     }
 
-    /// Goal: a power channel whose processor has no seeded energy counter must not panic, and
-    /// must not compute a delta from nothing. Method: a repo with one processor seeded, asked for
-    /// that processor and for one it has no counter for.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn test_power_watts_needs_a_seeded_energy_counter() {
         cc_fs::test_runtime(async {
-            // given: a seeded counter at 10 joules and a one second poll rate.
             let mut cpu_repo = repo_from_cpuinfo(fixtures::INTEL_DOUBLE_CPU);
             cpu_repo.poll_rate = 1.0;
             cpu_repo.energy_counters.insert(0, Cell::new(10.0));
 
-            // then: the delta against the seeded count becomes watts.
             assert_eq!(cpu_repo.power_watts_since_last_tick(0, 25.0), Some(15.0));
-            // then: the counter has advanced, so the next tick measures from there.
+            // The counter has advanced, so the next tick measures from there.
             assert_eq!(cpu_repo.power_watts_since_last_tick(0, 30.0), Some(5.0));
-            // then: a processor with no counter yields nothing at all, rather than 0 watts.
             assert_eq!(cpu_repo.power_watts_since_last_tick(1, 30.0), None);
         });
     }
@@ -2055,8 +1948,6 @@ mod per_thread_freq_tests {
         repo
     }
 
-    /// The channels a socket device has before thread channels: a temp, then load, the
-    /// package frequencies and power.
     fn socket_channels() -> Vec<HwmonChannelInfo> {
         let channel = |hwmon_type, name: &str| HwmonChannelInfo {
             hwmon_type,
@@ -2085,9 +1976,6 @@ mod per_thread_freq_tests {
         cpu_info_data
     }
 
-    /// Goal: with the option off the device keeps exactly today's channels and still says it can
-    /// show threads; with it on, every online thread gets a channel after the others. Method:
-    /// the AMD dump's package, off and then on.
     #[test]
     fn the_option_adds_one_channel_per_thread() {
         let repo = repo_from_cpuinfo(fixtures::AMD_SINGLE_CPU);
@@ -2110,9 +1998,6 @@ mod per_thread_freq_tests {
         assert_eq!(on.last().unwrap().name, "CPU Freq Thread 15");
     }
 
-    /// Goal: a package whose threads do not fit the history's channel limit beside the others
-    /// is not offered the option, even when it is on, while one that just fits is. Method: one
-    /// package of exactly the room left, then one thread more.
     #[test]
     fn a_package_past_the_channel_limit_offers_no_threads() {
         let other_channel_count = socket_channels().len() - 1; // all but the temp
@@ -2129,9 +2014,6 @@ mod per_thread_freq_tests {
         assert_eq!(channels.len(), socket_channels().len());
     }
 
-    /// Goal: Apple Silicon, whose frequencies come from its clusters, and a package cpuinfo does
-    /// not list, are never offered threads. Method: the AMD dump with an Apple cluster reader
-    /// set, then a physical id the dump does not have.
     #[test]
     #[serial]
     fn apple_silicon_and_unknown_packages_offer_no_threads() {
@@ -2148,8 +2030,6 @@ mod per_thread_freq_tests {
         });
     }
 
-    /// Goal: a thread hidden in Manage Sensors is dropped like any other channel. Method: the
-    /// AMD package's thread channels with one disabled in the device settings.
     #[test]
     #[serial]
     fn a_hidden_thread_is_dropped() {
@@ -2187,9 +2067,6 @@ mod per_thread_freq_tests {
         });
     }
 
-    /// Goal: the poll buffer reaches the highest thread any device has, and stays empty without
-    /// thread channels, so the parse skips threads. Method: two devices whose threads end at 17,
-    /// then devices with package channels only.
     #[test]
     fn the_thread_buffer_covers_the_highest_thread() {
         let repo = repo_from_cpuinfo(fixtures::AMD_SINGLE_CPU);
@@ -2216,8 +2093,6 @@ mod per_thread_freq_tests {
         assert!(repo.thread_freqs.borrow().is_empty());
     }
 
-    /// Goal: a warm poll with thread channels allocates nothing. Method: refill the AMD
-    /// package's channels once, then count a second refill into the same buffers.
     #[test]
     fn a_warm_thread_refill_allocates_nothing() {
         let repo = repo_from_cpuinfo(fixtures::AMD_SINGLE_CPU);
@@ -2243,10 +2118,8 @@ mod per_thread_freq_tests {
         assert_eq!(statuses.len(), 3 + 16);
     }
 
-    /// Goal: the device setting decides whether `init_channels` adds thread channels, and its
-    /// state is returned either way, while a later die of the same package, whose frequencies
-    /// the first device took, gets neither. Method: the AMD package with no setting, off and on,
-    /// each from a fresh cpuinfo map, then a second device from the map the last one left.
+    /// The last call reuses the map the previous one left, as a later die of the same package
+    /// does: the first device took its frequencies, so it gets neither channels nor state.
     #[test]
     #[serial]
     fn init_channels_follows_the_device_setting() {
@@ -2296,9 +2169,6 @@ mod per_thread_freq_tests {
         });
     }
 
-    /// Goal: a poll fills the sized thread buffer from cpuinfo, each slot by processor id.
-    /// Method: the AMD dump in a temp cpuinfo file, the buffer sized from the package's thread
-    /// channels, then one frequency read.
     #[test]
     #[serial]
     fn a_poll_fills_the_thread_buffer_from_cpuinfo() {
@@ -2372,9 +2242,6 @@ mod sensors_conf_tests {
         }
     }
 
-    /// Goal: a configured label must replace the whole displayed name, prefix included. We add
-    /// "CPU Temp" to driver labels to say what they are, which is not our business to do to a
-    /// name the user chose.
     #[test]
     fn a_configured_label_replaces_the_prefixed_name() {
         let repo = repo_with(SensorsConf::from_config_text(
@@ -2387,9 +2254,6 @@ mod sensors_conf_tests {
         );
     }
 
-    /// Goal: without a statement, CPU temps keep the prefixed and title-cased name they have had
-    /// all along. Method: an empty configuration, an unidentified chip, and a temp with no
-    /// driver label at all.
     #[test]
     fn without_a_statement_the_prefixed_name_stands() {
         let repo = repo_with(SensorsConf::default());
@@ -2408,9 +2272,6 @@ mod sensors_conf_tests {
         );
     }
 
-    /// Goal: hiding a CPU sensor from the lm-sensors configuration must work the same as hiding
-    /// any other, since `ignore` on `coretemp` is a common thing to write. Method: two ignored
-    /// temps and one that nothing names.
     #[test]
     fn ignored_cpu_channels_are_dropped() {
         let repo = repo_with(SensorsConf::from_config_text(
@@ -2434,7 +2295,6 @@ mod channel_attributes_tests {
     use super::*;
     use serial_test::serial;
 
-    /// Goal: each CPU status poll is timed. Method: poll a hand-registered device twice.
     /// Gated: a poll also reads the host's processor files.
     #[test]
     #[serial]
@@ -2476,9 +2336,6 @@ mod channel_attributes_tests {
     #[test]
     #[serial]
     fn cpu_temp_attributes_are_read_from_its_driver() {
-        // Goal: a CPU temp reports its driver's limits the same way an hwmon one does, and a
-        // non-temp channel or unknown device behaves as documented. Method: a k10temp-style
-        // device with a crit limit, registered by hand.
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();
@@ -2532,9 +2389,7 @@ mod channel_attributes_tests {
 
     #[test]
     fn a_warm_update_stores_the_preloaded_status_without_allocating() {
-        // Goal: the update pass writes the preloaded values into the history in place,
-        // stamped with the tick's timestamp. Method: one tick warms the stats, then count
-        // the allocations of the next.
+        // One tick warms the stats before the allocations of the next are counted.
         let config = Rc::new(Config::init_default_config().unwrap());
         let mut repo = CpuRepo::new(config, Rc::new(OverridesController::empty())).unwrap();
         let channels = vec![

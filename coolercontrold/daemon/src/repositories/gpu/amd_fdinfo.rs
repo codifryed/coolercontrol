@@ -35,16 +35,13 @@ const ENGINE_NS_SUFFIX: &str = " ns";
 /// counts from the walk after it.
 const CLIENT_WALK_INTERVAL: Duration = Duration::from_secs(10);
 
-/// Bound on the clients held per GPU, one fdinfo file each. A desktop has a dozen or so. Any local
-/// user can open the render node, so past this a walk holds no more descriptors, and every tick
-/// walks instead, as before the cache: more clients can cost the old per-tick walk, never the
-/// daemon's open files or an uncounted client.
+/// Bound on the clients held per GPU, one fdinfo file each. Any local user can open the render
+/// node, so past this a walk holds no more descriptors and every tick walks instead: more clients
+/// cost a walk per tick, never the daemon's open files or an uncounted client.
 const DRM_CLIENTS_HELD_MAX: usize = 64;
 const _: () = assert!(DRM_CLIENTS_HELD_MAX > 0);
 
-/// Marks a GPU whose load is derived from DRM fdinfo. Held in `AMDDriverInfo`.
-/// `pci_slot` is the `drm-pdev` value (e.g. `0000:01:00.0`) used to match
-/// fdinfo clients to this GPU.
+/// `pci_slot` is the `drm-pdev` value, e.g. `0000:01:00.0`.
 #[derive(Debug, Clone)]
 pub struct FdInfoLoad {
     pci_slot: String,
@@ -60,8 +57,7 @@ impl FdInfoLoad {
     }
 }
 
-/// Per-device delta state across polls. `last_clients` maps `drm-client-id` to
-/// its cumulative gfx+compute busy ns as of `last_sample`.
+/// `last_clients` maps `drm-client-id` to cumulative gfx+compute busy ns as of `last_sample`.
 #[derive(Default)]
 pub struct FdInfoLoadState {
     last_clients: HashMap<u64, u64>,
@@ -69,9 +65,8 @@ pub struct FdInfoLoadState {
 }
 
 impl FdInfoLoadState {
-    /// Folds a fresh scan into the state and returns the device busy percentage.
-    /// The first sample has no baseline so it reports 0 rather than omitting:
-    /// once fdinfo is the chosen source we always emit a value.
+    /// The first sample has no baseline, so it reports 0 rather than omitting: once fdinfo is the
+    /// chosen source a value is always emitted.
     ///
     /// `clients` comes back holding the previous scan, for the caller to clear and refill, so
     /// neither map reallocates once both have room.
@@ -90,11 +85,9 @@ impl FdInfoLoadState {
     }
 }
 
-/// Sums per-client busy-ns deltas over `elapsed_ns` into a 0..=100 percentage.
-/// Each client is capped at the interval (a client cannot be busier than wall
-/// time) and the device total is capped at 100, matching nvtop. Clients absent
-/// from the previous sample contribute nothing; a counter that went backwards
-/// (client reset) is skipped.
+/// Each client is capped at the interval (a client cannot be busier than wall time) and the
+/// device total at 100, matching nvtop. Clients absent from the previous sample contribute
+/// nothing; a counter that went backwards (client reset) is skipped.
 fn busy_percent(last: &HashMap<u64, u64>, cur: &HashMap<u64, u64>, elapsed_ns: u64) -> f64 {
     if elapsed_ns == 0 {
         return 0.0;
@@ -114,8 +107,6 @@ fn busy_percent(last: &HashMap<u64, u64>, cur: &HashMap<u64, u64>, elapsed_ns: u
     percent
 }
 
-/// One GPU's fdinfo load: the DRM clients found by walking `/proc`, their busy counters this tick,
-/// and the delta state.
 #[derive(Default)]
 pub struct FdInfoTracker {
     clients: DrmClients,
@@ -125,8 +116,6 @@ pub struct FdInfoTracker {
 }
 
 impl FdInfoTracker {
-    /// One tick: reads this GPU's DRM clients, walking `/proc` first when a walk is due, and
-    /// returns the device busy percentage.
     pub async fn sample(&mut self, pci_slot: &str, buf: &mut Vec<u8>) -> f64 {
         self.sample_in(Path::new(PROC_ROOT), pci_slot, buf, Instant::now)
             .await
@@ -153,32 +142,24 @@ impl FdInfoTracker {
     }
 }
 
-/// The DRM clients of one GPU, found by an occasional walk of `/proc` and held open between walks,
-/// one fdinfo file per client.
-///
 /// Every read is of `/proc`, with no device behind it, so this runs on the runtime thread under
 /// the `ProcFile` rule: positional reads into the caller's buffer, yielding after each file and
 /// after each process a walk covers.
 #[derive(Default)]
 struct DrmClients {
-    /// Each client the last walk found, so a tick costs one read per client.
     held: Vec<HeldClient>,
-    /// When `/proc` was last walked. `None` until the first tick.
     walked_at: Option<Instant>,
-    /// Whether the last walk found more clients than it may hold. Every tick walks until one
-    /// finds room again, so no client goes uncounted.
+    /// Every tick walks until a walk finds room again, so no client goes uncounted.
     overflowed: bool,
 }
 
-/// A held client's fdinfo, with the client-id it had when found, so a client open through
-/// several fds is held once.
+/// The client-id is kept so a client open through several fds is held once.
 struct HeldClient {
     fdinfo: File,
     client_id: u64,
 }
 
 impl DrmClients {
-    /// Fills `scanned` with this tick's client-id to busy ns for `pci_slot`.
     async fn scan_in(
         &mut self,
         proc_root: &Path,
@@ -198,9 +179,8 @@ impl DrmClients {
         debug_assert!(self.held.len() <= DRM_CLIENTS_HELD_MAX);
     }
 
-    /// Reads each held fdinfo into `scanned`, dropping any that no longer belongs to one of this
-    /// GPU's clients: the process closed the fd or exited, or reused the fd number for another
-    /// file.
+    /// Drops a held fdinfo that no longer belongs to one of this GPU's clients: the process
+    /// closed the fd, exited, or reused the fd number for another file.
     async fn read_held(
         &mut self,
         pci_slot: &str,
@@ -226,8 +206,6 @@ impl DrmClients {
         debug_assert!(self.held.len() <= held_count);
     }
 
-    /// Walks `/proc` for this GPU's DRM clients, reading each into `scanned` and holding its
-    /// fdinfo for the ticks until the next walk.
     async fn walk(
         &mut self,
         proc_root: &Path,
@@ -262,7 +240,6 @@ impl DrmClients {
         }
     }
 
-    /// Reads the fdinfo of each of one process's fds that points at a DRM node (`/dev/dri/...`).
     /// Errors (process exited, no permission) skip the fd rather than propagate.
     async fn walk_pid(
         &mut self,
@@ -306,8 +283,6 @@ impl DrmClients {
         debug_assert!(self.held.len() <= DRM_CLIENTS_HELD_MAX);
     }
 
-    /// Holds a client's fdinfo for the ticks until the next walk, unless the client is held
-    /// already or the bound is reached.
     fn hold(&mut self, fdinfo: File, client_id: u64) {
         if self.held.iter().any(|held| held.client_id == client_id) {
             return;
@@ -321,15 +296,10 @@ impl DrmClients {
     }
 }
 
-/// Whether `/proc` is due another walk: on the first tick, then once the interval has passed.
 fn walk_due(walked_at: Option<Instant>, now: Instant) -> bool {
     walked_at.is_none_or(|walked| now.saturating_duration_since(walked) >= CLIENT_WALK_INTERVAL)
 }
 
-/// Parses one fdinfo file; if it is an amdgpu DRM client for `pci_slot` that
-/// exposes engine accounting, records its cumulative gfx+compute ns keyed by
-/// `drm-client-id` (deduping a client opened via multiple fds).
-///
 /// Returns the client-id when the file belongs to a DRM client of `pci_slot`, which an idle
 /// client with no engine lines yet still does.
 fn accumulate_fdinfo(
@@ -382,8 +352,7 @@ pub fn engine_accounting_available(fdinfo_content: &str) -> bool {
     })
 }
 
-/// Parses an engine value like `"123456 ns"` into nanoseconds. Returns None for
-/// the legacy percentage format (no ` ns` suffix), which we do not support.
+/// `None` for the legacy percentage format (no ` ns` suffix), which is not supported.
 fn parse_engine_ns(value: &str) -> Option<u64> {
     value
         .strip_suffix(ENGINE_NS_SUFFIX)?
@@ -400,7 +369,6 @@ mod tests {
 
     #[test]
     fn accumulate_fdinfo_sums_gfx_and_compute_for_matching_pdev() {
-        // Goal: a matching client records gfx+compute ns keyed by client-id.
         let content = format!(
             "pos:\t0\ndrm-driver:\tamdgpu\ndrm-pdev:\t{PDEV}\ndrm-client-id:\t42\n\
              drm-engine-gfx:\t1000 ns\ndrm-engine-compute:\t500 ns\n"
@@ -412,9 +380,6 @@ mod tests {
 
     #[test]
     fn engine_accounting_available_detects_standard_framework() {
-        // Goal: the unconditional drm-client-id key signals the standard fdinfo
-        // framework (and thus engine accounting) even with no drm-engine-* lines;
-        // the legacy amdgpu format without it does not.
         assert!(engine_accounting_available(
             "drm-driver:\tamdgpu\ndrm-client-id:\t5\ndrm-pdev:\t0000:01:00.0\n"
         ));
@@ -423,7 +388,6 @@ mod tests {
 
     #[test]
     fn accumulate_fdinfo_skips_other_pdev() {
-        // Goal: a client on a different GPU is ignored.
         let content = "drm-pdev:\t0000:09:00.0\ndrm-client-id:\t7\ndrm-engine-gfx:\t900 ns\n";
         let mut clients = HashMap::new();
         accumulate_fdinfo(content, PDEV, &mut clients);
@@ -432,8 +396,8 @@ mod tests {
 
     #[test]
     fn accumulate_fdinfo_skips_without_engine_or_client_id() {
-        // Goal: a matching client with no engine accounting (old kernel) or no
-        // client-id is not recorded, so the device is not falsely enabled.
+        // Old kernels have no engine accounting. Recording such a client would falsely enable the
+        // device.
         let no_engine = format!("drm-pdev:\t{PDEV}\ndrm-client-id:\t1\n");
         let no_cid = format!("drm-pdev:\t{PDEV}\ndrm-engine-gfx:\t10 ns\n");
         let legacy_pct = format!("drm-pdev:\t{PDEV}\ndrm-client-id:\t1\ndrm-engine-gfx:\t55%\n");
@@ -447,10 +411,7 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)] // exact ns/elapsed ratios, no rounding
     fn busy_percent_basic_and_caps() {
-        // Goal: delta/elapsed -> %, per-client capped at the interval, device
-        // total capped at 100, new/backward clients ignored.
         let sec = 1_000_000_000u64;
-        // one client busy 500ms of 1s -> 50%.
         let last = HashMap::from([(1u64, 0u64)]);
         let cur = HashMap::from([(1u64, sec / 2)]);
         assert!((busy_percent(&last, &cur, sec) - 50.0).abs() < f64::EPSILON);
@@ -458,10 +419,8 @@ mod tests {
         let last2 = HashMap::from([(1u64, 0u64), (2u64, 0u64)]);
         let cur2 = HashMap::from([(1u64, sec * 6 / 10), (2u64, sec * 6 / 10)]);
         assert!((busy_percent(&last2, &cur2, sec) - 100.0).abs() < f64::EPSILON);
-        // single client busier than wall time -> capped at 100.
         let cur3 = HashMap::from([(1u64, sec * 2)]);
         assert!((busy_percent(&last, &cur3, sec) - 100.0).abs() < f64::EPSILON);
-        // new client (not in last) and zero elapsed -> 0.
         let cur_new = HashMap::from([(9u64, sec)]);
         assert_eq!(busy_percent(&last, &cur_new, sec), 0.0);
         assert_eq!(busy_percent(&last, &cur, 0), 0.0);
@@ -470,8 +429,6 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)] // exact 0.0 baseline
     fn update_reports_zero_first_sample_then_delta() {
-        // Goal: the first update has no baseline so it reports 0 (not omitted);
-        // the next update reports the delta-derived percentage.
         let mut state = FdInfoLoadState::default();
         let t0 = Instant::now();
         assert_eq!(state.update(&mut HashMap::from([(1u64, 0u64)]), t0), 0.0);
@@ -491,20 +448,16 @@ mod tests {
 
     #[test]
     fn a_walk_collects_this_gpus_drm_clients() {
-        // Goal: end-to-end scan over a fake /proc picks up only DRM fds for the
-        // target pdev and dedups a client opened via two fds (same client-id).
         cc_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let proc_root = dir.path();
             let drm = format!("drm-pdev:\t{PDEV}\ndrm-client-id:\t100\ndrm-engine-gfx:\t2000 ns\n");
-            // pid 123: one DRM fd (client 100) and one non-DRM fd (ignored).
             write_client(proc_root, "123", "3", "/dev/dri/renderD128", &drm);
             std::os::unix::fs::symlink("/dev/null", proc_root.join("123").join("fd").join("4"))
                 .unwrap();
             std::fs::write(proc_root.join("123").join("fdinfo").join("4"), "pos:\t0\n").unwrap();
-            // pid 456: same client-id 100 via a second fd -> deduped, counted once.
+            // Same client-id through a second fd: counted once.
             write_client(proc_root, "456", "5", "/dev/dri/renderD128", &drm);
-            // non-numeric dir ignored.
             std::fs::create_dir_all(proc_root.join("self")).unwrap();
 
             let clients = scan_once(proc_root, Instant::now()).await;
@@ -516,9 +469,6 @@ mod tests {
 
     #[test]
     fn a_scan_yields_after_each_process() {
-        // Goal: a busy /proc never holds the runtime for the whole scan. Each process's fd walk
-        // ends in a yield, even when it reads no fdinfo. Method: three processes with only
-        // non-DRM fds, polled to the end with a waker that does nothing, counting the polls.
         let proc_root = tempfile::tempdir().unwrap();
         for pid in ["11", "12", "13"] {
             let fd_dir = proc_root.path().join(pid).join("fd");
@@ -546,7 +496,6 @@ mod tests {
         );
     }
 
-    /// One scan against a fresh client cache, as the first tick does.
     async fn scan_once(proc_root: &Path, now: Instant) -> HashMap<u64, u64> {
         let mut clients = HashMap::new();
         DrmClients::default()
@@ -565,8 +514,6 @@ mod tests {
 
     #[test]
     fn a_walk_is_due_on_the_first_tick_and_after_the_interval() {
-        // Goal: the walk runs on the first tick and once the interval has passed, and not in
-        // between. Method: a table of last-walk times against one tick time.
         let now = Instant::now();
         let cases = [
             (None, true),
@@ -584,9 +531,6 @@ mod tests {
 
     #[test]
     fn a_client_appearing_between_walks_counts_from_the_next_walk() {
-        // Goal: between walks only the clients already found are read, and the next walk picks
-        // up the rest. Method: one client at the first tick, a second added, then ticks before
-        // and after the walk interval.
         cc_fs::test_runtime(async {
             let proc_root = tempfile::tempdir().unwrap();
             let root = proc_root.path();
@@ -617,8 +561,6 @@ mod tests {
 
     #[test]
     fn a_held_client_reports_its_current_counter() {
-        // Goal: a held client is read afresh each tick, so its counter advances without a walk.
-        // Method: rewrite a cached client's fdinfo in place between two ticks.
         cc_fs::test_runtime(async {
             let proc_root = tempfile::tempdir().unwrap();
             let root = proc_root.path();
@@ -643,10 +585,6 @@ mod tests {
 
     #[test]
     fn a_held_file_that_stops_being_a_drm_client_is_dropped() {
-        // Goal: a held fd whose number the process reused for another file stops being read,
-        // and is not read again even if it turns back into a client before the next walk. An
-        // idle client (no engine lines yet) stays held; a client of another GPU is never held.
-        // Method: three clients, one rewritten as an ordinary fdinfo, then as a client again.
         cc_fs::test_runtime(async {
             let proc_root = tempfile::tempdir().unwrap();
             let root = proc_root.path();
@@ -687,9 +625,7 @@ mod tests {
 
     #[test]
     fn a_held_file_that_fails_to_read_is_dropped() {
-        // Goal: a held fd the process closed, or a process that exited, stops being read.
-        // Method: hold a file that opens but cannot be read (a directory), as a closed fd's
-        // fdinfo fails its read, beside a readable client, and read the held set.
+        // A directory opens but cannot be read, as a closed fd's fdinfo fails its read.
         cc_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let readable = dir.path().join("readable");
@@ -725,8 +661,6 @@ mod tests {
 
     #[test]
     fn a_client_open_through_several_fds_is_held_once() {
-        // Goal: a client is held by one fd however many it is open through, so the held set
-        // grows with clients, not fds. Method: one client behind two fds of two processes.
         cc_fs::test_runtime(async {
             let proc_root = tempfile::tempdir().unwrap();
             let root = proc_root.path();
@@ -747,10 +681,6 @@ mod tests {
 
     #[test]
     fn clients_past_the_bound_are_counted_and_walked_for() {
-        // Goal: more clients than the bound cost no more held descriptors and no uncounted
-        // load: the extra clients are counted on the walk, and every tick walks until there is
-        // room again. Method: one more client than the bound, then a tick inside the interval,
-        // then the extra clients gone.
         cc_fs::test_runtime(async {
             let proc_root = tempfile::tempdir().unwrap();
             let root = proc_root.path();
@@ -812,9 +742,6 @@ mod tests {
 
     #[test]
     fn load_is_stamped_after_the_scan() {
-        // Goal: the counters are stamped when the scan has read them, not when it started, so a
-        // slow walk does not skew the load. The walk decision still uses the start. Method: a
-        // clock that reads later on its second call.
         cc_fs::test_runtime(async {
             let proc_root = tempfile::tempdir().unwrap();
             let root = proc_root.path();
@@ -834,9 +761,7 @@ mod tests {
         });
     }
 
-    /// Goal: a tick between walks allocates nothing, which is what the cache is for. Method: warm
-    /// the cache and both client maps with a walk and one more tick, then count the allocations
-    /// of the next tick.
+    /// The warm-up is a walk and one more tick, so both client maps have room before counting.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_tick_between_walks_allocates_nothing() {

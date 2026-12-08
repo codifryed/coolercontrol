@@ -4,16 +4,14 @@ RUN pacman -Syu --noconfirm --needed \
         # one package ships rustc, cargo, rustfmt and clippy; rolling, so always
         # at or ahead of the 1.95 MSRV:
         rust rust-analyzer \
-        # node/npm for the web UI:
         nodejs npm \
         # trunk (the bundled ./trunk launcher) links against libcrypt.so.1, which
         # Arch ships in its own package below:
         libxcrypt-compat \
         # repository plumbing (base-devel has neither):
         git curl \
-        # Qt desktop app:
         cmake qt6-base qt6-webengine qt6-webchannel \
-        # make validate-metadata runs these (reuse is the REUSE-spec linter):
+        # make validate-metadata runs these:
         desktop-file-utils appstream-glib reuse \
         # make man reads the desktop app's --help with it, as does a version bump:
         help2man \
@@ -43,7 +41,6 @@ COPY --chmod=755 ccont-sudo /usr/local/bin/sudo
 ENV QTWEBENGINE_DISABLE_SANDBOX=1 \
     QT_OPENGL=software
 
-# In case anything needs to differentiate running inside a container.
 ENV CC_DEV_CONTAINER=1
 
 WORKDIR /src

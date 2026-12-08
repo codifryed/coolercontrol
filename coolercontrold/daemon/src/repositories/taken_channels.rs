@@ -61,7 +61,6 @@ impl TakenChannels {
         self.channel_names.borrow_mut().remove(channel_name);
     }
 
-    /// As `release`, for a reset that covers every channel.
     pub fn release_device(&self) {
         self.channel_names.borrow_mut().clear();
         self.whole_device.set(false);
@@ -72,8 +71,6 @@ impl TakenChannels {
 mod tests {
     use super::*;
 
-    /// Goal: a channel is taken from its mark until its release, and marking it twice takes one
-    /// release. Method: walk one channel through the whole cycle.
     #[test]
     fn a_channel_is_taken_from_mark_to_release() {
         let taken = TakenChannels::default();
@@ -87,8 +84,6 @@ mod tests {
         assert!(taken.is_taken("fan1").not());
     }
 
-    /// Goal: a set sized at init holds every channel without growing. Method: fill it to the count
-    /// it was built for and compare the capacity.
     #[test]
     fn a_sized_set_holds_its_channels_without_growing() {
         let taken = TakenChannels::with_capacity(4);
@@ -103,7 +98,6 @@ mod tests {
         assert!(taken.is_taken("fan4"));
     }
 
-    /// Goal: one channel's marks say nothing about another. Method: mark one of two.
     #[test]
     fn channels_are_tracked_apart() {
         let taken = TakenChannels::default();
@@ -116,8 +110,6 @@ mod tests {
         assert!(taken.is_device_taken().not());
     }
 
-    /// Goal: a whole device mark covers every channel, and only a whole device release ends it.
-    /// Method: mark the device, try to release one channel, then release the device.
     #[test]
     fn a_device_mark_covers_every_channel_until_released() {
         let taken = TakenChannels::default();
@@ -132,8 +124,7 @@ mod tests {
         assert!(taken.is_device_taken().not());
     }
 
-    /// Goal: a whole device release also ends channel marks, since the reset covered them too.
-    /// Method: mark a channel, then release the device.
+    /// The whole device reset covered the channels too.
     #[test]
     fn a_device_release_ends_channel_marks() {
         let taken = TakenChannels::default();

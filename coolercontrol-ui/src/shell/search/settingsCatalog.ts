@@ -1,33 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Every settings row the palette can reach, with the card and group it lives
-// under. Hand-authored rather than scraped: the DOM only exists once Settings
-// has been visited, and a scrape could carry no synonyms.
-//
-// catalogs.spec enforces both directions. Every `<UiSettingRow` in
-// AppSettings.vue must carry an id, every static id must appear here, and every
-// key here must resolve in english. Adding setting #30 without indexing it
-// fails CI.
+// Hand-authored rather than scraped: the DOM only exists once Settings has
+// been visited, and a scrape could carry no synonyms. catalogs.spec fails CI
+// when a row in AppSettings.vue is missing here.
 //
 // The Custom Theme card is indexed once as a page (see pages.ts) rather than
-// row by row here: its colour pickers are a `v-for` behind a dynamic id, and
-// its two theme code rows are on the spec's list of uncatalogued ids.
+// row by row: its colour pickers are a `v-for` behind a dynamic id.
 //
-// `keywords` are untranslated on purpose. They stay out of the locale files, so
-// the 12-locale parity check never sees them, and the docs and forums they echo
-// are english anyway.
+// `keywords` are untranslated on purpose: they stay out of the 12-locale
+// parity check, and the docs and forums they echo are english anyway.
 
 export interface SettingsEntry {
     /** Matches the `id` on the row in AppSettings.vue. */
     id: string
-    /** Enclosing UiSettingsCard title, or the Daemon section heading. */
     cardKey: string
-    /** The daemon group card under the Daemon heading. */
     groupKey?: string
     labelKey: string
     keywords?: readonly string[]
-    /** Only rendered in the desktop app. */
     qtOnly?: boolean
 }
 

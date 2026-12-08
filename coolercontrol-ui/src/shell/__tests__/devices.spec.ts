@@ -158,7 +158,7 @@ describe('deviceSensorLinks', () => {
         })
         const links = (unitOf: (uid: string, channelName: string) => string | undefined) =>
             deviceSensorLinks(liquid, unitOf).map((link) => [link.channelName, link.kind])
-        // Every label names a unit here: only the channel with a reading becomes a sensor.
+        // led1's label names a unit too, but a lighting channel has no reading.
         expect(
             links((_uid, channelName) => (channelName === 'plain' ? undefined : 'dL/h')),
         ).toEqual([

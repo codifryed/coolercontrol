@@ -7,12 +7,10 @@ const ALLOWED_PROTOCOLS = new Set(['http:', 'https:'])
 const comparableHostname = (hostname: string): string => hostname.toLowerCase().replace(/\.$/, '')
 
 /**
- * Validate a link supplied by a plugin before the UI opens it. Returns the parsed URL, or
- * null if it must not be opened. Use the returned URL, never the raw string.
+ * Use the returned URL, never the raw string.
  *
- * Only absolute http(s) URLs without credentials are taken. A link to one of `ownHostnames`
- * is refused on any port: opened from the UI it is a same-site navigation, so the session
- * cookie, which is not scoped to a port, would go with it.
+ * A link to one of `ownHostnames` is refused on any port: opened from the UI it is a same-site
+ * navigation, so the session cookie, which is not scoped to a port, would go with it.
  *
  * Only the first hop is checked, so a returned URL is not cookie-safe to open from the UI:
  * an external host can redirect to an own hostname, and the session cookie follows. Open it
@@ -41,7 +39,6 @@ export function validatePluginLink(raw: unknown, ownHostnames: readonly string[]
     return url
 }
 
-/** The hostnames this UI and its daemon are reached at. */
 export function uiHostnames(daemonURL: string): string[] {
     const hostnames = [window.location.hostname]
     try {
@@ -52,10 +49,7 @@ export function uiHostnames(daemonURL: string): string[] {
     return hostnames.filter((hostname) => hostname !== '')
 }
 
-/**
- * `validatePluginLink` against the hostnames this UI and its daemon are reached at. Its
- * first-hop limit applies.
- */
+/** The first-hop limit of `validatePluginLink` applies. */
 export function validatePluginLinkForUi(raw: unknown, daemonURL: string): URL | null {
     return validatePluginLink(raw, uiHostnames(daemonURL))
 }

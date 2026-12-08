@@ -28,7 +28,7 @@ const panelRef = ref<HTMLElement>()
 const scrollAreaRef = ref<InstanceType<typeof UiScrollArea>>()
 
 // Every section shares this one scroll area, so each section's offset is kept
-// here for the session: saved on leaving, restored on return, top when new.
+// here for the session.
 const sectionOffsets = new Map<SectionId, number>()
 let shownSection = section.value?.id
 

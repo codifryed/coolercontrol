@@ -3,8 +3,7 @@
   SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-<!-- Stress tests card, extracted from the dissolved AppInfoView. PrimeVue
-  widgets live here so the shell Home page stays kit-clean. -->
+<!-- PrimeVue widgets live here so the shell Home page stays kit-clean. -->
 
 <script setup lang="ts">
 // @ts-ignore
@@ -39,7 +38,6 @@ const deviceStore = useDeviceStore()
 const settingsStore = useSettingsStore()
 const { t } = useI18n({ useScope: 'global' })
 
-// Stress Test
 const toast = useToast()
 const confirm = useConfirm()
 const cpuDuration = ref<number>(60)
@@ -111,8 +109,7 @@ const cpuLive = computed(() => loadOf(isCpu))
 const gpuLive = computed(() => loadOf(isGpu))
 const dimmLive = computed(() => loadOf(isDimm))
 
-// The hottest reading of each test's leading temperature, tracked while the test runs and
-// left on its row afterwards. Kept here only: a reload or leaving the page forgets it.
+// Peaks live only in this component: a reload or leaving the page forgets them.
 const cpuPeak = ref<number>()
 const gpuPeak = ref<number>()
 const ramPeak = ref<number>()
@@ -124,7 +121,6 @@ const trackPeak = (
     watch(
         [active, temp],
         ([isActive, current], previous) => {
-            // The first run has no previous values.
             const wasActive = previous?.[0] ?? false
             peak.value = trackedPeak(peak.value, current, isActive, wasActive)
         },
@@ -138,8 +134,7 @@ trackPeak(ramPeak, ramActive, () => dimmLive.value.tempMax ?? cpuLive.value.temp
 const peakText = (peak: number | undefined): string =>
     peak === undefined ? '' : t('views.appInfo.peak', { temp: formatTemp(peak) })
 
-// The live readout while a test runs, and its peak once it has ended. Under a steady load
-// the two rarely differ, so the peak is not shown beside the live reading.
+// Under steady load the live reading and the peak rarely differ, so only one is shown.
 const cpuLoad = computed(() => {
     if (!cpuActive.value) return peakText(cpuPeak.value)
     return formatLoad(cpuLive.value)
@@ -162,7 +157,6 @@ const startPolling = () => {
 }
 
 const needsPsuWarning = (starting: 'cpu' | 'gpu' | 'ram' | 'drive') => {
-    // Warn only when GPU and CPU/RAM would run simultaneously.
     if (starting === 'gpu') return cpuActive.value || ramActive.value
     if (starting === 'cpu' || starting === 'ram') return gpuActive.value
     return false
@@ -214,9 +208,7 @@ const stopCpuStress = async () => {
     invalidatePendingStatus()
 }
 
-// Multi-GPU rigs usually run matching cards, which report the same name.
-// Those get their PCI slot appended so the two can be told apart; a lone
-// card of its model stays on the plain name.
+// Matching cards in multi-GPU rigs report the same name, so only duplicates get their PCI slot.
 const gpuLabel = (gpu: { id: string; name: string }): string => {
     const duplicated = availableGpus.value.filter((other) => other.name === gpu.name).length > 1
     if (!duplicated) return gpu.name
@@ -224,8 +216,7 @@ const gpuLabel = (gpu: { id: string; name: string }): string => {
     return `${gpu.name} (${slot})`
 }
 
-// Cards first, discrete ones at the top as the daemon sorted them. "All GPUs"
-// trails the list: it is the fallback, not what most users are reaching for.
+// The daemon sorts discrete cards first. "All GPUs" trails: it is the fallback, not the usual pick.
 const gpuOptions = computed(() => [
     ...availableGpus.value.map((gpu) => ({ label: gpuLabel(gpu), value: gpu.id })),
     { label: t('views.appInfo.allGpus'), value: ALL_GPUS },
@@ -361,8 +352,7 @@ onMounted(async () => {
     }
     const gpus = await deviceStore.daemonClient.listGpusForStress()
     availableGpus.value = gpus
-    // The discrete card is the one with a cooler to validate. Falls back to
-    // every GPU when none is discrete, which is what the daemon did before.
+    // The discrete card is the one with a cooler to validate.
     selectedGpu.value = gpus.find((gpu) => gpu.discrete)?.id ?? ALL_GPUS
     await pollStatus()
     if (cpuActive.value || gpuActive.value || ramActive.value || driveActive.value) {
@@ -391,7 +381,6 @@ onMounted(async () => {
             <div class="overflow-x-auto">
                 <table class="border-separate border-spacing-y-2 whitespace-nowrap">
                     <tbody>
-                        <!-- CPU Stress -->
                         <tr>
                             <td class="pr-4">
                                 <span class="font-bold text-lg">{{
@@ -409,6 +398,8 @@ onMounted(async () => {
                                 />
                             </td>
                             <td class="pr-4">
+                                <!-- CPU and RAM stress both load every core, so together they
+                                     spoil both measurements. -->
                                 <UiButton
                                     v-if="!cpuActive"
                                     :disabled="ramActive"
@@ -461,7 +452,6 @@ onMounted(async () => {
                                 </div>
                             </td>
                         </tr>
-                        <!-- GPU Stress -->
                         <tr>
                             <td class="pr-4">
                                 <stress-test-label
@@ -538,7 +528,6 @@ onMounted(async () => {
                                 </div>
                             </td>
                         </tr>
-                        <!-- RAM Stress -->
                         <tr>
                             <td class="pr-4">
                                 <span class="font-bold text-lg">{{
@@ -608,7 +597,6 @@ onMounted(async () => {
                                 </div>
                             </td>
                         </tr>
-                        <!-- Drive Stress -->
                         <tr>
                             <td class="pr-4">
                                 <stress-test-label

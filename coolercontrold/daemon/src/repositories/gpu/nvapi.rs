@@ -34,13 +34,12 @@ const MAX_PHYSICAL_GPUS: usize = 64;
 const SHORT_STRING_MAX: usize = 64;
 const THERM_CHANNEL_COUNT: usize = 32;
 const THERMALS_RESERVED_BYTES: usize = 32;
-/// One channel descriptor in the channel info. Only the mask and primary indices are read.
+/// Only the mask and primary indices are read.
 const THERM_CHANNEL_DESCRIPTOR_BYTES: usize = 84;
 const THERM_CHANNEL_TYPE_COUNT: usize = 5;
 const THERM_CHANNEL_TYPE_HOTSPOT: usize = 1;
 /// nvapi reports temperatures in Q8.8 fixed point, so Celsius is the raw value / 256.
 const TEMP_SCALE_FACTOR: i32 = 256;
-/// Valid temperature range for filtering (exclusive bounds).
 const VALID_TEMP_RANGE: std::ops::Range<i32> = 1..255;
 
 /// Aggregated hotspot register. Blackwell stopped publishing hotspot through the
@@ -57,7 +56,6 @@ const REGISTER_OP_FLAGS_HOTSPOT_READ: u16 =
 /// The temperature sits in the low 16 bits of the register; the rest is unrelated state.
 const REGISTER_TEMP_MASK: u64 = 0xFFFF;
 
-// Compile-time invariant checks.
 const _: () = assert!(THERM_CHANNEL_TYPE_HOTSPOT < THERM_CHANNEL_TYPE_COUNT);
 const _: () = assert!(THERM_CHANNEL_COUNT <= i32::BITS as usize);
 const _: () = assert!(MAX_PHYSICAL_GPUS <= u32::MAX as usize);
@@ -134,7 +132,6 @@ impl NvApiThermChannelInfo {
     }
 }
 
-/// One entry of an nvapi register-op batch, laid out as the driver expects it.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct NvGpuRegisterOp {
@@ -155,7 +152,6 @@ struct NvGpuRegisterOpData {
 }
 
 impl NvGpuRegisterOpData {
-    /// A batch holding a single 32-bit global read of `offset`; the rest stays zeroed.
     fn new_read(offset: u32) -> Self {
         let mut data = Self {
             version: make_version(size_of::<Self>(), 1),
@@ -171,8 +167,8 @@ impl NvGpuRegisterOpData {
     }
 }
 
-/// How one GPU's hotspot temperature has to be read. Resolved once at init so the
-/// per-tick read is a straight dispatch with no capability probing.
+/// Resolved once at init so the per-tick read is a straight dispatch with no capability
+/// probing.
 enum HotspotSource {
     /// Pre-Blackwell: the hotspot channel of the nvapi thermals array, as the driver maps it.
     Thermals {
@@ -189,7 +185,6 @@ enum HotspotSource {
     },
 }
 
-/// The nvapi entry points a hotspot read can go through; either may be unresolved.
 struct HotspotFunctions {
     thermals: Option<ThermalsFn>,
     therm_channel_info: Option<ThermChannelInfoFn>,
@@ -208,11 +203,9 @@ pub struct NvApi {
 }
 
 impl NvApi {
-    /// Attempts to load and initialize the nvapi library.
     /// `register_hotspot_buses` holds the PCI bus IDs of GPUs whose architecture keeps
     /// hotspot out of the thermals array (Blackwell and newer); those are probed for the
     /// register read path first.
-    /// Returns None if the library is not available or initialization fails.
     pub fn try_init(register_hotspot_buses: &HashSet<u32>) -> Option<Self> {
         let lib = load_library()?;
         let query_interface = load_query_interface(&lib)?;
@@ -229,7 +222,6 @@ impl NvApi {
         })
     }
 
-    /// Returns the hotspot/junction temperature for the GPU at the given PCI bus ID.
     pub fn get_hotspot_temp(&self, pci_bus: u32) -> Option<f64> {
         let entry = self.gpu_entries.get(&pci_bus)?;
         match &entry.hotspot_source {
@@ -260,7 +252,6 @@ impl Drop for NvApi {
     }
 }
 
-/// Reads the hotspot out of the nvapi thermals array (pre-Blackwell path).
 fn read_thermals_hotspot(
     query_interface: QueryInterfaceFn,
     thermals_fn: ThermalsFn,
@@ -284,7 +275,6 @@ fn read_thermals_hotspot(
     thermals.temp_celsius(channel)
 }
 
-/// Reads the aggregated hotspot register (Blackwell and newer path).
 fn read_register_hotspot(
     query_interface: QueryInterfaceFn,
     register_op_fn: RegisterOpFn,
@@ -295,7 +285,6 @@ fn read_register_hotspot(
     register_temp_celsius(raw_value)
 }
 
-/// Issues the request's single 32-bit global register read and returns the raw value.
 /// `request` is reused across calls: only its `value`/`status` op fields change per read.
 fn read_register(
     query_interface: QueryInterfaceFn,
@@ -320,18 +309,14 @@ fn read_register(
     Some(data.ops[0].value)
 }
 
-/// Decodes the temperature out of a raw register read. The reading occupies the low 16
-/// bits in the same fixed-point encoding the thermals array uses; the upper bits carry
-/// unrelated state and are masked off.
 fn register_temp_celsius(raw_value: u64) -> Option<f64> {
     // Cannot fail: REGISTER_TEMP_MASK is asserted to fit an i32 above.
     let masked_value = i32::try_from(raw_value & REGISTER_TEMP_MASK).ok()?;
     scaled_temp_celsius(masked_value)
 }
 
-/// Converts a fixed-point nvapi reading to Celsius, rejecting values outside the
-/// plausible range. Both read paths share this: hardware lies, and an unpopulated
-/// sensor reads back as zero or saturated.
+/// Hardware lies: an unpopulated sensor reads back as zero or saturated at 255. LACT filters
+/// the same range.
 fn scaled_temp_celsius(raw_value: i32) -> Option<f64> {
     let temp_celsius = raw_value / TEMP_SCALE_FACTOR;
     if VALID_TEMP_RANGE.contains(&temp_celsius) {
@@ -347,7 +332,6 @@ const fn make_version(size_bytes: usize, revision: u32) -> u32 {
     (size_bytes as u32) | (revision << 16)
 }
 
-/// Loads the nvapi shared library.
 fn load_library() -> Option<libloading::Library> {
     // SAFETY: Loading a shared library is inherently unsafe. The library name is a
     // known NVIDIA driver component; the OS linker resolves and loads it.
@@ -361,7 +345,6 @@ fn load_library() -> Option<libloading::Library> {
         .ok()
 }
 
-/// Resolves the `nvapi_QueryInterface` entry point from the loaded library.
 fn load_query_interface(lib: &libloading::Library) -> Option<QueryInterfaceFn> {
     // SAFETY: QUERY_INTERFACE_FN is a null-terminated symbol name. The returned
     // function pointer is valid for the lifetime of the library.
@@ -374,7 +357,6 @@ fn load_query_interface(lib: &libloading::Library) -> Option<QueryInterfaceFn> {
     }
 }
 
-/// Calls nvapi Initialize. Returns None on failure.
 fn initialize_api(query_interface: QueryInterfaceFn) -> Option<()> {
     let init_fn = query_fn::<unsafe extern "C" fn() -> NvStatus>(
         query_interface,
@@ -393,8 +375,6 @@ fn initialize_api(query_interface: QueryInterfaceFn) -> Option<()> {
     Some(())
 }
 
-/// Builds the bus ID to GPU entry map.
-/// Returns None if no GPU can report a hotspot temperature.
 fn enumerate_gpu_entries(
     query_interface: QueryInterfaceFn,
     register_hotspot_buses: &HashSet<u32>,
@@ -420,7 +400,7 @@ fn enumerate_gpu_entries(
         return None;
     }
 
-    // Clamp count to array bounds (defensive against driver bugs).
+    // Defensive against driver bugs.
     let gpu_count = (count as usize).min(MAX_PHYSICAL_GPUS);
     debug_assert!(gpu_count <= handles.len());
     let gpu_entries = collect_gpu_entries(
@@ -437,8 +417,8 @@ fn enumerate_gpu_entries(
     Some(gpu_entries)
 }
 
-/// Resolves both read paths up front. The register op is only looked up when some GPU
-/// actually needs it, so drivers without it stay quiet on the common path.
+/// The register op is only looked up when some GPU needs it, so drivers without it stay quiet
+/// on the common path.
 fn resolve_hotspot_functions(
     query_interface: QueryInterfaceFn,
     register_hotspot_buses: &HashSet<u32>,
@@ -467,7 +447,6 @@ fn resolve_hotspot_functions(
     }
 }
 
-/// Maps each enumerated GPU handle onto its PCI bus and the hotspot read path it needs.
 /// A GPU with no working path is left out, so a later lookup simply finds nothing.
 fn collect_gpu_entries(
     query_interface: QueryInterfaceFn,
@@ -506,8 +485,7 @@ fn collect_gpu_entries(
     gpu_entries
 }
 
-/// Picks the read path for one GPU: register first when `prefers_register`, else the
-/// thermals array. A failed probe falls back to thermals, so a wrong guess is cheap.
+/// A failed register probe falls back to thermals, so a wrong guess is cheap.
 fn resolve_hotspot_source(
     query_interface: QueryInterfaceFn,
     functions: &HotspotFunctions,
@@ -575,7 +553,6 @@ fn read_therm_channel_info(
     Some(info)
 }
 
-/// Resolves a function pointer from `nvapi_QueryInterface` by hash ID.
 fn query_fn<F>(query_interface: QueryInterfaceFn, id: u32, name: &str) -> Option<F> {
     // SAFETY: query_interface is a validated symbol from the nvapi library.
     // The returned pointer is transmuted to the caller-specified function type,
@@ -590,7 +567,6 @@ fn query_fn<F>(query_interface: QueryInterfaceFn, id: u32, name: &str) -> Option
     Some(unsafe { mem::transmute_copy(&ptr) })
 }
 
-/// Gets a human-readable error message from the nvapi driver.
 fn error_message(query_interface: QueryInterfaceFn, status: NvStatus) -> String {
     let Some(error_fn) =
         query_fn::<unsafe extern "C" fn(NvStatus, *mut [c_char; SHORT_STRING_MAX]) -> NvStatus>(
@@ -622,9 +598,8 @@ mod tests {
     use super::*;
     use std::mem::offset_of;
 
-    /// The driver validates the request layout byte for byte, so a silent change to
-    /// either struct would be rejected, or worse misread, at runtime. Pin the sizes and
-    /// field offsets the nvapi ABI dictates.
+    /// The driver validates the request layout byte for byte, so a silent change to either
+    /// struct would be rejected, or worse misread, at runtime.
     #[test]
     fn register_op_structs_match_the_nvapi_abi() {
         assert_eq!(size_of::<NvGpuRegisterOp>(), 24);
@@ -641,8 +616,6 @@ mod tests {
         assert_eq!(offset_of!(NvGpuRegisterOpData, ops), 8);
     }
 
-    /// A request the driver accepts has to declare exactly one op, flagged as a 32-bit
-    /// global read, with every unused slot left zeroed. Build one and inspect it.
     #[test]
     fn register_read_request_holds_one_global_32bit_read() {
         let data = NvGpuRegisterOpData::new_read(REGISTER_OFFSET_HOTSPOT);
@@ -657,8 +630,6 @@ mod tests {
         assert!(data.ops[1..].iter().all(|op| op.offset == 0));
     }
 
-    /// The version field packs the struct size with the ABI revision. Both request
-    /// structs depend on it, so check the packing against the size it encodes.
     #[test]
     fn version_packs_size_with_revision() {
         assert_eq!(make_version(0x1808, 1), 0x0001_1808);
@@ -669,8 +640,6 @@ mod tests {
         assert_eq!(thermals.version >> 16, 2);
     }
 
-    /// Positive space: readings inside the plausible range decode to Celsius, truncating
-    /// the fractional part of the fixed-point value.
     #[test]
     fn valid_fixed_point_readings_decode_to_celsius() {
         assert_eq!(scaled_temp_celsius(45 * TEMP_SCALE_FACTOR), Some(45.));
@@ -680,8 +649,6 @@ mod tests {
         assert_eq!(scaled_temp_celsius(45 * TEMP_SCALE_FACTOR + 128), Some(45.));
     }
 
-    /// Negative space: an absent or saturated sensor must not surface as a temperature.
-    /// Zero, the 255 ceiling, anything above it, and negatives are all rejected.
     #[test]
     fn implausible_readings_are_rejected() {
         assert_eq!(scaled_temp_celsius(0), None);
@@ -692,14 +659,10 @@ mod tests {
         assert_eq!(scaled_temp_celsius(i32::MIN), None);
     }
 
-    /// The register carries unrelated state above the temperature, so decoding has to
-    /// mask it off. Feed values with the upper bits set and confirm only the low word
-    /// is read.
     #[test]
     fn register_decoding_masks_off_the_upper_bits() {
         assert_eq!(register_temp_celsius(0x2D00), Some(45.));
         assert_eq!(register_temp_celsius(0xDEAD_BEEF_0000_2D00), Some(45.));
-        // Upper bits alone leave no temperature behind.
         assert_eq!(register_temp_celsius(0xDEAD_BEEF_0000_0000), None);
         assert_eq!(register_temp_celsius(u64::MAX), None); // Low word 0xFFFF is 255C.
     }
@@ -765,8 +728,6 @@ mod tests {
         assert_eq!(thermals.temp_celsius(THERM_CHANNEL_COUNT), None);
     }
 
-    /// A fresh thermals request carries the caller's mask and no stale readings, so an
-    /// unsupported slot cannot be mistaken for a real temperature.
     #[test]
     fn thermals_request_starts_zeroed() {
         let thermals = NvApiThermals::new(0x1F);

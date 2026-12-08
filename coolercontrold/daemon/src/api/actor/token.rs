@@ -13,7 +13,7 @@ use tokio::sync::{RwLock, Semaphore};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-const FLUSH_INTERVAL_SECS: u64 = 300; // 5 minutes
+const FLUSH_INTERVAL_SECS: u64 = 300;
 /// Requests allowed in the legacy argon2 pass at once, running or queued. Past it a request
 /// is refused, so concurrent `Bearer` requests cannot pile up snapshots and argon2 runs.
 const LEGACY_PASS_MAX_WAITERS: usize = 8;
@@ -42,9 +42,8 @@ pub struct TokenHandle {
 }
 
 impl TokenHandle {
-    /// A poisoned cache must not take authentication down with it. The map holds only
-    /// last-used timestamps, so continuing with whatever state survived is strictly
-    /// better than failing every subsequent token validation.
+    /// A poisoned cache must not take authentication down. The map holds only last-used
+    /// timestamps, so whatever state survived beats failing every later validation.
     fn cache(&self) -> MutexGuard<'_, HashMap<String, DateTime<Local>>> {
         self.last_used_cache
             .lock()
@@ -71,7 +70,7 @@ impl TokenHandle {
             legacy_waiters: Arc::new(AtomicUsize::new(0)),
         };
 
-        // Spawn the background flush task on the sidecar: it also writes via `sidecar_fs`.
+        // On the sidecar: the flush also writes via `sidecar_fs`.
         let flush_handle = handle.clone();
         crate::sidecar::handle().spawn(move || async move {
             let mut flush_interval =
@@ -98,8 +97,7 @@ impl TokenHandle {
         handle
     }
 
-    /// Builds a handle over a fixed token set, for tests that need a working
-    /// `TokenHandle` without the sidecar and on-disk store `new` requires.
+    /// For tests: `new` requires the sidecar and the on-disk store.
     #[cfg(test)]
     pub fn with_tokens(tokens: Vec<StoredToken>) -> Self {
         Self {
@@ -224,12 +222,9 @@ impl TokenHandle {
         Ok(token::is_current(&tokens, &matched.id, Local::now()).then_some(matched))
     }
 
-    /// Records the digest of a token that just matched on the legacy argon2 path, so
-    /// it never pays the KDF again.
-    ///
-    /// Failures are logged rather than propagated: the caller has already
-    /// authenticated, and a failed upgrade costs nothing worse than one more argon2
-    /// verify on the next request.
+    /// Records the digest of a token matched on the legacy argon2 path, so it never pays
+    /// the KDF again. Failures are logged, not propagated: the caller has already
+    /// authenticated, and a failed upgrade costs one more argon2 verify on the next request.
     async fn persist_digest(&self, id: &str, digest: TokenDigest) {
         let mut tokens = self.tokens.write().await;
         let Some(token) = tokens.iter_mut().find(|token| token.id == id) else {
@@ -303,7 +298,6 @@ impl TokenHandle {
     }
 }
 
-/// A token's verdict from the digest pass, or the legacy pass it still needs.
 pub enum TokenCheck<'a> {
     Done(TokenValidation),
     Legacy(LegacyCheck<'a>),
@@ -318,8 +312,6 @@ pub struct LegacyCheck<'a> {
 }
 
 impl LegacyCheck<'_> {
-    /// `Busy` without checking the token when `LEGACY_PASS_MAX_WAITERS` requests already
-    /// hold the pass.
     pub async fn run(self) -> Result<TokenValidation> {
         let Self {
             handle,
@@ -341,7 +333,6 @@ impl LegacyCheck<'_> {
 struct LegacyWaiter(Arc<AtomicUsize>);
 
 impl LegacyWaiter {
-    /// Takes a slot, or `None` when all `LEGACY_PASS_MAX_WAITERS` are held.
     fn enter(waiters: &Arc<AtomicUsize>) -> Option<Self> {
         let previous = waiters
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
@@ -398,8 +389,6 @@ mod tests {
         TokenHandle::with_tokens(tokens)
     }
 
-    /// Goal: a token that matches no stored one is invalid when legacy tokens are present,
-    /// which is the path that now runs off the reactor.
     #[tokio::test]
     async fn unknown_token_with_legacy_tokens_is_invalid() {
         let handle = make_handle_with_tokens(vec![make_legacy_token(&token::generate_token())]);
@@ -407,9 +396,8 @@ mod tests {
         assert_eq!(result, TokenValidation::Invalid);
     }
 
-    /// Goal: the argon2 pass yields the reactor while it runs. Method: a task spawned on
-    /// this single-threaded runtime can only run if `validate` awaits; inline argon2 never
-    /// would, so the flag would still be unset when it returns.
+    /// A task spawned on this single-threaded runtime runs only if `validate` awaits.
+    /// Inline argon2 never would, so the flag would still be unset when it returns.
     #[tokio::test]
     async fn legacy_pass_does_not_block_the_reactor() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -421,8 +409,7 @@ mod tests {
         assert!(other_task_ran.load(Ordering::SeqCst));
     }
 
-    /// Goal: a request whose digest matches never pays for the argon2 pass, even with legacy
-    /// tokens present. Method: the same flag, which stays unset because nothing yields.
+    /// The flag stays unset because a digest match never yields.
     #[tokio::test]
     async fn digest_match_skips_the_legacy_pass() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -438,9 +425,8 @@ mod tests {
         assert!(other_task_ran.load(Ordering::SeqCst).not());
     }
 
-    /// Runs `validate` for a legacy token, applying `revoke` to the store while the request
-    /// waits for the argon2 pass, after it took its snapshot. Method: the test holds the
-    /// pass's only permit, so the spawned request snapshots, then parks on the semaphore.
+    /// Applies `revoke` while the request waits for the argon2 pass, after its snapshot:
+    /// the test holds the pass's only permit, so the spawned request snapshots, then parks.
     async fn validate_revoked_mid_pass(revoke: fn(&mut Vec<StoredToken>)) -> TokenValidation {
         let raw = token::generate_token();
         let handle = make_handle_with_tokens(vec![make_legacy_token(&raw)]);
@@ -459,16 +445,14 @@ mod tests {
         pending.await.unwrap()
     }
 
-    /// Goal: a legacy token deleted while its request waits on the argon2 pass is refused,
-    /// though the pass matched it against the snapshot taken before the delete.
+    /// The pass still matches it against the snapshot taken before the delete.
     #[tokio::test]
     async fn legacy_token_deleted_mid_pass_is_invalid() {
         let result = validate_revoked_mid_pass(Vec::clear).await;
         assert_eq!(result, TokenValidation::Invalid);
     }
 
-    /// Goal: a legacy token that expires while its request waits on the argon2 pass is
-    /// refused, since expiry was checked only when the snapshot was taken.
+    /// Expiry was checked only when the snapshot was taken.
     #[tokio::test]
     async fn legacy_token_expired_mid_pass_is_invalid() {
         let result = validate_revoked_mid_pass(|tokens| {
@@ -478,9 +462,8 @@ mod tests {
         assert_eq!(result, TokenValidation::Invalid);
     }
 
-    /// Goal: a request past the waiter cap is refused before it queues or runs argon2.
-    /// Method: with the pass full, the refused call must finish on its first poll, which
-    /// neither queueing nor the blocking argon2 run could, and leave the waiter count alone.
+    /// With the pass full, the refused call must finish on its first poll, which neither
+    /// queueing nor the blocking argon2 run could.
     #[tokio::test]
     async fn full_legacy_pass_refuses_without_running_argon2() {
         use futures_util::FutureExt;
@@ -495,7 +478,6 @@ mod tests {
         parked.iter().for_each(tokio::task::JoinHandle::abort);
     }
 
-    /// Goal: a full legacy pass never refuses a token its digest matches.
     #[tokio::test]
     async fn full_legacy_pass_never_refuses_a_digest_match() {
         let raw = token::generate_token();
@@ -508,8 +490,6 @@ mod tests {
         parked.iter().for_each(tokio::task::JoinHandle::abort);
     }
 
-    /// Goal: a waiter slot is freed both when its request is dropped while queued and when
-    /// its pass completes. Method: abort the parked requests, then run one pass to the end.
     #[tokio::test]
     async fn legacy_waiters_are_released() {
         let raw = token::generate_token();
@@ -557,8 +537,7 @@ mod tests {
         assert_eq!(result, TokenValidation::Invalid);
     }
 
-    /// Goal: a token minted before 5.0.0 still authenticates through the argon2
-    /// fallback, so upgrading the daemon does not invalidate anyone's tokens.
+    /// Upgrading the daemon must not invalidate tokens minted before 5.0.0.
     #[tokio::test]
     async fn test_validate_legacy_token_still_authenticates() {
         let raw = token::generate_token();
@@ -568,8 +547,6 @@ mod tests {
         assert_eq!(result, TokenValidation::ValidReadWrite);
     }
 
-    /// Goal: validating a legacy token records its digest, so the KDF is paid at most
-    /// once more per token.
     #[tokio::test]
     async fn test_validate_legacy_token_records_digest() {
         let raw = token::generate_token();
@@ -582,10 +559,7 @@ mod tests {
         assert_eq!(tokens[0].digest, Some(token::digest_token(&raw)));
     }
 
-    /// Goal: prove the upgraded token authenticates off the digest alone.
-    ///
-    /// Method: validate once to trigger the upgrade, then corrupt the argon2 hash and
-    /// validate again. Success is only possible if the digest path handled it.
+    /// With the argon2 hash corrupted, success is only possible through the digest path.
     #[tokio::test]
     async fn test_upgraded_token_validates_without_argon2() {
         let raw = token::generate_token();
@@ -601,8 +575,7 @@ mod tests {
         assert_eq!(result, TokenValidation::ValidReadWrite);
     }
 
-    /// Goal: an already-upgraded token is left alone, so concurrent validations cannot
-    /// each rewrite the store.
+    /// Concurrent validations must not each rewrite the store.
     #[tokio::test]
     async fn test_persist_digest_is_noop_when_already_set() {
         let raw = token::generate_token();
@@ -618,7 +591,6 @@ mod tests {
         assert_eq!(handle.tokens.read().await[0].digest, original);
     }
 
-    /// Goal: a token deleted between validation and upgrade does not resurrect or panic.
     #[tokio::test]
     async fn test_persist_digest_ignores_missing_token() {
         let handle = make_handle_with_tokens(Vec::new());
@@ -649,7 +621,6 @@ mod tests {
         let token_id = stored.id.clone();
         let handle = make_handle_with_tokens(vec![stored]);
 
-        // Validate to populate cache
         handle.validate(raw).await.unwrap();
 
         let listed = handle.list().await.unwrap();
@@ -665,11 +636,8 @@ mod tests {
         let token_id = stored.id.clone();
         let handle = make_handle_with_tokens(vec![stored]);
 
-        // Validate to populate cache
         handle.validate(raw.clone()).await.unwrap();
 
-        // Note: delete calls save_tokens which writes to disk — skip for unit test
-        // Instead, verify the in-memory state changes
         handle.cache().remove(&token_id);
         {
             let mut tokens = handle.tokens.write().await;
@@ -706,12 +674,9 @@ mod tests {
         let token_id = stored.id.clone();
         let handle = make_handle_with_tokens(vec![stored]);
 
-        // Validate to populate cache
         handle.validate(raw).await.unwrap();
         assert!(handle.cache().is_empty().not());
 
-        // Flush merges cache into tokens (save_tokens will fail without filesystem,
-        // but we can verify the merge logic by checking token state)
         {
             let updates: HashMap<String, DateTime<Local>> = {
                 let mut cache = handle.cache();
@@ -725,9 +690,7 @@ mod tests {
             }
         }
 
-        // Cache should be empty after flush
         assert!(handle.cache().is_empty());
-        // Token should have last_used set
         let tokens = handle.tokens.read().await;
         let t = tokens.iter().find(|t| t.id == token_id).unwrap();
         assert!(t.last_used.is_some());

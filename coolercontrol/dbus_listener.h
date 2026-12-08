@@ -26,6 +26,8 @@ class DBusListener final : public QDBusAbstractAdaptor {
  public slots:
   Q_NOREPLY void showInstance() const {
     qInfo() << "Request from dbus to force show main window";
+    // show() on a visible window does not raise or activate it on some compositors (KWin,
+    // Wayland).
     m_mainWindow->hide();
     m_mainWindow->showWindow();
   }

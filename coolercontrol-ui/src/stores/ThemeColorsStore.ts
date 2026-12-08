@@ -4,19 +4,14 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
-/**
- * This store offers programmatic access to our color themes.
- */
 export const useThemeColorsStore = defineStore('theme-colors', () => {
     const cssRoot = document.querySelector(':root')
     const getStyle = (varName: string): string =>
         `rgb(${getComputedStyle(cssRoot!).getPropertyValue(varName)})`
 
-    // Contrast-aware foreground for filled surfaces (accent / error buttons):
-    // pick whichever theme text color reads best on the surface, falling back to
-    // pure white/black when neither clears WCAG AA. Recomputed on every theme
-    // change (incl. the system theme's unknown OS accent) and exposed as the
-    // --colors-accent-fg / --colors-error-fg CSS variables.
+    // Foreground for accent and error fills: whichever theme text color reads best,
+    // falling back to pure white/black when neither clears WCAG AA (4.5:1). Computed
+    // at runtime because the system theme's OS accent is unknown at build time.
     const rawVar = (name: string): string =>
         getComputedStyle(cssRoot!).getPropertyValue(name).trim()
     const parseRgb = (value: string): number[] =>
@@ -145,10 +140,6 @@ export const useThemeColorsStore = defineStore('theme-colors', () => {
     function isRGBColor(color: string): boolean {
         return color.startsWith('rgb')
     }
-
-    // function isValidRGB(color: string): boolean {
-    //     return /^rgb\((\d{1,3},){2}\d{1,3}\)$/.test(color)
-    // }
 
     function convertColorToRGBA(color: string, opacity: number): string {
         if (color.includes('#')) {

@@ -20,15 +20,11 @@ use crate::setting::{Profile, ProfileMixFunctionType, ProfileType, ProfileUID};
 
 type MixProfile = Profile;
 
-/// A Commander for Mix Profile Processing.
-/// This has its own `GraphProfile` Commander for processing each member profile. It handles
-/// scheduling, caching, as well as processing of the `MixProfileFunction`.
 pub struct MixProfileCommander {
     graph_commander: Rc<GraphProfileCommander>,
     scheduled_settings: RefCell<HashMap<Rc<NormalizedMixProfile>, HashSet<ScheduledChannel>>>,
     all_last_applied_duties: RefCell<HashMap<ProfileUID, Duty>>,
-    /// The last calculated Option<Duty> for each Mix Profile.
-    /// This allows other Profiles to use the output of a Mix Profile.
+    /// Lets other Profiles use the output of a Mix Profile.
     pub process_output_cache: RefCell<HashMap<ProfileUID, Option<Duty>>>,
     output_dedup: RefCell<HashMap<ProfileUID, OutputDedupState>>,
     duty_buffer: DutyBuffer,
@@ -111,7 +107,6 @@ impl MixProfileCommander {
                         .schedule_setting(device_channel.clone(), &member_profile)?;
                 }
                 ProfileType::Mix => {
-                    // Schedule the child Mix's Graph sub-members via graph_commander.
                     // Fixed sub-members are skipped here; their constant duties are
                     // stored directly in the child's NormalizedMixProfile.
                     if let Some(sub_profiles) = member_sub_profiles.get(&member_profile.uid) {
@@ -122,8 +117,6 @@ impl MixProfileCommander {
                             }
                         }
                     }
-                    // Add the child Mix itself to scheduled_settings with its own
-                    // NormalizedMixProfile entry
                     let sub_members = member_sub_profiles
                         .get(&member_profile.uid)
                         .cloned()
@@ -195,7 +188,6 @@ impl MixProfileCommander {
             .clear_channel_setting(device_uid, channel_name);
     }
 
-    /// This method processes all scheduled profiles and updates the output cache.
     /// This should be called very early, right after the `GraphProfileCommander` processes,
     /// and only once per update cycle.
     ///
@@ -240,7 +232,6 @@ impl MixProfileCommander {
         }
     }
 
-    /// Processes a single Mix profile and returns the calculated duty.
     fn process_single_mix_profile(
         mix_profile: &NormalizedMixProfile,
         graph_duties: &HashMap<ProfileUID, Option<Duty>>,
@@ -250,7 +241,6 @@ impl MixProfileCommander {
         let mut fold = MixFold::default();
         let mut members_have_no_output = true;
         for member_profile_uid in &mix_profile.member_profile_uids {
-            // Fixed members have a constant duty - no cache lookup needed.
             if let Some(&fixed_duty) = mix_profile
                 .member_fixed_profile_duties
                 .get(member_profile_uid)
@@ -259,7 +249,6 @@ impl MixProfileCommander {
                 fold.push(fixed_duty);
                 continue;
             }
-            // Look up the member's output from the appropriate cache
             let output = if mix_profile
                 .member_mix_profile_uids
                 .contains(member_profile_uid)
@@ -300,19 +289,16 @@ impl MixProfileCommander {
         Some(fold.finish(mix_profile.mix_function))
     }
 
-    /// Processes all the member Profiles and applies the appropriate output per Mix Profile.
-    /// Normally triggered by a loop/timer.
     pub fn update_speeds<'s>(&'s self, scope: &'s Scope<'s, 's, Result<()>>) {
         let mut duties = self.duty_buffer.take();
         self.collect_duties_to_apply(&mut duties);
         spawn_duty_writes(scope, &self.graph_commander, &self.duty_buffer, duties);
     }
 
-    /// Updates the last applied duties for all profiles. This is done somewhat proactively so
-    /// that when a member profile is first used, it has a proper last applied duty to compare to.
+    /// Done proactively so that when a member profile is first used, it has a proper last
+    /// applied duty to compare to.
     fn update_last_applied_duties(&self) {
         let mut last_applied_duties = self.all_last_applied_duties.borrow_mut();
-        // Update from graph commander output cache
         let graph_duties = self.graph_commander.process_output_cache.borrow();
         for (profile_uid, output) in graph_duties.iter() {
             let Some(duty) = output else {
@@ -324,7 +310,7 @@ impl MixProfileCommander {
                 last_applied_duties.insert(profile_uid.clone(), *duty);
             }
         }
-        // Also update from own process output cache (for Mix members used as children)
+        // For Mix members used as children.
         let mix_duties = self.process_output_cache.borrow();
         for (profile_uid, output) in mix_duties.iter() {
             let Some(duty) = output else {
@@ -338,9 +324,6 @@ impl MixProfileCommander {
         }
     }
 
-    /// Collects the duties to apply for all scheduled Mix Profiles from the output cache into
-    /// `duties`. Duties that haven't changed since the last application are suppressed unless
-    /// the safety latch counter has been reached.
     fn collect_duties_to_apply(&self, duties: &mut Vec<ChannelDuty>) {
         let output_cache = self.process_output_cache.borrow();
         let mut dedup_lock = self.output_dedup.borrow_mut();
@@ -373,8 +356,6 @@ impl MixProfileCommander {
                 continue;
             };
             for device_channel in device_channels {
-                // Skip channels owned by a parent Mix - the parent applies its own
-                // calculated duty to those channels.
                 if Self::is_owned_by_a_parent(scheduled, &mix_profile.profile_uid, device_channel) {
                     continue;
                 }
@@ -408,7 +389,6 @@ impl MixProfileCommander {
         })
     }
 
-    /// Applies the mix function to the member duties.
     #[cfg(test)]
     fn apply_mix_function(
         member_duties: impl IntoIterator<Item = Duty>,
@@ -435,7 +415,6 @@ impl MixProfileCommander {
         );
         let normalized = NormalizedMixProfile {
             profile_uid: profile.uid.clone(),
-            // Validated in schedule_setting before reaching here.
             mix_function: profile.mix_function_type().unwrap(),
             member_mix_profile_uids: member_profiles
                 .iter()
@@ -467,7 +446,6 @@ pub struct NormalizedMixProfile {
     member_profile_uids: Vec<ProfileUID>,
     /// Subset of `member_profile_uids` that are Mix-type profiles (children).
     member_mix_profile_uids: Vec<ProfileUID>,
-    /// Fixed-duty members: constant duty values keyed by profile UID.
     member_fixed_profile_duties: HashMap<ProfileUID, Duty>,
 }
 
@@ -485,7 +463,7 @@ impl Default for NormalizedMixProfile {
 
 impl PartialEq for NormalizedMixProfile {
     /// Only compare `ProfileUID`
-    /// This allows us to update the Profile settings easily, and the UID is what matters anyway.
+    /// This allows us to update the Profile settings easily.
     fn eq(&self, other: &Self) -> bool {
         self.profile_uid == other.profile_uid
     }
@@ -623,7 +601,6 @@ mod tests {
 
     #[test]
     fn apply_mix_function_test_sum() {
-        // Sum of two values within range.
         let member_duties = vec![&30, &40];
         let mix_function = ProfileMixFunctionType::Sum;
         let result = MixProfileCommander::apply_mix_function(
@@ -635,7 +612,6 @@ mod tests {
 
     #[test]
     fn apply_mix_function_test_sum_clamped_at_max() {
-        // Sum exceeds 100% — must clamp to 100.
         let member_duties = vec![&70, &60];
         let mix_function = ProfileMixFunctionType::Sum;
         let result = MixProfileCommander::apply_mix_function(
@@ -647,7 +623,6 @@ mod tests {
 
     #[test]
     fn apply_mix_function_test_sum_three_members() {
-        // Sum of three values, exact total in range.
         let member_duties = vec![&20, &30, &25];
         let mix_function = ProfileMixFunctionType::Sum;
         let result = MixProfileCommander::apply_mix_function(
@@ -659,7 +634,6 @@ mod tests {
 
     #[test]
     fn apply_mix_function_test_sum_at_boundary() {
-        // Sum exactly at 100% — no clamping needed.
         let member_duties = vec![&50, &50];
         let mix_function = ProfileMixFunctionType::Sum;
         let result = MixProfileCommander::apply_mix_function(
@@ -669,7 +643,6 @@ mod tests {
         assert_eq!(result, 100);
     }
 
-    /// Verify child Mix profiles (no Mix sub-members) process from graph cache only.
     #[test]
     fn process_child_before_parent() {
         let child = NormalizedMixProfile {
@@ -690,10 +663,9 @@ mod tests {
             &HashMap::new(),
             &last_applied,
         );
-        assert_eq!(result, Some(60)); // Max of 40, 60
+        assert_eq!(result, Some(60));
     }
 
-    /// Verify parent Mix reads Mix member output from `mix_duties`, not `graph_duties`.
     #[test]
     fn parent_reads_mix_member_output() {
         let parent = NormalizedMixProfile {
@@ -712,10 +684,9 @@ mod tests {
             &mix_duties,
             &last_applied,
         );
-        assert_eq!(result, Some(70)); // Avg of 80, 60
+        assert_eq!(result, Some(70));
     }
 
-    /// Verify a parent with both Graph and Mix members combines values correctly.
     #[test]
     fn mixed_graph_and_mix_members() {
         let parent = NormalizedMixProfile {
@@ -741,10 +712,9 @@ mod tests {
             &mix_duties,
             &last_applied,
         );
-        assert_eq!(result, Some(30)); // Min of 50, 30, 45
+        assert_eq!(result, Some(30));
     }
 
-    /// Verify mix functions work correctly with values from different processing stages.
     #[test]
     fn apply_mix_function_nested_values_max() {
         let parent = NormalizedMixProfile {
@@ -763,10 +733,9 @@ mod tests {
             &mix_duties,
             &last_applied,
         );
-        assert_eq!(result, Some(75)); // Max of 25, 75
+        assert_eq!(result, Some(75));
     }
 
-    /// Verify Diff function with nested values.
     #[test]
     fn apply_mix_function_nested_values_diff() {
         let parent = NormalizedMixProfile {
@@ -785,10 +754,9 @@ mod tests {
             &mix_duties,
             &last_applied,
         );
-        assert_eq!(result, Some(50)); // Diff: 80 - 30 = 50
+        assert_eq!(result, Some(50));
     }
 
-    /// Verify None output when all members have no output.
     #[test]
     fn all_members_no_output_returns_none() {
         let child = NormalizedMixProfile {
@@ -811,7 +779,6 @@ mod tests {
         assert_eq!(result, None);
     }
 
-    /// Verify missing member output returns None (skips processing).
     #[test]
     fn missing_member_output_returns_none() {
         let mix_profile = NormalizedMixProfile {
@@ -832,7 +799,6 @@ mod tests {
         assert_eq!(result, None);
     }
 
-    /// Verify `last_applied_duties` fallback when one member has output and another doesn't.
     #[test]
     fn uses_last_applied_duties_as_fallback() {
         let mix_profile = NormalizedMixProfile {
@@ -853,13 +819,11 @@ mod tests {
             &HashMap::new(),
             &last_applied,
         );
-        assert_eq!(result, Some(70)); // Max of 70, 40
+        assert_eq!(result, Some(70));
     }
 
-    /// Verify that missing `last_applied_duties` for a member returns None (not silent).
     #[test]
     fn missing_last_applied_duty_returns_none() {
-        // Member graph_b has no output and no last_applied fallback.
         let mix_profile = NormalizedMixProfile {
             profile_uid: "mix".to_string(),
             mix_function: ProfileMixFunctionType::Max,
@@ -871,7 +835,7 @@ mod tests {
             ("graph_a".to_string(), Some(70u8)),
             ("graph_b".to_string(), None),
         ]);
-        let last_applied = HashMap::new(); // graph_b missing
+        let last_applied = HashMap::new();
         let result = MixProfileCommander::process_single_mix_profile(
             &mix_profile,
             &graph_duties,
@@ -881,9 +845,6 @@ mod tests {
         assert_eq!(result, None);
     }
 
-    // -- collect_duties_from_scheduled tests --
-
-    /// Helper to build a scheduled settings map entry.
     fn make_scheduled(
         entries: Vec<(NormalizedMixProfile, Vec<DeviceChannelProfileSetting>)>,
     ) -> HashMap<Rc<NormalizedMixProfile>, HashSet<ScheduledChannel>> {
@@ -896,7 +857,6 @@ mod tests {
             .collect()
     }
 
-    /// `collect_duties_from_scheduled` into a new buffer, by device.
     fn collect_from_scheduled(
         scheduled: &HashMap<Rc<NormalizedMixProfile>, HashSet<ScheduledChannel>>,
         duty_to_apply: impl FnMut(&ProfileUID) -> Option<Duty>,
@@ -906,7 +866,6 @@ mod tests {
         by_device(&duties)
     }
 
-    /// `collect_duties_to_apply` into a new buffer, by device.
     fn collected(commander: &MixProfileCommander) -> HashMap<DeviceUID, Vec<(ChannelName, Duty)>> {
         let mut duties = Vec::new();
         commander.collect_duties_to_apply(&mut duties);
@@ -920,7 +879,6 @@ mod tests {
         }
     }
 
-    /// A simple top-level Mix profile applies to its channel.
     #[test]
     fn collect_duties_simple_mix() {
         let scheduled = make_scheduled(vec![(
@@ -939,8 +897,6 @@ mod tests {
         assert_eq!(result["dev1"], vec![("fan1".to_string(), 55)]);
     }
 
-    /// A child Mix profile used by a parent should NOT apply to the parent's channel,
-    /// but SHOULD still apply to its own directly assigned channel.
     #[test]
     fn collect_duties_child_mix_keeps_own_channel() {
         // child_mix is directly applied to dev1/fan1
@@ -955,7 +911,6 @@ mod tests {
                     member_mix_profile_uids: vec![],
                     member_fixed_profile_duties: HashMap::new(),
                 },
-                // child_mix has both its own channel and the parent's channel
                 vec![mix_channel("dev1", "fan1"), mix_channel("dev2", "fan2")],
             ),
             (
@@ -974,22 +929,18 @@ mod tests {
             ("parent_mix".to_string(), Some(70u8)),
         ]);
         let result = collect_from_scheduled(&scheduled, |uid| output_cache[uid]);
-        // child_mix should apply to dev1/fan1 (its own) but NOT dev2/fan2 (parent's)
         assert!(result.contains_key("dev1"));
         let dev1_duties = &result["dev1"];
         assert_eq!(dev1_duties.len(), 1);
         assert_eq!(dev1_duties[0], ("fan1".to_string(), 60));
-        // parent_mix should apply to dev2/fan2
         assert!(result.contains_key("dev2"));
         let dev2_duties = &result["dev2"];
         assert_eq!(dev2_duties.len(), 1);
         assert_eq!(dev2_duties[0], ("fan2".to_string(), 70));
     }
 
-    /// A child Mix with only parent-owned channels should not produce any output.
     #[test]
     fn collect_duties_child_only_channels_skipped() {
-        // child_mix only has channels from the parent, no direct assignment.
         let scheduled = make_scheduled(vec![
             (
                 NormalizedMixProfile {
@@ -1017,14 +968,12 @@ mod tests {
             ("parent_mix".to_string(), Some(50u8)),
         ]);
         let result = collect_from_scheduled(&scheduled, |uid| output_cache[uid]);
-        // Only parent_mix applies to dev2/fan2. child_mix is fully skipped.
         assert_eq!(result.len(), 1);
         let dev2_duties = &result["dev2"];
         assert_eq!(dev2_duties.len(), 1);
         assert_eq!(dev2_duties[0], ("fan2".to_string(), 50));
     }
 
-    /// A Mix profile with None output should not produce any duties.
     #[test]
     fn collect_duties_none_output_skipped() {
         let scheduled = make_scheduled(vec![(
@@ -1042,7 +991,6 @@ mod tests {
         assert!(result.is_empty());
     }
 
-    /// Overlay device channels (non-Mix variant) should not be collected.
     #[test]
     fn collect_duties_overlay_channels_ignored() {
         let scheduled = make_scheduled(vec![(
@@ -1063,9 +1011,6 @@ mod tests {
         assert!(result.is_empty());
     }
 
-    // -- Fixed member profile tests --
-
-    /// Verify Fixed member duties are used directly without cache lookup.
     #[test]
     fn fixed_member_produces_constant_duty() {
         let mix = NormalizedMixProfile {
@@ -1083,10 +1028,9 @@ mod tests {
             &HashMap::new(),
             &last_applied,
         );
-        assert_eq!(result, Some(70)); // Max of 45, 70
+        assert_eq!(result, Some(70));
     }
 
-    /// Verify Mix with only Fixed members always produces output.
     #[test]
     fn all_fixed_members_always_produce_output() {
         let mix = NormalizedMixProfile {
@@ -1106,10 +1050,9 @@ mod tests {
             &HashMap::new(),
             &last_applied,
         );
-        assert_eq!(result, Some(40)); // Avg of 30, 50
+        assert_eq!(result, Some(40));
     }
 
-    /// Verify Fixed members work with Diff function (subtraction order matters).
     #[test]
     fn fixed_member_diff_function() {
         let mix = NormalizedMixProfile {
@@ -1127,10 +1070,9 @@ mod tests {
             &HashMap::new(),
             &last_applied,
         );
-        assert_eq!(result, Some(60)); // Diff: 80 - 20 = 60
+        assert_eq!(result, Some(60));
     }
 
-    /// Verify Fixed members combined with Graph and Mix members.
     #[test]
     fn fixed_graph_and_mix_members_combined() {
         let parent = NormalizedMixProfile {
@@ -1153,10 +1095,9 @@ mod tests {
             &mix_duties,
             &last_applied,
         );
-        assert_eq!(result, Some(25)); // Min of 25, 50, 40
+        assert_eq!(result, Some(25));
     }
 
-    /// Verify a child Mix with Fixed sub-members processes correctly.
     /// Reproduces the scenario where a Fixed profile is a member of a child Mix
     /// (nested Mix). The child's Fixed member duty should come from its
     /// `NormalizedMixProfile`, not from a graph cache lookup.
@@ -1177,10 +1118,9 @@ mod tests {
             &HashMap::new(),
             &last_applied,
         );
-        assert_eq!(result, Some(55)); // Max of 40, 55
+        assert_eq!(result, Some(55));
     }
 
-    /// Verify Fixed members keep Mix producing output even when Graph members have no output.
     #[test]
     fn fixed_member_provides_output_when_graph_has_none() {
         let mix = NormalizedMixProfile {
@@ -1200,53 +1140,45 @@ mod tests {
         );
         // Fixed=60 has output, so members_have_no_output=false.
         // Graph has None, so it uses last_applied=30 as fallback.
-        assert_eq!(result, Some(60)); // Max of 60, 30
+        assert_eq!(result, Some(60));
     }
 
-    // -- OutputDedupState tests --
-
-    /// Verify first call always applies (counter starts at latch count).
     #[test]
     fn dedup_first_call_always_applies() {
         let mut state = OutputDedupState::new();
         assert!(state.should_apply(50));
     }
 
-    /// Verify identical duty is suppressed on the next tick.
     #[test]
     fn dedup_suppresses_identical_duty() {
         let mut state = OutputDedupState::new();
-        assert!(state.should_apply(50)); // first: apply
-        assert!(state.should_apply(50).not()); // same: suppress
-        assert!(state.should_apply(50).not()); // same: suppress
+        assert!(state.should_apply(50));
+        assert!(state.should_apply(50).not());
+        assert!(state.should_apply(50).not());
     }
 
-    /// Verify a changed duty is applied immediately and resets the counter.
     #[test]
     fn dedup_allows_changed_duty() {
         let mut state = OutputDedupState::new();
         assert!(state.should_apply(50));
         assert!(state.should_apply(50).not());
-        assert!(state.should_apply(60)); // changed: apply immediately
-        assert!(state.should_apply(60).not()); // same again: suppress
+        assert!(state.should_apply(60));
+        assert!(state.should_apply(60).not());
     }
 
-    /// Verify the safety latch fires after `DEFAULT_SAFETY_LATCH_COUNT` suppressed ticks.
     #[test]
     fn dedup_safety_latch_reapplies() {
         let mut state = OutputDedupState::new();
-        assert!(state.should_apply(50)); // tick 0: first apply, counter resets to 0
-                                         // Ticks 1..=30: all suppressed (counter goes 0->1, 1->2, ..., 29->30)
+        assert!(state.should_apply(50));
+        // Ticks 1..=30: all suppressed (counter goes 0->1, 1->2, ..., 29->30)
         for _ in 0..DEFAULT_SAFETY_LATCH_COUNT {
             assert!(state.should_apply(50).not());
         }
         // Tick 31: counter is 30 == DEFAULT_SAFETY_LATCH_COUNT, safety latch fires
         assert!(state.should_apply(50));
-        // Tick 32: suppressed again
         assert!(state.should_apply(50).not());
     }
 
-    /// Verify counter resets when duty changes mid-suppression.
     #[test]
     fn dedup_resets_on_duty_change() {
         let mut state = OutputDedupState::new();
@@ -1254,13 +1186,11 @@ mod tests {
         for _ in 0..10 {
             assert!(state.should_apply(50).not());
         }
-        // Change duty: apply immediately, counter resets to 0.
         assert!(state.should_apply(70));
-        // Now need another full DEFAULT_SAFETY_LATCH_COUNT suppressed ticks before latch fires.
         for _ in 0..DEFAULT_SAFETY_LATCH_COUNT {
             assert!(state.should_apply(70).not());
         }
-        assert!(state.should_apply(70)); // safety latch
+        assert!(state.should_apply(70));
     }
 
     /// A Mix commander over no devices, with its graph commander's outputs set by hand.
@@ -1322,8 +1252,6 @@ mod tests {
 
     #[test]
     fn a_parent_reads_its_childs_output_from_the_same_tick() {
-        // Goal: the in-place write gives a parent its child's fresh output. Method: process a
-        // child and parent once from empty caches and check both results.
         let commander = mix_commander();
         schedule_child_and_parent(&commander);
 
@@ -1338,8 +1266,6 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "Mix nesting must be single-level")]
     fn a_parent_of_a_parent_is_refused() {
-        // Goal: the in-place write must never see nesting deeper than one level. Method:
-        // schedule a Mix whose Mix member is itself a parent, then process.
         let commander = mix_commander();
         schedule_child_and_parent(&commander);
         let grandparent = NormalizedMixProfile {
@@ -1362,8 +1288,6 @@ mod tests {
 
     #[test]
     fn each_mix_applies_to_its_own_channel() {
-        // Goal: a child and its parent each apply only to their own channel. Method: process
-        // once and collect the duties to apply.
         let commander = mix_commander();
         schedule_child_and_parent(&commander);
         commander.process_all_profiles();
@@ -1380,8 +1304,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_child_left_to_its_parent_allocates_nothing() {
-        // Goal: a child Mix whose duty changes every tick, on a channel its parent owns, costs
-        // a collect nothing. Method: count a collect where only the child has a new duty.
         let scheduled = make_scheduled(vec![
             (
                 NormalizedMixProfile {
@@ -1428,9 +1350,8 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_tick_with_unchanged_duties_allocates_nothing() {
-        // Goal: steady state costs no allocation. Method: one tick applies both mixes, and the
-        // next records their outputs as last applied, a first sight. Then count the third, whose
-        // duties match and are suppressed.
+        // One tick applies both mixes, and the next records their outputs as last applied, a
+        // first sight. The third, whose duties match and are suppressed, is counted.
         let commander = mix_commander();
         schedule_child_and_parent(&commander);
         commander.process_all_profiles();

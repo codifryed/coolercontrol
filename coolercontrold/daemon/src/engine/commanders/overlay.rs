@@ -23,7 +23,6 @@ pub struct OverlayProfileCommander {
     graph_commander: Rc<GraphProfileCommander>,
     mix_commander: Rc<MixProfileCommander>,
     scheduled_settings: RefCell<HashMap<Rc<NormalizedOverlayProfile>, HashSet<ScheduledChannel>>>,
-    /// The last calculated Option<Duty> for each Overlay Profile.
     pub process_output_cache: RefCell<HashMap<ProfileUID, Option<Duty>>>,
     output_dedup: RefCell<HashMap<ProfileUID, OutputDedupState>>,
     duty_buffer: DutyBuffer,
@@ -117,7 +116,6 @@ impl OverlayProfileCommander {
         member_sub_profiles: &HashMap<ProfileUID, Vec<Profile>>,
     ) -> anyhow::Result<()> {
         // all graph profiles for this DeviceChannelProfileSetting are already cleared
-        // Add the Overlay settings for the member profile to be processed
         match member_profile.p_type() {
             ProfileType::Graph => {
                 self.graph_commander
@@ -136,8 +134,6 @@ impl OverlayProfileCommander {
         Ok(())
     }
 
-    /// Calling the Overlay Profile Commander's `clear_channel_setting` will also clear
-    /// the channel setting for all Commanders under it (Mix and Graph).
     pub fn clear_channel_setting_all_commanders(&self, device_uid: &UID, channel_name: &str) {
         let mut overlay_profile_to_remove: Option<Rc<NormalizedOverlayProfile>> = None;
         let device_channel = DeviceChannelProfileSetting::Overlay {
@@ -165,12 +161,10 @@ impl OverlayProfileCommander {
         // graph commander is cleared in the mix commander (cascade remove)
     }
 
-    /// This method processes all scheduled profiles and updates the output cache.
     /// This should be called very early, right after the `GraphProfileCommander`
     /// and `MixProfileCommander` processes, and only once per update cycle.
     pub fn process_all_profiles(&self) {
         let mut output_cache_lock = self.process_output_cache.borrow_mut();
-        // All the member profiles have been processed already by the graph and mix commanders:
         let requested_graph_duties = self.graph_commander.process_output_cache.borrow();
         let requested_mix_duties = self.mix_commander.process_output_cache.borrow();
         for overlay_profile in self.scheduled_settings.borrow().keys() {
@@ -189,15 +183,13 @@ impl OverlayProfileCommander {
                     "Overlay Profile calculation for {} skipped because of missing member output duty ",
                     overlay_profile.profile_uid
                 );
-                // In very rare cases in the past, this was possible due to a race condition.
-                // This should no longer happen, but we avoid the panic anyway.
+                // A past race condition made this possible, so we avoid the panic.
                 if let Some(cache) = output_cache_lock.get_mut(&overlay_profile.profile_uid) {
                     *cache = None;
                 }
                 continue;
             };
             let Some(member_duty) = member_output else {
-                // Nothing to apply
                 if let Some(cache) = output_cache_lock.get_mut(&overlay_profile.profile_uid) {
                     *cache = None;
                 }
@@ -210,17 +202,12 @@ impl OverlayProfileCommander {
         }
     }
 
-    /// Processes all the member Profiles and applies the appropriate output per Overlay Profile.
-    /// Normally triggered by a loop/timer.
     pub fn update_speeds<'s>(&'s self, scope: &'s Scope<'s, 's, anyhow::Result<()>>) {
         let mut duties = self.duty_buffer.take();
         self.collect_duties_to_apply(&mut duties);
         spawn_duty_writes(scope, &self.graph_commander, &self.duty_buffer, duties);
     }
 
-    /// Collects the duties to apply for all scheduled Overlay Profiles from the output cache
-    /// into `duties`. Duties that haven't changed since the last application are suppressed
-    /// unless the safety latch counter has been reached.
     fn collect_duties_to_apply(&self, duties: &mut Vec<ChannelDuty>) {
         let settings = self.scheduled_settings.borrow();
         let output_cache_lock = self.process_output_cache.borrow();
@@ -247,7 +234,6 @@ impl OverlayProfileCommander {
         }
     }
 
-    /// This function expects a non-empty `member_values` vector
     #[allow(clippy::cast_sign_loss)]
     fn apply_offset(member_duty: Duty, offset_profile: &[(Duty, Offset)]) -> Duty {
         let calculated_offset = utils::interpolate_offset_profile(offset_profile, member_duty);
@@ -290,7 +276,7 @@ impl Default for NormalizedOverlayProfile {
 
 impl PartialEq for NormalizedOverlayProfile {
     /// Only compare `ProfileUID`
-    /// This allows us to update the Profile settings easily, and the UID is what matters anyway.
+    /// This allows us to update the Profile settings easily.
     fn eq(&self, other: &Self) -> bool {
         self.profile_uid == other.profile_uid
     }
@@ -311,7 +297,6 @@ mod tests {
     use crate::config::Config;
     use crate::engine::commanders::by_device;
 
-    /// An Overlay commander with `o1` on dev1's fan1, its latest duty `output`.
     fn commander_with_o1(output: Option<Duty>) -> OverlayProfileCommander {
         let graph_commander = Rc::new(GraphProfileCommander::new(
             Rc::new(HashMap::new()),
@@ -347,8 +332,6 @@ mod tests {
 
     #[test]
     fn a_new_duty_is_collected_once() {
-        // Goal: a new duty applies once and an unchanged one is suppressed. Method: collect
-        // twice with the same output.
         let commander = commander_with_o1(Some(50));
         let mut first = Vec::new();
         let mut second = Vec::new();
@@ -363,8 +346,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn collecting_an_unchanged_duty_allocates_nothing() {
-        // Goal: a tick whose duty is suppressed costs no allocation. Method: apply the duty
-        // once, then count the allocations of the next collect.
         let commander = commander_with_o1(Some(50));
         let mut duties = Vec::new();
         commander.collect_duties_to_apply(&mut duties);

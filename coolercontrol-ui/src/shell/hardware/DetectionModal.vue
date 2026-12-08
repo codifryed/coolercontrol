@@ -4,9 +4,8 @@
 -->
 
 <script setup lang="ts">
-// What the startup probe found. This is the answer for the cohort that sees no
-// hardware at all: Secure Boot silently defeating module loading has no other
-// visible symptom in the app.
+// The answer for users who see no hardware at all: Secure Boot silently defeating
+// module loading has no other visible symptom in the app.
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import UiModal from '@/shell/ui/UiModal.vue'

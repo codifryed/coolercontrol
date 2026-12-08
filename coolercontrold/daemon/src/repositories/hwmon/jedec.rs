@@ -48,8 +48,7 @@ const MAKERS: [(u8, u8, &str); 32] = [
 ];
 
 /// The maker behind a two-byte manufacturer ID as an SPD stores it: the count of continuation
-/// codes, which is the bank less one, then the code within that bank. None for a maker that
-/// is not listed.
+/// codes, which is the bank less one, then the code within that bank.
 pub fn maker_name(continuation_count: u8, code: u8) -> Option<&'static str> {
     let bank = (continuation_count & PARITY_MASK) + 1;
     let code = code & PARITY_MASK;
@@ -64,24 +63,20 @@ mod tests {
     use super::*;
     use std::ops::Not;
 
-    /// Goal: an ID resolves as an SPD stores it, parity bits included.
-    /// Method: the two IDs read from a real G.Skill module with SK hynix chips.
+    /// IDs read from a real G.Skill module with SK hynix chips.
     #[test]
     fn resolves_ids_as_read_from_a_module() {
         assert_eq!(maker_name(0x04, 0xcd), Some("G.Skill"));
         assert_eq!(maker_name(0x80, 0xad), Some("SK hynix"));
     }
 
-    /// Goal: the parity bit does not decide the match, as some modules leave it unset.
-    /// Method: the same ID with each byte's top bit flipped.
+    /// Some modules leave the parity bit unset.
     #[test]
     fn ignores_the_parity_bits() {
         assert_eq!(maker_name(0x84, 0x4d), Some("G.Skill"));
         assert_eq!(maker_name(0x00, 0x2d), Some("SK hynix"));
     }
 
-    /// Goal: an unlisted or blank ID gives no name, never a neighbour's.
-    /// Method: blank IDs, a listed code in the wrong bank, and the highest bank value.
     #[test]
     fn gives_none_for_an_unlisted_id() {
         assert_eq!(maker_name(0x00, 0x00), None);
@@ -90,8 +85,7 @@ mod tests {
         assert_eq!(maker_name(0x03, 0xcd), None);
     }
 
-    /// Goal: the table holds no ID twice, so a lookup cannot depend on its order.
-    /// Method: compare every pair of entries.
+    /// A repeated ID would make a lookup depend on the table's order.
     #[test]
     fn lists_no_id_twice() {
         for (index, (bank, code, _)) in MAKERS.iter().enumerate() {

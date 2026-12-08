@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Lists the available backups, newest first, from each backup's manifest.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -11,7 +9,6 @@ use super::manifest::Manifest;
 use crate::cc_fs;
 use crate::paths;
 
-/// A backup, manual or automatic, as listed.
 #[derive(Debug, Clone)]
 pub struct BackupInfo {
     /// Its path under the backups directory: the time it was taken, under `auto/`
@@ -24,7 +21,6 @@ pub struct BackupInfo {
     pub size_bytes: u64,
 }
 
-/// The manual and automatic backups in `backups_dir`, newest first.
 pub async fn list_backups(backups_dir: &Path) -> Vec<BackupInfo> {
     let dirs = super::all_backup_dirs(backups_dir);
     let mut backups = Vec::with_capacity(dirs.len());
@@ -34,7 +30,6 @@ pub async fn list_backups(backups_dir: &Path) -> Vec<BackupInfo> {
     backups
 }
 
-/// The backup at `dir`, one of those in `backups_dir`.
 pub async fn describe_backup(backups_dir: &Path, dir: PathBuf) -> BackupInfo {
     assert!(dir.starts_with(backups_dir));
     BackupInfo {
@@ -46,7 +41,6 @@ pub async fn describe_backup(backups_dir: &Path, dir: PathBuf) -> BackupInfo {
     }
 }
 
-/// Prints a table of the manual and automatic backups, newest first.
 pub async fn run_list() -> Result<()> {
     let backups_dir = paths::backups_dir();
     let backups = list_backups(backups_dir).await;
@@ -82,7 +76,7 @@ pub async fn run_list() -> Result<()> {
     Ok(())
 }
 
-/// The backup's path under the backups directory, so an automatic backup reads as
+/// Relative to the backups directory, so an automatic backup reads as
 /// `auto/<timestamp>`.
 fn display_name(backups_dir: &Path, dir: &Path) -> String {
     dir.strip_prefix(backups_dir)
@@ -122,8 +116,6 @@ mod tests {
     use super::*;
     use std::ops::Not;
 
-    /// Goal: `human_size` renders bytes, KiB, and MiB with one decimal. Method:
-    /// probe one value in each range.
     #[test]
     fn human_size_scales_units() {
         assert_eq!(human_size(512), "512 B");
@@ -131,9 +123,6 @@ mod tests {
         assert_eq!(human_size(3 * 1024 * 1024), "3.0 MiB");
     }
 
-    /// Goal: a listed backup carries its manifest, its place, and a non-zero size;
-    /// an unreadable manifest is listed without one. Method: list one manual and
-    /// one automatic backup, then break a manifest.
     #[test]
     fn list_backups_reads_manifest_place_and_size() {
         crate::rt::test_runtime(async {
@@ -172,8 +161,6 @@ mod tests {
         });
     }
 
-    /// Goal: an automatic backup is named by its place under the backups directory,
-    /// a manual one by its timestamp alone. Method: name one of each.
     #[test]
     fn display_name_tags_automatic_backups() {
         let backups = Path::new("/etc/coolercontrol/backups");

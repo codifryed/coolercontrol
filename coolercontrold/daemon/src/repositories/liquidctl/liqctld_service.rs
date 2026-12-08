@@ -23,20 +23,17 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_RETRIES: u32 = 3;
 const SHUTDOWN_TIMEOUT_SECS: u64 = 10;
-/// Pause before the supervisor restarts a service that exited on its own.
 const RESTART_PAUSE: Duration = Duration::from_secs(2);
 
-/// PID of the currently running liqctld child, or 0 when none is running. Recorded so the daemon's
-/// shutdown path (and the sidecar force-exit backstop) can SIGKILL the process group directly if
-/// the child does not exit gracefully in time. `std::process::exit` runs no destructors, so the
-/// child's `kill_on_drop` would otherwise leak it and leave systemd to reap (and SIGABRT) an orphan.
+/// 0 when no child is running. Recorded so shutdown and the sidecar force-exit backstop can SIGKILL
+/// the process group: `std::process::exit` runs no destructors, so the child's `kill_on_drop` would
+/// leak it and leave systemd to reap (and SIGABRT) an orphan.
 static LIQCTLD_PID: AtomicI32 = AtomicI32::new(0);
 
-/// Force-kills the liqctld child process group, if one is recorded. Idempotent: the stored PID is
-/// swapped out so repeated calls (the bounded shutdown fallback, then the sidecar backstop) send at
-/// most one signal. The child is spawned with its own process group (`process_group(0)`), so its
-/// PGID equals its PID and signalling `-pid` reaches the whole group. A no-op when no child is
-/// recorded (PID 0), which also avoids ever signalling a recycled PID after the child was reaped.
+/// The stored PID is swapped out so repeated calls (the bounded shutdown fallback, then the sidecar
+/// backstop) send at most one signal, and a recycled PID is never signalled after the child was
+/// reaped. The child has its own process group (`process_group(0)`), so its PGID equals its PID and
+/// signalling `-pid` reaches the whole group.
 pub fn force_kill_liqctld() {
     let pid = LIQCTLD_PID.swap(0, Ordering::AcqRel);
     if pid > 0 {
@@ -53,17 +50,13 @@ const PY_SERVICE: &[u8] = include_bytes!(concat!(
     "/resources/liqctld/main.py"
 ));
 
-/// This function verifies the Python system environment meets the requirements to
-/// run the `liqctld` service.
 pub async fn verify_env() -> Result<()> {
     debug!("Verifying Python environment...");
     run_python(PY_VERIFY, CancellationToken::new()).await
 }
 
-/// This function runs the `liqctld` service daemon.
-/// The `run_token` is used to signal that the daemon is shutting down.
-/// The `stop_token` is used to signal that only the service should be stopped.
-/// `restarts` counts the times the service is restarted in place after exiting on its own.
+/// `run_token` signals that the daemon is shutting down, `stop_token` that only the service should
+/// stop.
 pub async fn run(
     run_token: CancellationToken,
     stop_token: CancellationToken,
@@ -74,9 +67,6 @@ pub async fn run(
     supervise(start, RESTART_PAUSE, &run_token, &stop_token, &restarts).await
 }
 
-/// Runs the service, restarting it in place up to `MAX_RETRIES` times while neither token is
-/// cancelled.
-///
 /// Each restart is counted before the new service starts. A fresh service has lost what the
 /// repository applied to its devices at discovery, and the count is how the repository learns that.
 async fn supervise<F, Fut>(
@@ -112,7 +102,6 @@ async fn run_python(script: &[u8], run_token: CancellationToken) -> Result<()> {
         .envs(child_envs())
         .stdin(Stdio::piped())
         .kill_on_drop(true)
-        // allows us to better control the shutdown of the child process
         .process_group(0)
         .stderr(Stdio::piped())
         .stdout(Stdio::piped())
@@ -150,9 +139,7 @@ async fn run_python(script: &[u8], run_token: CancellationToken) -> Result<()> {
     }
 }
 
-/// Creates the command to run the Python script.
-///
-/// If run inside an `AppImage`, we use the internal isolated Python environment.
+/// Inside an `AppImage` the bundled isolated Python environment is used.
 fn create_command() -> (String, &'static str) {
     if let Ok(appdir) = std::env::var("APPDIR") {
         info!("Running liqctld inside an AppImage");
@@ -162,10 +149,7 @@ fn create_command() -> (String, &'static str) {
     }
 }
 
-/// Sets the environment variables for the child process.
-///
-/// There several ways to set the log level, this also ensures that the child process environment
-/// is set to the same log level as the parent process.
+/// The log level can be set several ways, so the child is given the parent's effective level.
 fn child_envs() -> HashMap<String, String> {
     let mut envs = HashMap::new();
     envs.insert("LC_ALL".to_string(), "C".to_string());
@@ -184,14 +168,10 @@ fn child_envs() -> HashMap<String, String> {
     envs
 }
 
-/// This function watches the `liqctld` service child process and returns
-/// its exit status when it exits or the cancel token is canceled.
-/// The child process is killed if it does not exit.
 fn watch_child(mut child: Child, run_token: CancellationToken) -> JoinHandle<Result<ExitStatus>> {
     tokio::task::spawn_local(async move {
-        // Record the PID while we own the child so the shutdown path and the sidecar backstop can
-        // force-kill its group; clear it on any exit so a recycled PID is never signalled. A PID
-        // always fits in an i32 on Linux, so a failed conversion just skips recording (no kill).
+        // Cleared on any exit so a recycled PID is never signalled. A PID always fits in an i32 on
+        // Linux, so a failed conversion just skips recording.
         if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
             LIQCTLD_PID.store(pid, Ordering::Release);
         }
@@ -207,7 +187,6 @@ fn watch_child(mut child: Child, run_token: CancellationToken) -> JoinHandle<Res
             Ok(status) = child.wait() => Ok(status),
             else => {Err(anyhow!("liqctld Child process exited unexpectedly!"))}
         };
-        // The child has been reaped (or force-killed above); drop the stale PID.
         LIQCTLD_PID.store(0, Ordering::Release);
         result
     })
@@ -215,12 +194,9 @@ fn watch_child(mut child: Child, run_token: CancellationToken) -> JoinHandle<Res
 
 async fn delayed_cancelled(run_token: CancellationToken) {
     run_token.cancelled().await;
-    // give the child process some time to exit before killing it
     sleep(Duration::from_secs(SHUTDOWN_TIMEOUT_SECS)).await;
 }
 
-/// This function processes the output of the `liqctld` service child process and
-/// logs it at the appropriate log level with the rust logger.
 async fn process_log_output(
     mut merged_lines: Merge<
         LinesStream<BufReader<ChildStdout>>,
@@ -240,7 +216,6 @@ async fn process_log_output(
             stripped
         } else if let Some(mut stripped) = line.strip_prefix("WARNING") {
             lvl = log::Level::Warn;
-            // Corsair PSU log handling
             if stripped.starts_with("some attributes cannot be read") {
                 continue; // drop this repeating log
             } else if stripped.starts_with("bound to corsair-psu kernel driver") {
@@ -250,9 +225,7 @@ async fn process_log_output(
             } else if stripped
                 .starts_with("required PWM functionality is not available in aquacomputer_d5next")
             {
-                // The device keeps working, but liquidctl repeats
-                // this warning every write. Log once at Info and
-                // drop subsequent occurrences.
+                // The device keeps working, but liquidctl repeats this warning every write.
                 if aquacomputer_pwm_logged {
                     continue;
                 }
@@ -299,8 +272,6 @@ mod tests {
     #[serial]
     #[cfg(feature = "gated-tests")]
     fn test_verify_env() {
-        // verify_env spawns a Python process via tokio::process, so it needs a Tokio runtime
-        // regardless of the active main-thread backend.
         sidecar_fs::test_runtime(async {
             let result = verify_env().await;
             // Err would mean that the liquidctl package is not installed, which is fine for testing.
@@ -308,9 +279,6 @@ mod tests {
         });
     }
 
-    // Goal: every in-place restart is counted before its service starts, and the first start is
-    // not counted. Method: a service that exits at once, so the supervisor uses every retry, and
-    // each start records the count it sees.
     #[test]
     fn each_in_place_restart_is_counted_before_its_start() {
         sidecar_fs::test_runtime(async {
@@ -331,9 +299,7 @@ mod tests {
         });
     }
 
-    // Goal: a service stopped on purpose is neither restarted nor counted, so the repository never
-    // re-establishes devices for a stop of its own. Method: the stop token is cancelled while the
-    // first service runs.
+    // A counted stop would make the repository re-establish devices for a stop of its own.
     #[test]
     fn a_stopped_service_is_not_restarted_or_counted() {
         sidecar_fs::test_runtime(async {
@@ -354,9 +320,6 @@ mod tests {
         });
     }
 
-    // Goal: with no child recorded (PID 0), force_kill_liqctld must signal nothing and leave the
-    // slot at 0. Method: clear the slot, call, assert it stays 0 (negative space: never signal a
-    // non-existent group).
     #[test]
     #[serial]
     fn force_kill_is_noop_without_a_recorded_child() {
@@ -365,10 +328,7 @@ mod tests {
         assert_eq!(LIQCTLD_PID.load(Ordering::Acquire), 0);
     }
 
-    // Goal: force_kill_liqctld SIGKILLs the recorded child's process group and clears the PID so a
-    // second call is a no-op. Method: spawn a real long-lived child in its own process group (as
-    // run_python does via process_group(0)), record its PID, force-kill, and confirm it terminated
-    // and the slot was cleared.
+    // The child gets its own process group, as run_python gives liqctld via process_group(0).
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -394,7 +354,6 @@ mod tests {
             status.success().not(),
             "child must have been killed, not exited cleanly"
         );
-        // A second call is a harmless no-op (slot already cleared).
         force_kill_liqctld();
     }
 }

@@ -4,8 +4,8 @@
 //! Serializes password verification and storage.
 //!
 //! Guessing is throttled upstream, per peer and by the remote breaker in
-//! `api::auth_throttle`. This actor used to keep its own lockout, but that one was global:
-//! any single peer could trip it and lock every login out, the local admin's included.
+//! `api::auth_throttle`. No lockout here: a global one lets any single peer lock every login
+//! out, the local admin's included.
 
 use crate::api::actor::{run_api_actor, ApiActor};
 use crate::auth::admin;
@@ -103,7 +103,7 @@ impl AuthHandle {
         rx.await?
     }
 
-    /// Whether the admin password is still the default. argon2 runs once per stored hash.
+    /// argon2 runs once per stored hash.
     pub async fn is_default_passwd(&self) -> Result<bool> {
         let (tx, rx) = oneshot::channel();
         let msg = AuthMessage::PasswdIsDefault { respond_to: tx };

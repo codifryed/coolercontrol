@@ -146,7 +146,6 @@ describe('sparklineRange', () => {
     })
 })
 
-// The Target a chart draws: what a profile is asking for right now, whatever it is built from.
 describe('currentProfileDuty', () => {
     const at = (temp: number | undefined) => () => temp
 

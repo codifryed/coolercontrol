@@ -34,19 +34,16 @@ const { t } = useI18n()
 const deviceStore = useDeviceStore()
 const settingsStore = useSettingsStore()
 
-// Settings is docked at the rail bottom (below), so it is dropped from the top list.
-// Plugins is always shown so its overview (a getting-started page) stays discoverable
-// even before any plugin is installed.
+// Settings is docked at the rail bottom. Plugins is always shown so its
+// getting-started overview stays discoverable before any plugin is installed.
 const railSections: readonly ShellSection[] = [
     ...SHELL_SECTIONS.filter((section) => section.id !== 'settings'),
     PLUGINS_SECTION,
 ]
 const activeSection = computed(() => route.meta.section as SectionId | undefined)
 
-// A label clips when its translation outgrows the rail, and the tooltip is the
-// only way to read the whole word. It hangs off the rail item rather than the
-// label so that hovering the icon reveals it too, which means the item has to
-// be told what its own label did.
+// The tooltip is the only way to read a clipped label. It hangs off the rail
+// item rather than the label so that hovering the icon reveals it too.
 const truncatedLabels = reactive(new Set<string>())
 const onTruncated = (key: string, truncated: boolean): void => {
     if (truncated) truncatedLabels.add(key)
@@ -64,12 +61,10 @@ const startupTarget = computed(() => ({
     name: startupRouteName(settingsStore.startupPage),
 }))
 
-// Provided by ShellLayout; toggles the menu panel, same as the header button.
 const toggleMainMenu = inject<() => void>('toggleMainMenu')
 
-// Hidden tribute: a run of taps here turns every fan glyph into a wizard hat.
-// The navigation the link already does is left alone, so a user who never finds
-// this only ever sees the logo behave the way it always has.
+// Hidden tribute: a run of taps turns every fan glyph into a wizard hat. The
+// link still navigates, so a user who never finds it sees no change.
 const toast = useToast()
 const onLogoTap = (): void => {
     if (!registerLogoTap()) return
@@ -90,8 +85,8 @@ const onLogoTap = (): void => {
             class="group flex w-full items-center justify-center rounded-lg py-2 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
             @click="onLogoTap"
         >
-            <!-- The glyph is a single gradient path, so cycling the hue on the
-                 image matches what the old animated variant did to the path.
+            <!-- The glyph is a single gradient path, so a hue cycle on the image
+                 animates the whole logo without an inline SVG.
                  The identity filter is the resting state the transition eases
                  back to when the pointer leaves mid-cycle; without it the base
                  is `none`, which the transition would fight over on hover-in.
@@ -116,10 +111,8 @@ const onLogoTap = (): void => {
                     : 'text-text-color-secondary hover:text-text-color'
             "
         >
-            <!-- Brand mark for the current section. A theme whose gradient end
-                 equals its accent renders this as a plain accent bar. The width
-                 tracks the logo's stroke: the mark's band is 10% of its box, so
-                 3px against the 32px logo above. -->
+            <!-- The width tracks the logo's stroke: the mark's band is 10% of
+                 its box, so 3px against the 32px logo above. -->
             <span
                 v-if="activeSection === section.id"
                 class="absolute inset-y-1.5 -left-1 w-[3px] rounded-full bg-gradient-to-b from-accent to-accent-gradient-to"
@@ -131,9 +124,9 @@ const onLogoTap = (): void => {
                 @update:truncated="onTruncated(section.id, $event)"
             />
         </RouterLink>
-        <!-- The rail's empty space doubles as a collapse target when asked for.
-             The icon rests in the rail's own background color, so it reads as blank
-             space until hovered. -->
+        <!-- The rail's empty space doubles as a collapse target. The icon rests in
+             the rail's own background color, so it reads as blank space until
+             hovered. -->
         <button
             v-if="settingsStore.hideMenuCollapseIcon"
             id="rail-collapse"
@@ -171,8 +164,6 @@ const onLogoTap = (): void => {
                 @update:truncated="onTruncated('settings', $event)"
             />
         </RouterLink>
-        <!-- Both menus hang off the rail rather than over it. They are docked at the
-             rail bottom, so `end` bottom-aligns them with their trigger. -->
         <UiDropdownMenu side="right" align="end" :side-offset="8">
             <template #trigger>
                 <button

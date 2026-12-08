@@ -163,17 +163,14 @@ struct LcdRef {
     source: TempSource,
 }
 
-/// A config reference to watch, with the metric that says where its source lives: among the
-/// device's temps, or as that value of a channel. A non-temperature Custom Sensor's
-/// `source.temp_name` holds the channel name.
+/// The metric says where the source lives: among the device's temps, or as that value of a
+/// channel. A non-temperature Custom Sensor's `source.temp_name` holds the channel name.
 struct Candidate {
     reference: SourceRef,
     metric: CustomSensorMetric,
 }
 
-/// Tracks which device references and channels are currently unhealthy, diffs
-/// the set each tick, and broadcasts transitions. Runtime-derived state only,
-/// never persisted.
+/// Runtime-derived state only, never persisted.
 pub struct DeviceHealthController {
     all_devices: AllDevices,
     config: Rc<Config>,
@@ -185,8 +182,8 @@ pub struct DeviceHealthController {
     failsafe: RefCell<Vec<FailsafeRef>>,
     unreachable: RefCell<Vec<UnreachableRef>>,
     hardware_support: Option<Rc<crate::diagnostics::support::HardwareSupportController>>,
-    /// Source references extracted from config. Re-extracted only when the
-    /// config generation moves, so unchanged ticks parse no config at all.
+    /// Re-extracted only when the config generation moves, so unchanged ticks parse no config
+    /// at all.
     candidates: RefCell<Vec<Candidate>>,
     config_generation_seen: Cell<Option<u64>>,
 }
@@ -214,8 +211,7 @@ impl DeviceHealthController {
         }
     }
 
-    /// Attaches the hardware-support registry that supplies the permanent
-    /// capability section. Absent in tests, which yields empty sections.
+    /// Absent in tests, which yields empty sections.
     #[must_use]
     pub fn with_hardware_support(
         mut self,
@@ -250,8 +246,7 @@ impl DeviceHealthController {
         }
     }
 
-    /// Recomputes the missing-reference and failsafe sets and broadcasts any
-    /// transitions. Called once per main-loop tick after snapshots are taken.
+    /// Called once per main-loop tick after snapshots are taken.
     pub async fn process(&self) {
         self.refresh_candidates_on_config_change().await;
         let current_missing = self.scan_missing();
@@ -263,10 +258,8 @@ impl DeviceHealthController {
         self.diff_and_broadcast_unreachable(self.scan_unreachable());
     }
 
-    /// Re-extracts the config temp-source references, but only when the config
-    /// generation has moved. The reference set changes exclusively through
-    /// config mutations (hardware loss is the failsafe subject's concern), so
-    /// unchanged ticks skip all config parsing.
+    /// The reference set changes exclusively through config mutations (hardware loss is the
+    /// failsafe subject's concern), so unchanged ticks skip all config parsing.
     async fn refresh_candidates_on_config_change(&self) {
         let generation = self.config.generation();
         if self.config_generation_seen.get() == Some(generation) {
@@ -284,14 +277,10 @@ impl DeviceHealthController {
         self.config_generation_seen.set(Some(generation));
     }
 
-    /// Resolves the source device's display name through the name chain: user override first,
-    /// then live devices, then the config `devices` list, which retains devices no longer
-    /// detected. `None` when no layer names it, which callers render as unknown.
     fn source_device_name(&self, device_uid: &DeviceUID) -> Option<String> {
         self.overrides.known_device_name(device_uid)
     }
 
-    /// The custom sensors virtual device UID, when registered.
     fn custom_sensors_device_uid(&self) -> Option<DeviceUID> {
         self.all_devices
             .iter()
@@ -326,15 +315,12 @@ impl DeviceHealthController {
             .collect()
     }
 
-    /// References whose target temp is currently failsafed. Disjoint from
-    /// `missing` by construction: failsafed temps keep reporting (failsafe)
+    /// Disjoint from `missing` by construction: failsafed temps keep reporting (failsafe)
     /// values, so they are present.
     fn scan_stale_sources(&self, failsafe: &[FailsafeRef]) -> Vec<SourceRef> {
         Self::filter_stale_sources(failsafe, &self.candidates.borrow())
     }
 
-    /// A reference is missing when its device is gone or the device's newest status lacks
-    /// the source.
     fn is_missing(&self, candidate: &Candidate) -> bool {
         let source = &candidate.reference.source;
         let Some(device_lock) = self.all_devices.get(&source.device_uid) else {
@@ -344,9 +330,9 @@ impl DeviceHealthController {
         Self::is_absent(&device, candidate.metric, &source.temp_name)
     }
 
-    /// Whether the device's newest status lacks the source. Read with the reference's own
-    /// metric, as the Custom Sensors repository reads it, so the two cannot disagree. A device
-    /// with no status yet has nothing, so its references read as missing.
+    /// Read with the reference's own metric, as the Custom Sensors repository reads it, so the
+    /// two cannot disagree. A device with no status yet has nothing, so its references read as
+    /// missing.
     fn is_absent(device: &Device, metric: CustomSensorMetric, name: &str) -> bool {
         metric.read_latest(device, name).is_none()
     }
@@ -469,8 +455,7 @@ impl DeviceHealthController {
         }
     }
 
-    /// References whose source is serving failsafe values. Matched by kind as well as name:
-    /// a temp and a channel of one device may share a name.
+    /// Matched by kind as well as name: a temp and a channel of one device may share a name.
     fn filter_stale_sources(failsafe: &[FailsafeRef], candidates: &[Candidate]) -> Vec<SourceRef> {
         if failsafe.is_empty() {
             return Vec::new();
@@ -608,8 +593,6 @@ mod tests {
 
     #[test]
     fn source_device_name_prefers_override_then_live() {
-        // Goal: the health display name walks the layers override > live
-        // device name > config list, and yields None for unknown devices.
         crate::rt::test_runtime(async {
             use crate::device::{Device, DeviceInfo};
             use crate::repositories::repository::Repositories;
@@ -645,12 +628,10 @@ mod tests {
                 Rc::clone(&overrides),
             );
 
-            // Live layer without an override.
             assert_eq!(
                 controller.source_device_name(&device_uid),
                 Some("nct6798".to_string())
             );
-            // Override layer wins over live.
             overrides
                 .set_device_name(&device_uid, "hint", Some("Motherboard"))
                 .await
@@ -659,7 +640,6 @@ mod tests {
                 controller.source_device_name(&device_uid),
                 Some("Motherboard".to_string())
             );
-            // Unknown everywhere yields None.
             assert_eq!(controller.source_device_name(&"unknown".to_string()), None);
         });
     }
@@ -725,8 +705,6 @@ mod tests {
 
     #[test]
     fn filter_stale_sources_keeps_refs_targeting_failsafed_temps() {
-        // Goal: a reference whose source temp is in the failsafe set is stale;
-        // references to healthy temps are not.
         let failsafe = vec![failsafe_ref("dev1", "temp1", FailsafeKind::Temp)];
         let candidates = vec![candidate("dev1", "temp1"), candidate("dev1", "temp2")];
         let stale = DeviceHealthController::filter_stale_sources(&failsafe, &candidates);
@@ -736,8 +714,6 @@ mod tests {
 
     #[test]
     fn filter_stale_sources_matches_channel_sources_to_failsafed_channels() {
-        // Goal: a channel-metric reference is stale when its channel is failsafed, and
-        // not when a temp of the same name is.
         let candidates = vec![channel_candidate("dev1", "fan1")];
         let channel_failsafe = vec![failsafe_ref("dev1", "fan1", FailsafeKind::Channel)];
         let stale = DeviceHealthController::filter_stale_sources(&channel_failsafe, &candidates);
@@ -752,8 +728,6 @@ mod tests {
 
     #[test]
     fn filter_stale_sources_ignores_failsafed_control_channels() {
-        // Goal: only temp-kind failsafe entries make a source stale; a control
-        // channel sharing the temp's name must not match.
         let failsafe = vec![failsafe_ref("dev1", "temp1", FailsafeKind::Channel)];
         let candidates = vec![candidate("dev1", "temp1")];
         assert!(DeviceHealthController::filter_stale_sources(&failsafe, &candidates).is_empty());
@@ -761,12 +735,10 @@ mod tests {
 
     #[test]
     fn filter_stale_sources_empty_when_no_failsafe() {
-        // Goal: the common healthy tick short-circuits to an empty set.
         let candidates = vec![candidate("dev1", "temp1")];
         assert!(DeviceHealthController::filter_stale_sources(&[], &candidates).is_empty());
     }
 
-    /// A device whose newest status is `status`, or one with no status yet.
     fn device_reporting(status: Option<Status>) -> Device {
         let mut device = Device::new(
             "nct6798".to_string(),
@@ -785,7 +757,6 @@ mod tests {
 
     #[test]
     fn is_absent_false_when_the_status_reports_the_temp() {
-        // Goal: a reference whose device reports the named temp is not missing.
         let device = device_reporting(Some(status_with(&["temp1", "temp2"])));
         let metric = CustomSensorMetric::Temp;
         assert!(DeviceHealthController::is_absent(&device, metric, "temp1").not());
@@ -793,7 +764,6 @@ mod tests {
 
     #[test]
     fn is_absent_true_without_a_status() {
-        // Goal: a device with no status yet has nothing, so its references are missing.
         assert!(DeviceHealthController::is_absent(
             &device_reporting(None),
             CustomSensorMetric::Temp,
@@ -803,8 +773,6 @@ mod tests {
 
     #[test]
     fn is_absent_true_when_the_status_lacks_the_temp() {
-        // Goal: a present device that no longer reports the named temp is missing,
-        // as is one reporting no temps at all.
         let metric = CustomSensorMetric::Temp;
         let device = device_reporting(Some(status_with(&["temp1"])));
         assert!(DeviceHealthController::is_absent(
@@ -818,8 +786,7 @@ mod tests {
 
     #[test]
     fn is_absent_reads_a_channel_source_by_its_metric() {
-        // Goal: a channel source is present only when the channel carries the metric's
-        // value: the fan reports rpm, but no power, and it is no temp.
+        // The fixture's fan1 reports rpm but no power.
         let device = device_reporting(Some(status_with(&["temp1"])));
         let is_absent = |metric, name| DeviceHealthController::is_absent(&device, metric, name);
         assert!(is_absent(CustomSensorMetric::RPM, "fan1").not());
@@ -830,8 +797,6 @@ mod tests {
 
     #[test]
     fn scan_missing_keeps_only_unresolved() {
-        // Goal: scanning returns exactly the candidates whose source is absent from the
-        // live devices, temps and channels alike, preserving the others' identity.
         use crate::device::{Device, DeviceInfo};
         use crate::repositories::repository::Repositories;
         use std::cell::RefCell;
@@ -859,11 +824,11 @@ mod tests {
             Rc::new(crate::overrides::OverridesController::empty()),
         );
         controller.candidates.replace(vec![
-            candidate(&dev1, "temp1"),        // present -> dropped
-            candidate(&dev1, "tempGone"),     // missing -> kept
-            candidate("devX", "temp1"),       // device gone -> kept
-            channel_candidate(&dev1, "fan1"), // present -> dropped
-            channel_candidate(&dev1, "fan9"), // missing -> kept
+            candidate(&dev1, "temp1"),
+            candidate(&dev1, "tempGone"),
+            candidate("devX", "temp1"),
+            channel_candidate(&dev1, "fan1"),
+            channel_candidate(&dev1, "fan9"),
         ]);
 
         let result = controller.scan_missing();
@@ -890,8 +855,6 @@ mod tests {
 
     #[test]
     fn profile_candidates_includes_graph_with_source() {
-        // Goal: a Graph profile with a temp source yields one candidate carrying
-        // that profile's identity and source.
         let profiles = vec![graph_profile(
             "p1",
             "CPU Fan",
@@ -910,8 +873,6 @@ mod tests {
 
     #[test]
     fn profile_candidates_skips_graph_without_source_and_other_kinds() {
-        // Goal: a Graph profile with no source and a non-Graph profile both
-        // contribute no candidates (only Graph profiles carry a temp source).
         let profiles = vec![
             graph_profile("p1", "No Source", None),
             Profile::default(), // Default kind, no temp source
@@ -923,8 +884,6 @@ mod tests {
 
     #[test]
     fn diff_added_removed_reports_new_and_gone() {
-        // Goal: items only in current are "added", items only in previous are
-        // "removed", and shared items appear in neither.
         let previous = vec![1, 2, 3];
         let current = vec![2, 3, 4];
         let (added, removed) = DeviceHealthController::diff_added_removed(&previous, &current);
@@ -934,7 +893,6 @@ mod tests {
 
     #[test]
     fn diff_added_removed_empty_when_unchanged() {
-        // Goal: identical sets produce no transitions.
         let set = vec!["a".to_string(), "b".to_string()];
         let (added, removed) = DeviceHealthController::diff_added_removed(&set, &set);
         assert!(added.is_empty());
@@ -943,9 +901,6 @@ mod tests {
 
     #[test]
     fn custom_sensor_candidates_yield_one_per_source() {
-        // Goal: every temp source of a Mix sensor becomes one candidate carrying
-        // the sensor's id as both uid and display name; File sensors have no
-        // sources and contribute nothing.
         let sensors = vec![
             CustomSensor {
                 id: "sensor1".to_string(),
@@ -985,8 +940,6 @@ mod tests {
 
     #[test]
     fn custom_sensor_candidates_carry_the_sensor_metric() {
-        // Goal: a non-temperature sensor's source is watched as that metric of a
-        // channel. The reference keeps its shape, with the channel name in `temp_name`.
         let sensors = vec![CustomSensor {
             id: "pressure".to_string(),
             metric: CustomSensorMetric::RPM,
@@ -1010,8 +963,6 @@ mod tests {
 
     #[test]
     fn lcd_candidates_carry_device_and_channel_identity() {
-        // Goal: an LCD reference maps to a candidate keyed by the owning device
-        // with its channel name set, so the UI can deep-link to the LCD editor.
         let refs = vec![LcdRef {
             device_uid: "dev1".to_string(),
             device_name: "Kraken".to_string(),
@@ -1032,8 +983,6 @@ mod tests {
 
     #[test]
     fn delta_batch_marks_added_detected_and_removed_resolved() {
-        // Goal: one batch carries every transition of the tick: added items become
-        // Detected deltas, removed items Resolved deltas, in that order.
         let deltas = DeviceHealthController::delta_batch(
             vec![source_ref("dev1", "tempNew")],
             vec![source_ref("dev1", "tempGone")],
@@ -1048,8 +997,6 @@ mod tests {
 
     #[test]
     fn failsafe_delta_batch_serializes_flat_for_sse() {
-        // Goal: guard the SSE wire shape the UI parses: a JSON array of refs with
-        // the state flattened alongside the reference fields.
         let deltas = vec![FailsafeDelta {
             reference: FailsafeRef {
                 device_uid: "dev1".to_string(),
@@ -1074,9 +1021,6 @@ mod tests {
 
     #[test]
     fn missing_deltas_serialize_flat_for_sse() {
-        // Goal: guard the SSE wire shape the UI parses: a JSON array with the
-        // entity fields flattened, the temp source nested, `channel_name`
-        // absent when None, and the state alongside.
         let deltas = vec![SourceDelta {
             reference: source_ref("dev1", "tempGone"),
             state: HealthState::Resolved,
@@ -1096,9 +1040,6 @@ mod tests {
 
     #[test]
     fn device_health_dto_serializes_snapshot_shape() {
-        // Goal: guard the GET /devices/health shape: top-level failsafe,
-        // missing, and stale arrays, the two hardware-support sections, and
-        // empty lists serialized as [] not omitted.
         let dto = DeviceHealthDto {
             unreachable: Vec::new(),
             failsafe: vec![FailsafeRef {
@@ -1133,10 +1074,8 @@ mod tests {
         );
     }
 
-    /// Goal: the permanent and current sections must not be interleaved. A
-    /// firmware reclaim can clear on its own and belongs with the faults; a
-    /// channel with no pwm never changes and belongs with the capabilities.
-    /// Method: record one of each and check which section each lands in.
+    /// A firmware reclaim can clear on its own and belongs with the faults; a channel with no pwm
+    /// never changes and belongs with the capabilities.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn verdict_sections_split_permanent_from_current() {

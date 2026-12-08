@@ -30,40 +30,36 @@ use std::ops::Not;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// Fixed filename holding the bearer token for a remote device service, beside the
-/// manifest in the plugin's own directory.
-///
-/// Deliberately not a `manifest.toml` field: `plugin_controller` forces that file to
-/// 0644 root-owned and re-applies it on every init, because a plugin-writable manifest
-/// lets a plugin grant itself `privileged = true`. A world-readable manifest is the wrong
-/// home for a credential, so the token lives in a sibling the existing
-/// `secure_config_file` path can lock down to 0600.
+/// Not a `manifest.toml` field: `plugin_controller` forces that file to 0644 root-owned on
+/// every init, because a plugin-writable manifest lets a plugin grant itself
+/// `privileged = true`. A world-readable manifest is the wrong home for a credential, so the
+/// token lives in a sibling that `secure_config_file` can lock down to 0600.
 pub const TOKEN_FILE_NAME: &str = "token";
 
-/// Fixed filename holding the pinned certificate fingerprint. Kept per plugin so that
-/// removing a plugin removes its pin, leaving nothing stale behind.
+/// Per plugin, so removing a plugin removes its pin.
 pub const PIN_FILE_NAME: &str = "tls_pin";
 
 /// Bytes in a SHA-256 digest.
 const FINGERPRINT_BYTES: usize = 32;
 
-/// What to do with a certificate the peer presented.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustDecision {
-    /// Trusted, with nothing new to record.
     Accept,
-    /// First contact: trust it and persist this fingerprint as the pin.
     AcceptAndPin,
     Reject(RejectReason),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RejectReason {
-    /// The peer presented a different certificate than the one pinned. Either the remote
-    /// regenerated its certificate or someone is in the middle; the user has to say which.
-    PinMismatch { pinned: String, presented: String },
-    /// Strict mode declines to trust anything it was not told about in advance.
-    UnpinnedInStrictMode { presented: String },
+    /// Either the remote regenerated its certificate or someone is in the middle; the user has
+    /// to say which.
+    PinMismatch {
+        pinned: String,
+        presented: String,
+    },
+    UnpinnedInStrictMode {
+        presented: String,
+    },
 }
 
 impl RejectReason {
@@ -85,8 +81,7 @@ impl RejectReason {
     }
 }
 
-/// The trust decision, as a pure function of the inputs so it can be reasoned about and
-/// tested without a TLS handshake.
+/// A pure function of the inputs, so it can be tested without a TLS handshake.
 ///
 /// Loopback is exempt, matching both `tls_trust.cpp` and the `DualProtocolAcceptor`'s
 /// localhost exemption on the serving side. It is not pinned either: a local plugin that
@@ -127,14 +122,12 @@ pub fn decide(
     }
 }
 
-/// SHA-256 of the certificate, as colon-separated byte pairs.
 pub fn fingerprint(certificate: &[u8]) -> String {
     let printed = hashutil::to_fingerprint(certificate);
     debug_assert_eq!(printed.split(':').count(), FINGERPRINT_BYTES);
     printed
 }
 
-/// True when the host part of an address refers to this machine.
 pub fn is_loopback_host(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if host.eq_ignore_ascii_case("localhost") {
@@ -165,12 +158,9 @@ pub async fn write_pin(plugin_dir: &Path, pin: &str) -> Result<()> {
         .with_context(|| format!("Writing TLS pin to {}", path.display()))
 }
 
-/// What the daemon knows about a plugin's link before the channel is built.
-///
-/// Resolved once per connect and threaded through. The scheme, the transport and the
-/// decision to send a token all used to ask separately, re-reading the token file each
-/// time: redundant IO, and a window in which two of them disagreed because the file
-/// appeared in between.
+/// Resolved once per connect and threaded through. Asking separately for the scheme, the
+/// transport and whether to send a token re-read the token file each time, and two answers
+/// could disagree when the file appeared in between.
 #[derive(Debug, Clone)]
 pub struct LinkPlan {
     token: Option<String>,
@@ -196,8 +186,7 @@ impl LinkPlan {
         Self { token, encrypted }
     }
 
-    /// Whether the link is TLS. A plaintext link is either a Unix socket or a peer with
-    /// no token to protect.
+    /// A plaintext link is either a Unix socket or a peer with no token to protect.
     pub fn encrypted(&self) -> bool {
         self.encrypted
     }
@@ -208,10 +197,8 @@ impl LinkPlan {
     }
 }
 
-/// The bearer token for a remote device service, if the user placed one.
-///
 /// Absent is not an error: a plugin on a Unix socket, or an older remote with no auth,
-/// simply has no token to send.
+/// has no token to send.
 pub async fn read_token(plugin_dir: &Path) -> Option<String> {
     let token = cc_fs::read_txt(plugin_dir.join(TOKEN_FILE_NAME))
         .await
@@ -223,8 +210,6 @@ pub async fn read_token(plugin_dir: &Path) -> Option<String> {
     Some(token)
 }
 
-/// Applies [`decide`] during the TLS handshake.
-///
 /// Hostname and expiry are deliberately not checked. The pin covers the whole
 /// certificate, so it *is* the peer's identity here; a self-signed certificate carries no
 /// name a CA ever vouched for, and rejecting it for an expired validity window would
@@ -260,7 +245,6 @@ impl PinnedCertVerifier {
         }
     }
 
-    /// The fingerprint to persist, set only when this was first contact.
     pub fn pin_to_persist(&self) -> Option<String> {
         if self.pinned.is_some() {
             return None;
@@ -355,8 +339,6 @@ mod tests {
     const PIN_A: &str = "aa:bb:cc";
     const PIN_B: &str = "dd:ee:ff";
 
-    /// Goal: first contact with an unknown remote is trusted and recorded, which is what
-    /// lets a headless daemon connect at all without a human to ask.
     #[test]
     fn unpinned_remote_is_trusted_on_first_contact() {
         assert_eq!(
@@ -365,8 +347,6 @@ mod tests {
         );
     }
 
-    /// Goal: the pin is the peer's identity, so a matching one is accepted and a changed
-    /// one is refused. This is the whole point of recording it.
     #[test]
     fn pinned_remote_must_present_the_pinned_certificate() {
         assert_eq!(
@@ -382,9 +362,6 @@ mod tests {
         );
     }
 
-    /// Goal: loopback is exempt and is not pinned, matching `tls_trust.cpp` and the
-    /// serving side's localhost exemption. A local plugin that regenerates its
-    /// certificate must not start failing.
     #[test]
     fn loopback_is_trusted_without_pinning() {
         assert_eq!(decide(true, false, None, PIN_A), TrustDecision::Accept);
@@ -394,8 +371,6 @@ mod tests {
         );
     }
 
-    /// Goal: strict mode refuses to trust anything it was not told about first, loopback
-    /// included. It is the opt-in for users who want no first-use trust at all.
     #[test]
     fn strict_mode_requires_a_pin_everywhere() {
         assert_eq!(
@@ -420,8 +395,8 @@ mod tests {
         ));
     }
 
-    /// Goal: the fingerprint format matches `tls_trust.cpp::fingerprint` so a user can
-    /// compare the daemon's output against the desktop app's without transcribing.
+    /// Matches `tls_trust.cpp::fingerprint`, so a user can compare the daemon's output against
+    /// the desktop app's.
     #[test]
     fn fingerprint_is_colon_separated_lowercase_hex() {
         let printed = fingerprint(b"");
@@ -436,8 +411,7 @@ mod tests {
         assert_ne!(fingerprint(b"a"), fingerprint(b"b"));
     }
 
-    /// Goal: the loopback exemption must not be widened by a lookalike address. A remote
-    /// host wrongly read as loopback would skip pinning entirely.
+    /// A remote host wrongly read as loopback would skip pinning entirely.
     #[test]
     fn loopback_detection_is_exact() {
         assert!(is_loopback_host("127.0.0.1"));
@@ -454,9 +428,7 @@ mod tests {
         assert!(is_loopback_host("").not());
     }
 
-    /// Goal: a pin round-trips through the file the user is told to edit, tolerating the
-    /// trailing newline any editor adds. Runs on Tokio because the pin is read and written
-    /// from the sidecar.
+    /// On Tokio because the pin is read and written from the sidecar.
     #[test]
     #[serial]
     fn pin_file_round_trips() {
@@ -472,8 +444,7 @@ mod tests {
         });
     }
 
-    /// Goal: an empty pin file reads as no pin rather than as a pin that can never match,
-    /// which would wedge the connection with a confusing mismatch every time.
+    /// An empty file read as a pin could never match, wedging the connection on a mismatch.
     #[test]
     #[serial]
     fn empty_pin_file_reads_as_absent() {
@@ -484,8 +455,6 @@ mod tests {
         });
     }
 
-    /// Goal: a token is optional and whitespace-tolerant. A missing file is the normal
-    /// case for a Unix-socket plugin, not an error.
     #[test]
     fn token_file_is_optional_and_trimmed() {
         crate::rt::test_runtime(async {
@@ -500,8 +469,6 @@ mod tests {
         });
     }
 
-    /// Goal: the rejection messages name the plugin and say what to do about it. These
-    /// are what a user sees when a remote's devices vanish, so they must be actionable.
     #[test]
     fn rejection_messages_are_actionable() {
         let mismatch = RejectReason::PinMismatch {

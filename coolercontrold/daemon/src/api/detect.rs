@@ -94,8 +94,7 @@ impl From<cc_detect::DetectionResults> for DetectResponse {
 }
 
 impl DetectResponse {
-    /// No probe was made. Everything empty, and `probed` false so a client
-    /// cannot mistake that for a clean scan.
+    /// `probed` is false so a client cannot mistake the empty lists for a clean scan.
     fn not_probed() -> Self {
         Self {
             detected_chips: Vec::new(),
@@ -111,9 +110,7 @@ impl DetectResponse {
     }
 }
 
-/// GET /detect - Return what the startup probe found.
-///
-/// Deliberately does not re-probe. Startup is when module loading actually
+/// Does not re-probe. Startup is when module loading actually
 /// happens, so a fresh scan would answer a different question than the one
 /// being asked, and probing Super-I/O config registers on demand is real
 /// hardware access for what reads like a page load. `POST /detect` remains the
@@ -135,7 +132,6 @@ pub async fn get_detect(
         })
 }
 
-/// POST /detect — Run detection and optionally load modules.
 pub async fn post_detect(
     State(AppState {
         detect_handle,

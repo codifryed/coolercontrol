@@ -17,8 +17,8 @@
   load at all.
 */
 
-/// Replaces the cached strings with `translationsJson`, a flat key to string map.
-/// Ignores an empty payload rather than dropping what is already cached.
+/// `translationsJson` is a flat key to string map. An empty payload is ignored rather
+/// than dropping what is already cached.
 void cacheUiStrings(const QString& translationsJson);
 
 /// Cached string for `key`, or `fallback` when the UI has not pushed one yet. That

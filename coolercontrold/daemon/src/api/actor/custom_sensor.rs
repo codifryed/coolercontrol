@@ -73,8 +73,6 @@ impl CustomSensorActor {
         }
     }
 
-    /// Deletes the sensor unless something still reads it, then clears what other
-    /// controllers stored about it.
     async fn delete(&self, custom_sensor_id: &CustomSensorId) -> Result<()> {
         let cs_device_uid = self.custom_sensors_repo.get_device_uid();
         let mut users = self
@@ -190,8 +188,7 @@ impl ApiActor<CustomSensorMessage> for CustomSensorActor {
     }
 }
 
-/// Refuses the delete while anything still reads the sensor. Naming the users tells the
-/// user where to remove it first.
+/// Names the users so the user knows where to remove the sensor first.
 fn verify_not_in_use(sensor_label: &str, users: &[String]) -> Result<()> {
     if users.is_empty() {
         return Ok(());
@@ -437,8 +434,6 @@ mod tests {
     #[test]
     #[serial(modes_file)]
     fn a_watching_alert_refuses_the_delete() {
-        // Goal: the delete asks the Alerts too, and a refusal leaves the sensor and the
-        // Modes alone. Method: one Alert on the sensor, delete, read both back.
         cc_fs::test_runtime(async {
             let h = harness(true, false).await;
 
@@ -453,8 +448,6 @@ mod tests {
     #[test]
     #[serial(modes_file)]
     fn a_delete_strips_the_sensor_from_mode_lcd_settings() {
-        // Goal: a Mode must not keep an LCD setting showing a sensor that is gone.
-        // Method: nothing uses the sensor but a Mode's LCD, delete, read the Mode back.
         cc_fs::test_runtime(async {
             let h = harness(false, false).await;
 
@@ -468,9 +461,6 @@ mod tests {
     #[test]
     #[serial(modes_file)]
     fn a_sensor_reading_it_alone_refuses_the_delete() {
-        // Goal: the delete asks the other Custom Sensors too, names the one it would leave
-        // without a source by its label, and leaves the sensor and the Modes alone.
-        // Method: a second sensor reads only this one, delete, read the refusal and both.
         cc_fs::test_runtime(async {
             let h = harness(false, true).await;
 
@@ -489,9 +479,7 @@ mod tests {
     #[test]
     #[serial(modes_file)]
     fn a_delete_the_repo_fails_strips_no_mode() {
-        // Goal: the Modes are stripped only once the sensor is really gone, as a failed
-        // delete leaves a sensor the LCD still shows. Method: nothing uses the sensor, so
-        // the guard passes, but the config has lost it, so the repo delete fails.
+        // The config has lost the sensor, so the guard passes but the repo delete fails.
         cc_fs::test_runtime(async {
             let h = harness(false, false).await;
             h.config.delete_custom_sensor(SENSOR_ID).unwrap();
@@ -509,14 +497,11 @@ mod tests {
 
     #[test]
     fn an_unused_sensor_may_be_deleted() {
-        // Goal: with nothing reading the sensor the guard lets the delete through.
         assert!(verify_not_in_use("Liquid Delta", &[]).is_ok());
     }
 
     #[test]
     fn a_refused_delete_names_the_sensor_and_its_users() {
-        // Goal: the refusal says which sensor it is about and where it is still used, so
-        // the user knows what to change. Method: two users, read the message back.
         let users = [
             "Profile \"Radiator\"".to_string(),
             "LCD of Kraken".to_string(),
@@ -533,8 +518,6 @@ mod tests {
 
     #[test]
     fn a_refused_delete_names_a_limited_number_of_users() {
-        // Goal: a sensor many Profiles read still gets a readable message. Method: two users
-        // over the limit, then exactly the limit.
         let users = |count: usize| -> Vec<String> {
             (1..=count).map(|n| format!("Profile \"P{n}\"")).collect()
         };

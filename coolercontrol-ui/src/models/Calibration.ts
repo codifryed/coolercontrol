@@ -4,21 +4,14 @@
 import type { UID } from '@/models/Device'
 
 /**
- * A single (device-duty, RPM) sample from a calibration sweep.
- * Mirrors `coolercontrold::calibration::DutySample`. Sampling is dense
- * (2% steps) around the kick-in zone and sparse (5% steps) elsewhere,
- * so duty values are NOT regularly spaced.
+ * Duty values are not regularly spaced: 2% steps around the kick-in
+ * zone, 5% steps elsewhere.
  */
 export interface DutySample {
     duty: number
     rpm: number
 }
 
-/**
- * One persisted calibration record returned by the bulk
- * `GET /calibrations` endpoint. Mirrors
- * `coolercontrold::calibration::CalibrationEntry`.
- */
 export interface CalibrationEntry {
     device_uid: UID
     channel_name: string
@@ -26,98 +19,58 @@ export interface CalibrationEntry {
 }
 
 /**
- * Persisted per-channel calibration produced by a successful
- * diagnosis sweep. Mirrors `coolercontrold::calibration::Calibration`.
- *
- * `curve_kind === 'Stepped'` means the channel has discrete RPM
- * plateaus and the dispatch layer leaves true-duty == device-duty
- * (passthrough). For Smooth channels the dispatcher applies the
- * full RPM-normalized true-duty mapping.
+ * `Stepped` channels have discrete RPM plateaus, so the dispatcher
+ * passes duty through. `Smooth` channels get the RPM-normalized
+ * true-duty mapping.
  */
 export interface Calibration {
-    /** Up-sweep (duty, RPM) samples, sorted by duty ascending. */
+    /** Sorted by duty ascending. */
     up_curve: DutySample[]
-    /** Down-sweep (duty, RPM) samples, sorted by duty ascending. */
+    /** Sorted by duty ascending. */
     down_curve: DutySample[]
-    /** Kick window applied when transitioning out of Off. */
     kick_duration_ms: number
-    /** Lowest duty that reliably starts the fan (multiple of 5). */
+    /** Multiple of 5. */
     min_start_duty: number
-    /** Lowest duty at which the fan continues spinning (multiple of 5). */
+    /** Multiple of 5. */
     min_sustain_duty: number
     /**
-     * Lowest duty at which the fan operates stably (no firmware-kick
-     * oscillation). Equals `min_sustain_duty` for healthy fans.
-     * Defaults to 0 on older persisted calibrations that pre-date this
-     * field (the dispatcher's clamp then degenerates to a no-op).
+     * Excludes firmware-kick oscillation; equals `min_sustain_duty` on
+     * healthy fans. 0 on calibrations persisted before this field,
+     * which makes the dispatcher's clamp a no-op.
      */
     min_stable_duty: number
     /** Lowest duty where the fan hits its saturation plateau. */
     max_eff_duty: number
-    /** Peak RPM observed during the sweep. */
     rpm_max: number
-    /** `Smooth` for active mapping, `Stepped` for passthrough. */
     curve_kind: 'Smooth' | 'Stepped'
-    /**
-     * Non-fatal reliability findings produced by `derive_warnings`.
-     * Empty for a healthy calibration. Mirrors
-     * `coolercontrold::calibration::CalibrationWarning`.
-     */
     warnings: CalibrationWarning[]
     /**
-     * True iff the channel's status_history had `duty: None` entries
-     * that the daemon backfilled with calibration-derived true-duty
-     * values at the end of the sweep. On completion the UI uses this
-     * bit to decide whether to prompt for a reload (so the chart
-     * series list is rebuilt against the now-populated history). On
-     * delete the daemon uses the same bit to clear stale derived
-     * duty values from history before the calibration is removed.
-     *
-     * Optional because older persisted calibrations pre-date the
-     * field; serde defaults to false on the daemon side.
+     * Set when the daemon backfilled `duty: None` history with
+     * calibration-derived duty. On completion the UI prompts a reload so
+     * chart series rebuild; on delete the daemon clears those derived
+     * values. Optional: older calibrations lack it.
      */
     was_rpm_only?: boolean
-    /**
-     * User override for the cold-start kick boost. `null` defers to
-     * the daemon heuristic (auto). `true` forces the boost on for
-     * every cold start; `false` silences it.
-     */
+    /** `null` defers to the daemon heuristic. */
     kick_boost_override: boolean | null
-    /**
-     * User override for the kick-write duration (ms). `null` uses the
-     * calibrated `kick_duration_ms`. Set to force the dispatcher to
-     * hold the kick for a specific duration before dropping to
-     * sustain.
-     */
+    /** `null` uses the calibrated `kick_duration_ms`. */
     kick_duration_override_ms: number | null
     /**
-     * User override for the post-kick walk-down. `null` defers to the
-     * default (walk down in small steps from kick to sustain). `true`
-     * forces the walk on; `false` jumps from kick straight to sustain.
-     * Skipping the walk is safe on hardware that tolerates an abrupt
-     * drop and removes the visible 1-22 second ramp on every cold
-     * start. Optional because older persisted calibrations pre-date
-     * the field; the daemon defaults to None (walk enabled).
+     * `null` walks down from kick to sustain in small steps. `false`
+     * jumps straight to sustain, removing the visible 1-22 second ramp
+     * on hardware that tolerates an abrupt drop. Optional: older
+     * calibrations lack it.
      */
     walk_after_kick_override?: boolean | null
     /**
-     * Resolved cold-start kick-boost decision for this channel
-     * (override or heuristic). `true` means the dispatcher will issue
-     * the boost on the next Off->Kicking transition. Computed by the
-     * daemon on every read; the UI uses it to clarify what `Auto`
-     * resolves to per-fan.
+     * Override or heuristic, resolved by the daemon on every read so
+     * the UI can show what `Auto` resolves to per fan.
      */
     kick_boost_active: boolean
-    /** ISO 8601 timestamp of when the diagnosis finished. */
+    /** ISO 8601, when the diagnosis finished. */
     timestamp: string
 }
 
-/**
- * Non-fatal reliability finding on a calibration. Surfaced in the
- * popover status text and (via the SSE notifications channel) as a
- * desktop notification. Discriminated union tagged by `kind`,
- * matching the daemon's `#[serde(tag = "kind", rename_all = "snake_case")]`.
- */
 export type CalibrationWarning =
     | { kind: 'no_tachometer' }
     | { kind: 'not_controllable' }
@@ -125,24 +78,13 @@ export type CalibrationWarning =
     | { kind: 'oscillating'; lower_duty: number; upper_duty: number }
     | { kind: 'implausible_curve' }
 
-/**
- * The stage label embedded in an in-progress status. The values
- * match `coolercontrold::calibration::DiagnosisPhase` after
- * `serde(rename_all = "snake_case")`.
- */
+/** Wire values of the daemon's `calibration::DiagnosisPhase`. */
 export type CalibrationStage = 'preflight' | 'up_sweep' | 'down_sweep' | 'finalizing'
 
 /**
- * Latest known calibration status for one channel. Discriminated
- * union tagged by `phase`. Polled by the UI at ~1 Hz while
- * `phase === 'in_progress'`. After a terminal transition the value
- * stays sticky until the next diagnosis starts on the same channel.
- *
- * `NotStarted` is returned by the daemon when neither an in-memory
- * snapshot nor a persisted calibration exists for the channel, so
- * the polling endpoint always returns 200.
- *
- * Mirrors `coolercontrold::api::actor::CalibrationStatus`.
+ * A terminal phase stays until the next diagnosis on the channel.
+ * `not_started` means no snapshot and no persisted calibration, so the
+ * polling endpoint always returns 200.
  */
 export type CalibrationStatus =
     | CalibrationStatusNotStarted
@@ -180,25 +122,15 @@ export interface CalibrationStatusFailed {
     device_uid: UID
     channel_name: string
     failed_at: string
-    /**
-     * Machine-readable code matching one of the
-     * `coolercontrold::calibration::DiagnosisFailure` variants:
-     * `preflight_temp_too_high`, `fan_unresponsive`, `temp_aborted`,
-     * `user_cancelled`, `blocked_by_alert`, `write_failed`,
-     * `restore_failed`, `persist_failed`.
-     */
+    /** A `calibration::DiagnosisFailure` variant in snake_case. */
     reason: string
-    /** Human-readable explanation for display. */
     message: string
 }
 
 /**
- * One entry in the calibration batch, from `GET /calibrations/batch`.
- * The daemon's batch driver owns `phase`, so the UI renders it directly
- * (no need to disambiguate a fan's sticky prior calibration). `percent`
- * and `stage` are populated only while `phase === 'running'`; `message`
- * only when `phase === 'failed'`. Mirrors
- * `coolercontrold::api::actor::CalibrationBatchEntry`.
+ * The daemon owns `phase`, so the UI renders it directly instead of
+ * disambiguating a fan's sticky prior calibration. `percent` and
+ * `stage` are set only while running, `message` only when failed.
  */
 export interface CalibrationBatchEntry {
     device_uid: UID
@@ -210,9 +142,8 @@ export interface CalibrationBatchEntry {
 }
 
 /**
- * Status of the single active (or most recent) calibration batch. The
- * daemon owns the queue, so the UI polls this and re-attaches after a
- * reload. Mirrors `coolercontrold::api::actor::CalibrationBatchStatus`.
+ * The single active or most recent batch. The daemon owns the queue,
+ * so the UI polls this and re-attaches after a reload.
  */
 export interface CalibrationBatchStatus {
     active: boolean

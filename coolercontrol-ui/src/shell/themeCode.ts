@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Shareable custom-theme codes.
- *
  * `cct2:` + one 6-hex RGB triple per token in `THEME_TOKEN_KEYS` order + a
  * 2-hex CRC-8. Output always carries the checksum; input takes it either way,
  * so a code stays retypable by hand.
@@ -54,10 +52,9 @@ export const encodeThemeCode = (theme: ThemeHexTokens): string => {
 const HEX_DIGITS = '0123456789abcdef'
 
 /**
- * Alphabet check only. Every caller has already fixed the length by comparison or by
- * slicing, so a pattern carrying a `{n}` count would restate a check that already
- * happened. Written as a scan rather than a regex: a fixed 16-character alphabet needs
- * no regex engine, and a plain loop is visibly linear in the length of the input.
+ * Alphabet check only: every caller has already fixed the length. A scan rather than a
+ * regex: a fixed 16-character alphabet needs no regex engine, and a plain loop is
+ * visibly linear in the length of the input.
  */
 const isHex = (text: string): boolean => {
     for (const char of text) {
@@ -66,7 +63,6 @@ const isHex = (text: string): boolean => {
     return true
 }
 
-/** Strips an optional CRC-8 suffix, rejecting a body that fails it. */
 const bodyOf = (body: string, hexLength: number): string | null => {
     if (body.length === hexLength) return isHex(body) ? body : null
     if (body.length !== hexLength + 2) return null
@@ -76,9 +72,8 @@ const bodyOf = (body: string, hexLength: number): string | null => {
 }
 
 /**
- * The tokens a code carries, or null when it is not a valid code. A `cct1`
- * code omits everything after the sixth token; the caller fills those from
- * whatever it considers the default.
+ * A `cct1` code omits everything after the sixth token; the caller fills those
+ * from whatever it considers the default.
  */
 export const decodeThemeCode = (input: string): Partial<ThemeHexTokens> | null => {
     const trimmed = input.trim().toLowerCase()

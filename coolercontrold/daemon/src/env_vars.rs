@@ -1,13 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The documented environment variables, as data.
-//!
-//! The `ENV_*` consts in `main.rs` give each variable its name; the rustdoc beside
-//! them explains it to a reader of the source. Neither is reachable at runtime, so
-//! this table carries the same explanations to `coolercontrold env`. It is the one
-//! place a new variable has to be described, and `every_env_const_is_documented`
-//! fails the build if a const is added without an entry here.
+//! The one place an `ENV_*` const from `main.rs` is described, so the source and
+//! `coolercontrold env` share one text. `every_env_const_is_documented` fails the
+//! build if a const is added without an entry here.
 
 use std::io::{self, Write};
 use std::ops::Not;
@@ -18,18 +14,15 @@ use crate::{
     ENV_SERVICE_MANAGER, ENV_TLS,
 };
 
-/// The `ON`/`OFF` toggles all accept the same set, so it is written once.
 const TOGGLE_VALUES: &str = "1 | 0 | ON | on | OFF | off";
 
-/// What a toggle does when left unset. All of them default to enabled.
 const TOGGLE_DEFAULT: &str = "ON (the feature is enabled)";
 
 pub struct EnvVarDoc {
     pub name: &'static str,
     pub description: &'static str,
     pub values: &'static str,
-    /// What applies when the variable is unset. Several fall back to a config
-    /// setting rather than to a fixed value, which is worth stating plainly.
+    /// Several fall back to a config setting rather than to a fixed value.
     pub default: &'static str,
 }
 
@@ -157,8 +150,6 @@ pub const ENV_VARS: &[EnvVarDoc] = &[
     },
 ];
 
-/// Prints the reference table.
-///
 /// Output goes to stdout rather than the logger: this runs before logging is set up,
 /// and the result is meant for a terminal or a paste into a bug report.
 pub fn print_table() {
@@ -226,10 +217,9 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    /// Scans the `ENV_*` const declarations out of `main.rs` and checks each one has a
-    /// table entry. The scan is textual rather than reflective because Rust cannot
-    /// enumerate consts, and it reads the embedded source so it sees every declaration
-    /// regardless of the target architecture's cfg gates.
+    /// The scan is textual because Rust cannot enumerate consts, and it reads the
+    /// embedded source so it sees every declaration regardless of the target
+    /// architecture's cfg gates.
     fn env_names_declared_in_main() -> Vec<String> {
         const MAIN_SOURCE: &str = include_str!("main.rs");
         let mut names = Vec::with_capacity(ENV_VARS.len() + 1);
@@ -254,8 +244,6 @@ mod tests {
         names
     }
 
-    /// The whole point of the table: adding an `ENV_*` const without describing it here
-    /// must fail the build rather than ship a command that silently omits it.
     #[test]
     fn every_env_const_is_documented() {
         // The deprecated older name for CC_LOG. Still honored as a fallback, and named
@@ -280,8 +268,6 @@ mod tests {
         }
     }
 
-    /// The reverse direction: an entry naming a variable nothing reads would document a
-    /// knob that does not exist.
     #[test]
     fn no_documented_var_is_undeclared() {
         let declared: HashSet<String> = env_names_declared_in_main().into_iter().collect();
@@ -294,8 +280,8 @@ mod tests {
         }
     }
 
-    /// Negative space: no blank fields, no duplicates, and nothing outside the CC_
-    /// namespace, since the command claims to list CoolerControl's own variables.
+    /// Nothing outside the CC_ namespace: the command claims to list CoolerControl's
+    /// own variables.
     #[test]
     fn entries_are_well_formed() {
         let mut seen = HashSet::with_capacity(ENV_VARS.len());
@@ -323,8 +309,6 @@ mod tests {
         String::from_utf8(buffer).expect("output is UTF-8")
     }
 
-    /// The table has to name every variable and stay inside the line limit, since it is
-    /// read in a terminal and pasted into bug reports.
     #[test]
     fn table_lists_every_var_within_the_line_limit() {
         const LINE_LIMIT: usize = 100;
@@ -346,8 +330,6 @@ mod tests {
         }
     }
 
-    /// Output stops quietly when the reader goes away, so `env | head` ends without a
-    /// panic. Modelled with a writer that refuses every write.
     #[test]
     fn a_closed_pipe_is_not_an_error() {
         struct ClosedPipe;
@@ -360,13 +342,10 @@ mod tests {
             }
         }
         assert!(write_table(&mut ClosedPipe).is_err());
-        // `print_table` swallows it rather than panicking, which is what its `let _ =`
-        // is for. Calling it here would write to the test's stdout, so the contract is
-        // asserted on the writer layer above.
+        // Calling `print_table` here would write to the test's stdout, so the contract
+        // is asserted on the writer layer.
     }
 
-    /// Wrapping keeps the printed table inside the line limit, and must not lose or
-    /// reorder any word on the way.
     #[test]
     fn wrap_preserves_words_within_the_limit() {
         let text = "Log level. The --debug flag overrides it. The older COOLERCONTROL_LOG \
@@ -389,8 +368,6 @@ mod tests {
         );
     }
 
-    /// A word wider than the budget has nowhere to break, so it gets its own line
-    /// rather than being split mid-token.
     #[test]
     fn wrap_keeps_an_overlong_word_whole() {
         let long = "a".repeat(DESCRIPTION_WRAP_COLUMNS + 10);

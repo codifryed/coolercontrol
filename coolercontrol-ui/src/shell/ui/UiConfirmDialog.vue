@@ -14,8 +14,6 @@ import UiButton from '@/shell/ui/UiButton.vue'
 
 const { t } = useI18n()
 
-// Each mounted dialog serves one group; the default one (no group prop) serves
-// ungrouped confirms.
 const props = defineProps<{ group?: string }>()
 
 const active = computed(() =>
@@ -25,7 +23,7 @@ const active = computed(() =>
         : null,
 )
 
-// Resolve once: accept/reject callbacks fire at most once (dismiss counts as reject).
+// Callbacks fire at most once; dismiss counts as reject.
 const finish = (which: 'accept' | 'reject'): void => {
     const confirmation = currentConfirm.value
     if (confirmation == null) return
@@ -41,8 +39,6 @@ const open = computed<boolean>({
     },
 })
 
-// Messages carry their own line breaks. Each chunk becomes its own paragraph so
-// multi-sentence confirmations keep a readable rhythm.
 const paragraphs = computed<Array<string>>(
     () =>
         active.value?.message

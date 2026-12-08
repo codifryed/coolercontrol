@@ -32,7 +32,6 @@ impl ServiceIdExt for ServiceId {
 
 const USER_CMD_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Checks whether the given system user already exists via the `id` command.
 pub async fn plugin_user_exists(username: &str) -> bool {
     DirectCommand::new("id", USER_CMD_TIMEOUT)
         .arg(username)
@@ -41,7 +40,6 @@ pub async fn plugin_user_exists(username: &str) -> bool {
         .is_ok_and(|(code, _, _)| code == 0)
 }
 
-/// Creates the plugin user if it does not already exist. Logs a warning on failure.
 pub async fn ensure_plugin_user(username: &str) {
     if plugin_user_exists(username).await {
         info!("Plugin user '{username}' already exists");
@@ -126,7 +124,6 @@ fn user_add_error(failures: &[anyhow::Error]) -> anyhow::Error {
     anyhow::anyhow!(messages.join("; "))
 }
 
-/// Deletes the plugin user if it exists.
 /// Tries `userdel` first (systemd distros, Gentoo, Artix, Void), then falls back
 /// to `deluser` for Alpine Linux (`BusyBox`).
 pub async fn delete_plugin_user(username: &str) -> Result<()> {
@@ -138,7 +135,6 @@ pub async fn delete_plugin_user(username: &str) -> Result<()> {
     if userdel_ok {
         return Ok(());
     }
-    // Fall back to `deluser` for Alpine Linux (BusyBox).
     let (code, _, stderr) = DirectCommand::new("deluser", USER_CMD_TIMEOUT)
         .arg(username)
         .run_with_code()
@@ -172,7 +168,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_plugin_user_exists_returns_true_for_root() {
-        // root always exists on Linux
         crate::sidecar::ensure_test_handle();
         assert!(plugin_user_exists("root").await);
     }
@@ -185,8 +180,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_ensure_plugin_user_does_not_panic_for_nonexistent() {
-        // Should not panic; will log a warning when user creation fails
-        // (expected in test environment without root privileges).
         crate::sidecar::ensure_test_handle();
         if is_root() {
             // Skip: as root `useradd` would succeed and leave a real account behind on the
@@ -203,8 +196,7 @@ mod user_add_tool_tests {
 
     #[test]
     fn busybox_adduser_is_tried_when_useradd_is_missing() {
-        // Goal: Alpine without `shadow` still creates the plugin user. Method: the tool choice
-        // with and without `useradd` on PATH; spawning them is a manual check on Alpine.
+        // Spawning the tools is a manual check on Alpine.
         assert_eq!(user_add_tools(false), [UserAddTool::BusyBoxAddUser]);
         assert_eq!(
             user_add_tools(true),

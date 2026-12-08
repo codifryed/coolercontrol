@@ -10,12 +10,6 @@ import sys
 from pathlib import Path
 from time import sleep, time
 
-# ----------------------------------------------------------------------------------------------------------------------
-#
-# This is a script to help determine how RDNA3 sysfs settings will work for CoolerControl
-#
-# ----------------------------------------------------------------------------------------------------------------------
-
 log_format = "%(asctime)-15s %(levelname)-8s %(name)s - %(message)s"
 logging.basicConfig(
     level=logging.INFO,
@@ -34,7 +28,6 @@ class RDNA3Test:
         parser = argparse.ArgumentParser(
             description="A CoolerControl test script for RDNA3 sysfs fan control",
             exit_on_error=False,
-            # formatter_class=argparse.RawTextHelpFormatter,
         )
         parser.add_argument(
             "-v", "--version", action="version", version=f"\n {__VERSION__}"
@@ -105,7 +98,6 @@ class RDNA3Test:
         self.print_fan_rpm()
         self.print_temps()
 
-        #  output the fan_curve contents
         fan_curve_points = self.get_fan_curve()
         log.info(f"Fan Curve Points: {fan_curve_points}")
         self.fan_curve_size = self.determine_fan_curve_size(fan_curve_points)
@@ -304,7 +296,7 @@ class RDNA3Test:
 
     @staticmethod
     def max_1_sec_wait(start_time: float) -> None:
-        wait_time = 1.0 - (time() - start_time)  # test writing every second async
+        wait_time = 1.0 - (time() - start_time)
         if wait_time > 0:
             sleep(wait_time)
 

@@ -43,7 +43,6 @@ export const thresholdMax = (metric: ChannelMetric | undefined, unlocked: boolea
     }
 }
 
-// True when a saved threshold or a live reading does not fit the locked range.
 export const needsUnlock = (
     metric: ChannelMetric | undefined,
     values: ReadonlyArray<number>,

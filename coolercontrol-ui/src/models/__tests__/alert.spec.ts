@@ -137,8 +137,6 @@ describe('Alert deserialization', () => {
     })
 
     it('compares against a caller-supplied clock', () => {
-        // The point of the -At form: a computed cannot depend on the wall clock, so it
-        // has to hand in a moment it controls for an expiry to be observable at all.
         const dto = plainToInstance(AlertsDTO, daemonPayload as object)
         const alert = dto.alerts[0]
         const silencedUntil = Date.now() + 60_000
@@ -149,8 +147,6 @@ describe('Alert deserialization', () => {
     })
 })
 
-// Only a log entry that crossed an alert-level edge interrupts the user, and
-// `state` alone cannot say which machine moved.
 describe('alertToast', () => {
     const log = (fields: Partial<AlertLog>): AlertLog =>
         plainToInstance(AlertLog, {
@@ -175,7 +171,7 @@ describe('alertToast', () => {
         // A second sensor going unreadable while the first still fires.
         const errored = log({ kind: AlertLogKind.Error, state: AlertState.Error })
         expect(alertToast(errored)?.summaryKey).toBe('views.alerts.alertError')
-        // Same state, but the old state-only branch called this an error.
+        // Same state; reading only `state` would call this an error.
         const triggered = log({ kind: AlertLogKind.Triggered, state: AlertState.Error })
         expect(alertToast(triggered)?.summaryKey).toBe('views.alerts.alertTriggered')
     })

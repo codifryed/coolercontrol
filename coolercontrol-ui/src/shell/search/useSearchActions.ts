@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Dispatch for the palette's action entries. Every branch delegates to the
-// composable or the ref that already owns the behaviour, so an action performed
-// from search is the same code path as the button it mirrors, gates and all.
+// Every branch delegates to the composable or ref that already owns the
+// behaviour, so an action from search runs the same code path as the button it
+// mirrors, gates and all.
 
 import { inject } from 'vue'
 import { useRouter } from 'vue-router'

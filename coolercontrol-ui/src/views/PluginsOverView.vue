@@ -48,13 +48,11 @@ const pluginsList = computed(() => {
     }))
 })
 
-// Plugins whose changes only a daemon restart applies.
 const restartRequiredIds = computed((): string[] =>
     deviceStore.plugins.filter((plugin) => plugin.restart_required).map((plugin) => plugin.id),
 )
 
-// The daemon rescans the plugins folder on each plugin list request: new plugins and
-// manifest edits.
+// The daemon rescans the plugins folder on each plugin list request.
 const rescan = async (): Promise<void> => {
     rescanning.value = true
     try {
@@ -83,7 +81,6 @@ onUnmounted(() => {
 
 <template>
     <div class="flex h-full flex-col">
-        <!-- Header toolbar, styled as a plugin page's -->
         <div class="flex shrink-0 items-center justify-between p-4">
             <div class="flex items-center gap-3">
                 <svg-icon
@@ -137,7 +134,6 @@ onUnmounted(() => {
                         {{ t('layout.topbar.restartDaemonAndUI') }}
                     </UiButton>
                 </div>
-                <!-- Getting Started -->
                 <div class="mt-8 flex flex-col max-w-3xl">
                     <span class="pb-3 ml-1 font-semibold text-xl text-text-color">
                         {{ t('layout.plugins.plugins') }}
@@ -165,7 +161,6 @@ onUnmounted(() => {
                     </a>
                 </div>
 
-                <!-- Info notes -->
                 <div class="mt-6 flex flex-col gap-3 max-w-3xl ml-1">
                     <div class="flex items-start gap-2 text-text-color-secondary">
                         <svg-icon
@@ -187,7 +182,6 @@ onUnmounted(() => {
                     </div>
                 </div>
 
-                <!-- Installed Plugins -->
                 <div class="mt-8 flex flex-col">
                     <span class="pb-3 ml-1 font-semibold text-xl text-text-color">
                         {{ t('layout.plugins.installedPlugins') }}

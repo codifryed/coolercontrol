@@ -41,7 +41,7 @@ const removeLocallyCreatedFunction = (): void => {
         return
     }
     if (props.newFunction!.uid === '0') {
-        return // can't delete default
+        return
     }
     settingsStore.functions.splice(functionIndex, 1)
 }

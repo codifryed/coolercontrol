@@ -26,8 +26,7 @@ const MODULES_DEP_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const _: () = assert!(MODULES_DEP_MAX_BYTES < usize::MAX as u64);
 const PLATFORM_DRIVERS_PATH: &str = "/sys/bus/platform/drivers";
 
-/// Loads every installed out-of-tree Super-I/O driver, recording each attempt
-/// in `results`. Blocking: reads module files and runs modprobe.
+/// Blocking: reads module files and runs modprobe.
 ///
 /// # Panics
 ///
@@ -56,8 +55,6 @@ pub fn load_installed_out_of_tree(lockdown_active: bool, results: &mut Detection
     assert_eq!(results.kernel_probed.len(), attempts);
 }
 
-/// The out-of-tree Super-I/O drivers worth handing to the kernel, sorted.
-///
 /// Empty while any Super-I/O driver is bound to a device: that driver already
 /// holds the chip. A driver that is only loaded does not count, as in-tree
 /// `nct6683` stays loaded on boards whose chip its probe refuses.
@@ -196,9 +193,6 @@ updates/dkms/some-other.ko:
             .to_vec()
     }
 
-    /// Goal: only modules installed outside `kernel/` count, by module name.
-    /// Method: a `modules.dep` mixing in-tree, DKMS and akmods paths, plus an
-    /// absolute in-tree path and malformed lines.
     #[test]
     fn out_of_tree_names_come_from_updates_and_extra() {
         let content = format!(
@@ -213,17 +207,12 @@ updates/dkms/some-other.ko:
         assert!(names.contains("f71882fg").not());
     }
 
-    /// Goal: candidates are the installed out-of-tree Super-I/O drivers, never
-    /// an in-tree one and never an unrelated out-of-tree module. Method: the
-    /// fixture with nothing loaded.
     #[test]
     fn candidates_are_installed_out_of_tree_superio_drivers() {
         let candidates = select_candidates(&superio_drivers(), MODULES_DEP, &HashSet::new());
         assert_eq!(candidates, vec!["it87".to_string(), "nct6687".to_string()]);
     }
 
-    /// Goal: a bound Super-I/O driver, in-tree or not, stops every attempt,
-    /// because it already holds the chip. Method: the fixture with one bound.
     #[test]
     fn a_bound_superio_driver_stops_the_fallback() {
         let drivers = superio_drivers();
@@ -233,10 +222,8 @@ updates/dkms/some-other.ko:
         assert!(select_candidates(&drivers, MODULES_DEP, &out_of_tree).is_empty());
     }
 
-    /// Goal: only a driver directory holding a device symlink counts as bound.
     /// A loaded driver whose probe refused the chip, as in-tree `nct6683` does
-    /// on MSI boards, keeps the fallback going. Method: a fake
-    /// `/sys/bus/platform/drivers` with one bound and one unbound driver.
+    /// on MSI boards, keeps the fallback going.
     #[test]
     fn only_drivers_with_a_device_count_as_bound() {
         let sysfs = tempfile::tempdir().unwrap();
@@ -261,8 +248,6 @@ updates/dkms/some-other.ko:
         assert_eq!(candidates, vec!["it87".to_string(), "nct6687".to_string()]);
     }
 
-    /// Goal: with no out-of-tree driver installed nothing is attempted, which
-    /// is the common case and must stay silent. Method: in-tree lines only.
     #[test]
     fn no_out_of_tree_install_yields_no_candidates() {
         let in_tree_only = "kernel/drivers/hwmon/nct6683.ko.zst:\n";
@@ -271,8 +256,6 @@ updates/dkms/some-other.ko:
         assert!(select_candidates(&superio_drivers(), "", &none_bound).is_empty());
     }
 
-    /// Goal: each attempt is recorded, and rejected or blacklisted drivers also
-    /// land in their own lists, mirroring the probe path. Method: one of each.
     #[test]
     fn attempts_are_recorded_with_their_lists() {
         let mut results = DetectionResults::empty(crate::EnvironmentInfo {

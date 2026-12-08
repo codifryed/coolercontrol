@@ -63,12 +63,10 @@ const LIQCTLD_QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// The Python service self-exits within ~4s of a signal, so this covers it with margin while
 /// keeping total shutdown well under systemd's `TimeoutStopSec`.
 const LIQCTLD_GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_secs(4);
-/// Time to wait for the supervisor to observe and reap the child after a force-kill.
 const LIQCTLD_REAP_TIMEOUT: Duration = Duration::from_secs(1);
-/// Total initialization attempts, the first plus its retries. Kept low because these retries are
-/// no longer the only recovery: the repository escalates a failure to reconnecting the device, and
-/// then to restarting liqctld, both of which actually reopen it. Retrying a dead handle four more
-/// times at 1s each just delays whichever of those works.
+/// Total initialization attempts, the first plus its retries. Kept low: a failure escalates to
+/// reconnecting the device, then to restarting liqctld, and both reopen it. Retrying a dead handle
+/// only delays whichever of those works.
 const LIQCTLD_INIT_ATTEMPTS_MAX: usize = 2;
 const _: () = assert!(LIQCTLD_INIT_ATTEMPTS_MAX >= 1);
 const LIQCTLD_INIT_PAUSE_MS: u64 = 1_000;
@@ -97,13 +95,11 @@ const RECOVERY_BACKOFF: [Duration; 3] = [
 struct RecoveryState {
     /// Devices whose last re-initialization failed, by liqctld device id.
     failed_devices: HashSet<TypeIndex>,
-    /// Restarts attempted in the current episode.
     attempts: usize,
     /// When the next restart may run. `None` when none is scheduled or recovery has given up.
     next_attempt_at: Option<Instant>,
 }
 
-/// What a finished recovery attempt leaves behind.
 #[derive(Debug, PartialEq, Eq)]
 enum RecoveryOutcome {
     Recovered,
@@ -112,8 +108,6 @@ enum RecoveryOutcome {
 }
 
 impl RecoveryState {
-    /// Starts an episode for `failed_devices`, or ends one when nothing failed.
-    ///
     /// The first attempt is due immediately: the devices that hit this fail every init retry on
     /// every resume, so waiting only leaves them dead for longer.
     fn begin_episode(&mut self, failed_devices: HashSet<TypeIndex>) {
@@ -151,7 +145,6 @@ impl RecoveryState {
         self.next_attempt_at = None;
     }
 
-    /// Whether a restart is scheduled and due.
     fn is_attempt_due(&self) -> bool {
         if self.failed_devices.is_empty() {
             return false;
@@ -167,7 +160,6 @@ impl RecoveryState {
         self.attempts
     }
 
-    /// Records an attempt's outcome and schedules the next one, if any remain.
     fn record_attempt(&mut self, still_failed: HashSet<TypeIndex>) -> RecoveryOutcome {
         assert!(
             self.attempts > 0,
@@ -187,7 +179,6 @@ impl RecoveryState {
     }
 }
 
-/// What a catch-up's failed devices lead to.
 #[derive(Debug, PartialEq, Eq)]
 enum CatchUpEscalation {
     CaughtUp,
@@ -196,7 +187,6 @@ enum CatchUpEscalation {
     Escalated,
 }
 
-/// Hands the devices a catch-up could not re-establish to recovery.
 fn escalate_catch_up(
     recovery: &mut RecoveryState,
     failed_devices: HashSet<TypeIndex>,
@@ -212,17 +202,14 @@ fn escalate_catch_up(
     CatchUpEscalation::Escalated
 }
 
-/// Counts the supervisor's in-place liqctld restarts, and how many were caught up with.
 #[derive(Debug, Default)]
 struct ServiceRestarts {
     /// Bumped by the supervisor before each in-place restart.
     count: Arc<AtomicU32>,
-    /// The count this repository last caught up with.
     seen: Cell<u32>,
 }
 
 impl ServiceRestarts {
-    /// Whether the supervisor restarted the service since the last claim. Claims it if so.
     fn claim_unseen(&self) -> bool {
         let count = self.count.load(Ordering::Acquire);
         debug_assert!(count >= self.seen.get());
@@ -233,7 +220,7 @@ impl ServiceRestarts {
         true
     }
 
-    /// Marks every restart so far as seen. A service the repository starts itself supersedes them.
+    /// A service the repository starts itself supersedes every restart counted so far.
     fn mark_seen(&self) {
         self.seen.set(self.count.load(Ordering::Acquire));
     }
@@ -256,7 +243,6 @@ pub struct LiquidctlRepo {
     run_token: CancellationToken,
     device_mapper: DeviceMapper,
     devices: HashMap<UID, DeviceLock>,
-    /// Registry the channel verdicts are published to.
     hardware_support: Option<Rc<HardwareSupportController>>,
     preloaded_statuses: RefCell<HashMap<u8, LCStatus>>,
     /// The lines each device's next status is parsed into: the one before last tick's, handed
@@ -270,7 +256,7 @@ pub struct LiquidctlRepo {
     driver_statuses: RefCell<HashMap<TypeIndex, (Vec<ChannelStatus>, Vec<TempStatus>)>>,
     failsafe_statuses: RefCell<HashMap<TypeIndex, FailsafeStatusData>>,
     disabled_channels: RefCell<HashMap<UID, Vec<ChannelName>>>,
-    /// Cached per-device command delay in milliseconds. Loaded at startup from config.
+    /// In milliseconds. Loaded once at startup from config.
     device_delays: HashMap<UID, u16>,
     /// One `Semaphore(1)` per device serializes the daemon's liqctld requests for that device, so it
     /// never opens more concurrent connections to one device than liqctld (which processes each
@@ -284,7 +270,6 @@ pub struct LiquidctlRepo {
     /// Driver locations of devices left out for returning no first status. They stay claimed so
     /// hwmon does not pick the same unresponsive device up through its kernel driver.
     unreadable_locations: Vec<String>,
-    /// Drives liqctld restarts for devices that failed to re-initialize. See `RecoveryState`.
     recovery: RefCell<RecoveryState>,
     /// True while liqctld is being restarted, or while a catch-up re-applies driver choices.
     /// Preloads spawned by a later tick skip their reads rather than counting them as failures:
@@ -296,7 +281,6 @@ pub struct LiquidctlRepo {
     service_restarts: ServiceRestarts,
 }
 
-/// One device's identity as liqctld first reported it. See `LiquidctlRepo::initial_descriptors`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InitialDescriptor {
     device_type: String,
@@ -305,11 +289,8 @@ struct InitialDescriptor {
 
 /// What liqctld reports gif support under, in the statuses `initialize` returns.
 const LCD_GIF_SUPPORT_KEY: &str = "lcd gif support";
-/// What the image mode is called on a screen that cannot animate.
 const LCD_IMAGE_MODE_NAME_NO_GIF: &str = "Image";
 
-/// Whether liqctld reported that this device's firmware refuses gifs.
-///
 /// An absent key means the device was never asked, which is every device but the one screen
 /// that can refuse, so only an explicit denial withdraws anything.
 fn lcd_gif_refused(status_map: &StatusMap) -> bool {
@@ -318,8 +299,6 @@ fn lcd_gif_refused(status_map: &StatusMap) -> bool {
         .is_some_and(|supported| supported == "false")
 }
 
-/// Takes the gif capability off every LCD channel of a device whose firmware refuses it.
-///
 /// liqctld answers for this rather than the daemon deciding: liquidctl gates its refusal on
 /// the USB product id as well as the firmware major, and the product id never leaves that
 /// process. Runs before anything reads the device list, so the mode is never offered at all.
@@ -337,12 +316,9 @@ fn withdraw_lcd_gif_support(device_info: &mut DeviceInfo) {
     }
 }
 
-/// Maps a device onto what the hardware report prints for it. A pure helper so
-/// the mapping is testable without standing up liqctld.
-///
-/// Starts from the shape every repository shares, then adds the two things
-/// only this one knows: the liquidctl driver class, which is more precise than
-/// the generic driver name, and the device firmware.
+/// A pure helper so the mapping is testable without standing up liqctld. Adds the two things
+/// only this repository knows: the liquidctl driver class, which is more precise than the
+/// generic driver name, and the device firmware.
 fn liquidctl_summary(device: &Device, enabled: bool) -> crate::diagnostics::report::DeviceSummary {
     let mut summary = crate::diagnostics::report::DeviceSummary::from_device(device, enabled);
     if let Some(lc_info) = device.lc_info.as_ref() {
@@ -360,8 +336,8 @@ fn liquidctl_summary(device: &Device, enabled: bool) -> crate::diagnostics::repo
     summary
 }
 
-/// Writes a driver status into a history entry, leaving out the disabled channels. liquidctl
-/// reports every channel whatever its settings, so this runs every tick.
+/// liquidctl reports every channel whatever its settings, so the disabled ones are left out
+/// every tick.
 fn write_enabled(
     writer: &mut StatusWriter<'_>,
     channels: &[ChannelStatus],
@@ -420,7 +396,6 @@ impl LiquidctlRepo {
             stop_token.clone(),
             Arc::clone(&service_restarts.count),
         );
-        // Allow the Python service to start listening on the Unix socket.
         sleep(Duration::from_millis(LIQCTLD_STARTUP_WAIT_MS)).await;
         let liqctld_control = LiqctldControl::spawn(Endpoint::liqctld(LIQCTLD_CONNECTION_TRIES))
             .map_err(|err| InitError::Connection {
@@ -460,8 +435,7 @@ impl LiquidctlRepo {
         })
     }
 
-    /// Attaches the hardware-support registry. `None` in tests, which simply
-    /// skips publishing.
+    /// `None` in tests, which skips publishing.
     #[must_use]
     pub fn with_hardware_support(
         mut self,
@@ -471,9 +445,8 @@ impl LiquidctlRepo {
         self
     }
 
-    /// Retains one detected device for the report, enabled or not. Reads only
-    /// what is already in memory, so generating a report never re-enumerates
-    /// USB devices.
+    /// Reads only what is already in memory, so generating a report never re-enumerates USB
+    /// devices.
     fn record_detected_device(&self, device: &Device, enabled: bool) {
         let Some(hardware_support) = self.hardware_support.as_ref() else {
             return;
@@ -481,8 +454,7 @@ impl LiquidctlRepo {
         hardware_support.record_device_summary(&device.uid, liquidctl_summary(device, enabled));
     }
 
-    /// Publishes whether each channel can be driven. This repository has no
-    /// sysfs-level evidence, so the verdict carries none: an unexplained
+    /// This repository has no sysfs-level evidence, so the verdict carries none: an unexplained
     /// "not controllable" is honest, invented measurements are not.
     fn publish_channel_drivability(&self) {
         let Some(hardware_support) = self.hardware_support.as_ref() else {
@@ -493,9 +465,6 @@ impl LiquidctlRepo {
         }
     }
 
-    /// Spawns the liqctld supervisor on the sidecar Tokio runtime. Sets `running` true now and
-    /// returns a receiver for the supervisor's exit `Result`; the spawned task clears `running` and
-    /// sends its result when it exits.
     fn spawn_service_task(
         running: &Arc<AtomicBool>,
         run_token: CancellationToken,
@@ -513,9 +482,8 @@ impl LiquidctlRepo {
         done_rx
     }
 
-    /// Builds the startup connection-failure message. If the supervisor already exited, await its
-    /// result (it sends right after clearing `running`) to report why; otherwise the failure is
-    /// purely client-side.
+    /// A supervisor that already exited sends its result right after clearing `running`, so it is
+    /// awaited to report why. Otherwise the failure is purely client-side.
     async fn service_exit_message(
         running: &Arc<AtomicBool>,
         done_rx: oneshot::Receiver<Result<()>>,
@@ -555,21 +523,18 @@ impl LiquidctlRepo {
         self.device_delays.get(device_uid).copied().unwrap_or(0)
     }
 
-    /// The device's serialization permit.
     fn device_permit(&self, device_id: u8) -> &Semaphore {
         self.device_permits
             .get(&device_id)
             .expect("device_permits has an entry for every registered device")
     }
 
-    /// The device's liqctld worker.
     fn device_io(&self, device_id: TypeIndex) -> Result<&LiqctldIo> {
         self.liqctld_devices
             .get(&device_id)
             .with_context(|| format!("No liqctld worker for liquidctl device #{device_id}"))
     }
 
-    /// Starts the device's worker and applies what liqctld must know before initializing it.
     /// Returns false when the device has to be left out.
     async fn attach_device(
         &mut self,
@@ -593,8 +558,8 @@ impl LiquidctlRepo {
         Ok(true)
     }
 
-    /// Starts the device's liqctld worker. A device without one is left out: talking to it from
-    /// this thread is what the worker exists to avoid.
+    /// A device without a worker is left out: talking to it from this thread is what the worker
+    /// exists to avoid.
     fn start_device_io(&mut self, device: &Device, poll_rate: f64) -> Result<()> {
         let device_name = self.overrides.log_device_name(&device.uid, &device.name);
         let io = LiqctldIo::spawn(
@@ -694,7 +659,6 @@ impl LiquidctlRepo {
                 Vec::new,
                 crate::setting::CCDeviceSettings::get_disabled_channels,
             );
-            // remove disabled lighting and lcd channels:
             device
                 .info
                 .channels
@@ -710,8 +674,6 @@ impl LiquidctlRepo {
             {
                 continue;
             }
-            // One serialization permit per device, so the daemon issues at most one liqctld request
-            // per device at a time (see `device_permits`).
             self.device_permits
                 .insert(device.type_index, Semaphore::new(1));
             self.devices
@@ -731,9 +693,8 @@ impl LiquidctlRepo {
         Ok(())
     }
 
-    /// Performs a fresh scan for currently connected liquidctl devices without
-    /// modifying any cached state. Used for device change detection.
-    /// Filters out devices with empty descriptions as they are not usable.
+    /// Modifies no cached state: used for device change detection. Devices with empty
+    /// descriptions are not usable.
     pub async fn scan_devices(&self) -> Result<Vec<String>> {
         let response = self.liqctld_control.scan_devices().await?;
         Ok(response
@@ -744,13 +705,10 @@ impl LiquidctlRepo {
             .collect())
     }
 
-    /// Returns whether the liqctld service task is alive.
     pub fn is_service_running(&self) -> bool {
         self.liqctld_service_running.load(Ordering::Acquire)
     }
 
-    /// Spawns the liqctld service and verifies the client can reach it.
-    /// Precondition: the service must not already be running.
     async fn start_service(&self) -> Result<()> {
         debug_assert!(
             self.is_service_running().not(),
@@ -766,7 +724,6 @@ impl LiquidctlRepo {
             Arc::clone(&self.service_restarts.count),
         );
         *self.liqctld_service_done.borrow_mut() = Some(done_rx);
-        // Allow the Python service to start listening on the Unix socket.
         sleep(Duration::from_millis(LIQCTLD_STARTUP_WAIT_MS)).await;
         self.liqctld_control.handshake().await?;
         debug_assert!(
@@ -776,8 +733,6 @@ impl LiquidctlRepo {
         Ok(())
     }
 
-    /// Temporarily starts the service, scans for devices, and shuts down.
-    /// Returns an empty Vec on any failure.
     pub async fn scan_devices_with_restart(&self) -> Vec<String> {
         debug_assert!(
             self.is_service_running().not(),
@@ -796,21 +751,7 @@ impl LiquidctlRepo {
         descriptions
     }
 
-    /// Returns a vector of all driver locations for devices managed by this
-    /// `LiquidctlRepo` instance.
-    ///
-    /// # Parameters
-    ///
-    /// * `&self`: A reference to the current `LiquidctlRepo` instance.
-    ///
-    /// # Returns
-    ///
-    /// A `Vec<String>` containing the driver locations for all devices.
-    ///
-    /// # Notes
-    ///
-    /// * The function returns an empty vector if there are no devices or no driver locations.
-    /// * Devices left out for returning no first status are included, so hwmon skips them too.
+    /// Devices left out for returning no first status are included, so hwmon skips them too.
     pub fn get_all_driver_locations(&self) -> Vec<String> {
         claimed_driver_locations(&self.unreadable_locations, &self.devices)
     }
@@ -898,8 +839,6 @@ impl LiquidctlRepo {
         (status_response.map(|response| response.status), elapsed)
     }
 
-    /// Reads each device's first status, retrying a failed read. Returns the devices that never
-    /// answered, for the caller to leave out.
     async fn read_first_statuses(&self, retry_interval: Duration) -> Vec<DeviceUID> {
         let overrides = &self.overrides;
         let unreadable = join_all(self.devices.iter().map(|(uid, device_lock)| async move {
@@ -937,8 +876,6 @@ impl LiquidctlRepo {
         status_map
     }
 
-    /// Stores a read status, returning the one it replaces to the spares so the next read
-    /// reuses its lines, and records the read with the failsafe.
     fn store_status(
         &self,
         device_id: u8,
@@ -965,8 +902,8 @@ impl LiquidctlRepo {
         }
     }
 
-    /// Lowercases each line's name in place, as status maps are keyed. liquidctl's names are
-    /// ASCII, which changes in place without allocating.
+    /// Status maps are keyed by lowercase name. liquidctl's names are ASCII, which changes in
+    /// place without allocating.
     fn lowercase_names(lc_statuses: &mut LCStatus) {
         for (name, _, _) in lc_statuses {
             if name.is_ascii() {
@@ -977,10 +914,9 @@ impl LiquidctlRepo {
         }
     }
 
-    /// Brings a status map up to date with a device's latest lines, whose names are lowercased
-    /// (`lowercase_names`), leaving what `create_status_map` would build. Values overwrite the
-    /// strings already there and lines that are gone leave, so a device reporting the same lines
-    /// costs no allocation.
+    /// Leaves what `create_status_map` would build, from lines already lowercased. Values
+    /// overwrite the strings already there and lines that are gone leave, so a device reporting the
+    /// same lines costs no allocation.
     fn refresh_status_map(status_map: &mut StatusMap, lc_statuses: &LCStatus) {
         status_map.retain(|key, _| lc_statuses.iter().any(|(name, _, _)| name == key));
         for (name, value, _) in lc_statuses {
@@ -998,8 +934,6 @@ impl LiquidctlRepo {
             .all(|(name, _, _)| status_map.contains_key(name)));
     }
 
-    /// Refills the device's driver status from its preloaded lines and writes it into the
-    /// device's history, leaving out its disabled channels.
     fn write_normal_status(&self, device: &mut Device, timestamp: DateTime<Local>) {
         let preloaded_statuses = self.preloaded_statuses.borrow();
         let Some(lc_status) = preloaded_statuses.get(&device.type_index) else {
@@ -1057,7 +991,7 @@ impl LiquidctlRepo {
             self.device_mapper
                 .extract_status(driver_type, status_map, device_index)
         };
-        // Due to how liquidctl statuses work, we have to remove disabled channels every status update:
+        // liquidctl reports every channel whatever its settings.
         let disabled_channels_lock = self.disabled_channels.borrow();
         let disabled_channels = disabled_channels_lock.get(device_uid).unwrap();
         status
@@ -1120,8 +1054,6 @@ impl LiquidctlRepo {
         Ok(())
     }
 
-    /// Re-initializes every device, returning the ids of those that failed.
-    ///
     /// Logged at `warn`: the repository escalates from here, so the `error!` belongs to giving up,
     /// not to a failure that is about to be acted on.
     async fn call_reinitialize_concurrently(&self) -> HashSet<TypeIndex> {
@@ -1258,8 +1190,6 @@ impl LiquidctlRepo {
         Ok(failed_devices)
     }
 
-    /// Runs one recovery attempt if one is scheduled and due.
-    ///
     /// Driven from `preload_statuses`, which the main loop spawns per tick and bounds with its
     /// snapshot timeout, so a restart taking several seconds delays this repository's reads
     /// without stalling the tick loop. Waits while a restart is being caught up with, so the two
@@ -1317,10 +1247,8 @@ impl LiquidctlRepo {
         }
     }
 
-    /// Restarts liqctld and re-establishes the devices it comes back with.
-    ///
-    /// Returns the ids that are still failed afterwards. The in-progress flag is cleared on every
-    /// path, so a failed restart cannot leave status reads suppressed forever.
+    /// The in-progress flag is cleared on every path, so a failed restart cannot leave status
+    /// reads suppressed forever.
     async fn restart_liqctld_and_recover(&self) -> Result<HashSet<TypeIndex>> {
         self.restart_in_progress.set(true);
         let result = self.restart_and_reestablish().await;
@@ -1373,7 +1301,6 @@ impl LiquidctlRepo {
         match_fresh_devices(&self.initial_descriptors, fresh_devices)
     }
 
-    /// The `Label (raw)` names of `type_indexes`, for a log line.
     fn log_device_names(&self, type_indexes: &HashSet<TypeIndex>) -> String {
         self.devices
             .iter()
@@ -1430,8 +1357,6 @@ fn match_fresh_devices(
 }
 
 impl LiquidctlRepo {
-    /// Re-applies what a fresh liqctld does not know about a device, then initializes it.
-    ///
     /// The settings re-apply that follows on the wake path restores duties and lighting on top.
     async fn reestablish_device(&self, device_lock: &DeviceLock) -> Result<()> {
         self.reapply_driver_choices(device_lock).await?;
@@ -1440,8 +1365,6 @@ impl LiquidctlRepo {
         Ok(())
     }
 
-    /// Re-applies the user's legacy690 choice and direct access to a device in a fresh liqctld.
-    ///
     /// A new service connects each device but knows nothing of either, as both are only ever
     /// applied during discovery.
     async fn reapply_driver_choices(&self, device_lock: &DeviceLock) -> Result<()> {
@@ -1477,7 +1400,6 @@ impl LiquidctlRepo {
         Ok(())
     }
 
-    /// Initializes one device, retrying once on failure unless the daemon is shutting down.
     async fn initialize_device(
         &self,
         device_index: TypeIndex,
@@ -1508,10 +1430,8 @@ impl LiquidctlRepo {
                         .device_mapper
                         .extract_info(&lc_info.driver_type, &device_response);
                 }
-                // if is_legacy690 is false, then Modern690Lc is correct, nothing to do.
             } else {
-                // if there is no setting for this device then we want to signal a request for
-                // this info from the user.
+                // No saved choice for this device, so the user is asked for one.
                 lc_info.unknown_asetek = true;
             }
         }
@@ -1542,7 +1462,7 @@ impl LiquidctlRepo {
             };
             self.initialize_device(device_data.type_index, Some(pump_mode))
                 .await
-                .map(|_| ()) // ignore successful result
+                .map(|_| ())
                 .map_err(|err| {
                     anyhow!(
                         "Setting fixed speed through initialization for LIQUIDCTL Device #{}: {} - {err}",
@@ -1550,6 +1470,7 @@ impl LiquidctlRepo {
                     )
                 })
         } else if device_data.driver_type == BaseDriver::HydroPro && channel_name == "pump" {
+            // Splits 0 to 100 in thirds, untested on hardware.
             let pump_mode = if fixed_speed < 34 {
                 "quiet".to_string()
             } else if fixed_speed > 66 {
@@ -1559,7 +1480,7 @@ impl LiquidctlRepo {
             };
             self.initialize_device(device_data.type_index, Some(pump_mode))
                 .await
-                .map(|_| ()) // ignore successful result
+                .map(|_| ())
                 .map_err(|err| {
                     anyhow!(
                         "Setting fixed speed through initialization for LIQUIDCTL Device #{}: {} - {err}",
@@ -1635,11 +1556,8 @@ impl LiquidctlRepo {
         result
     }
 
-    /// Caps the speed profile to the max number of points allowed by the fan curve.
-    ///
-    /// If the speed profile is longer than the fan curve, we truncate the speed profile to the
-    /// max number of points allowed by the fan curve. We keep the last point as reference for
-    /// the fan curve, safety-wise, but allow setting it truncated.
+    /// A profile longer than the device allows is truncated but keeps its last point, the
+    /// curve's safety reference.
     fn cap_speed_profile(speed_profile: &[(Temp, Duty)], max_points: usize) -> Vec<(Temp, Duty)> {
         let mut capped_profile = speed_profile.to_vec();
         if capped_profile.len() > max_points {
@@ -1649,7 +1567,7 @@ impl LiquidctlRepo {
                 Graph Profile to match the number of points allowed by the device fan curve.",
                 capped_profile.len()
             );
-            capped_profile.truncate(max_points - 1); // remove all but the last point
+            capped_profile.truncate(max_points - 1);
             capped_profile.push(speed_profile.last().copied().unwrap_or((100., 100_u8)));
         }
         capped_profile
@@ -1680,7 +1598,7 @@ impl LiquidctlRepo {
                 time_per_color = Some(speed_setting.parse::<u8>()?);
                 speed = Some(speed_setting.clone()); // liquidctl will handle convert to int here
             } else {
-                speed = Some(speed_setting.clone()); // str normally for most all devices
+                speed = Some(speed_setting.clone());
             }
         }
         let direction = if lighting_settings.backward.unwrap_or(false) {
@@ -1725,12 +1643,12 @@ impl LiquidctlRepo {
             .acquire()
             .await
             .expect("device permit never closed");
-        // This used to re-initialize the device first: ~800 ms of a ~950 ms apply, spent waiting
-        // on the device's next lighting-info report. It cleared the image artifacts liquidctl's
-        // bucket allocator causes by rewriting the displayed bucket, which liqctld now avoids at
-        // the source and re-initializes itself on the fallback that cannot. Screens with an
-        // unrelated protocol (Lian Li GA II LCD, MSI Coreliquid) have no allocator and never had
-        // the artifacts; if one ever needs this, restore it for that driver, not for everything.
+        // No re-initialize before applying: it cost ~800 ms of a ~950 ms apply, spent waiting on
+        // the device's next lighting-info report. The image artifacts it cleared come from
+        // liquidctl's bucket allocator rewriting the displayed bucket, which liqctld avoids at the
+        // source and re-initializes itself on the fallback that cannot. Screens with an unrelated
+        // protocol (Lian Li GA II LCD, MSI Coreliquid) have no allocator and no artifacts; if one
+        // ever needs a re-initialize, add it for that driver, not for everything.
         let start_lcd_settings_apply = Instant::now();
         if let Some(brightness) = lcd_settings.brightness {
             if let Err(err) = self
@@ -1743,7 +1661,6 @@ impl LiquidctlRepo {
                 )
                 .await
             {
-                // we don't abort if there are brightness or orientation setting errors
                 warn!("Error setting lcd/screen brightness {brightness} | {err}.");
             }
         }
@@ -1758,14 +1675,13 @@ impl LiquidctlRepo {
                 )
                 .await
             {
-                // we don't abort if there are brightness or orientation setting errors
                 warn!("Error setting lcd/screen orientation {orientation} | {err}.");
             }
         }
         if lcd_settings.mode_name() == LcdModeName::Image {
             if let Some(image_file) = lcd_settings.image_file_processed() {
+                // The processed file's extension is set from its content type, so it is reliable.
                 let mode = if image_file.contains(".gif") {
-                    // tmp image is pre-processed
                     "gif".to_string()
                 } else {
                     "static".to_string()
@@ -1795,9 +1711,9 @@ impl LiquidctlRepo {
             "Time taken to apply all LIQUIDCTL IMAGE LCD settings: {:?}",
             start_lcd_settings_apply.elapsed()
         );
-        // Held under the device permit (acquired at the top of this method) so the next request to
-        // this device observes the configured command gap. Skipped only if a sub-command above
-        // already returned early, in which case the device is failing and the next apply re-delays.
+        // Held under the device permit so the next request to this device observes the command
+        // gap. Skipped only if a sub-command above returned early, in which case the device is
+        // failing and the next apply re-delays.
         apply_device_command_delay(self.device_delay(device_data.uid)).await;
         Ok(())
     }
@@ -1837,11 +1753,9 @@ impl LiquidctlRepo {
         })
     }
 
-    /// Bounded, best-effort shutdown of the liqctld service and client. Never blocks longer than the
-    /// combined timeouts above, so a wedged Python service cannot stall the daemon past systemd's
-    /// `TimeoutStopSec`. Order: ask liqctld to `/quit` (short timeout), wait a bounded time for the
-    /// supervisor to report the child exited, then SIGKILL the process group as a fallback so the
-    /// child is never left for systemd to reap.
+    /// Bounded and best-effort, so a wedged Python service cannot stall the daemon past systemd's
+    /// `TimeoutStopSec`. The process group gets `SIGKILL` as a fallback so the child is never left
+    /// for systemd to reap.
     async fn shutdown_service_and_client(&self) {
         // sometimes we want to shut the service down before the daemon, hence the stop token:
         self.liqctld_stop_token.borrow().cancel();
@@ -1854,7 +1768,6 @@ impl LiquidctlRepo {
         {
             debug!("liqctld did not acknowledge /quit within {LIQCTLD_QUIT_TIMEOUT:?}");
         }
-        // Wait for the supervisor (on the sidecar) to report the child's exit over the channel.
         let done_rx = self.liqctld_service_done.borrow_mut().take();
         if let Some(mut done_rx) = done_rx {
             match timeout(LIQCTLD_GRACEFUL_EXIT_TIMEOUT, &mut done_rx).await {
@@ -1867,7 +1780,6 @@ impl LiquidctlRepo {
                         force-killing its process group"
                     );
                     liqctld_service::force_kill_liqctld();
-                    // Let the supervisor observe the dead child and reap it (bounded).
                     let _ = timeout(LIQCTLD_REAP_TIMEOUT, &mut done_rx).await;
                 }
             }
@@ -1879,8 +1791,6 @@ impl LiquidctlRepo {
     }
 
     #[allow(dead_code)]
-    /// Resets any used device's LCD screen to its default.
-    ///
     /// Due to issue quickly mentioned
     /// [here:](https://github.com/liquidctl/liquidctl/issues/631#issuecomment-1826568352)
     /// setting the LCD to the default 'liquid' mode is ill-advised for newer 2023+ Krakens
@@ -1923,8 +1833,7 @@ impl LiquidctlRepo {
         }
     }
 
-    /// Initializes the status history of all devices with their current
-    /// status and builds failsafe data. To be called on startup only.
+    /// Also builds the failsafe data. Startup only.
     pub fn initialize_all_device_status_histories_with_current_status(&self) -> Result<()> {
         let poll_rate = self.config.get_settings()?.poll_rate;
         for device_lock in self.devices.values() {
@@ -2102,18 +2011,14 @@ impl Repository for LiquidctlRepo {
         // Tear down whenever the supervisor was started, whatever state the connections are in:
         // skipping `/quit` would leave liqctld running for systemd to SIGKILL.
         if self.liqctld_service_running.load(Ordering::Acquire) {
-            // Due to issue quickly mentioned here:
+            // The LCD is not reset to its default 'liquid' mode: ill-advised for 2023+ Krakens, see
             // https://github.com/liquidctl/liquidctl/issues/631#issuecomment-1826568352
-            // - setting the LCD to the default 'liquid' mode is ill-advised for newer 2023+ Krakens
-            // self.reset_lcd_to_default().await;
             self.shutdown_service_and_client().await;
         }
         info!("LIQUIDCTL Repository Shutdown");
         Ok(())
     }
 
-    /// On `LiquidCtl` devices, reset basically does nothing with the device itself.
-    /// All internal `CoolerControl` processes for this device channel are reset though.
     async fn apply_setting_reset(&self, device_uid: &UID, channel_name: &str) -> Result<()> {
         let cached_device_data = self.cache_device_data(device_uid)?;
         let _permit = self
@@ -2121,8 +2026,8 @@ impl Repository for LiquidctlRepo {
             .acquire()
             .await
             .expect("device permit never closed");
+        // The only drivers so far with a hardware control mode to hand back to.
         let result = if cached_device_data.driver_type == BaseDriver::CorsairHidPsu {
-            // The only device so far that can be reset to hardware control
             self.initialize_device(cached_device_data.type_index, None)
                 .await
                 .map(|_| ())
@@ -2253,7 +2158,7 @@ impl Repository for LiquidctlRepo {
     }
 }
 
-/// Sleeps for `pause`, cut short by shutdown. Returns false when the daemon is shutting down.
+/// Returns false when the daemon is shutting down.
 async fn pause_unless_cancelled(run_token: &CancellationToken, pause: Duration) -> bool {
     tokio::select! {
         // Biased, so a token already cancelled wins over a zero pause.
@@ -2263,7 +2168,6 @@ async fn pause_unless_cancelled(run_token: &CancellationToken, pause: Duration) 
     }
 }
 
-/// Runs `attempt` up to `LIQCTLD_INIT_ATTEMPTS_MAX` times, `pause` apart, until one succeeds.
 async fn initialize_with_retries<T, F, Fut>(
     device_index: TypeIndex,
     run_token: &CancellationToken,
@@ -2298,9 +2202,6 @@ where
     response
 }
 
-/// Runs `read` until it succeeds, at most `FIRST_STATUS_ATTEMPTS` times, pausing `retry_interval`
-/// between tries. Returns the last error when every attempt fails, or once `run_token` is
-/// cancelled.
 async fn read_with_retries<T, F, Fut>(
     device_name: impl Fn() -> String,
     run_token: &CancellationToken,
@@ -2336,7 +2237,6 @@ where
     Err(last_err.expect("at least one attempt was made"))
 }
 
-/// The driver locations of the given devices, skipping any not in `devices`.
 fn driver_locations_of<'u>(
     devices: &HashMap<UID, DeviceLock>,
     device_uids: impl Iterator<Item = &'u DeviceUID>,
@@ -2352,7 +2252,6 @@ fn driver_locations_of<'u>(
     driver_locations
 }
 
-/// The driver locations of every kept device, plus those of devices left out as unreadable.
 fn claimed_driver_locations(
     unreadable_locations: &[String],
     devices: &HashMap<UID, DeviceLock>,
@@ -2362,8 +2261,7 @@ fn claimed_driver_locations(
     driver_locations
 }
 
-/// Drops the devices that returned no first status, with their workers, and returns their
-/// driver locations so they stay claimed from hwmon.
+/// Returns the dropped devices' driver locations so they stay claimed from hwmon.
 fn drop_unreadable_devices(
     devices: &mut HashMap<UID, DeviceLock>,
     liqctld_devices: &mut HashMap<TypeIndex, LiqctldIo>,
@@ -2377,8 +2275,7 @@ fn drop_unreadable_devices(
     locations
 }
 
-/// Drops each failed device along with its worker. Dropping the handle closes the queue, and the
-/// worker thread exits.
+/// Dropping a device's handle closes the queue, and its worker thread exits.
 fn remove_failed_devices(
     devices: &mut HashMap<UID, DeviceLock>,
     liqctld_devices: &mut HashMap<TypeIndex, LiqctldIo>,
@@ -2391,7 +2288,6 @@ fn remove_failed_devices(
     }
 }
 
-/// Clears every device's timeout count and probe gate, so each starts over as healthy.
 fn rearm_device_probes(liqctld_devices: &HashMap<TypeIndex, LiqctldIo>) {
     for io in liqctld_devices.values() {
         io.reset_health();
@@ -2413,11 +2309,10 @@ struct DeviceIdMetadata {
     device_index: TypeIndex,
 }
 
-/// Resolves a liquidctl device's sysfs address to its canonical, reboot-stable device realpath, the
-/// same way the hwmon repo derives device identity. The raw class paths (`/dev/hidrawN`,
-/// `/sys/class/hidraw/hidrawN/device/hwmon/hwmonM`) embed hidraw/hwmon enumeration numbers that
-/// renumber across boots, so both are resolved through the `device` symlink to the underlying
-/// device path (the USB topology). Returns `None` if neither address resolves.
+/// Resolves to the device realpath, the same way the hwmon repo derives device identity. The raw
+/// class paths (`/dev/hidrawN`, `/sys/class/hidraw/hidrawN/device/hwmon/hwmonM`) embed
+/// enumeration numbers that renumber across boots, so both are resolved through the `device`
+/// symlink to the underlying USB topology path.
 fn stable_device_path(device_response: &DeviceResponse) -> Option<String> {
     if let Some(hwmon_address) = &device_response.hwmon_address {
         if let Some(path) = devices::get_static_device_path_str(Path::new(hwmon_address)) {
@@ -2427,8 +2322,6 @@ fn stable_device_path(device_response: &DeviceResponse) -> Option<String> {
     hidraw_device_path(device_response.hid_address.as_deref())
 }
 
-/// Resolves a `/dev/hidrawN` node to its underlying device realpath.
-///
 /// liquidctl's address is only a hidraw node for devices on the hidraw backend. The hidapi libusb
 /// backend reports `bus:device:interface`, and `PyUSB` devices (the whole Asetek 690LC family) a
 /// bare USB device number, neither of which names anything under `/sys/class/hidraw`. Those carry
@@ -2453,11 +2346,8 @@ fn hidraw_device_path_in(hid_address: Option<&str>, class_root: &Path) -> Option
     devices::get_static_device_path_str(&class_root.join(node))
 }
 
-/// This function checks for duplicate liquidctl unique identifiers, and if found, goes through
-/// a step by step process to find the most useful unique identifier.
-///
-/// Useful identifiers are those that persist across system device changes, such as device
-/// plugin oder, device adding & removal, etc.
+/// On duplicates, picks the identifier that best persists across device plug-in order, adding
+/// and removal.
 fn get_unique_identifiers(devices_response: &[DeviceResponse]) -> HashMap<TypeIndex, String> {
     let mut unique_device_identifiers = HashMap::new();
     let mut unique_identifier_metadata = HashMap::new();
@@ -2499,13 +2389,11 @@ fn get_unique_identifiers(devices_response: &[DeviceResponse]) -> HashMap<TypeIn
     unique_device_identifiers
 }
 
-/// The notice for devices whose identity falls back to enumeration order, or `None` when none do.
-///
-/// That fallback is the only branch where a liquidctl UID depends on enumeration order rather than
-/// on the hardware, so those devices swap their saved settings with each other if the order ever
-/// changes. In practice it only changes when the devices move between USB ports or a liquidctl
-/// device is added or removed, but a user hitting it has no way to know that, and neither does
-/// anyone reading their journal afterwards.
+/// The enumeration-order fallback is the only branch where a liquidctl UID depends on that order
+/// rather than on the hardware, so those devices swap their saved settings with each other if it
+/// ever changes. In practice it only changes when the devices move between USB ports or a
+/// liquidctl device is added or removed, but a user hitting it has no way to know that, and
+/// neither does anyone reading their journal afterwards.
 fn enumeration_dependent_identity_notice(
     non_unique_names: &HashMap<TypeIndex, &DeviceIdMetadata>,
 ) -> Option<String> {
@@ -2571,7 +2459,6 @@ fn find_duplicate_names<'a>(
     non_unique_names
 }
 
-/// Tests
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2600,9 +2487,6 @@ mod tests {
         .unwrap()
     }
 
-    /// Goal: re-arming the probes, as resume and restart both do, leaves an unreachable device
-    /// healthy. Method: force two workers unreachable, re-arm, then check both are healthy. No
-    /// request is sent, so the socket is never touched.
     #[test]
     fn rearming_probes_clears_every_unreachable_gate() {
         let devices: HashMap<TypeIndex, LiqctldIo> =
@@ -2619,8 +2503,6 @@ mod tests {
         }
     }
 
-    /// Goal: one timeout after a re-arm does not put the device straight back out of rotation.
-    /// Method: force a worker unreachable, re-arm, record one timeout, then check it is degraded.
     #[test]
     fn one_timeout_after_rearm_keeps_the_device_dispatchable() {
         let devices: HashMap<TypeIndex, LiqctldIo> = [(1, unused_worker(1))].into();
@@ -2638,8 +2520,6 @@ mod tests {
         );
     }
 
-    /// Runs `initialize_with_retries` with no pause, against an attempt that succeeds from
-    /// attempt number `succeeds_from` on. Returns the result and how many attempts were made.
     fn run_init(succeeds_from: usize, run_token: &CancellationToken) -> (Result<u8>, usize) {
         let attempts = Cell::new(0_usize);
         let result = crate::rt::test_runtime(initialize_with_retries(
@@ -2661,7 +2541,6 @@ mod tests {
         (result, attempts.get())
     }
 
-    /// Goal: a first success is returned without a retry. Method: an attempt that always works.
     #[test]
     fn init_success_makes_one_attempt() {
         let (result, attempts) = run_init(1, &CancellationToken::new());
@@ -2669,8 +2548,6 @@ mod tests {
         assert_eq!(attempts, 1);
     }
 
-    /// Goal: a failure is retried, and success on the last attempt counts. Method: an attempt
-    /// that only works on the final try.
     #[test]
     fn init_success_on_the_last_attempt_is_returned() {
         let (result, attempts) = run_init(LIQCTLD_INIT_ATTEMPTS_MAX, &CancellationToken::new());
@@ -2678,8 +2555,6 @@ mod tests {
         assert_eq!(attempts, LIQCTLD_INIT_ATTEMPTS_MAX);
     }
 
-    /// Goal: retries stop at the limit and the last error is returned. Method: an attempt that
-    /// never works.
     #[test]
     fn init_failure_stops_after_every_attempt() {
         let (result, attempts) = run_init(usize::MAX, &CancellationToken::new());
@@ -2687,8 +2562,6 @@ mod tests {
         assert_eq!(attempts, LIQCTLD_INIT_ATTEMPTS_MAX);
     }
 
-    /// Goal: no retry once the daemon is shutting down. Method: a cancelled token and an
-    /// attempt that would work on retry.
     #[test]
     fn init_is_not_retried_while_shutting_down() {
         let run_token = CancellationToken::new();
@@ -2698,7 +2571,6 @@ mod tests {
         assert_eq!(attempts, 1);
     }
 
-    /// Cancels `run_token` shortly after the retry pause begins.
     async fn cancel_during_pause(run_token: &CancellationToken) {
         sleep(Duration::from_millis(10)).await;
         run_token.cancel();
@@ -2706,11 +2578,8 @@ mod tests {
 
     /// A pause far longer than any test may wait, so only shutdown can end it.
     const PAUSE_ONLY_SHUTDOWN_ENDS: Duration = Duration::from_secs(3600);
-    /// How long a pause cut short by shutdown may take to end.
     const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
-    /// Goal: shutdown during an init retry pause ends the pause with no further attempt. Method:
-    /// an hour long pause cancelled after 10 ms, guarded by a timeout, then check the attempts.
     #[tokio::test]
     async fn init_retry_pause_ends_on_shutdown() {
         let run_token = CancellationToken::new();
@@ -2778,7 +2647,6 @@ mod tests {
         }
     }
 
-    /// Registers a device served by `io`, as discovery would.
     fn add_device(repo: &mut LiquidctlRepo, type_index: TypeIndex, io: LiqctldIo) -> DeviceLock {
         let device = device_lock(type_index);
         let uid = device.borrow().uid.clone();
@@ -2796,9 +2664,8 @@ mod tests {
         add_device(repo, type_index, io)
     }
 
-    /// Goal: a device out of rotation adds nothing to its poll time, or the refused reads
-    /// would average a device that is not answering down to a cheap one. Method: poll a
-    /// device whose worker is unreachable, and check nothing was recorded.
+    /// The refused reads would otherwise average a device that is not answering down to a cheap
+    /// one.
     #[test]
     fn a_refused_status_read_adds_no_poll_time() {
         crate::rt::test_runtime(async {
@@ -2811,9 +2678,7 @@ mod tests {
         });
     }
 
-    /// Goal: a status read that fails fast adds nothing to the poll time, or a device whose
-    /// reads cannot reach liqctld would average down to a cheap one. Method: poll a device
-    /// whose worker finds no liqctld on its socket, in a temporary directory.
+    /// A device whose reads cannot reach liqctld would otherwise average down to a cheap one.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_status_read_that_fails_fast_adds_no_poll_time() {
@@ -2835,10 +2700,8 @@ mod tests {
         });
     }
 
-    /// Goal: startup holds each device through its command delay after initializing it, which
-    /// needs the delays loaded before the initialize calls. Method: initialize a device with
-    /// a saved delay whose request is refused unsent, and check the delay was waited out.
-    /// Shutting down, so the failed initialize is not retried.
+    /// Needs the delays loaded before the initialize calls. The run token is cancelled so the
+    /// failed initialize is not retried.
     #[test]
     fn initialize_waits_out_each_device_command_delay() {
         const DELAY_MILLIS: u16 = 40;
@@ -2859,8 +2722,6 @@ mod tests {
         });
     }
 
-    /// Goal: a first read that succeeds is not repeated. Method: count the calls of a read that
-    /// always succeeds.
     #[tokio::test]
     async fn first_status_read_that_succeeds_is_not_retried() {
         let calls = Cell::new(0_usize);
@@ -2877,8 +2738,6 @@ mod tests {
         assert_eq!(calls.get(), 1);
     }
 
-    /// Goal: a device that answers on its last allowed attempt is kept. Method: fail every read
-    /// but the last, then check the value and the call count.
     #[tokio::test]
     async fn first_status_read_recovers_on_the_last_attempt() {
         let calls = Cell::new(0_usize);
@@ -2902,9 +2761,6 @@ mod tests {
         assert_eq!(calls.get(), FIRST_STATUS_ATTEMPTS);
     }
 
-    /// Goal: a device that never answers is given up on after exactly the allowed attempts, with
-    /// a pause between each, and the last error is kept. Method: fail every read with a numbered
-    /// error, then check the count, the error, and a lower bound on the elapsed time.
     #[tokio::test]
     async fn first_status_read_gives_up_after_every_attempt_fails() {
         let retry_interval = Duration::from_millis(5);
@@ -2926,8 +2782,6 @@ mod tests {
         assert!(start.elapsed() >= retry_interval * pauses);
     }
 
-    /// Goal: shutdown stops the first status retries after one failed read. Method: a cancelled
-    /// token and a read that always fails, then check the call count and the error.
     #[tokio::test]
     async fn first_status_read_stops_retrying_once_cancelled() {
         let run_token = CancellationToken::new();
@@ -2946,9 +2800,6 @@ mod tests {
         assert_eq!(err.to_string(), "no data");
     }
 
-    /// Goal: shutdown during a first status retry pause ends the pause with no further read.
-    /// Method: an hour long pause cancelled after 10 ms, guarded by a timeout, then check the
-    /// read count and the error.
     #[tokio::test]
     async fn first_status_retry_pause_ends_on_shutdown() {
         let run_token = CancellationToken::new();
@@ -2969,9 +2820,6 @@ mod tests {
         assert_eq!(result.unwrap_err().to_string(), "no data");
     }
 
-    /// Goal: an unreadable device's driver locations are collected so hwmon keeps skipping it,
-    /// and only for the devices asked about. Method: two devices with locations, collect for one
-    /// plus an unknown UID, then check only the first device's locations come back.
     #[test]
     fn driver_locations_cover_only_the_given_devices() {
         let (unreadable, kept) = (device_lock(1), device_lock(2));
@@ -2998,9 +2846,6 @@ mod tests {
         assert!(locations.contains(&"/dev/hidraw6".to_string()).not());
     }
 
-    /// Goal: an unreadable device is dropped with its worker, and its locations come back to stay
-    /// claimed. Method: two devices with workers and locations, drop one, then check both maps
-    /// and the returned locations.
     #[test]
     fn an_unreadable_device_is_dropped_and_its_locations_kept() {
         let (unreadable, kept) = (device_lock(1), device_lock(2));
@@ -3023,8 +2868,6 @@ mod tests {
         assert_eq!(workers.keys().collect::<Vec<_>>(), vec![&2]);
     }
 
-    /// Goal: hwmon is told to skip both kept and unreadable devices. Method: one kept device with
-    /// a location plus one unreadable location, then check both are claimed.
     #[test]
     fn claimed_locations_include_unreadable_devices() {
         let kept = device_lock(2);
@@ -3038,8 +2881,6 @@ mod tests {
         assert_eq!(locations, vec!["/dev/hidraw4", "/dev/hidraw6"]);
     }
 
-    /// Goal: a device that failed to initialize leaves no worker behind, and the others keep
-    /// theirs. Method: two devices with workers, fail one, then check both maps.
     #[test]
     fn a_failed_device_loses_its_worker() {
         let (failed, kept) = (device_lock(1), device_lock(2));
@@ -3066,8 +2907,7 @@ mod tests {
 
     #[test]
     fn stable_device_path_is_none_without_addresses() {
-        // Goal: with neither a hwmon nor a hid address, no stable path is derivable, so the caller
-        // falls back to the liqctld id. Method: a DeviceResponse with both addresses None.
+        // The caller then falls back to the liqctld id.
         let response = DeviceResponse {
             id: 1,
             description: "dev".to_string(),
@@ -3084,8 +2924,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn stable_device_path_is_none_for_unresolvable_address() {
-        // Goal: an address that does not resolve on this system yields None (graceful fallback),
-        // never a panic. Method: a bogus hidraw node that maps to a non-existent sysfs path.
         let response = DeviceResponse {
             id: 1,
             description: "dev".to_string(),
@@ -3121,10 +2959,9 @@ mod tests {
 
     #[test]
     fn a_restart_matches_devices_by_their_pre_flip_descriptor() {
-        // Goal: a flipped 690LC is matched after a restart. A fresh service has forgotten the
-        // flip and reports the device as Modern690Lc again, so matching against our current,
-        // flipped state would find nothing and leave a working device marked failed.
-        // Method: descriptors as recorded at discovery, and the same values coming back.
+        // A fresh service has forgotten the flip and reports the device as Modern690Lc again, so
+        // matching against our current, flipped state would find nothing and leave a working
+        // device marked failed.
         let mut initial = HashMap::new();
         initial.insert(
             1,
@@ -3144,9 +2981,8 @@ mod tests {
 
     #[test]
     fn a_changed_device_count_matches_nothing() {
-        // Goal: the negative space that matters most. A cooler unplugged while the machine slept
-        // changes the list's shape, and binding by position into it would hand one device's saved
-        // fan curve to another. Method: one device missing from the fresh list.
+        // A cooler unplugged while the machine slept changes the list's shape, and binding by
+        // position into it would hand one device's saved fan curve to another.
         let mut initial = HashMap::new();
         initial.insert(1, descriptor("Legacy690Lc", "NZXT Kraken X61"));
         initial.insert(2, descriptor("Legacy690Lc", "NZXT Kraken X41"));
@@ -3156,9 +2992,7 @@ mod tests {
 
     #[test]
     fn a_device_whose_descriptor_changed_is_left_failed() {
-        // Goal: the count can match while a device is still not the one we had, and that one is
-        // left failed rather than re-bound, while its healthy siblings recover.
-        // Method: same count, one differing driver class.
+        // The count can match while a device is still not the one we had.
         let mut initial = HashMap::new();
         initial.insert(1, descriptor("Legacy690Lc", "NZXT Kraken X61"));
         initial.insert(2, descriptor("KrakenZ3", "NZXT Kraken Z73"));
@@ -3174,8 +3008,6 @@ mod tests {
 
     #[test]
     fn a_service_restart_is_caught_up_with_once() {
-        // Goal: every tick polls, but each supervisor restart is caught up with exactly once.
-        // Method: bump the shared count as the supervisor does, then claim twice.
         let restarts = ServiceRestarts::default();
         assert!(restarts.claim_unseen().not());
         restarts.count.fetch_add(1, Ordering::AcqRel);
@@ -3185,9 +3017,7 @@ mod tests {
 
     #[test]
     fn a_service_the_repository_starts_supersedes_earlier_restarts() {
-        // Goal: a restart from before the repository started its own service is not caught up
-        // with afterwards, which would re-apply choices the new service already has. Method: bump
-        // twice, mark seen as `start_service` does, then claim.
+        // Catching up afterwards would re-apply choices the new service already has.
         let restarts = ServiceRestarts::default();
         restarts.count.fetch_add(2, Ordering::AcqRel);
         restarts.mark_seen();
@@ -3196,8 +3026,6 @@ mod tests {
 
     #[test]
     fn a_successful_reinit_starts_no_recovery_episode() {
-        // Goal: the overwhelming majority case. Nothing failed, so nothing is scheduled and no
-        // liqctld process is ever respawned. Method: an empty failure set.
         let mut recovery = RecoveryState::default();
         recovery.begin_episode(HashSet::new());
         assert!(recovery.is_attempt_due().not());
@@ -3205,8 +3033,8 @@ mod tests {
 
     #[test]
     fn the_first_attempt_is_due_immediately() {
-        // Goal: a device that fails every init retry on every resume must not also wait out a
-        // backoff before the restart that fixes it. Method: begin an episode and ask right away.
+        // A device that fails every init retry on every resume must not also wait out a backoff
+        // before the restart that fixes it.
         let mut recovery = RecoveryState::default();
         recovery.begin_episode(HashSet::from([1]));
         assert!(recovery.is_attempt_due());
@@ -3214,8 +3042,6 @@ mod tests {
 
     #[test]
     fn merging_with_no_episode_starts_one() {
-        // Goal: a catch-up failure with nothing in recovery escalates at once.
-        // Method: merge into a fresh state.
         let mut recovery = RecoveryState::default();
         recovery.merge_episode(HashSet::from([2]));
         assert_eq!(recovery.failed_devices, HashSet::from([2]));
@@ -3224,8 +3050,6 @@ mod tests {
 
     #[test]
     fn merging_keeps_a_scheduled_episode_and_its_devices() {
-        // Goal: a catch-up failure neither drops the devices already in recovery nor resets their
-        // backoff. Method: a failed first attempt for #1, then merge #2.
         let mut recovery = RecoveryState::default();
         recovery.begin_episode(HashSet::from([1]));
         recovery.claim_attempt();
@@ -3239,8 +3063,7 @@ mod tests {
 
     #[test]
     fn merging_a_new_device_restarts_an_episode_that_gave_up() {
-        // Goal: a newly failed device is new evidence, so recovery tries again for every failed
-        // device. Method: run #1 out of attempts, then merge #2.
+        // A newly failed device is new evidence.
         let mut recovery = gave_up_on(HashSet::from([1]));
         recovery.merge_episode(HashSet::from([2]));
         assert_eq!(recovery.failed_devices, HashSet::from([1, 2]));
@@ -3250,8 +3073,7 @@ mod tests {
 
     #[test]
     fn merging_the_same_devices_keeps_an_episode_given_up() {
-        // Goal: a device that makes liqctld exit, failing every catch-up, must not respawn it
-        // forever. Method: run #1 out of attempts, then merge #1 again.
+        // A device that makes liqctld exit, failing every catch-up, must not respawn it forever.
         let mut recovery = gave_up_on(HashSet::from([1]));
         recovery.merge_episode(HashSet::from([1]));
         assert_eq!(recovery.failed_devices, HashSet::from([1]));
@@ -3272,8 +3094,7 @@ mod tests {
 
     #[test]
     fn merging_nothing_leaves_an_episode_untouched() {
-        // Goal: a clean catch-up must not end recovery for devices still failed.
-        // Method: merge an empty set into a due episode.
+        // A clean catch-up must not end recovery for devices still failed.
         let mut recovery = RecoveryState::default();
         recovery.begin_episode(HashSet::from([1]));
         recovery.merge_episode(HashSet::new());
@@ -3283,8 +3104,6 @@ mod tests {
 
     #[test]
     fn a_clean_catch_up_leaves_recovery_alone() {
-        // Goal: a catch-up with nothing failed neither starts nor ends an episode.
-        // Method: escalate an empty set over an episode already due.
         let mut recovery = RecoveryState::default();
         recovery.begin_episode(HashSet::from([1]));
         let escalation = escalate_catch_up(&mut recovery, HashSet::new(), false);
@@ -3295,8 +3114,6 @@ mod tests {
 
     #[test]
     fn a_failed_catch_up_escalates_to_recovery() {
-        // Goal: a device that cannot be caught up with is restarted from scratch at once.
-        // Method: escalate a failure with nothing in recovery.
         let mut recovery = RecoveryState::default();
         let escalation = escalate_catch_up(&mut recovery, HashSet::from([2]), false);
         assert_eq!(escalation, CatchUpEscalation::Escalated);
@@ -3306,8 +3123,6 @@ mod tests {
 
     #[test]
     fn a_failed_catch_up_joins_a_scheduled_episode() {
-        // Goal: escalating never drops a device already in recovery or resets its backoff.
-        // Method: a failed first attempt for #1, then escalate #2.
         let mut recovery = RecoveryState::default();
         recovery.begin_episode(HashSet::from([1]));
         recovery.claim_attempt();
@@ -3322,8 +3137,7 @@ mod tests {
 
     #[test]
     fn a_failed_catch_up_with_init_disabled_starts_no_recovery() {
-        // Goal: recovery initializes devices, so with `no_init` set a failed catch-up must not
-        // reach it. Method: escalate a failure with `no_init` set.
+        // Recovery initializes devices, which `no_init` forbids.
         let mut recovery = RecoveryState::default();
         let escalation = escalate_catch_up(&mut recovery, HashSet::from([1]), true);
         assert_eq!(escalation, CatchUpEscalation::NotEscalated);
@@ -3333,8 +3147,8 @@ mod tests {
 
     #[test]
     fn claiming_an_attempt_stops_a_concurrent_poll_starting_a_second() {
-        // Goal: preloads from successive ticks can overlap while a restart is running, and two
-        // concurrent restarts would fight over the same service. Method: claim, then re-ask.
+        // Preloads from successive ticks can overlap while a restart is running, and two
+        // concurrent restarts would fight over the same service.
         let mut recovery = RecoveryState::default();
         recovery.begin_episode(HashSet::from([1]));
         assert_eq!(recovery.claim_attempt(), 1);
@@ -3343,8 +3157,6 @@ mod tests {
 
     #[test]
     fn a_recovered_device_ends_the_episode() {
-        // Goal: recovery stops rescheduling once the device answers. Method: an attempt that
-        // leaves nothing failed.
         let mut recovery = RecoveryState::default();
         recovery.begin_episode(HashSet::from([1]));
         recovery.claim_attempt();
@@ -3358,9 +3170,7 @@ mod tests {
 
     #[test]
     fn failed_attempts_back_off_and_then_give_up() {
-        // Goal: the full schedule, and that it terminates. A device that is simply gone must not
-        // respawn a Python service every minute forever.
-        // Method: four failing attempts, which is the first plus every backoff entry.
+        // A device that is simply gone must not respawn a Python service forever.
         let mut recovery = RecoveryState::default();
         recovery.begin_episode(HashSet::from([1]));
         let mut delays = Vec::with_capacity(RECOVERY_BACKOFF.len());
@@ -3382,8 +3192,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_later_attempt_is_not_due_until_its_delay_elapses() {
-        // Goal: the backoff actually gates, rather than every tick retrying.
-        // Method: record a failing first attempt and ask immediately afterwards.
         let mut recovery = RecoveryState::default();
         recovery.begin_episode(HashSet::from([1]));
         recovery.claim_attempt();
@@ -3393,9 +3201,8 @@ mod tests {
 
     #[test]
     fn identical_devices_get_an_enumeration_order_notice() {
-        // Goal: a user whose UIDs depend on enumeration order is told so, and the line names both
-        // devices, because this is the case that made one report read as a missing device.
-        // Method: the shape of two identical AIOs, same description and same serial.
+        // The line names both devices: this is the case that made one report read as a missing
+        // device.
         let mut metadata = HashMap::new();
         metadata.insert(
             1,
@@ -3423,8 +3230,6 @@ mod tests {
 
     #[test]
     fn distinguishable_devices_get_no_notice() {
-        // Goal: the negative space. The notice must stay silent for everyone whose devices carry
-        // real identity, which is nearly every user. Method: distinct serial numbers.
         let mut metadata = HashMap::new();
         metadata.insert(
             1,
@@ -3452,11 +3257,9 @@ mod tests {
 
     #[test]
     fn hidraw_device_path_looks_up_only_hidraw_nodes() {
-        // Goal: an address that is not a hidraw node is never looked up under /sys/class/hidraw,
-        // even when an entry of that name happens to be there; that lookup is what logged the
-        // "Error getting device path from /sys/class/hidraw/5" warnings for PyUSB devices.
-        // Method: a stand-in class root holding both `hidraw6` and `6`, each resolving through a
-        // `device` link, so only the guard can tell the two apart.
+        // The lookup of a non-hidraw address is what logged the "Error getting device path from
+        // /sys/class/hidraw/5" warnings for PyUSB devices. The class root holds both `hidraw6` and
+        // `6`, each resolving through a `device` link, so only the guard can tell the two apart.
         let temp_dir = tempfile::tempdir().unwrap();
         let device_dir = temp_dir.path().join("devices/usb1/1-2.4");
         std::fs::create_dir_all(&device_dir).unwrap();
@@ -3467,13 +3270,11 @@ mod tests {
             std::os::unix::fs::symlink(&device_dir, node_dir.join("device")).unwrap();
         }
         let expected = std::fs::canonicalize(&device_dir).unwrap();
-        // Positive control: a real hidraw node still resolves through its `device` link.
         assert_eq!(
             hidraw_device_path_in(Some("/dev/hidraw6"), &class_root),
             Some(expected.to_str().unwrap().to_string())
         );
-        // Negative space: the PyUSB device number and the hidapi libusb address name no hidraw
-        // node, and an absent address resolves to nothing.
+        // The PyUSB device number and the hidapi libusb address name no hidraw node.
         assert_eq!(hidraw_device_path_in(Some("6"), &class_root), None);
         assert_eq!(
             hidraw_device_path_in(Some("0001:0007:00"), &class_root),
@@ -3635,13 +3436,9 @@ mod tests {
 
     #[test]
     fn device_permits_serialize_one_device_and_overlap_others() {
-        // Goal: the `device_permits` storage (one `Semaphore(1)` per device id, borrowed on acquire
-        // exactly as the repo does) lets two requests to the same device serialize while different
-        // devices overlap. Method: synchronous try_acquire, no runtime needed.
         let mut permits: HashMap<u8, Semaphore> = HashMap::new();
         permits.insert(1, Semaphore::new(1));
         permits.insert(2, Semaphore::new(1));
-        // Holding device 1's only permit blocks a second device-1 acquire...
         let held = permits
             .get(&1)
             .unwrap()
@@ -3651,7 +3448,6 @@ mod tests {
             permits.get(&1).unwrap().try_acquire().is_err(),
             "same device must serialize"
         );
-        // ...but device 2 is independent and proceeds in parallel.
         assert!(
             permits.get(&2).unwrap().try_acquire().is_ok(),
             "different devices must overlap"
@@ -3665,11 +3461,7 @@ mod tests {
 
     #[test]
     fn command_delay_is_held_under_the_device_permit() {
-        // Goal: a write applies the command delay while still holding the device's permit, so a
-        // concurrent request to that device is blocked until the delay elapses (the fix: the gap
-        // applies to the device's next command, not just the apply caller). Method: one task holds
-        // the permit across a real `apply_device_command_delay`; a spawned waiter for the same
-        // permit must not get in until the delay finishes and the permit drops.
+        // The gap applies to the device's next command, not just to the apply caller.
         crate::rt::test_runtime(async {
             let sem = Rc::new(Semaphore::new(1));
             let waiter_entered = Rc::new(RefCell::new(false));
@@ -3683,7 +3475,7 @@ mod tests {
                     .expect("permit frees eventually");
                 *entered.borrow_mut() = true;
             });
-            apply_device_command_delay(20).await; // runs while the permit is held
+            apply_device_command_delay(20).await;
             assert!(
                 !*waiter_entered.borrow(),
                 "a same-device request must stay blocked through the command delay"
@@ -3708,10 +3500,7 @@ mod tests {
             .collect()
     }
 
-    /// Goal: a status map kept across ticks and refreshed in place holds exactly what a fresh
-    /// build from the same lines would, through changed values, lines that come and go, and a
-    /// name repeated in one reply, so every driver reads the status it always did. Method:
-    /// refresh one map through three ticks and compare it with a fresh build after each.
+    /// The third tick repeats a name within one reply.
     #[test]
     fn a_refreshed_status_map_matches_a_fresh_build() {
         let ticks = [
@@ -3739,8 +3528,6 @@ mod tests {
         }
     }
 
-    /// Goal: names lowercase exactly as `to_lowercase` would, the ASCII ones liquidctl sends in
-    /// place and anything else as well. Method: lowercase an ASCII and a non-ASCII name.
     #[test]
     fn status_names_lowercase_like_to_lowercase() {
         let mut lines = lines_of(&[("Liquid Temperature", "31"), ("ÄUSSERE TEMP", "20")]);
@@ -3751,9 +3538,6 @@ mod tests {
         assert_eq!(lines[1].0, "äussere temp");
     }
 
-    /// Goal: once warm, a device's status update costs no allocation for its names or its map.
-    /// Method: refresh a map with one tick's lines, then count the allocations of lowercasing
-    /// and refreshing with the next tick's values for the same names.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_warm_status_map_refresh_allocates_nothing() {
@@ -3773,9 +3557,6 @@ mod tests {
         assert_eq!(status_map["liquid temperature"], "31.25");
     }
 
-    /// Goal: a disabled channel or temp never reaches the history, and the rest do, with no
-    /// allocation once the device's history knows the names. Method: write a driver status with
-    /// one disabled channel and one disabled temp twice into a device, counting the second.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_driver_status_is_written_without_its_disabled_channels() {
@@ -3895,9 +3676,6 @@ mod tests {
         modes
     }
 
-    /// Goal: only liqctld can answer for gif support, and only for the one firmware that
-    /// refuses it, so silence and consent both have to leave the mode alone. Method: the
-    /// three answers a status map can carry, keyed as liqctld actually sends it.
     #[test]
     fn gif_support_is_withdrawn_only_on_an_explicit_refusal() {
         assert!(
@@ -3912,8 +3690,7 @@ mod tests {
         assert!(lcd_gif_refused(&status_map_of(&[])).not());
     }
 
-    /// Goal: a firmware that cannot animate must stop advertising that it can, in the flag
-    /// the upload path checks and in the name the user reads. Method: withdraw and read both.
+    /// The flag is what the upload path checks, the name what the user reads.
     #[test]
     fn withdrawing_gif_support_clears_the_flag_and_renames_the_image_mode() {
         let mut device_info = lcd_device_info();
@@ -3929,8 +3706,6 @@ mod tests {
         );
     }
 
-    /// Goal: the withdrawal walks every channel of the device, so it must not disturb the
-    /// ones that have nothing to do with a screen. Method: a device with a non-LCD channel.
     #[test]
     fn withdrawing_gif_support_leaves_other_channels_alone() {
         let mut device_info = lcd_device_info();
@@ -3965,9 +3740,7 @@ mod summary_tests {
         )
     }
 
-    /// Goal: the report has to say whether a liquidctl device is backed by a
-    /// kernel driver, since that decides whether hwmon shows it too. Method:
-    /// one device whose driver locations mention hwmon and one that does not.
+    /// Kernel-driver backing decides whether hwmon shows the device too.
     #[test]
     fn hwmon_backing_comes_from_the_driver_locations() {
         let backed = liquidctl_summary(

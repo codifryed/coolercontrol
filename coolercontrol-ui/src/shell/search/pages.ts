@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Fixed destinations: section landings, the pages hanging off them, and the
-// settings cards. Doubles as the browse map the palette shows before anything
-// is typed, which is what makes it readable as a site map rather than an empty
-// box on first run.
+// Doubles as the browse map the palette shows before anything is typed, so it
+// reads as a site map rather than an empty box on first run.
 //
 // Every label reuses a key that already exists in all twelve locales.
 
@@ -13,12 +11,9 @@ export interface PageEntry {
     labelKey: string
     routeName: string
     params?: Record<string, string>
-    /** Section this sits under. The browse map groups by it, in this order. */
     groupKey: string
     keywords?: readonly string[]
-    /** Only listed when at least one service plugin is loaded. */
     pluginsOnly?: boolean
-    /** Only listed in the desktop app. */
     qtOnly?: boolean
 }
 

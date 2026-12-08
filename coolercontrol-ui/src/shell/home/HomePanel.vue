@@ -49,10 +49,6 @@ const deviceStore = useDeviceStore()
 const settingsStore = useSettingsStore()
 const { currentDeviceStatus } = storeToRefs(deviceStore)
 
-// The Home panel shows everything pinned anywhere: fans open their cooling
-// page, custom sensors their editor under Devices, other sensors their
-// monitoring page, dashboards their dashboard. Channel rows carry the same
-// hover actions as their Cooling/Monitoring panel rows; dashboards only unpin.
 interface PinnedRow {
     key: string
     label: string

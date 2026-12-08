@@ -78,178 +78,50 @@ mod watchdog;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-///
-/// Environment Variable: log level
-///
-/// # Example
-/// ```
-/// COOLERCONTROL_LOG=DEBUG coolercontrold
-/// ```
 const ENV_LOG: &str = "COOLERCONTROL_LOG";
 
-/// Environment Variable: log level (short form)
-/// Takes a valid upper-case log level
-///
-/// # Example
-/// ```
-/// CC_LOG=DEBUG coolercontrold
-/// ```
 const ENV_CC_LOG: &str = "CC_LOG";
 
-/// Environment Variable: API Port to listen on
-/// Takes a valid port string
-///
-/// # Example
-/// ```
-/// CC_PORT=11987 coolercontrold
-/// ```
 const ENV_PORT: &str = "CC_PORT";
 
-/// Environment Variable: API IPv4 to listen on
-/// Takes a valid IPv4 String
-///
-/// # Example
-/// ```
-/// CC_HOST_IP4=127.0.0.1 coolercontrold
-/// ```
 const ENV_HOST_IP4: &str = "CC_HOST_IP4";
 
-/// Environment Variable: API IPv6 to listen on
-/// Takes a valid IPv6 String
-///
-/// # Example
-/// ```
-/// CC_HOST_IP6=::1 coolercontrold
-/// ```
 const ENV_HOST_IP6: &str = "CC_HOST_IP6";
 
-/// Environment Variable: Disable TLS/SSL for the REST API.
-/// Takes one of: [`1`, `0`, `ON`, `on`, `OFF`, `off`]
-///
-/// # Example
-/// ```
-/// CC_TLS=OFF coolercontrold
-/// ```
 const ENV_TLS: &str = "CC_TLS";
 
-/// Environment Variable: Override the path to the TLS certificate file.
-/// Takes a file path string.
-///
-/// # Example
-/// ```
-/// CC_CERT_PATH=/etc/coolercontrol/custom.crt coolercontrold
-/// ```
 const ENV_CERT_PATH: &str = "CC_CERT_PATH";
 
-/// Environment Variable: Override the path to the TLS private key file.
-/// Takes a file path string.
-///
-/// # Example
-/// ```
-/// CC_KEY_PATH=/etc/coolercontrol/custom.key coolercontrold
-/// ```
 const ENV_KEY_PATH: &str = "CC_KEY_PATH";
 
-/// Environment Variable: To disable dbus integration (sleep listener)
-/// Takes one of: [`1`, `0`, `ON`, `on`, `OFF`, `off`]
-///
-/// # Example
-/// ```
-/// CC_DBUS=ON coolercontrold
-/// ```
 const ENV_DBUS: &str = "CC_DBUS";
 
-/// Environment Variable: To disable device change listener (netlink uevent monitoring)
-/// Takes one of: [`1`, `0`, `ON`, `on`, `OFF`, `off`]
-///
-/// # Example
-/// ```
-/// CC_DEVICE_EVENTS=OFF coolercontrold
-/// ```
 const ENV_DEVICE_EVENTS: &str = "CC_DEVICE_EVENTS";
 
-/// Environment Variable: To disable Super-I/O sensor auto-detection
-/// Takes one of: [`1`, `0`, `ON`, `on`, `OFF`, `off`]
-///
-/// # Example
-/// ```
-/// CC_SENSORS_DETECT=OFF coolercontrold
-/// ```
 #[cfg(target_arch = "x86_64")]
 const ENV_SENSORS_DETECT: &str = "CC_SENSORS_DETECT";
 
-/// Environment Variable: To disable service manager integration
-/// Takes one of: [`1`, `0`, `ON`, `on`, `OFF`, `off`]
-///
-/// # Example
-/// ```
-/// CC_SERVICE_MANAGER=ON coolercontrold
-/// ```
 const ENV_SERVICE_MANAGER: &str = "CC_SERVICE_MANAGER";
 
-/// Environment Variable: To disable NVML integration
-/// Takes one of: [`1`, `0`, `ON`, `on`, `OFF`, `off`]
-///
-/// # Example
-/// ```
-/// CC_NVML=ON coolercontrold
-/// ```
 const ENV_NVML: &str = "CC_NVML";
 
-/// Environment Variable: No longer has an effect. It chose the compio runtime's reactor backend;
-/// the tokio runtime always uses epoll. Still named so a unit file that sets it gets a note.
-///
-/// # Example
-/// ```
-/// CC_RUNTIME_DRIVER=epoll coolercontrold
-/// ```
+/// Has no effect: the tokio runtime always uses epoll. Still named so a unit file that sets it
+/// gets a note.
 const ENV_RUNTIME_DRIVER: &str = "CC_RUNTIME_DRIVER";
 
-/// Environment Variable: Override the configuration directory path
-/// Takes a directory path string. Defaults to `/etc/coolercontrol`.
-///
-/// # Example
-/// ```
-/// CC_CONFIG_DIR=/opt/coolercontrol coolercontrold
-/// ```
 pub const ENV_CONFIG_DIR: &str = "CC_CONFIG_DIR";
 
-/// Environment Variable: Override the plugins directory path
-/// Takes a directory path string. Defaults to `/var/lib/coolercontrol/plugins`.
-///
-/// # Example
-/// ```
-/// CC_PLUGINS_DIR=/opt/coolercontrol/plugins coolercontrold
-/// ```
 pub const ENV_PLUGINS_DIR: &str = "CC_PLUGINS_DIR";
 
-/// Environment Variable: Override the data directory path
-/// Takes a directory path string. Defaults to `/var/lib/coolercontrol`.
-///
-/// # Example
-/// ```
-/// CC_DATA_DIR=/etc/coolercontrol coolercontrold
-/// ```
 pub const ENV_DATA_DIR: &str = "CC_DATA_DIR";
 
-/// Environment Variable: Override the directory the active service manager writes
-/// plugin unit/script files to. Takes an absolute directory path string. Defaults to
-/// the service manager's own directory: `/etc/systemd/system` or `/etc/init.d`.
-///
-/// Distros that manage `/etc` declaratively mount it read only (NixOS), so the default
-/// cannot be written. Point this at a writable directory the manager also reads.
-///
-/// # Example
-/// ```
-/// CC_SERVICE_DIR=/run/systemd/system coolercontrold
-/// ```
+/// Distros that manage `/etc` declaratively mount it read only (NixOS), so the service manager's
+/// own directory cannot be written. Point this at a writable directory the manager also reads.
 pub const ENV_SERVICE_DIR: &str = "CC_SERVICE_DIR";
 
 type Repos = Rc<Repositories>;
 type AllDevices = Rc<HashMap<DeviceUID, DeviceLock>>;
 
-/// Returns true when the given env var explicitly disables a feature
-/// (set to "0" or "off"). Returns false when unset or set to any other value.
 #[cfg(target_arch = "x86_64")]
 fn is_env_disabled(env_var: &str) -> bool {
     let Ok(value) = env::var(env_var) else {
@@ -295,10 +167,8 @@ struct Args {
 }
 
 impl Args {
-    /// Whether to log the System Info banner. A real daemon start wants it, as do
-    /// the commands whose purpose is to report system state (`--system-info`,
-    /// `detect`). The config maintenance one-shots (backup/restore/list/check,
-    /// password reset) only add noise, so they skip it.
+    /// The config maintenance one-shots (backup/restore/list/check, password reset) skip the
+    /// banner: it only adds noise there.
     fn wants_system_info_banner(&self) -> bool {
         if self.system_info {
             return true;
@@ -311,9 +181,6 @@ impl Args {
     }
 }
 
-/// `coolercontrold` uses a single-threaded asynchronous runtime. It uses a structured concurrency
-/// model for consistent and efficient performance while concurrently handling varying device
-/// latencies.
 #[allow(clippy::too_many_lines)] // Entry point with linear startup orchestration.
 fn main() -> Result<()> {
     malloc_threshold::pin();
@@ -322,14 +189,11 @@ fn main() -> Result<()> {
     handle_non_root_commands(&cmd_args)?;
     let result = rt::runtime(async {
         let run_token = setup_termination_signals();
-        // The Tokio sidecar hosts everything that needs a Tokio reactor (REST/gRPC servers, the dbus
-        // sleep listener, the service-plugin tonic transport). Started early so it exists before
-        // device-repo init. Its own token is cancelled only after `shutdown(repos)` (not on
-        // `run_token`), so transports the repos round-trip during shutdown stay alive long enough.
+        // Started before device-repo init. Its token is cancelled only after `shutdown(repos)`,
+        // not on `run_token`, so transports the repos round-trip during shutdown stay alive.
         let sidecar_token = CancellationToken::new();
         let sidecar = sidecar::Sidecar::start(sidecar_token.clone());
-        // Publish the sidecar handle process-wide so reactor-bound work (process spawning, the
-        // auth/token/liqctld/service-plugin transports) can reach it without threading a handle.
+        // Process-wide, so reactor-bound work reaches it without threading a handle through.
         sidecar::install_global(sidecar.handle());
         // Read ahead of the full config load so the level applies from the first log line.
         let debug_logging_setting = Config::read_debug_logging_setting().await;
@@ -440,8 +304,7 @@ fn main() -> Result<()> {
         // all tasks from the main scope must have completed by this point.
         watchdog::notify_stopping().await;
         let shutdown_result = shutdown(repos, config).await;
-        // Repos have finished their shutdown (incl. any sidecar round-trips like the service-plugin
-        // gRPC shutdown), so the sidecar can now be torn down and joined (bounded, force-exit).
+        // The repos' shutdown round-trips through the sidecar are done, so it can be torn down.
         sidecar_token.cancel();
         sidecar.join();
         // A failed run exits non-zero, so the service manager sees it.
@@ -452,7 +315,6 @@ fn main() -> Result<()> {
     result
 }
 
-/// What the startup built before the first device may be initialized, for `run_daemon`.
 struct DaemonParts {
     config: Rc<Config>,
     config_health: Rc<config_health::ConfigHealth>,
@@ -470,8 +332,7 @@ struct DaemonParts {
     run_token: CancellationToken,
 }
 
-/// Builds the controllers on the device repos, starts the API and runs the main loop until
-/// the daemon is told to stop. `main` shuts the repos down afterwards, whatever this returns.
+/// `main` shuts the repos down afterwards, whatever this returns.
 #[allow(clippy::too_many_lines)] // Linear startup orchestration.
 async fn run_daemon(parts: DaemonParts) -> Result<()> {
     let DaemonParts {
@@ -524,11 +385,8 @@ async fn run_daemon(parts: DaemonParts) -> Result<()> {
 
     moro_local::async_scope!(|main_scope| -> Result<()> {
         async {
-            // Spawn saved-device-setting application concurrently
-            // with API/server init so a slow device cannot block
-            // the UI/API from coming online. Settings flow into
-            // the engine as they apply; the main loop picks them
-            // up on the next tick once each is scheduled.
+            // Saved settings apply concurrently with API init, so a slow device cannot keep the
+            // UI/API from coming online.
             let mode_controller_for_boot = Rc::clone(&mode_controller);
             // Lets the power profile listener hold its startup Mode back until
             // the saved settings have landed, so the two never race.
@@ -631,7 +489,7 @@ async fn run_daemon(parts: DaemonParts) -> Result<()> {
                 );
             }
 
-            // give concurrent services a moment to finish initializing:
+            // Lets the API server finish binding.
             rt::sleep(Duration::from_millis(10)).await;
             info!("Initialization Complete");
             // Only now is the daemon serving, so this is what releases
@@ -653,8 +511,7 @@ async fn run_daemon(parts: DaemonParts) -> Result<()> {
             Ok(())
         }
         .await
-        // If an error is returned inside the scope, we need to initiate a shutdown of
-        // all running tasks:
+        // An error inside the scope must shut down all its running tasks.
         .inspect_err(|_| run_token.cancel())
     })
     .await
@@ -682,15 +539,6 @@ fn verify_is_root() -> Result<()> {
     }
 }
 
-/// Sets up signal handlers for termination and interrupt signals,
-/// and returns a `CancellationToken` that is triggered when any of
-/// those signals are received, allowing the caller to handle the
-/// signal gracefully.
-///
-/// # Errors
-///
-/// This function returns an error if there is a problem setting up
-/// the signal handlers.
 fn setup_termination_signals() -> CancellationToken {
     let run_token = CancellationToken::new();
     let sig_run_token = run_token.clone();
@@ -894,8 +742,6 @@ fn handle_detect_command(args: &Args) {
     }
 }
 
-/// Handles the `backup` subcommand and the deprecated `--backup` flag. Both run
-/// a backup with the resolved options and exit; neither returns on success.
 async fn handle_config_commands(args: &Args) -> Result<()> {
     match &args.command {
         Some(SubCommands::Backup {
@@ -932,7 +778,6 @@ async fn handle_config_commands(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// Exits after a command that returns only success/failure.
 fn finish_unit(result: Result<()>) -> ! {
     match result {
         Ok(()) => exit_successfully(),
@@ -940,7 +785,6 @@ fn finish_unit(result: Result<()>) -> ! {
     }
 }
 
-/// Exits 0 when every config file is valid, 1 otherwise (already reported).
 fn finish_check(all_valid: bool) -> ! {
     if all_valid {
         exit_successfully();
@@ -974,10 +818,8 @@ fn exit_successfully() -> ! {
     std::process::exit(0)
 }
 
-/// Run Super-I/O hardware detection and load kernel modules if enabled.
-/// Returns the results so they can be retained for the lifetime of the daemon.
-/// `None` means no probe was made, which is not the same as a probe that found
-/// nothing and must not produce findings.
+/// `None` means no probe was made, which is not the same as a probe that found nothing and
+/// must not produce findings.
 #[cfg(target_arch = "x86_64")]
 async fn run_sensors_detection(config: &Rc<Config>) -> Option<cc_detect::DetectionResults> {
     if is_env_disabled(ENV_SENSORS_DETECT) {
@@ -1097,7 +939,7 @@ async fn initialize_device_repos(
     let mut repos = RepositoriesBuilder::default();
     let mut lc_locations = Vec::new();
     let mut lc_repo_typed: Option<Rc<LiquidctlRepo>> = None;
-    // liquidctl should be first
+    // Ahead of the others: hwmon skips the hwmon devices in `lc_locations`, which liquidctl drives.
     match init_liquidctl_repo(
         config.clone(),
         run_token,
@@ -1119,7 +961,6 @@ async fn initialize_device_repos(
     }
     let mut plugin_controller = PluginController::new_disabled();
     let api_up_token = CancellationToken::new();
-    // init these concurrently:
     moro_local::async_scope!(|init_scope| {
         init_scope.spawn(async {
             match init_cpu_repo(config.clone(), Rc::clone(&overrides)).await {
@@ -1192,7 +1033,6 @@ async fn initialize_device_repos(
     ))
 }
 
-/// Liquidctl devices should be first and requires a bit of special handling.
 async fn init_liquidctl_repo(
     config: Rc<Config>,
     run_token: CancellationToken,
@@ -1213,8 +1053,6 @@ async fn init_liquidctl_repo(
     Ok((lc_repo, lc_locations))
 }
 
-/// Reads the lm-sensors configuration, unless the user has turned that support off, in which case
-/// the files are never touched.
 async fn load_sensors_conf(config: &Rc<Config>) -> sensors_conf::SensorsConf {
     let enabled = config
         .get_settings()
@@ -1283,7 +1121,6 @@ async fn init_custom_sensors_repo(
     Ok(custom_sensors_repo)
 }
 
-/// Create separate list of devices to be used in the custom sensors repository
 async fn collect_all_devices(repos: &RepositoriesBuilder) -> DeviceList {
     let mut devices_for_composite = Vec::new();
     for repo in repos.iter() {
@@ -1322,7 +1159,6 @@ async fn shutdown(repos: Repos, config: Rc<Config>) -> Result<()> {
     if config.health().safe_mode() {
         info!("Safe mode: no settings are saved at shutdown.");
     } else {
-        // verifies all config document locks have been released before shutdown:
         match config.save_config_file().await {
             Ok(()) => {}
             // A hand edit or restore while running, which the next start loads.
@@ -1358,9 +1194,6 @@ mod tests {
         }
     }
 
-    /// Goal: the non-root commands refuse to run inside a tokio runtime, where GPU stress cannot
-    /// build its own, and they refuse on a bare start too, so a call moved into `rt::runtime` shows
-    /// on every run. Method: call the handler with no command inside the test runtime.
     #[test]
     #[should_panic(expected = "non-root commands must run before the daemon's runtime starts")]
     fn non_root_commands_refuse_to_run_inside_the_runtime() {
@@ -1370,9 +1203,6 @@ mod tests {
         });
     }
 
-    /// Goal: with an invalid config file the daemon holds no device repository and no
-    /// device, and its plugin controller is off. Method: build the safe mode repository
-    /// set on a default Config and inspect it.
     #[test]
     fn no_device_repos_holds_no_devices() {
         rt::test_runtime(async {
@@ -1388,20 +1218,14 @@ mod tests {
         });
     }
 
-    /// Goal: outside a runtime, where `main` calls it, a bare start has nothing to run and goes on.
-    /// Method: call the handler with no command on a plain test thread.
     #[test]
     fn non_root_commands_pass_through_outside_the_runtime() {
         assert!(handle_non_root_commands(&base_args()).is_ok());
     }
 
-    /// Goal: the System Info banner logs for a real daemon start and for the
-    /// system-reporting commands (`--system-info`, `detect`), but not for the
-    /// config maintenance one-shots (backup/restore/list/check, password reset).
-    /// Method: exercise each invocation shape against the predicate.
     #[test]
     fn banner_only_for_daemon_and_system_reporting_commands() {
-        assert!(base_args().wants_system_info_banner()); // bare daemon start
+        assert!(base_args().wants_system_info_banner());
 
         let mut sys_info = base_args();
         sys_info.system_info = true;

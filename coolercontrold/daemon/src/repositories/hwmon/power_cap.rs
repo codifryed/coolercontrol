@@ -16,21 +16,8 @@ const GLOB_RAPL_ENERGY_PATH: &str = "/sys/class/powercap/intel-rapl:?/energy_uj"
 const PATTERN_RAPL_ZONE_NUMBER: &str = r"/(?P<rapl>intel-rapl):(?P<number>\d+)";
 const PATTERN_RAPL_PACKAGE_NUMBER: &str = r"^package-(?P<number>\d+)$";
 
-/// Find the power cap devices that have usable energy monitors.
-///
-/// Notes:
-/// * We use the main `PowerCap`/`RAPL` Zone, which contains the usage for all sub zones as well.
-///   i.e. `intel-rapl:0` contains the usage for `intel-rapl:0:0`, `intel-rapl:0:1`, etc.
-/// * AMD has a slightly different implementation that Intel does, so one can not do
-///   a 1:1 comparison.
-/// * Measurements contain only CPU power, and sometimes DRAM power usage.
-/// * All measurements are estimates, and are not guaranteed to be actual.
-///
-/// Sources:
-/// [Kernel Docs](https://www.kernel.org/doc/html/next/power/powercap/powercap.html)
-/// [Powercap C bindings and utils](https://github.com/powercap/powercap)
-/// [Kubernetes Power Monitoring](https://sustainable-computing.io/design/kepler-energy-sources/#rapl-running-average-power-limit)
-/// [RAPL Support Info](https://web.eece.maine.edu/~vweaver/projects/rapl/)
+/// Only the main zone is read: `intel-rapl:0` already sums its sub zones, `intel-rapl:0:0` and
+/// on. See the [kernel docs](https://www.kernel.org/doc/html/next/power/powercap/powercap.html).
 ///
 /// The zone reads go through the CPU device's worker: `energy_uj` is an MSR read, which takes an
 /// IPI to the package.
@@ -71,9 +58,8 @@ pub async fn find_power_cap_paths(io: &DeviceIo) -> Result<Vec<HwmonChannelInfo>
     Ok(power_cap_devices)
 }
 
-/// Extract the power cap energy count in Joules. Returns `None` on
-/// read or parse failure so callers can distinguish a failed read from
-/// a legitimate 0-joule counter.
+/// `None` on read or parse failure, so callers can tell a failed read from a legitimate 0-joule
+/// counter.
 pub async fn extract_power_joule_counter(io: &DeviceIo, channel: &HwmonChannelInfo) -> Option<f64> {
     // Through its slot, so the counter keeps its descriptor across ticks like every other per-tick
     // attribute. The path is only built if detection never registered one.
@@ -89,15 +75,13 @@ pub async fn extract_power_joule_counter(io: &DeviceIo, channel: &HwmonChannelIn
     .ok()
 }
 
-/// Calculate the power consumption in Watts from the current and previous energy counters.
-/// If this is the first run or the counter has reset, this will return 0.
+/// A counter reset clamps to 0.
 pub fn calculate_power_watts(joule_count: f64, previous_joule_count: f64, poll_rate: f64) -> Watts {
     (joule_count - previous_joule_count).max(0.) / poll_rate
 }
 
-/// Get the name of the `RAPL` package.
-/// This is often `package-0`. Note that for multi-physical-cpu systems this is a better
-/// indication of which CPU this belongs to than the `RAPL` zone number.
+/// On multi-CPU systems the name, often `package-0`, says which CPU this belongs to better than
+/// the `RAPL` zone number.
 async fn get_rapl_name(base_path: &Path, io: &DeviceIo) -> String {
     if let Ok(contents) = io.read_text(&base_path.join("name")).await {
         contents.trim().to_string()
@@ -117,7 +101,6 @@ async fn get_rapl_name(base_path: &Path, io: &DeviceIo) -> String {
     }
 }
 
-/// Check if the energy channel is usable.
 async fn energy_is_not_usable(base_path: &Path, io: &DeviceIo) -> bool {
     io.read_value(&base_path.join("energy_uj"))
         .await
@@ -147,45 +130,32 @@ mod tests {
 
     #[test]
     fn microjoules_to_joules_converts_correctly() {
-        // Microjoules divided by one million must yield joules.
         let joules = microjoules_to_joules(1_000_000.0);
         assert!((joules - 1.0).abs() < f64::EPSILON);
     }
 
     #[test]
     fn check_parsing_f64_accepts_valid_number() {
-        // A valid numeric string must parse back into the expected f64.
         let parsed = check_parsing_f64(cc_fs::SysfsValue::from_bytes(b"1234567.0\n")).unwrap();
         assert!((parsed - 1_234_567.0).abs() < f64::EPSILON);
     }
 
     #[test]
     fn check_parsing_f64_rejects_garbage() {
-        // Non-numeric content must return an InvalidData error rather
-        // than a zero sentinel.
         let parsed = check_parsing_f64(cc_fs::SysfsValue::from_bytes(b"not_a_number"));
         assert!(parsed.is_err());
     }
 
     #[test]
     fn calculate_power_watts_delta_over_poll_rate() {
-        // Watts equals the joule delta divided by the poll interval.
         let watts = calculate_power_watts(15.0, 10.0, 1.0);
         assert!((watts - 5.0).abs() < f64::EPSILON);
     }
 
     #[test]
     fn calculate_power_watts_counter_reset_yields_zero() {
-        // A counter reset (previous > current) must clamp to zero so
-        // downstream does not see a negative power reading.
+        // Clamped so downstream never sees a negative power reading.
         let watts = calculate_power_watts(1.0, 100.0, 1.0);
         assert!(watts.abs() < f64::EPSILON);
     }
-
-    // Note: extract_power_joule_counter reads from /sys/class/powercap
-    // directly with a hard-coded path, so it is not covered by a
-    // filesystem test here. The contract under test is the Option<f64>
-    // return type: on any read or parse failure, the function returns
-    // None rather than fabricating Some(0.0). Callers must treat None
-    // as "no reading this tick" and skip the delta update.
 }

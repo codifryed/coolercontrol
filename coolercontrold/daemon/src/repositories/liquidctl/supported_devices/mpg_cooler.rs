@@ -102,67 +102,6 @@ impl DeviceSupport for MpgCoolerSupport {
             },
         );
 
-        // todo: LCD support is very specialized for this device
-        //  - will need significant changes to achieve full support
-        //    and partial support isn't currently possible. (other than "disabled")
-        // let lcd_resolution = device_response
-        //     .properties
-        //     .lcd_resolution
-        //     .unwrap_or((320, 240));
-        // channels.insert(
-        //     "lcd".to_string(),
-        //     ChannelInfo {
-        //         lcd_modes: vec![
-        //             LcdMode {
-        //                 name: "liquid".to_string(),
-        //                 frontend_name: "Liquid(default)".to_string(),
-        //                 brightness: true,
-        //                 orientation: true,
-        //                 image: false,
-        //                 colors_min: 0,
-        //                 colors_max: 0,
-        //                 type_: LcdModeType::Liquidctl,
-        //             },
-        //             LcdMode {
-        //                 name: "image".to_string(),
-        //                 frontend_name: "Image/gif".to_string(),
-        //                 brightness: true,
-        //                 orientation: true,
-        //                 image: true,
-        //                 colors_min: 0,
-        //                 colors_max: 0,
-        //                 type_: LcdModeType::Liquidctl,
-        //             },
-        //             LcdMode {
-        //                 name: "temp".to_string(),
-        //                 frontend_name: "Single Temp".to_string(),
-        //                 brightness: true,
-        //                 orientation: true,
-        //                 image: false,
-        //                 colors_min: 0, // for custom types
-        //                 colors_max: 0,
-        //                 type_: LcdModeType::Custom,
-        //             },
-        //             LcdMode {
-        //                 name: "carousel".to_string(),
-        //                 frontend_name: "Carousel".to_string(),
-        //                 brightness: true,
-        //                 orientation: true,
-        //                 image: false,
-        //                 colors_min: 0, // for custom types
-        //                 colors_max: 0,
-        //                 type_: LcdModeType::Custom,
-        //             },
-        //         ],
-        //         lcd_info: Some(LcdInfo {
-        //             screen_width: lcd_resolution.0,
-        //             screen_height: lcd_resolution.1,
-        //             max_image_size_bytes: 24_320 * 1024, // 24,320 KB/KiB
-        //         }),
-        //         ..Default::default()
-        //     },
-        // );
-
         DeviceInfo {
             channels,
             lighting_speeds,
@@ -180,42 +119,34 @@ impl DeviceSupport for MpgCoolerSupport {
 
     fn get_color_channel_modes(&self, _channel_name: Option<&str>) -> Vec<LightingMode> {
         let color_modes = vec![
-            // some color modes have a "rainbow" option, which is used when colors = 0
+            // A min of 0 with a max above 0 marks a mode with a "rainbow" option, used when no
+            // colors are given.
             ColorMode::new("disable", 0, 0, false, false),
             ColorMode::new("steady", 1, 1, false, false),
             ColorMode::new("breathing", 1, 1, true, false),
-            // 0 = rainbow:
             ColorMode::new("clock", 0, 2, true, false),
             ColorMode::new("color ring", 0, 0, true, false),
             ColorMode::new("color ring double flashing", 0, 0, true, false),
             ColorMode::new("color ring flashing", 0, 0, true, false),
             ColorMode::new("color shift", 0, 0, true, false),
-            // 0 = rainbow:
             ColorMode::new("color wave", 0, 2, true, false),
             ColorMode::new("disable2", 0, 0, false, false),
-            // 0 = rainbow:
             ColorMode::new("double flashing", 0, 1, true, false),
             ColorMode::new("double meteor", 0, 0, true, false),
             ColorMode::new("energy", 0, 0, true, false),
             ColorMode::new("fire", 1, 2, true, false),
-            // 0 = rainbow:
             ColorMode::new("flashing", 0, 1, true, false),
             ColorMode::new("lightning", 1, 1, true, false),
             ColorMode::new("marquee", 1, 1, true, false),
-            // 0 = rainbow:
             ColorMode::new("meteor", 0, 1, true, false),
-            // 0 = rainbow:
             ColorMode::new("msi marquee", 0, 1, true, false),
             ColorMode::new("planetary", 0, 0, true, false),
             ColorMode::new("rainbow double flashing", 0, 0, true, false),
             ColorMode::new("rainbow flashing", 0, 0, true, false),
             ColorMode::new("rainbow wave", 0, 0, true, false),
             ColorMode::new("random", 0, 0, true, false),
-            // 0 = rainbow:
             ColorMode::new("stack", 0, 1, true, false),
-            // 0 = rainbow:
             ColorMode::new("visor", 0, 2, true, false),
-            // 0 = rainbow:
             ColorMode::new("water drop", 0, 1, true, false),
         ];
         self.convert_to_channel_lighting_modes(color_modes)

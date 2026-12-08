@@ -23,13 +23,11 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Not;
 use std::path::{Path, PathBuf};
 
-/// The target that returns a fan to the firmware.
 const FIRMWARE_TARGET: RPM = 0;
 macro_rules! format_fan_target { ($($arg:tt)*) => {{ format!("fan{}_target", $($arg)*) }}; }
 macro_rules! format_fan_min { ($($arg:tt)*) => {{ format!("fan{}_min", $($arg)*) }}; }
 macro_rules! format_fan_max { ($($arg:tt)*) => {{ format!("fan{}_max", $($arg)*) }}; }
 
-/// The speeds the driver accepts as a target for one fan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct FanLimits {
     min_rpm: RPM,
@@ -39,9 +37,7 @@ struct FanLimits {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MacSmcHwmon {
     path: PathBuf,
-    /// The limits of every controllable fan, by fan number.
     fans: HashMap<u8, FanLimits>,
-    /// Set once the first hand-back at 0% has been logged.
     #[serde(skip)]
     hand_back_logged: Cell<bool>,
     /// Fans given an in-range target this session. From then on the driver knows what the SMC
@@ -92,7 +88,6 @@ impl MacSmcHwmon {
         .await
     }
 
-    /// Sets the fan's speed, or hands it back to the firmware at 0%.
     pub async fn set_fan_duty(&self, channel_number: u8, duty: Duty, io: &DeviceIo) -> Result<()> {
         let limits = self.fans.get(&channel_number).with_context(|| {
             format!(
@@ -107,8 +102,6 @@ impl MacSmcHwmon {
         self.write_targets(channel_number, targets, io).await
     }
 
-    /// Returns the fan to the firmware.
-    ///
     /// The driver acts on `0` only while it believes the fan is manual. It forgets that when it
     /// is reloaded, and the SMC does not. A target at the minimum first makes the two agree, so
     /// the `0` that follows always lands.
@@ -131,8 +124,7 @@ impl MacSmcHwmon {
         .await
     }
 
-    /// Says why this device's fans are read-only. Repository init only, so it is logged once
-    /// per start and never by a hardware report.
+    /// Repository init only, so it is logged once per start and never by a hardware report.
     pub fn log_fan_control_off(base_path: &Path, channels: &[HwmonChannelInfo]) {
         if fan_control_is_off(base_path, channels) {
             info!(
@@ -165,8 +157,8 @@ impl MacSmcHwmon {
         self.synced_fans.borrow().contains(&channel_number)
     }
 
-    /// Writes the targets in order. Every write is attempted, and the first failure is the one
-    /// reported.
+    /// Every write is attempted, so the hand-back to firmware is tried even after a failed minimum
+    /// write. The first failure is the one reported.
     async fn write_targets(
         &self,
         channel_number: u8,
@@ -207,22 +199,19 @@ fn fan_control_is_off(base_path: &Path, channels: &[HwmonChannelInfo]) -> bool {
         .any(|channel| apple::is_read_only(&base_path.join(format_fan_target!(channel.number))))
 }
 
-/// The fan's limits, or `None` when they cannot be read or do not form a range. Hardware lies,
-/// and a duty can only be mapped onto a real range.
+/// `None` when the limits do not form a range: hardware lies, and a duty can only be mapped
+/// onto a real range.
 async fn read_limits(base_path: &Path, channel_number: u8, io: &DeviceIo) -> Option<FanLimits> {
     let min_rpm = apple::read_rpm(&base_path.join(format_fan_min!(channel_number)), io).await?;
     let max_rpm = apple::read_rpm(&base_path.join(format_fan_max!(channel_number)), io).await?;
     (min_rpm < max_rpm).then_some(FanLimits { min_rpm, max_rpm })
 }
 
-/// The targets that return a fan to the firmware, in the order they are written. Without known
-/// limits there is no in-range target to write first, so only the `0` is left.
+/// Without known limits there is no in-range target to write first, so only the `0` is left.
 fn hand_back_targets(limits: Option<&FanLimits>) -> [Option<RPM>; 2] {
     [limits.map(|limits| limits.min_rpm), Some(FIRMWARE_TARGET)]
 }
 
-/// The targets a duty is written as, in the order they are written.
-///
 /// The driver ignores a bare `0`, and still reports success, unless it believes the fan is
 /// manual. After a reload or an unclean stop it does not, while the SMC may still hold the fan.
 /// So the first 0% of a session is the whole hand-back, and a plain `0` serves once synced.
@@ -236,8 +225,8 @@ fn duty_targets(limits: FanLimits, duty: Duty, is_synced: bool) -> [Option<RPM>;
     [None, Some(rpm)]
 }
 
-/// Maps a duty onto the fan's range. 0% is the firmware target: the driver takes no speed below
-/// the minimum, so the fan cannot be stopped from here.
+/// 0% is the firmware target: the driver takes no speed below the minimum, so the fan cannot
+/// be stopped from here.
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
 fn rpm_from_duty(limits: FanLimits, duty: Duty) -> RPM {
     debug_assert!(limits.min_rpm < limits.max_rpm);
@@ -249,8 +238,7 @@ fn rpm_from_duty(limits: FanLimits, duty: Duty) -> RPM {
     (rpm.round() as RPM).clamp(limits.min_rpm, limits.max_rpm)
 }
 
-/// The duty a speed stands for, the inverse of `rpm_from_duty`. A fan the firmware runs below
-/// the minimum, or has stopped, reads as 0%.
+/// A fan the firmware runs below the minimum, or has stopped, reads as 0%.
 fn duty_from_rpm(limits: FanLimits, rpm: RPM) -> f64 {
     debug_assert!(limits.min_rpm < limits.max_rpm);
     if rpm <= limits.min_rpm {
@@ -279,7 +267,6 @@ mod tests {
         max_rpm: 5348,
     };
 
-    /// A fake hwmon directory with one fan, as the driver shows it with `fan_control=1`.
     async fn seed_fan(fan: u8, target: &str) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_path_buf();
@@ -309,8 +296,6 @@ mod tests {
         (MacSmcHwmon::new(dir, &channels, io).await, channels)
     }
 
-    /// Goal: 1 to 100% spans the fan's own range and 0% is the firmware target. Method: the
-    /// speeds the reporter measured on an M1 Max, plus a duty past 100.
     #[test]
     fn a_duty_spans_min_to_max_and_zero_is_the_firmware() {
         assert_eq!(rpm_from_duty(M1_MAX, 0), 0);
@@ -321,8 +306,6 @@ mod tests {
         assert_eq!(rpm_from_duty(M1_MAX, 255), 5348);
     }
 
-    /// Goal: the duty shown is the inverse of the one written, and a speed outside the range
-    /// stays within 0 to 100%. Method: the same speeds, plus a stopped fan and an overshoot.
     #[test]
     fn a_speed_reads_back_as_the_duty_that_set_it() {
         assert_eq!(duty_from_rpm(M1_MAX, 0), 0.);
@@ -333,17 +316,14 @@ mod tests {
         assert_eq!(duty_from_rpm(M1_MAX, 6000), 100.);
     }
 
-    /// Goal: a hand-back syncs the driver with an in-range target before the `0`, and still
-    /// writes the `0` when the limits are unknown. Method: the write order itself, since a
-    /// plain file only keeps the last value.
+    /// Asserts the planned write order, since a plain file only keeps the last value.
     #[test]
     fn a_hand_back_writes_the_minimum_then_zero() {
         assert_eq!(hand_back_targets(Some(&M1_MAX)), [Some(1499), Some(0)]);
         assert_eq!(hand_back_targets(None), [None, Some(0)]);
     }
 
-    /// Goal: a fan is controllable from its target, speed and limits alone, with no
-    /// `fanN_manual` file, which this driver never has. Method: the files of an M1 Max fan.
+    /// No `fanN_manual` file: this driver never has one.
     #[test]
     #[serial]
     fn a_fan_with_a_writable_target_is_controllable() {
@@ -366,8 +346,6 @@ mod tests {
         });
     }
 
-    /// Goal: with `fan_control` off the fan is still shown, read-only, and that state is
-    /// recognised so it can be explained. Method: the same fan with a read-only target.
     #[test]
     #[serial]
     fn a_fan_with_a_read_only_target_is_shown_but_not_controllable() {
@@ -391,8 +369,6 @@ mod tests {
         });
     }
 
-    /// Goal: limits that do not form a range leave the fan read-only instead of mapping duties
-    /// onto nonsense. Method: a minimum above the maximum, and a missing maximum.
     #[test]
     #[serial]
     fn a_fan_without_a_real_range_is_not_controllable() {
@@ -419,8 +395,6 @@ mod tests {
         });
     }
 
-    /// Goal: a duty is written as a speed within the fan's range, and 0% as the firmware
-    /// target. Method: 50% then 0% on a fake fan, reading the target back each time.
     #[test]
     #[serial]
     fn a_duty_is_written_as_a_target_and_zero_hands_the_fan_back() {
@@ -445,11 +419,9 @@ mod tests {
         });
     }
 
-    /// Goal: the first 0% of a session is the whole hand-back, since the driver may have
-    /// forgotten a fan the SMC still holds, and a plain `0` follows once an in-range target has
-    /// landed. A hand-back that failed is written in full again. Method: the targets planned
-    /// before each duty on fake fans, since a plain file only keeps the last value: 0% twice,
-    /// 0% after 50%, and 0% twice on a target no write can land on.
+    /// The driver may have forgotten a fan the SMC still holds, so a hand-back that failed is
+    /// written in full again. Asserts the planned targets, since a plain file only keeps the
+    /// last value. The broken fan's target is a directory, which no write can land on.
     #[test]
     #[serial]
     fn the_first_zero_of_a_session_is_a_whole_hand_back() {
@@ -497,8 +469,6 @@ mod tests {
         });
     }
 
-    /// Goal: returning a fan leaves the firmware target in place and touches no other file.
-    /// Method: a fan held at 3000 rpm, then the directory listing after the hand-back.
     #[test]
     #[serial]
     fn a_hand_back_leaves_the_firmware_in_control() {
@@ -520,9 +490,6 @@ mod tests {
         });
     }
 
-    /// Goal: one status carries the speed and the duty it stands for, a read-only fan carries
-    /// the speed alone, and an unreadable speed leaves the channel out. Method: a controllable
-    /// fan at a known speed, the same fan read as a read-only channel, then with its input gone.
     #[test]
     #[serial]
     fn a_status_carries_the_speed_and_its_duty() {

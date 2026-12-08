@@ -47,7 +47,7 @@ export const SHELL_SECTIONS: readonly ShellSection[] = Object.freeze([
     },
 ])
 
-// Conditional rail item, shown only when service plugins are present.
+// Shown only when service plugins are present.
 export const PLUGINS_SECTION: ShellSection = Object.freeze({
     id: 'plugins',
     labelKey: 'layout.shell.plugins',
@@ -55,8 +55,7 @@ export const PLUGINS_SECTION: ShellSection = Object.freeze({
     routeName: 'plugins-overview',
 })
 
-// Sections in hotkey order: ctrl+N opens the Nth. Plugins takes the trailing
-// digit.
+// ctrl+N opens the Nth. Plugins takes the trailing digit.
 export const HOTKEY_SECTIONS: readonly ShellSection[] = Object.freeze([
     ...SHELL_SECTIONS,
     PLUGINS_SECTION,
@@ -67,9 +66,9 @@ export function sectionById(id: SectionId): ShellSection | undefined {
     return SHELL_SECTIONS.find((section) => section.id === id)
 }
 
-// Where the configured startup page lands in the shell. AppInfo's content moved
-// onto Home, and the home dashboard lives under Monitoring. Single source for
-// the `startup-page` route, the rail logo, and the boot redirect.
+// The enum names predate the shell: AppInfo's content is on Home and the home
+// dashboard is under Monitoring. Single source for the `startup-page` route, the
+// rail logo, and the boot redirect.
 export function startupRouteName(page: StartupPage): string {
     switch (page) {
         case StartupPage.Controls:

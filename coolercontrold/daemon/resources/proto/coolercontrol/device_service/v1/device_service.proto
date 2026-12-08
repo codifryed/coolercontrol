@@ -32,7 +32,7 @@ service DeviceService {
   rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
 
   // This is called and used by some devices to initialize hardware, before starting to send
-  // commands to it. It is also be called after resuming from sleep, as many firmwares are rest.
+  // commands to it. It is also called after resuming from sleep, as many firmwares are reset.
   rpc InitializeDevice(InitializeDeviceRequest) returns (InitializeDeviceResponse);
 
   // This is used to gracefully shutdown the device service.
@@ -41,7 +41,7 @@ service DeviceService {
   // Request the current status of all device channels for all devices. (temps, fan speeds, etc)
   rpc Status(StatusRequest) returns (StatusResponse);
 
-  // Reset the device channel to it's default state if applicable. (Auto)
+  // Reset the device channel to its default state if applicable. (Auto)
   rpc ResetChannel(ResetChannelRequest) returns (ResetChannelResponse);
 
   // Enable manual fan control. This is often used before enabling a Profile, as following this will

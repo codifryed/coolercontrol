@@ -33,7 +33,6 @@ use crate::setting::{
 const DEFAULT_CONFIG_FILE_BYTES: &[u8] = include_bytes!("../resources/config-default.toml");
 /// The `f_type` written by pre-4.4.0 daemons for the removed EMA Function type.
 const REMOVED_EMA_FUNCTION_TYPE: &str = "ExponentialMovingAvg";
-/// Top-level table mapping a system power profile name to the Mode UID to activate.
 const POWER_PROFILE_MODES_KEY: &str = "power_profile_modes";
 
 /// Settings tables in config.toml whose keys are device UIDs. Kept together so the UID
@@ -47,7 +46,6 @@ const UID_KEYED_TABLES: [&str; 4] = [
 ];
 
 pub struct Config {
-    /// `config.toml`, which every save goes through.
     file: StoreFile,
     /// `config-ui.json`, read at startup only: a client's read does not count, so a
     /// change on disk is refused until the restart that every UI reloads from.
@@ -61,8 +59,8 @@ pub struct Config {
 }
 
 impl Config {
-    /// Loads the configuration file data into memory. Every save, of this file and of the
-    /// stores built from `auto_backups()`, is backed up first when a backup is due.
+    /// Every save, of this file and of the stores built from `auto_backups()`, is backed up
+    /// first when a backup is due.
     pub async fn load_config_file(
         health: Rc<ConfigHealth>,
         backups: Rc<AutoBackups>,
@@ -114,7 +112,6 @@ impl Config {
             generation: Cell::new(0),
             health,
         };
-        // Prove every section is readable before handing the config out.
         config
             .check_readable()
             .await
@@ -124,8 +121,7 @@ impl Config {
         Ok(config)
     }
 
-    /// Reads only `settings.debug_logging` from the config file. It runs before logging is set
-    /// up, so any failure reads as off and the full load reports it.
+    /// Runs before logging is set up, so any failure reads as off and the full load reports it.
     pub async fn read_debug_logging_setting() -> bool {
         let Ok(content) = cc_fs::read_txt(crate::paths::config_file()).await else {
             return false;
@@ -144,8 +140,7 @@ impl Config {
             .unwrap_or(false)
     }
 
-    /// Runs every config getter to prove the parsed document is fully readable, and adds
-    /// the default profile and function where missing, which saves the file.
+    /// Also adds the default profile and function where missing, which saves the file.
     async fn check_readable(&self) -> Result<()> {
         self.check_parses()?;
         self.get_profiles().await?;
@@ -166,9 +161,8 @@ impl Config {
         Ok(())
     }
 
-    /// Validates that `content` parses as a fully readable `config.toml`, without
-    /// touching disk or creating a default file. Used to check backups and the
-    /// live config file.
+    /// Touches no disk and creates no default file. Used to check backups and the live config
+    /// file.
     pub fn validate_str(content: &str) -> Result<()> {
         let document = content
             .parse::<DocumentMut>()
@@ -194,8 +188,8 @@ impl Config {
             .with_context(|| format!("Reading configuration file {}", path.display()))
     }
 
-    /// Loads the default Config, for tests. A save lands in the per-process test sandbox, next
-    /// to the sandbox's own config files but never on them.
+    /// A save lands in the per-process test sandbox, next to the sandbox's own config files but
+    /// never on them.
     #[cfg(test)]
     pub fn init_default_config() -> Result<Self> {
         let path = crate::paths::config_dir().join("default-config.toml");
@@ -214,18 +208,15 @@ impl Config {
         })
     }
 
-    /// The config file problems found at startup.
     pub fn health(&self) -> &ConfigHealth {
         &self.health
     }
 
-    /// What backs the config up before a store's save, for the stores built on this
-    /// config. None in tests.
+    /// For the stores built on this config. None in tests.
     pub fn auto_backups(&self) -> Option<Rc<AutoBackups>> {
         self.file.backups()
     }
 
-    /// Swaps in the given health, for tests of what an invalid file switches off.
     #[cfg(test)]
     #[must_use]
     pub fn with_health(mut self, health: ConfigHealth) -> Self {
@@ -257,7 +248,6 @@ impl Config {
                 }
             })
     }
-    /// Saves any changes to the configuration file - preserving formatting and comments.
     /// Refused when the file changed on disk since it was loaded: see `StoreFile`.
     pub async fn save_config_file(&self) -> Result<()> {
         self.file.ensure_usable()?;
@@ -282,7 +272,7 @@ impl Config {
         match cc_fs::read_txt(path).await {
             Ok(contents) => self.ui_file.record_read(&contents),
             Err(err) if crate::config_health::is_not_found(&err) => self.ui_file.record_missing(),
-            // Left unread: saves go through unchecked, as before the guard.
+            // Left unread: saves go through unchecked.
             Err(err) => warn!("Reading UI configuration file {}: {err:#}", path.display()),
         }
     }
@@ -334,7 +324,6 @@ impl Config {
         }
     }
 
-    /// This adds a human-readable device list with UIDs to the config file
     pub fn create_device_list(&self, devices: &Rc<HashMap<UID, DeviceLock>>) {
         for (uid, device) in devices.iter() {
             Self::top_table(&mut self.document.borrow_mut(), "devices")[uid.as_str()] =
@@ -354,8 +343,6 @@ impl Config {
             .map(str::to_owned)
     }
 
-    /// Every name in the `devices` list. Used to seed name resolution at startup, where the
-    /// whole list is wanted at once rather than one lookup at a time.
     pub fn device_names(&self) -> Vec<(UID, String)> {
         let document = self.document.borrow();
         let Some(devices) = document.get("devices").and_then(Item::as_table) else {
@@ -367,8 +354,6 @@ impl Config {
             .collect()
     }
 
-    /// Moves LCD image settings off the single shared image file and onto per-channel paths.
-    ///
     /// Earlier daemons wrote every channel's image to one `lcd_image.png` (or `.gif`), so a
     /// second screen overwrote the first and both settings named the same file. Each channel
     /// still pointing at a shared file gets its own copy of it, leaving what every screen
@@ -407,7 +392,6 @@ impl Config {
         moved
     }
 
-    /// Every `device-settings` channel whose LCD image is one of the shared legacy files.
     fn channels_on_legacy_lcd_images(&self, legacy: &[String]) -> Vec<(String, String, String)> {
         let document = self.document.borrow();
         let Some(devices) = document.get("device-settings").and_then(Item::as_table) else {
@@ -437,8 +421,8 @@ impl Config {
         found
     }
 
-    /// Copies the shared image to its per-channel home. A destination that already exists is
-    /// left alone, so a re-run cannot overwrite an image the user has since replaced.
+    /// A destination that already exists is left alone, so a re-run cannot overwrite an image
+    /// the user has since replaced.
     async fn copy_legacy_lcd_image(source: &str, destination: &Path) -> Result<()> {
         if cc_fs::exists(destination) {
             return Ok(());
@@ -521,9 +505,8 @@ impl Config {
         rewrites
     }
 
-    /// Repoints `lcd.temp_source.device_uid` under every `device-settings` channel. An LCD on
-    /// one device can show another's temp, so the reference outlives that device's own key
-    /// rename.
+    /// An LCD on one device can show another's temp, so the reference outlives that device's
+    /// own key rename.
     fn repoint_lcd_temp_sources(doc: &mut DocumentMut, legacy: &str, current: &str) -> usize {
         let Some(device_settings) = doc.get_mut("device-settings").and_then(Item::as_table_mut)
         else {
@@ -548,13 +531,11 @@ impl Config {
         rewrites
     }
 
-    /// Rewrites a `temp_source.device_uid` in place when it points at `legacy`. Both tables
-    /// are taken as `TableLike` so an inline `temp_source` or a nested `lcd` both work.
+    /// Takes `TableLike` so an inline `temp_source` or a nested `lcd` both work.
     fn repoint_temp_source(table: &mut dyn TableLike, legacy: &str, current: &str) -> usize {
         Self::repoint_source(table, "temp_source", legacy, current)
     }
 
-    /// Rewrites the `device_uid` of the source stored under `key`, when it points at `legacy`.
     fn repoint_source(table: &mut dyn TableLike, key: &str, legacy: &str, current: &str) -> usize {
         let Some(source) = table.get_mut(key).and_then(Item::as_table_like_mut) else {
             return 0;
@@ -590,8 +571,8 @@ impl Config {
             Item::Value(Value::Boolean(Formatted::new(is_legacy690)));
     }
 
-    /// Returns the top-level table `key`, adding it when the file lacks it. Indexing a
-    /// missing key would create an inline table instead, which the getters do not read.
+    /// Indexing a missing key would create an inline table instead, which the getters do not
+    /// read.
     fn top_table<'a>(doc: &'a mut DocumentMut, key: &str) -> &'a mut Item {
         doc[key].or_insert(Item::Table(Table::new()))
     }
@@ -605,13 +586,12 @@ impl Config {
             SettingKind::Reset {
                 reset_to_default: true,
             } => {
-                *channel_setting = Item::None; // removes channel from settings
+                *channel_setting = Item::None;
             }
             SettingKind::Reset {
                 reset_to_default: false,
             } => {
-                // No-op marker; reachable only from external JSON. Do not touch the
-                // existing entry, since `false` carries no state to persist.
+                // Reachable only from external JSON; `false` carries no state to persist.
             }
             SettingKind::SpeedFixed { speed_fixed } => {
                 Self::set_setting_fixed_speed(channel_setting, *speed_fixed);
@@ -637,8 +617,6 @@ impl Config {
         }
     }
 
-    /// Persists an LCD shutdown setting for the given device and channel.
-    /// The image will be applied to the LCD when the daemon shuts down.
     pub fn set_lcd_shutdown_setting(
         &self,
         device_uid: &str,
@@ -654,7 +632,6 @@ impl Config {
         Self::set_setting_lcd(channel_setting, lcd);
     }
 
-    /// Returns all persisted LCD shutdown settings as `(device_uid, channel_name, LcdSettings)`.
     pub fn get_all_lcd_shutdown_settings(&self) -> Result<Vec<(UID, ChannelName, LcdSettings)>> {
         let mut results = Vec::new();
         // Use get() instead of [] to avoid a panic when the key is absent from the config.
@@ -684,7 +661,6 @@ impl Config {
         Ok(results)
     }
 
-    /// Removes the LCD shutdown setting for the given device and channel.
     pub fn remove_lcd_shutdown_setting(&self, device_uid: &str, channel_name: &str) {
         let mut doc = self.document.borrow_mut();
         // Use as_table_mut().get_mut() to avoid creating a spurious None entry when absent.
@@ -696,7 +672,7 @@ impl Config {
     }
 
     fn set_setting_fixed_speed(channel_setting: &mut Item, speed_fixed: u8) {
-        channel_setting["profile_uid"] = Item::None; // clear profile setting
+        channel_setting["profile_uid"] = Item::None;
         channel_setting["speed_fixed"] =
             Item::Value(Value::Integer(Formatted::new(i64::from(speed_fixed))));
     }
@@ -764,7 +740,7 @@ impl Config {
     }
 
     fn set_profile_uid(channel_setting: &mut Item, profile_uid: &UID) {
-        channel_setting["speed_fixed"] = Item::None; // clear fixed setting
+        channel_setting["speed_fixed"] = Item::None;
         channel_setting["profile_uid"] =
             Item::Value(Value::String(Formatted::new(profile_uid.clone())));
     }
@@ -786,10 +762,8 @@ impl Config {
         .into())
     }
 
-    /// Whether `set_device_setting` with this setting would change the saved settings.
     /// Re-applying an identical setting is not a change, so it must not deactivate a Mode.
-    /// Unreadable saved settings count as a change, which keeps the previous always-save
-    /// behavior.
+    /// Unreadable saved settings count as a change, so the setting is still saved.
     pub fn is_device_setting_changed(&self, device_uid: &str, setting: &Setting) -> bool {
         let saved_settings = match self.get_device_settings(device_uid) {
             Ok(saved_settings) => saved_settings,
@@ -813,8 +787,7 @@ impl Config {
         }
     }
 
-    /// Retrieves the device settings from the config file to our Setting model.
-    /// This has to be done defensively, as the user may change the config file.
+    /// Parsed defensively, as the user may change the config file.
     pub fn get_device_settings(&self, device_uid: &str) -> Result<Vec<Setting>> {
         let mut settings = Vec::new();
         let doc = self.document.borrow();
@@ -842,12 +815,10 @@ impl Config {
         Ok(settings)
     }
 
-    /// Determines the `SettingKind` from a parsed channel-setting TOML table.
-    ///
-    /// Returns `Ok(None)` (and logs at debug) if no kind-discriminating field is present so
-    /// the caller can skip the entry. When more than one is present (a malformed config), the
-    /// first detected wins by deliberate precedence: `SpeedFixed` -> `Profile` -> `Lighting`
-    /// -> `Lcd`. `Reset` is omitted because it is never persisted to the config.
+    /// Returns `Ok(None)` if no kind-discriminating field is present so the caller can skip the
+    /// entry. When more than one is present (a malformed config), the first detected wins by
+    /// deliberate precedence: `SpeedFixed` -> `Profile` -> `Lighting` -> `Lcd`. `Reset` is
+    /// omitted because it is never persisted to the config.
     fn resolve_setting_kind(
         device_uid: &str,
         channel_name: &str,
@@ -1277,22 +1248,6 @@ impl Config {
         Ok(lcd)
     }
 
-    // deprecated
-    // fn get_pwm_mode(_setting_table: &Table) -> Result<Option<u8>> {
-    // let pwm_mode = if let Some(value) = setting_table.get("pwm_mode") {
-    //     let p_mode: u8 = value
-    //         .as_integer()
-    //         .with_context(|| "pwm_mode should be an integer")?
-    //         .try_into()
-    //         .ok()
-    //         .with_context(|| "pwm_mode should be a value between 0-2")?;
-    //     Some(p_mode.clamp(0, 2))
-    // } else {
-    //     None
-    // };
-    // Ok(pwm_mode)
-    // }
-
     fn get_profile_uid(setting_table: &Table) -> Result<Option<String>> {
         let profile_uid = if let Some(value) = setting_table.get("profile_uid") {
             let p_uid = value
@@ -1306,7 +1261,6 @@ impl Config {
         Ok(profile_uid)
     }
 
-    /// The configured poll rate, or the default 1.0 when the settings can't be read.
     pub fn poll_rate_or_default(&self) -> f64 {
         self.get_settings().map_or_else(
             |err| {
@@ -1317,7 +1271,6 @@ impl Config {
         )
     }
 
-    /// Returns `CoolerControl` general settings
     #[allow(
         clippy::cast_sign_loss,
         clippy::cast_possible_truncation,
@@ -1544,8 +1497,6 @@ impl Config {
         }
     }
 
-    /// Reads the power profile to Mode mapping.
-    ///
     /// Absent, malformed, and empty all mean "no mapping", since an unmapped system must simply
     /// never switch Modes rather than fail to start.
     pub fn get_power_profile_modes(&self) -> HashMap<String, UID> {
@@ -1574,8 +1525,8 @@ impl Config {
         modes
     }
 
-    /// Replaces the power profile to Mode mapping. An empty map clears the table entirely so a
-    /// cleared mapping does not leave a stale section behind.
+    /// An empty map clears the table entirely so a cleared mapping does not leave a stale section
+    /// behind.
     pub fn set_power_profile_modes(&self, modes: &HashMap<String, UID>) {
         debug_assert!(
             modes.keys().all(|profile| profile.trim().is_empty().not()),
@@ -1606,7 +1557,6 @@ impl Config {
         );
     }
 
-    /// Sets `CoolerControl` settings
     #[allow(clippy::cast_possible_wrap)]
     pub fn set_settings(&self, cc_settings: &CoolerControlSettings) {
         let mut doc = self.document.borrow_mut();
@@ -1682,7 +1632,6 @@ impl Config {
             Item::Value(Value::Boolean(Formatted::new(cc_settings.debug_logging)));
     }
 
-    /// Returns the list of disabled plugin IDs from config.
     pub fn get_disabled_plugins(&self) -> Vec<String> {
         let doc = self.document.borrow();
         let Some(settings) = doc.get("settings") else {
@@ -1702,7 +1651,6 @@ impl Config {
             .collect()
     }
 
-    /// Persists the list of disabled plugin IDs to config.
     pub fn set_disabled_plugins(&self, plugin_ids: &[String]) {
         let mut doc = self.document.borrow_mut();
         let base_settings = doc["settings"].or_insert(Item::Table(Table::new()));
@@ -1717,9 +1665,8 @@ impl Config {
         }
     }
 
-    /// This gets the `CoolerControl` settings for specific devices
-    /// This differs from Device Settings, in that these settings are applied in `CoolerControl`,
-    /// and not on the devices themselves.
+    /// Unlike Device Settings, these are applied in `CoolerControl`, not on the devices
+    /// themselves.
     #[allow(clippy::too_many_lines)]
     pub fn get_cc_settings_for_device(&self, device_uid: &str) -> Result<Option<CCDeviceSettings>> {
         let doc = self.document.borrow();
@@ -1842,7 +1789,6 @@ impl Config {
                     );
                 }
             }
-            // IF channel_settings is not present, see if disable_channels is present and convert it to the new model
             if channel_settings.is_empty() {
                 for channel_name in disable_channels {
                     channel_settings.insert(
@@ -1915,7 +1861,7 @@ impl Config {
         device_settings_table["channel_settings"] = channel_settings_table;
     }
 
-    /// Writes only the extensions that differ from their defaults, dropping an empty table.
+    /// Defaults are left out to keep config.toml tidy.
     fn set_device_extensions(device_settings_table: &mut Item, extensions: &DeviceExtensions) {
         let mut has_device_extension_setting = false;
         device_settings_table["extensions"]["direct_access"] = if extensions.direct_access {
@@ -1942,24 +1888,16 @@ impl Config {
         }
     }
 
-    /*
-     *
-     * PROFILES
-     *
-     */
-
-    /// Loads the current Profile array from the config file.
-    /// If there are none setup yet, it returns the initial default Profile,
-    /// which should always be present.
+    /// The default Profile must always be present, so it is added and saved when missing.
     pub async fn get_profiles(&self) -> Result<Vec<Profile>> {
         let mut profiles = self.get_current_profiles()?;
         if profiles.iter().any(|p| p.uid == *DEFAULT_PROFILE_UID).not() {
-            // Default Profile not found, probably the first time loading
             profiles.push(Profile::default());
             self.set_profile(Profile::default())?;
             self.save_config_file().await?;
         } else {
-            // Migrate legacy default profile name to the user-facing "Unmanaged" label.
+            // Renamed in memory only, for downgrade compatibility: older releases expect the old
+            // name.
             profiles
                 .iter_mut()
                 .filter(|p| p.uid == *DEFAULT_PROFILE_UID && p.name == *"Default Profile")
@@ -2055,8 +1993,6 @@ impl Config {
         })
     }
 
-    /// Sets the order of stored profiles to that of the order of the give vector of profiles.
-    /// It uses the UID to match and reuses the existing stored profiles.
     pub fn set_profiles_order(&self, profiles_ordered: &[Profile]) -> Result<()> {
         let mut new_profiles_array_item = Item::ArrayOfTables(ArrayOfTables::new());
         if let Some(profiles_item) = self.document.borrow().get("profiles") {
@@ -2084,7 +2020,6 @@ impl Config {
         Ok(())
     }
 
-    /// Sets the given new Profile
     pub fn set_profile(&self, profile: Profile) -> Result<()> {
         let mut doc = self.document.borrow_mut();
         let profiles_array = doc["profiles"]
@@ -2165,7 +2100,6 @@ impl Config {
         .into())
     }
 
-    /// Consumes the Profile and returns a new Profile Table
     fn create_profile_table_from(profile: Profile) -> Table {
         let mut new_profile = Table::new();
         Self::add_profile_properties_to_profile_table(profile, &mut new_profile);
@@ -2187,8 +2121,8 @@ impl Config {
         Self::add_profile_kind_to_profile_table(kind, profile_table);
     }
 
-    /// Writes the type-specific Profile fields. Every such key is cleared first so that changing a
-    /// Profile's type on re-save cannot leave a stale key from the previous type behind.
+    /// Every type-specific key is cleared first so that changing a Profile's type on re-save
+    /// cannot leave a stale key from the previous type behind.
     fn add_profile_kind_to_profile_table(kind: ProfileKind, profile_table: &mut Table) {
         for key in [
             "speed_fixed",
@@ -2288,15 +2222,7 @@ impl Config {
         Item::Value(Value::Array(array))
     }
 
-    /*
-     *
-     * FUNCTIONS
-     *
-     */
-
-    /// Loads the current Function array from the config file.
-    /// If none are set, it returns the initial default Function,
-    /// which should always be present.
+    /// The default Function must always be present, so it is added and saved when missing.
     pub async fn get_functions(&self) -> Result<Vec<Function>> {
         let mut functions = self.get_current_functions()?;
         if functions
@@ -2304,12 +2230,12 @@ impl Config {
             .any(|f| f.uid == *DEFAULT_FUNCTION_UID)
             .not()
         {
-            // Default Function not found, probably the first time loading
             functions.push(Function::default());
             self.set_function(Function::default())?;
             self.save_config_file().await?;
         } else {
-            // update original default function name
+            // Renamed in memory only, for downgrade compatibility: older releases expect the old
+            // name.
             functions
                 .iter_mut()
                 .filter(|f| f.uid == *DEFAULT_FUNCTION_UID && f.name == *"Identity")
@@ -2318,16 +2244,14 @@ impl Config {
         Ok(functions)
     }
 
-    /// Retrieves the function if present in the config.
-    /// This differs from `get_function` in that it should only be used when a specific function
-    /// is needed and additionally requires a non-async function.
+    /// For callers that need one Function from a non-async context.
     pub fn get_function(&self, function_uid: &FunctionUID) -> Result<Function> {
         self.get_current_functions()?
             .into_iter()
             .find_map(|mut f| {
                 if &f.uid == function_uid {
                     if f.uid == *DEFAULT_FUNCTION_UID && &f.name == "Identity" {
-                        // update original default function name
+                        // Renamed in memory only, for downgrade compatibility.
                         f.name = "Default Function".to_string();
                     }
                     Some(f)
@@ -2338,11 +2262,10 @@ impl Config {
             .ok_or(anyhow!("Function not found"))
     }
 
-    /// Logs a one-time warning for each Function converted from the removed
-    /// `ExponentialMovingAvg` type. Called once at startup so the per-channel config reads do
-    /// not spam the log; the conversion itself happens silently at parse time and persists
-    /// whenever the config is next saved. Inspects the raw document because parsed Functions
-    /// are already converted to Identity.
+    /// Called once at startup so the per-channel config reads do not spam the log; the
+    /// conversion itself happens silently at parse time and persists whenever the config is
+    /// next saved. Inspects the raw document because parsed Functions are already converted
+    /// to Identity.
     pub fn log_converted_function_warnings(&self) {
         let document = self.document.borrow();
         let Some(functions_item) = document.get("functions") else {
@@ -2463,15 +2386,14 @@ impl Config {
                 } else {
                     0
                 };
-                // sanity checks for user input values:
                 if duty_minimum >= duty_maximum && duty_maximum != 0 {
-                    // if not fixed step size, set reasonable default
+                    // A maximum of 0 means a fixed step; any other is at least the minimum.
                     duty_maximum = duty_minimum;
                 }
                 if step_size_min_decreasing >= step_size_max_decreasing
                     && step_size_max_decreasing != 0
                 {
-                    // if not fixed step size, set reasonable default
+                    // A maximum of 0 means a fixed step; any other is at least the minimum.
                     step_size_max_decreasing = step_size_min_decreasing;
                 }
                 let response_delay = if let Some(delay_value) = function_table.get("response_delay")
@@ -2546,8 +2468,6 @@ impl Config {
         Ok(functions)
     }
 
-    /// Sets the order of stored functions to that of the order of the given vector of functions.
-    /// It uses the UID to match and reuses the existing stored functions.
     pub fn set_functions_order(&self, functions_ordered: &[Function]) -> Result<()> {
         let mut new_functions_array_item = Item::ArrayOfTables(ArrayOfTables::new());
         if let Some(functions_item) = self.document.borrow().get("functions") {
@@ -2578,7 +2498,6 @@ impl Config {
         Ok(())
     }
 
-    /// Sets the given new Function
     pub fn set_function(&self, function: Function) -> Result<()> {
         let mut doc = self.document.borrow_mut();
         let functions_array = doc["functions"]
@@ -2662,7 +2581,6 @@ impl Config {
         .into())
     }
 
-    /// Consumes the Function and returns a new Function Table
     fn create_function_table_from(function: Function) -> Table {
         let mut new_function = Table::new();
         Self::add_function_properties_to_function_table(function, &mut new_function);
@@ -2670,7 +2588,6 @@ impl Config {
     }
 
     fn add_function_properties_to_function_table(function: Function, function_table: &mut Table) {
-        // Extract the variant-specific values before any field is moved out of `function`.
         let f_type = function.f_type();
         let response_delay = function.response_delay();
         let deviance = function.deviance();
@@ -2717,12 +2634,6 @@ impl Config {
         )));
     }
 
-    /*
-     *
-     * Custom Sensors
-     *
-     */
-
     pub fn get_custom_sensors(&self) -> Result<Vec<CustomSensor>> {
         let mut custom_sensors = Vec::new();
         if let Some(custom_sensors_item) = self.document.borrow().get("custom_sensors") {
@@ -2746,10 +2657,9 @@ impl Config {
         Ok(custom_sensors)
     }
 
-    /// Parses one persisted custom-sensor table, dispatching on the `cs_type` discriminator
-    /// so only the active variant's fields are read. The single-source cardinality for
-    /// `Offset`/`TimeAverage`/`ExponentialMovingAvg` is checked here because a hand-edited
-    /// config could violate what the API boundary enforces for live requests.
+    /// The single-source cardinality for `Offset`/`TimeAverage`/`ExponentialMovingAvg` is
+    /// checked here because a hand-edited config could violate what the API boundary enforces
+    /// for live requests.
     fn parse_custom_sensor(c_sensor_table: &Table) -> Result<CustomSensor> {
         let id = c_sensor_table
             .get("id")
@@ -2832,8 +2742,7 @@ impl Config {
         Ok(Path::new(file_path_str).to_path_buf())
     }
 
-    /// Parses the `sources` array. Any length is accepted here; per-variant cardinality is
-    /// applied by callers (`parse_single_source` for the single-source variants). Each source
+    /// Any length is accepted here; per-variant cardinality is applied by callers. Each source
     /// must sit under the key of the sensor's metric and no other.
     fn parse_custom_sensor_sources(
         c_sensor_table: &Table,
@@ -2866,8 +2775,6 @@ impl Config {
         Ok(sources)
     }
 
-    /// Reads one source's device uid and name from the key of the sensor's metric:
-    /// `temp_source` for temperature, `channel_source` otherwise.
     fn parse_custom_sensor_source(
         source_table: &Table,
         metric: CustomSensorMetric,
@@ -2905,8 +2812,6 @@ impl Config {
         Ok((device_uid, channel_name))
     }
 
-    /// Parses `sources` and enforces exactly one element, for the variants derived from a
-    /// single source.
     fn parse_single_source(
         c_sensor_table: &Table,
         metric: CustomSensorMetric,
@@ -2922,7 +2827,6 @@ impl Config {
         Ok(sources)
     }
 
-    /// Sets the given new Custom Sensor
     pub fn set_custom_sensor(&self, custom_sensor: CustomSensor) -> Result<()> {
         let mut doc = self.document.borrow_mut();
         let cs_array = doc["custom_sensors"]
@@ -2985,9 +2889,7 @@ impl Config {
         }
     }
 
-    /// Consumes the `CustomSensor` and returns a new `CustomSensor` Table
-    /// Parses the optional `offset` field from a custom-sensor table: a whole number, as
-    /// daemons before the scale wrote it, or a decimal. Clamps to the metric's limit.
+    /// The `offset` is a whole number, as daemons before the scale wrote it, or a decimal.
     fn parse_custom_sensor_offset(
         c_sensor_table: &Table,
         metric: CustomSensorMetric,
@@ -3013,16 +2915,15 @@ impl Config {
         Ok(Scale::try_from(scale)?)
     }
 
-    /// A TOML float or integer as `f64`. Values this large are refused by their range checks.
+    /// Integers too large for `f64` are refused by their range checks.
     #[allow(clippy::cast_precision_loss)]
     fn toml_number(item: &Item) -> Option<f64> {
         item.as_float()
             .or_else(|| item.as_integer().map(|integer| integer as f64))
     }
 
-    /// Parses the optional `time_window_seconds` field from a custom-sensor table. Clamps to the
-    /// allowed `1..=300` range; the API layer rejects values outside that range so any clamping
-    /// here is purely defensive against hand-edited configs.
+    /// The API layer rejects values outside `1..=300`, so the clamp is purely defensive against
+    /// hand-edited configs.
     fn parse_time_window_seconds(c_sensor_table: &Table) -> Result<Option<u16>> {
         let Some(window_value) = c_sensor_table.get("time_window_seconds") else {
             return Ok(None);
@@ -3046,8 +2947,7 @@ impl Config {
     }
 
     /// Scrubs every variant-specific key so a variant change on update (e.g. a File sensor
-    /// re-saved as Mix) cannot leave a stale field behind, then writes the metric. The
-    /// active variant rewrites only the keys it owns.
+    /// re-saved as Mix) cannot leave a stale field behind.
     fn reset_custom_sensor_keys(cs_table: &mut Table, metric: CustomSensorMetric) {
         for key in [
             "metric",
@@ -3129,7 +3029,6 @@ impl Config {
         }
     }
 
-    /// The stored `offset`: a decimal, or the whole number older daemons require.
     // DOWNGRADE-COMPAT(added 5.1.0, remove 5.3.0): 5.0.x reads `offset` as a whole number
     // from -100 to 100 and knows no `scale`. It gets one only where it computes the same
     // value. Any other sensor gets a decimal, which 5.0.x refuses to load instead of running
@@ -3183,7 +3082,6 @@ impl Config {
     }
 }
 
-/// Reads `trusted_proxies`, skipping non-string entries. An absent key means none.
 fn read_trusted_proxies(settings: &Table) -> Result<Vec<String>> {
     let Some(value) = settings.get("trusted_proxies") else {
         return Ok(Vec::new());
@@ -3204,7 +3102,6 @@ fn read_trusted_proxies(settings: &Table) -> Result<Vec<String>> {
     Ok(trusted_proxies)
 }
 
-/// Entries trimmed, with blank ones dropped, as config.toml stores them.
 fn trimmed_entries<'a>(entries: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     entries
         .into_iter()
@@ -3221,7 +3118,7 @@ fn debug_assert_trimmed_entries(entries: &[String]) {
     }
 }
 
-/// Writes `trusted_proxies`, removing the key when there are none so no stale list remains.
+/// The key is removed when there are none so no stale list remains.
 fn write_trusted_proxies(base_settings: &mut Item, trusted_proxies: &[String]) {
     if trusted_proxies.is_empty() {
         if let Some(table) = base_settings.as_table_mut() {
@@ -3259,8 +3156,6 @@ mod tests {
     #[test]
     #[serial]
     fn save_config_file_bumps_generation() {
-        // Goal: consumers cache config-derived views keyed on the generation,
-        // so every save must move it.
         cc_fs::test_runtime(async {
             let config = Config::init_default_config().unwrap();
             let before = config.generation();
@@ -3286,9 +3181,7 @@ mod tests {
     #[test]
     #[serial]
     fn unknown_profiles_are_the_clients_mistake() {
-        // Goal: a request naming a Profile that is not stored answers 404 or 400, not 500.
-        // Method: update, delete and order unknown UIDs on the default config, which holds
-        // only the default Profile, and check the variant the API maps to a status.
+        // The API maps these variants to 404 or 400, not 500.
         let config = Config::init_default_config().unwrap();
         let unknown = Profile {
             uid: "unknown".to_string(),
@@ -3298,9 +3191,7 @@ mod tests {
         assert!(is_not_found(config.delete_profile(&unknown.uid)));
         assert!(is_user_error(config.set_profiles_order(&[])));
         assert!(is_user_error(config.set_profiles_order(&[unknown])));
-        // The stored order itself still saves.
         assert!(config.set_profiles_order(&[Profile::default()]).is_ok());
-        // Creating a UID that is already stored is the client's mistake too.
         let created = Profile {
             uid: "created".to_string(),
             ..Profile::default()
@@ -3312,9 +3203,6 @@ mod tests {
     #[test]
     #[serial]
     fn unknown_functions_are_the_clients_mistake() {
-        // Goal: as for Profiles, a request naming a Function that is not stored answers 404
-        // or 400. Method: the same calls on the default config, which holds only the default
-        // Function.
         let config = Config::init_default_config().unwrap();
         let unknown = Function {
             uid: "unknown".to_string(),
@@ -3336,8 +3224,6 @@ mod tests {
     #[test]
     #[serial]
     fn device_name_resolves_only_listed_devices() {
-        // Goal: the `devices` list is the name source for devices no longer
-        // detected, so a listed UID resolves and an unknown UID stays None.
         let document = "[devices]\nuid1 = \"NZXT Kraken\"\n"
             .parse::<DocumentMut>()
             .unwrap();
@@ -3360,10 +3246,9 @@ mod tests {
 
     #[test]
     fn device_list_writes_control_chars_as_toml_1_0_escapes() {
-        // Goal: a saved config must still load in older daemons, whose toml_edit reads TOML 1.0
-        // only. TOML 1.1 added the `\e` and `\xHH` escapes, so a control character in a
-        // hardware-reported name must still be written as a 1.0 `\uXXXX` escape. Method: list a
-        // device whose name holds ESC and DEL, check the written line, then parse it back.
+        // A saved config must still load in older daemons, whose toml_edit reads TOML 1.0 only.
+        // TOML 1.1 added the `\e` and `\xHH` escapes, so a control character in a
+        // hardware-reported name must still be written as a 1.0 `\uXXXX` escape.
         let name = "Fan\u{1b}[0m Hub\u{7f}";
         let info = DeviceInfo::default();
         let device = Device::new(
@@ -3399,15 +3284,12 @@ mod tests {
 
     #[test]
     fn poll_rate_or_default_reads_the_configured_rate() {
-        // Goal: a readable poll rate is returned as configured. Method: a document that sets it.
         let config = config_from("[settings]\npoll_rate = 2.5\n");
         assert_eq!(config.poll_rate_or_default(), 2.5);
     }
 
     #[test]
     fn poll_rate_or_default_falls_back_when_settings_are_unreadable() {
-        // Goal: unreadable settings fall back to the default rate instead of failing. Method: a
-        // document whose poll rate has the wrong type.
         let config = config_from("[settings]\npoll_rate = \"fast\"\n");
         assert!(config.get_settings().is_err());
         assert_eq!(config.poll_rate_or_default(), 1.0);
@@ -3417,9 +3299,6 @@ mod tests {
     const CURRENT_UID: &str = "67ada747f6820bb2e4a9b5b639657e0971998a6f5ca5f50480ecf36b46c7ec29";
     const OTHER_UID: &str = "4350edabc2d968f414830277d0062764b9ad664d481e517c1fe47019b750ce7b";
 
-    /// Goal: `per_thread_freq` survives a save and a load, is only written when on, and reads as
-    /// off when absent. Method: save device settings with it on, read them back, then save them
-    /// with it off, and read a document whose extensions never had it.
     #[test]
     fn per_thread_freq_is_written_only_when_on() {
         let config = config_from("");
@@ -3480,9 +3359,6 @@ mod tests {
         let _ = cc_fs::remove_dir_all(paths::lcd_image_dir()).await;
     }
 
-    /// Goal: a hand-edited mapping table must load, and anything unusable in it must be skipped
-    /// rather than break startup, since an unmapped system simply never switches Modes.
-    /// Methodology: parse a table holding a good entry, a non-string, and an empty value.
     #[test]
     fn power_profile_modes_skip_unusable_entries() {
         let config = config_from(
@@ -3500,8 +3376,6 @@ mod tests {
         assert_eq!(modes.len(), 1);
     }
 
-    /// Goal: an absent table is the default and must read as no mapping.
-    /// Methodology: read from a config that has never had the section.
     #[test]
     fn power_profile_modes_absent_table_is_empty() {
         let config = config_from("[settings]\napply_on_boot = true\n");
@@ -3509,9 +3383,6 @@ mod tests {
         assert!(config.get_power_profile_modes().is_empty());
     }
 
-    /// Goal: a written mapping must read back identically, and clearing it must remove the
-    /// section rather than leave a stale one behind.
-    /// Methodology: write, read back, then write an empty map and confirm the key is gone.
     #[test]
     fn power_profile_modes_round_trip_and_clear() {
         let config = config_from("[settings]\n");
@@ -3535,9 +3406,6 @@ mod tests {
         );
     }
 
-    /// Goal: removing one profile from the mapping must not leave the old entry behind, since
-    /// the table is rebuilt rather than merged.
-    /// Methodology: write two profiles, then write only one.
     #[test]
     fn power_profile_modes_drop_removed_profiles() {
         let config = config_from("[settings]\n");
@@ -3556,7 +3424,7 @@ mod tests {
         assert_eq!(modes.get("performance"), None);
     }
 
-    /// Mirrors the reporter's config: a per-device settings table, a Graph profile bound
+    /// Mirrors the #599 reporter's config: a per-device settings table, a Graph profile bound
     /// to the drive's temp, and a Mix custom sensor listing it as a source.
     fn migration_document() -> String {
         format!(
@@ -3573,9 +3441,8 @@ mod tests {
         )
     }
 
-    // Goal: the whole point of the migration. Settings keyed by the old path-derived UID,
-    // plus every cross-entity temp_source reference, move to the wwid-derived UID in one
-    // pass. Method: build the reporter's config shape and assert all three sites moved.
+    // Settings keyed by the old path-derived UID, plus every cross-entity temp_source reference,
+    // move to the wwid-derived UID in one pass.
     #[test]
     fn migrate_device_uid_moves_settings_and_temp_sources() {
         let config = config_from(&migration_document());
@@ -3593,8 +3460,8 @@ mod tests {
         assert_eq!(doc.matches(CURRENT_UID).count(), 3);
     }
 
-    // Goal: a non-temperature custom sensor keeps its source across the migration. Its
-    // source sits under `channel_source`, which the temp_source repoint does not see.
+    // A non-temperature sensor's source sits under `channel_source`, which the temp_source
+    // repoint does not see.
     #[test]
     fn migrate_device_uid_repoints_custom_sensor_channel_sources() {
         let document = format!(
@@ -3617,8 +3484,8 @@ mod tests {
         assert_eq!(doc.matches(OTHER_UID).count(), 1);
     }
 
-    // Goal: an LCD on a DIFFERENT device showing the migrated drive's temp keeps working.
-    // That reference does not move with the drive's own entry, so it needs its own repoint.
+    // An LCD temp_source on another device does not move with the drive's own entry, so it
+    // needs its own repoint.
     #[test]
     fn migrate_device_uid_repoints_lcd_temp_source_on_another_device() {
         let document = format!(
@@ -3640,7 +3507,6 @@ mod tests {
         );
     }
 
-    // Goal: negative space. Migrating one drive must not retarget an unrelated screen.
     #[test]
     fn migrate_device_uid_leaves_unrelated_lcd_temp_source_alone() {
         let document = format!(
@@ -3656,8 +3522,6 @@ mod tests {
         assert!(doc.contains(CURRENT_UID).not());
     }
 
-    // Goal: negative space. Other devices must be untouched, or a migration for one drive
-    // would corrupt every other device's references.
     #[test]
     fn migrate_device_uid_leaves_other_devices_alone() {
         let config = config_from(&migration_document());
@@ -3669,8 +3533,6 @@ mod tests {
         assert_eq!(doc.matches(OTHER_UID).count(), 2, "table key + its profile");
     }
 
-    // Goal: never clobber real settings. If the user already has settings under the new
-    // UID, merging would silently pick a winner, so the table entry is left alone.
     #[test]
     fn migrate_device_uid_does_not_clobber_an_existing_entry() {
         let document = format!(
@@ -3690,8 +3552,8 @@ mod tests {
         );
     }
 
-    // Goal: the migration re-runs on every boot until the config is saved, so a second
-    // pass must be a no-op rather than double-applying or erroring.
+    // The migration re-runs on every boot until the config is saved, so a second pass must be a
+    // no-op.
     #[test]
     fn migrate_device_uid_is_idempotent() {
         let config = config_from(&migration_document());
@@ -3703,8 +3565,8 @@ mod tests {
         assert_eq!(second, 0);
     }
 
-    // Goal: a config with none of the UID-keyed tables present (a fresh install) must not
-    // panic when the migration runs during first-boot device detection.
+    // A fresh install has none of the UID-keyed tables when the migration runs during
+    // first-boot device detection.
     #[test]
     fn migrate_device_uid_on_empty_config_is_a_noop() {
         let config = config_from("[devices]\n");
@@ -3714,8 +3576,6 @@ mod tests {
         assert_eq!(rewrites, 0);
     }
 
-    /// Goal: the migration's whole point. Two channels sharing one legacy image file each
-    /// end up with their own copy, and the config names the new files.
     #[test]
     #[serial]
     fn migrate_lcd_images_gives_each_channel_its_own_file() {
@@ -3752,8 +3612,8 @@ mod tests {
         });
     }
 
-    /// Goal: the migration re-runs on every boot until the config is saved, and must not
-    /// overwrite an image the user has replaced since the first pass.
+    /// The migration re-runs on every boot until the config is saved, and must not overwrite an
+    /// image the user has replaced since the first pass.
     #[test]
     #[serial]
     fn migrate_lcd_images_is_idempotent_and_keeps_a_newer_image() {
@@ -3787,8 +3647,6 @@ mod tests {
         });
     }
 
-    /// Goal: negative space. Settings already on per-channel paths, and non-LCD settings,
-    /// must be left completely alone.
     #[test]
     #[serial]
     fn migrate_lcd_images_leaves_current_settings_alone() {
@@ -3809,8 +3667,6 @@ mod tests {
         });
     }
 
-    // Goal: trusted proxies read back as written, trimmed, with blank and non-string entries
-    // dropped, and an absent key means none.
     #[test]
     fn trusted_proxies_are_read_from_settings() {
         let settings = config_from("[settings]\n").get_settings().unwrap();
@@ -3821,8 +3677,6 @@ mod tests {
         assert_eq!(settings.trusted_proxies, ["127.0.0.1", "10.0.0.0/8"]);
     }
 
-    // Goal: trusted proxies survive a write and read, and clearing them removes the key
-    // rather than leaving the old list in the file.
     #[test]
     fn trusted_proxies_round_trip_and_clear() {
         let config = config_from("[settings]\n");
@@ -3841,8 +3695,6 @@ mod tests {
             .is_none());
     }
 
-    // Goal: the device listener is off unless the config turns it on, and an
-    // explicit value is kept either way.
     #[test]
     fn device_listener_is_disabled_unless_set() {
         for (document, expected) in [
@@ -3855,8 +3707,6 @@ mod tests {
         }
     }
 
-    // Goal: debug logging is off unless the config turns it on, and a non-boolean
-    // value is a config error rather than a silent default.
     #[test]
     fn debug_logging_is_disabled_unless_set() {
         for (document, expected) in [
@@ -3871,8 +3721,7 @@ mod tests {
         assert!(invalid.get_settings().is_err());
     }
 
-    // Goal: the pre-logging read of `debug_logging` agrees with the full settings read,
-    // and anything unreadable counts as off since no logger exists yet to report it.
+    // Anything unreadable counts as off since no logger exists yet to report it.
     #[test]
     fn debug_logging_early_read_matches_full_read() {
         for (document, expected) in [
@@ -3897,9 +3746,6 @@ mod tests {
         }
     }
 
-    // Goal: a saved `debug_logging` is what both readers see afterwards, so the UI toggle
-    // takes effect on the next start. Methodology: write via set_settings, then read back
-    // through get_settings and the early reader on the serialized document.
     #[test]
     fn debug_logging_round_trips_through_set_settings() {
         for enabled in [true, false] {
@@ -3913,8 +3759,7 @@ mod tests {
         }
     }
 
-    // Goal: the startup delay accepts the full documented range and clamps
-    // anything past it, so a hand-edited config cannot stall the daemon forever.
+    // The clamp keeps a hand-edited config from stalling the daemon forever.
     #[test]
     fn startup_delay_clamps_to_max() {
         let max_written = i64::from(crate::setting::STARTUP_DELAY_SECONDS_MAX);
@@ -3951,10 +3796,8 @@ mod tests {
         }
     }
 
-    /// Goal: a config.toml without the default profile or function is valid, since the
-    /// load adds them, and judging it saves nothing. Method: validate the default file
-    /// with its profiles and functions cut out, then load it from disk and check both
-    /// defaults are there.
+    /// A config.toml without the default profile or function is valid, since the load adds
+    /// them, and judging it saves nothing.
     #[test]
     fn config_without_defaults_is_valid() {
         let mut document = String::from_utf8(super::DEFAULT_CONFIG_FILE_BYTES.to_vec())
@@ -3967,7 +3810,6 @@ mod tests {
         assert!(trimmed.contains("[[profiles]]").not());
         assert!(trimmed.contains("[[functions]]").not());
         Config::validate_str(&trimmed).unwrap();
-        // A profile that cannot be read still fails.
         let unreadable = format!("{trimmed}\n[[profiles]]\nname = \"no uid\"\n");
         assert!(Config::validate_str(&unreadable).is_err());
 
@@ -3990,9 +3832,6 @@ mod tests {
         });
     }
 
-    /// Goal: a hand-edited non-string `member_profile_uids` entry makes the file invalid, so
-    /// the daemon enters safe mode instead of panicking. Method: append a Mix profile whose
-    /// member list holds an integer, and a valid one, then validate each.
     #[test]
     fn validate_str_rejects_non_string_member_profile_uid() {
         let default_content = String::from_utf8(super::DEFAULT_CONFIG_FILE_BYTES.to_vec()).unwrap();
@@ -4006,10 +3845,7 @@ mod tests {
         assert!(Config::validate_str(&mix_profile("[1]")).is_err());
     }
 
-    /// Goal: a Graph profile with an empty `speed_profile` makes the file invalid, as the
-    /// REST API already refuses it, while a stale empty key on another profile type stays
-    /// valid. Method: append a Graph and a Fixed profile with `speed_profile = []`, and a
-    /// Graph profile with one point, then validate each.
+    /// The REST API refuses an empty Graph curve too. Other types ignore a stale empty key.
     #[test]
     fn validate_str_rejects_empty_graph_speed_profile() {
         let default_content = String::from_utf8(super::DEFAULT_CONFIG_FILE_BYTES.to_vec()).unwrap();
@@ -4024,10 +3860,8 @@ mod tests {
         assert!(Config::validate_str(&profile("Graph", "[]")).is_err());
     }
 
-    /// Goal: config.toml edited by hand while the daemon runs is never overwritten by
-    /// a save, though the daemon's own writes during the load, such as adding the
-    /// default profile, are not mistaken for an edit. Method: load a file without a
-    /// default profile, save a change, edit the file, then save another change.
+    /// The daemon's own writes during the load, such as adding the default profile, must not be
+    /// mistaken for a hand edit.
     #[test]
     fn save_keeps_a_hand_edit_made_while_running() {
         cc_fs::test_runtime(async {
@@ -4068,11 +3902,8 @@ mod tests {
         });
     }
 
-    /// Goal: a config.toml missing a top-level table never panics. Without `[settings]` it
-    /// is invalid; without any other table it is valid, reads as empty there, and takes
-    /// writes that survive a save. Method: cut each table out of the default file, and try
-    /// a file with only `[settings]`; validate and load each, write to every table, save,
-    /// load again and read the values back.
+    /// Without `[settings]` the file is invalid; without any other top-level table it is valid
+    /// and reads as empty there.
     #[test]
     fn config_without_top_level_tables_is_valid() {
         let default_content = String::from_utf8(super::DEFAULT_CONFIG_FILE_BYTES.to_vec()).unwrap();
@@ -4136,9 +3967,6 @@ mod tests {
         }
     }
 
-    /// Goal: a config.toml that cannot be read or parsed is never overwritten. Method: load
-    /// invalid UTF-8 and check the read fails; load junk text and check it comes back as it
-    /// is and fails validation. Both files must be byte-identical afterwards.
     #[test]
     fn invalid_config_file_is_kept() {
         cc_fs::test_runtime(async {
@@ -4163,9 +3991,6 @@ mod tests {
         });
     }
 
-    /// Goal: an invalid config.toml is neither read nor replaced: the Config holds the
-    /// default settings and refuses to save. Method: load a junk file with the health the
-    /// startup check reports for it, read the settings, save, and compare the file bytes.
     #[test]
     fn invalid_config_file_loads_defaults_and_is_never_saved_over() {
         cc_fs::test_runtime(async {
@@ -4198,9 +4023,6 @@ mod tests {
         });
     }
 
-    /// Goal: an invalid config-ui.json is reported with the typed error on load, refuses
-    /// saves, and is never overwritten. Method: build a Config on a junk UI file with the
-    /// health the startup check reports for it, then load, save and compare the bytes.
     #[test]
     fn invalid_ui_config_refuses_load_and_save_and_is_kept() {
         cc_fs::test_runtime(async {
@@ -4231,8 +4053,6 @@ mod tests {
         });
     }
 
-    /// Goal: a healthy Config still treats a missing UI file as an empty document and
-    /// saves over it. Method: load with no file, save, load again.
     #[test]
     fn healthy_ui_config_loads_missing_as_empty_and_saves() {
         cc_fs::test_runtime(async {
@@ -4253,9 +4073,6 @@ mod tests {
         });
     }
 
-    /// Goal: a UI save never overwrites a config-ui.json changed on disk since startup,
-    /// such as by a restore, and a client's read does not clear that. Method: load,
-    /// save, replace the file, then save, read, and save again.
     #[test]
     fn ui_save_refused_after_disk_change_even_after_read() {
         cc_fs::test_runtime(async {
@@ -4303,8 +4120,6 @@ mod tests {
         });
     }
 
-    /// Goal: a config-ui.json missing at startup is saved over, but one that appears
-    /// later is kept. Method: load with no file, write one, save.
     #[test]
     fn ui_save_refused_when_missing_file_appears() {
         cc_fs::test_runtime(async {
@@ -4348,7 +4163,6 @@ mod tests {
                 health: Rc::default(),
             };
 
-            // test parsing of default config data to make sure everything is readable:
             assert!(config.legacy690_ids().is_ok(), "Legacy 690 IDs");
             assert!(
                 config.get_settings().is_ok(),
@@ -4380,10 +4194,7 @@ mod tests {
         });
     }
 
-    // Each custom-sensor variant survives a write to the document and a read back, with the
-    // discriminator and only that variant's fields persisted. Sensors come back in insertion
-    // order, so the indices below match the set order above. Locks the on-disk dispatch in
-    // get_custom_sensors and add_custom_sensor_properties_to_custom_sensor_table.
+    // Sensors come back in insertion order, so the indices below match the set order above.
     #[test]
     fn custom_sensor_variants_toml_round_trip() {
         use crate::setting::{
@@ -4528,8 +4339,6 @@ mod tests {
         assert!(doc.contains(r#"temp_source = { temp_name = "Temp1", device_uid = "dev-1" }"#));
     }
 
-    // Every other metric is stored with its `metric` key and its source under
-    // `channel_source`, and reads back to the same sensor.
     #[test]
     fn custom_sensor_metric_toml_round_trip() {
         use crate::setting::CustomSensorMetric;
@@ -4557,7 +4366,6 @@ mod tests {
         }
     }
 
-    // The Sum function is stored by name and reads back as Sum.
     #[test]
     fn custom_sensor_sum_toml_round_trip() {
         use crate::setting::{CustomSensorKind, CustomSensorMetric, CustomSensorMixFunctionType};
@@ -4583,8 +4391,8 @@ mod tests {
         ));
     }
 
-    // A stored source must sit under the key of its sensor's metric. Either mismatch, and
-    // an unknown metric, fail the load instead of reading a temp as a channel or back.
+    // A mismatch or an unknown metric fails the load instead of reading a temp as a channel or
+    // back.
     #[test]
     fn custom_sensor_source_key_must_match_the_metric() {
         use crate::setting::{CustomSensorError, CustomSensorMetric};
@@ -4691,8 +4499,6 @@ mod tests {
         assert!(pressure.contains("offset = 0.0\n"), "{pressure}");
     }
 
-    // Both stored forms of the offset read back, the scale defaults to 1, and a stored
-    // scale and decimal offset survive the round trip.
     #[test]
     fn custom_sensor_scale_and_offset_toml_round_trip() {
         use crate::setting::{CustomSensorKind, CustomSensorMetric};
@@ -4713,8 +4519,6 @@ mod tests {
         assert_eq!(scaled, (0.001, 12.5));
     }
 
-    // Hand-edited values: an offset past the metric's limit is clamped to it, and a scale
-    // that is no usable factor fails the load.
     #[test]
     fn custom_sensor_scale_and_offset_are_checked_on_load() {
         use crate::setting::CustomSensorKind;
@@ -4743,8 +4547,7 @@ mod tests {
     }
 
     // A legacy persisted File row carries fields no longer part of the File variant
-    // (mix_function, offset). get_custom_sensors must dispatch on cs_type and ignore those
-    // dead siblings, so pre-refactor configs keep loading.
+    // (mix_function, offset). They are ignored so old configs keep loading.
     #[test]
     fn custom_sensor_reads_legacy_toml_with_dead_fields() {
         use crate::setting::CustomSensorKind;
@@ -4775,8 +4578,6 @@ offset = 5
         assert!(matches!(sensors[0].kind, CustomSensorKind::File { .. }));
     }
 
-    // Updating a sensor from File to Mix must scrub the File-only keys from the stored table,
-    // so a later read sees a clean Mix row with no stale file_path.
     #[test]
     fn custom_sensor_variant_change_scrubs_stale_keys() {
         use crate::setting::{
@@ -4876,11 +4677,9 @@ offset = 5
                 },
             };
 
-            // Initially empty
             let all = config.get_all_lcd_shutdown_settings().unwrap();
             assert!(all.is_empty(), "should start empty");
 
-            // Set the shutdown setting
             config.set_lcd_shutdown_setting(device_uid, channel_name, &lcd);
 
             // 4.3.x hard-requires lcd.colors on load, so the no-op write must keep it present.
@@ -4894,7 +4693,6 @@ offset = 5
                 assert!(colors.is_empty());
             }
 
-            // Get all settings and verify roundtrip
             let all = config.get_all_lcd_shutdown_settings().unwrap();
             assert_eq!(all.len(), 1);
             let (uid, ch, retrieved) = &all[0];
@@ -4908,10 +4706,8 @@ offset = 5
                 Some("/etc/coolercontrol/lcd_shutdown/test-device-uid-lcd1.png")
             );
 
-            // Remove the setting
             config.remove_lcd_shutdown_setting(device_uid, channel_name);
 
-            // Verify it's gone
             let all = config.get_all_lcd_shutdown_settings().unwrap();
             assert!(all.is_empty(), "should be empty after removal");
         });
@@ -4970,7 +4766,6 @@ offset = 5
     #[serial]
     fn test_default_profile_legacy_name_migration() {
         // Legacy installs persist `name = "Default Profile"` for UID "0".
-        // get_profiles() must rewrite it to "Unmanaged" on load.
         cc_fs::test_runtime(async {
             use crate::setting::{Profile, DEFAULT_PROFILE_UID};
 
@@ -4987,7 +4782,6 @@ offset = 5
                 health: Rc::default(),
             };
 
-            // Force the legacy name onto the shipped default profile.
             let legacy = Profile {
                 name: "Default Profile".to_string(),
                 ..Profile::default()
@@ -5007,8 +4801,6 @@ offset = 5
     #[test]
     #[serial]
     fn test_default_profile_unmanaged_name_idempotent() {
-        // Running the migration on a config that already has "Unmanaged" must not
-        // double-rewrite or otherwise mutate the name.
         cc_fs::test_runtime(async {
             use crate::setting::{Profile, DEFAULT_PROFILE_UID};
 
@@ -5025,8 +4817,6 @@ offset = 5
                 health: Rc::default(),
             };
 
-            // Profile::default() now produces name = "Unmanaged"; the shipped
-            // config already matches so no migration is needed.
             let already_renamed = Profile::default();
             assert_eq!(already_renamed.name, "Unmanaged");
 
@@ -5042,8 +4832,6 @@ offset = 5
     #[test]
     #[serial]
     fn test_default_profile_custom_name_preserved() {
-        // If a user has somehow given UID "0" a custom name (e.g. by hand-editing
-        // config.toml), the migration must leave that custom name untouched.
         cc_fs::test_runtime(async {
             use crate::setting::{Profile, DEFAULT_PROFILE_UID};
 
@@ -5092,7 +4880,6 @@ offset = 5
                 health: Rc::default(),
             };
 
-            // Set then clear
             config.set_disabled_plugins(&["plugin-x".to_string()]);
             assert_eq!(config.get_disabled_plugins().len(), 1);
 
@@ -5102,7 +4889,6 @@ offset = 5
                 "should be empty after setting empty list"
             );
 
-            // Verify the key is actually removed from the document
             {
                 let doc = config.document.borrow();
                 assert!(
@@ -5113,11 +4899,6 @@ offset = 5
         });
     }
 
-    /// Builds a fresh in-memory `Config` backed by a real temp file path. Used by
-    /// the Setting-kind round-trip tests to exercise the full TOML write/read path.
-    // Each Function variant survives a write to the document and a read back, with `f_type` and
-    // only that variant's fields persisted. Locks the on-disk dispatch in get_current_functions and
-    // add_function_properties_to_function_table.
     #[test]
     fn function_variants_toml_round_trip() {
         use crate::setting::{Function, FunctionKind};
@@ -5168,9 +4949,6 @@ offset = 5
         );
     }
 
-    // A config written by a pre-4.4.0 daemon with the removed ExponentialMovingAvg Function type
-    // must load as Identity (permanent upgrade migration), and re-saving the function must scrub
-    // the stale sample_window key from the stored table.
     #[test]
     fn function_removed_ema_type_converts_to_identity() {
         use crate::setting::FunctionKind;
@@ -5203,10 +4981,8 @@ sample_window = 10
         assert_eq!(functions.len(), 1);
         assert!(matches!(functions[0].kind, FunctionKind::Identity));
         assert_eq!(functions[0].name, "My EMA");
-        // Shared fields survive the conversion.
         assert_eq!(functions[0].step_size_min, 2);
 
-        // Re-saving the converted function persists Identity and scrubs the stale key.
         config.update_function(functions[0].clone()).unwrap();
         let document = config.document.borrow();
         let table = &document["functions"]
@@ -5222,8 +4998,6 @@ sample_window = 10
         assert!(table.get("sample_window").is_none());
     }
 
-    // Updating a Standard function to Identity must scrub the Standard-only keys from the stored
-    // table so they do not linger in the persisted config.
     #[test]
     fn function_toml_variant_change_scrubs_stale_keys() {
         use crate::setting::{Function, FunctionKind};
@@ -5294,8 +5068,6 @@ sample_window = 10
         (config, tmp)
     }
 
-    /// Round-trips a `SpeedFixed` setting through the TOML writer and reader to
-    /// confirm the new enum-shaped persistence preserves the variant exactly.
     #[test]
     #[serial]
     fn test_setting_round_trip_speed_fixed() {
@@ -5316,8 +5088,6 @@ sample_window = 10
         });
     }
 
-    /// Round-trips a `Profile` setting and confirms it does not get confused with
-    /// a fixed-speed entry on read-back.
     #[test]
     #[serial]
     fn test_setting_round_trip_profile() {
@@ -5340,8 +5110,6 @@ sample_window = 10
         });
     }
 
-    /// Round-trips a `Lighting` setting through the TOML writer and reader to
-    /// confirm the nested lighting table survives serialization.
     #[test]
     #[serial]
     fn test_setting_round_trip_lighting() {
@@ -5369,8 +5137,6 @@ sample_window = 10
         });
     }
 
-    /// Round-trips an `Lcd` setting through the TOML writer and reader to confirm
-    /// the nested LCD table survives serialization.
     #[test]
     #[serial]
     fn test_setting_round_trip_lcd() {
@@ -5400,9 +5166,6 @@ sample_window = 10
         });
     }
 
-    /// Confirms that applying `Reset { reset_to_default: true }` to a previously
-    /// persisted channel removes the channel entry from the TOML, matching the
-    /// pre-refactor "reset wipes the channel" semantics.
     #[test]
     #[serial]
     fn test_setting_reset_true_removes_channel() {
@@ -5434,8 +5197,6 @@ sample_window = 10
         });
     }
 
-    /// Confirms that `Reset { reset_to_default: false }` is a no-op and leaves
-    /// the existing persisted entry intact.
     #[test]
     #[serial]
     fn test_setting_reset_false_is_noop() {
@@ -5485,10 +5246,8 @@ sample_window = 10
         }
     }
 
-    /// Goal: re-applying a saved setting of any kind must not count as a change, or every
-    /// identical write (e.g. an external tool pushing the same LCD image) deactivates the Mode.
-    /// Methodology: each kind is a change while unsaved, then not a change once saved, which
-    /// also proves the saved form compares equal after the TOML round trip.
+    /// Re-applying a saved setting of any kind must not count as a change, or every identical
+    /// write (e.g. an external tool pushing the same LCD image) deactivates the Mode.
     #[test]
     #[serial]
     fn setting_change_detection_ignores_identical_settings() {
@@ -5552,9 +5311,6 @@ sample_window = 10
         });
     }
 
-    /// Goal: any real difference from the saved setting is a change, including an LCD mode
-    /// switch, brightness, image path, and the same setting on another channel or device.
-    /// Methodology: save one LCD image setting, then compare variations of it.
     #[test]
     #[serial]
     fn setting_change_detection_sees_differences() {
@@ -5577,9 +5333,6 @@ sample_window = 10
         });
     }
 
-    /// Goal: a reset only changes a channel that has a saved setting, since it removes the
-    /// entry, and the `false` no-op marker never changes anything.
-    /// Methodology: compare both reset variants before and after saving a setting.
     #[test]
     #[serial]
     fn setting_change_detection_for_resets() {
@@ -5614,9 +5367,7 @@ sample_window = 10
         });
     }
 
-    /// Confirms a hand-written legacy TOML payload (the historical flat shape)
-    /// parses into the correct `SettingKind` variant via `get_device_settings`.
-    /// This locks in backward compatibility for users with existing config files.
+    /// The historical flat shape must keep parsing for users with existing config files.
     #[test]
     #[serial]
     fn test_setting_legacy_toml_parses() {
@@ -5635,7 +5386,7 @@ sample_window = 10
 
             let loaded = config.get_device_settings("dev-legacy").unwrap();
             assert_eq!(loaded.len(), 2);
-            // BTreeMap iteration order is alphabetical by channel name.
+            // toml_edit tables iterate in insertion order.
             assert_eq!(loaded[0].channel_name, "fan1");
             assert!(matches!(
                 loaded[0].kind,
@@ -5649,9 +5400,6 @@ sample_window = 10
         });
     }
 
-    /// Confirms a malformed config row carrying multiple kind-discriminating
-    /// fields resolves to the deliberate first-by-precedence variant
-    /// (`SpeedFixed` -> `Profile` -> `Lighting` -> `Lcd`) rather than failing.
     #[test]
     #[serial]
     fn test_setting_multi_key_toml_precedence() {
@@ -5826,7 +5574,6 @@ sample_window = 10
                 )
         }
 
-        /// Writes through a config, then loads the rendered file, as a restart would.
         fn reloaded(write: impl FnOnce(&Config)) -> Config {
             let written = config_from("");
             write(&written);
@@ -5837,7 +5584,6 @@ sample_window = 10
         proptest! {
             #![proptest_config(crate::property::config())]
 
-            /// Goal: a Profile the API accepts loads back unchanged.
             #[test]
             fn accepted_profiles_reload_unchanged(profile in any_profile()) {
                 prop_assume!(crate::api::profiles::validate_profile(&profile).is_ok());
@@ -5852,7 +5598,6 @@ sample_window = 10
                 prop_assert_eq!(&loaded[0].kind, &profile.kind);
             }
 
-            /// Goal: a Function the API accepts loads back unchanged.
             #[test]
             fn accepted_functions_reload_unchanged(function in any_function()) {
                 prop_assume!(crate::api::functions::validate_function(&function).is_ok());

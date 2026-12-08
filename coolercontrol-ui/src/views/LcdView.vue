@@ -63,7 +63,7 @@ const { t } = useI18n()
 const emitter: Emitter<Record<EventType, any>> = inject('emitter')!
 
 interface AvailableTemp {
-    deviceUID: string // needed here as well for the dropdown selector
+    deviceUID: string
     tempName: string
     tempFrontendName: string
     lineColor: string
@@ -77,8 +77,7 @@ interface AvailableTempSources {
 }
 
 const deviceStore = useDeviceStore()
-// We need to use the raw state to watch for changes, as the pinia reactive proxy isn't properly
-// reacting to changes from Vue's shallowRef & triggerRef anymore.
+// Watch the raw state: the pinia proxy does not react to shallowRef and triggerRef changes.
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 const toast = useToast()
@@ -100,7 +99,7 @@ for (const device of deviceStore.allDevices()) {
         const channelInfo = device.info.channels.get(props.channelName)
         if (channelInfo != null && channelInfo.lcd_info != null) {
             imageWidth = channelInfo.lcd_info.screen_width
-            imageSizeMaxBytes = channelInfo.lcd_info.max_image_size_bytes * 2 // we double it so that processing can reduce it further
+            imageSizeMaxBytes = channelInfo.lcd_info.max_image_size_bytes * 2 // processing shrinks it further
             gifSupported = channelInfo.lcd_info.gif_supported
         }
     }
@@ -143,7 +142,7 @@ const fillTempSources = () => {
             })
         }
         if (deviceSource.temps.length === 0) {
-            continue // when all of a devices temps are hidden
+            continue
         }
         tempSources.value.push(deviceSource)
     }
@@ -196,7 +195,6 @@ seedFromDaemonSetting()
 
 const clearImages = (): void => {
     for (const dataURL of fileDataURLs.value) {
-        // make sure these can be garbage collected:
         URL.revokeObjectURL(dataURL)
     }
     fileDataURLs.value.length = 0
@@ -220,10 +218,9 @@ const loadSavedImage = async (): Promise<void> => {
     files.push(response)
 }
 
-// Activating a Mode rewrites this channel's LCD setting in the daemon, as does any
-// other client. The state above is seeded once, so follow the daemon whenever its
-// setting really changes. Compared as a signature string: every settings reload
-// hands back new DTO objects, so object identity would fire on unrelated saves.
+// Activating a Mode or another client can rewrite this setting in the daemon, so follow it.
+// Compared as a signature string: every settings reload hands back new DTO objects, so
+// object identity would fire on unrelated saves.
 watch(
     () => JSON.stringify(daemonSetting.value?.lcd ?? null),
     async (): Promise<void> => {
@@ -235,17 +232,11 @@ watch(
     },
 )
 
-/**
- * We intercept the automatic uploader to handle our custom logic here
- * @param event
- */
 const filesChosen = async (event: { files: File[] }): Promise<void> => {
     if (!Array.isArray(event.files) || event.files.length === 0) {
         console.error('No File attached to the uploader')
         return
     }
-    // Validate before touching state: these used to only toast, so an oversized or
-    // non-image file was reported and then uploaded anyway.
     for (const chosenFile of event.files) {
         if (!validateFileType(chosenFile)) return
         if (!validateFileSize(chosenFile)) return
@@ -358,8 +349,7 @@ const defaultLabel = computed(() =>
     settingsStore.defaultChannelLabel(props.deviceUID, props.channelName),
 )
 const saveNameFunction = async (newName: string): Promise<boolean> => {
-    // User names are persisted as daemon name overrides. An empty name removes
-    // the override and falls back to the detected label, which has to be read
+    // An empty name falls back to the detected label, which has to be read
     // before saving drops the override it is derived from.
     const applied = newName.length > 0 ? newName : defaultLabel.value
     const success = await settingsStore.saveChannelName(props.deviceUID, props.channelName, newName)
@@ -392,7 +382,7 @@ const lcdModeOptions = computed(() =>
 const selectedLcdModeName = computed(() => selectedLcdMode.value?.name)
 const changeLcdMode = (value: string | undefined): void => {
     if (value == null) {
-        return // do not update on unselect
+        return
     }
     const mode = lcdModes.find((candidate: LcdMode) => candidate.name === value)
     if (mode != null) selectedLcdMode.value = mode
@@ -416,7 +406,7 @@ const chosenTempKey = computed(() =>
 )
 const changeTempSource = (value: string | string[] | undefined): void => {
     if (value == null || Array.isArray(value)) {
-        return // do not update on unselect
+        return
     }
     const temp = tempSources.value
         .flatMap((source) => source.temps)
@@ -433,9 +423,7 @@ const filesSelected = (event: Event): void => {
     }
 }
 const filesDropped = (event: DragEvent): void => {
-    // This drop zone only ever shows for single-image modes, and the file input
-    // beside it takes one file, so a multi-file drop keeps the first rather than
-    // sending the whole batch into a mode that can hold one image.
+    // The drop zone only shows for single-image modes, so a multi-file drop keeps the first.
     const dropped = [...(event.dataTransfer?.files ?? [])]
     if (dropped.length > 0) void filesChosen({ files: dropped.slice(0, 1) })
 }
@@ -453,7 +441,6 @@ const pathBrowse = async (): Promise<void> => {
 }
 
 const brightnessScrolled = (event: WheelEvent): void => {
-    // if (selectedBrightness.value == null) return
     if (event.deltaY < 0) {
         if (selectedBrightness.value < 100) selectedBrightness.value += 1
     } else {
@@ -478,7 +465,6 @@ watch(fileDataURLs.value, () => {
     if (fileDataURLs.value.length === 0) {
         return
     } else if (fileDataURLs.value.length > 1) {
-        // future feature that requires a Timer
         return
     }
     const img: HTMLImageElement =
@@ -511,9 +497,8 @@ onMounted(() => {
     onBeforeRouteUpdate(checkForUnsavedChanges)
     onBeforeRouteLeave(checkForUnsavedChanges)
     // Every watch below is registered synchronously. A watch() created after an await sits
-    // outside the component's effect scope, so it is never stopped on unmount: each visit
-    // to an LCD channel left another live watcher calling updateTemps() on every status
-    // tick, against an orphaned tempSources snapshot it then threw on.
+    // outside the component's effect scope, so it is never stopped on unmount and keeps
+    // calling updateTemps() against an orphaned tempSources snapshot.
     watch(rawStore.currentDeviceStatus, () => {
         updateTemps()
     })

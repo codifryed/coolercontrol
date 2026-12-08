@@ -1,26 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * Calibration state + API client glue.
- *
- * Calibration uses a polling architecture on the wire (no SSE). This
- * store owns:
- *
- * - A reactive Map of channel-key -> `CalibrationStatus`, updated by
- *   periodic polls of `GET /calibrations/.../status`.
- * - A non-reactive Map of channel-key -> `setInterval` handle so the
- *   poller can be torn down on terminal status transitions or store
- *   reset.
- * - Thin wrappers around the four lifecycle endpoints (start, cancel,
- *   get, delete) that piggyback on `DeviceStore`'s `daemonClient`.
- *
- * UI components subscribe to `statusFor(uid, channel)` to render
- * progress bars and final-result UI. They call `startCalibration` to
- * kick a diagnosis off; the store automatically begins polling once
- * the start request succeeds, and stops once the status reaches a
- * terminal phase.
- */
+// Calibration has no SSE feed: status is polled while a diagnosis runs.
 
 import { defineStore } from 'pinia'
 import { reactive, ref } from 'vue'
@@ -34,7 +15,6 @@ import type { Calibration, CalibrationBatchStatus, CalibrationStatus } from '@/m
 import type { UID } from '@/models/Device'
 import type { SpeedOptions } from '@/models/SpeedOptions'
 
-/** Poll interval while a diagnosis is `in_progress` (milliseconds). */
 const POLL_INTERVAL_MS = 1000
 
 type ChannelKey = string
@@ -44,16 +24,10 @@ function channelKey(deviceUid: UID, channelName: string): ChannelKey {
 }
 
 /**
- * One queued prompt entry. The kind selects which i18n key the prompt
- * picks up; `channelName` is the user-facing display name pulled from
- * the settings store at queue time (so it survives later renames).
- *
- * `rpm_only_*` fires when the calibration's `was_rpm_only` flag is
- * true: the daemon backfilled (or, on clear, will reset) the channel's
- * status_history duty values, and the chart needs a remount to add or
- * remove the duty series. `duty_range_*` fires when the channel has a
- * non-default duty range (min_duty != 0 or max_duty != 100): the
- * manual-duty slider bounds need to refresh from `device.info`.
+ * `rpm_only_*`: the daemon backfilled (or, on clear, will reset) the
+ * status_history duty values, so the chart needs a remount to add or
+ * remove the duty series. `duty_range_*`: the manual-duty slider bounds
+ * need to refresh from `device.info`.
  */
 type PendingPromptKind =
     'rpm_only_completed' | 'rpm_only_cleared' | 'duty_range_completed' | 'duty_range_cleared'
@@ -69,33 +43,17 @@ export const useCalibrationStore = defineStore('calibration', () => {
     const confirm = useConfirm()
     const { t } = useI18n()
 
-    /**
-     * Latest known status per channel. Updated by the polling loop;
-     * Vue components reading `statusFor(uid, channel)` will react on
-     * each new sample.
-     */
     const statuses = reactive(new Map<ChannelKey, CalibrationStatus>())
 
-    /**
-     * Active poller handles. Non-reactive: components do not need
-     * to observe whether a poller is alive (they react to the
-     * `phase` field of the status itself).
-     */
+    // Non-reactive: components react to the status `phase`, not to poller liveness.
     const pollers = new Map<ChannelKey, ReturnType<typeof setInterval>>()
 
-    /**
-     * Queued UI-reload prompt entries. Non-reactive: the bundle
-     * is consumed by `maybeFlushBundle` which empties it before
-     * showing the dialog. A user calibrating several channels in
-     * a row gets a single prompt once every diagnosis has settled.
-     */
+    // Bundled so several calibrations in a row end in one prompt, once every
+    // diagnosis has settled.
     const pendingPrompts = new Map<ChannelKey, PendingPromptEntry>()
 
-    /**
-     * The active or most recent calibration batch, polled from
-     * `GET /calibrations/batch`. The daemon owns the queue, so this is
-     * how the UI observes a multi-fan run and re-attaches after a reload.
-     */
+    // The daemon owns the batch queue, so a run outlives the wizard; polling is
+    // how the UI follows it and re-attaches after a reload.
     const batchStatus = ref<CalibrationBatchStatus | null>(null)
     let batchPoller: ReturnType<typeof setInterval> | null = null
 
@@ -116,13 +74,9 @@ export const useCalibrationStore = defineStore('calibration', () => {
     }
 
     /**
-     * Decide which prompt copy applies to a terminal calibration
-     * transition. `was_rpm_only` takes precedence: when the daemon
-     * backfilled (or, on clear, reset) duty values in status_history,
-     * the chart needs a remount regardless of slider bounds. The
-     * duty-range fallback only fires for channels whose effective
-     * range is not the default 0..=100, so the prompt does not nag
-     * users with normal hardware.
+     * `was_rpm_only` wins: the chart needs a remount regardless of slider
+     * bounds. A default 0..=100 range never prompts, so normal hardware is
+     * not nagged.
      */
     function classifyPromptKind(
         uid: UID,
@@ -204,42 +158,28 @@ export const useCalibrationStore = defineStore('calibration', () => {
     async function refreshStatus(uid: UID, channelName: string): Promise<void> {
         const status = await deviceStore.daemonClient.getCalibrationStatus(uid, channelName)
         if (status === undefined) {
-            // Transport error: keep the last-known entry. The daemon
-            // returns a `NotStarted` payload (HTTP 200) for the "no
-            // status yet" case, so `undefined` here only signals a
-            // network failure.
+            // Only a transport error yields undefined (no status yet is a
+            // 200 `NotStarted`): keep the last-known entry.
             return
         }
         const key = channelKey(uid, channelName)
         const previous = statuses.get(key)
         statuses.set(key, status)
-        // First transition into `completed`: queue a reload prompt if
-        // the calibration backfilled history duties (was_rpm_only) or
-        // the channel has a non-default duty range that the slider
-        // bounds need to pick up. The bundle waits for every active
-        // calibration to settle before firing a single dialog.
         if (status.phase === 'completed' && previous?.phase !== 'completed') {
             const kind = classifyPromptKind(uid, channelName, status.calibration, 'completed')
             if (kind !== undefined) {
                 queuePromptEntry(uid, channelName, kind)
             } else {
-                // No queue, but a stale bundle from prior calibrations
-                // may now be eligible to flush since this in_progress
-                // exited terminal.
+                // Leaving in_progress may unblock a bundle queued by others.
                 maybeFlushBundle()
             }
         } else if (status.phase === 'failed' && previous?.phase === 'in_progress') {
-            // Failed transitions also exit `in_progress`; drain any
-            // bundle stranded by prior completions.
+            // Failing also leaves in_progress; flush any bundle it blocked.
             maybeFlushBundle()
         }
     }
 
-    /**
-     * Refresh the status once, and start the polling loop if the
-     * channel turns out to be mid-diagnosis. Use this on component
-     * mount to recover the running state after a page reload.
-     */
+    /** For component mount: recovers a running diagnosis after a page reload. */
     async function ensurePolling(uid: UID, channelName: string): Promise<void> {
         await refreshStatus(uid, channelName)
         const current = statuses.get(channelKey(uid, channelName))
@@ -253,8 +193,6 @@ export const useCalibrationStore = defineStore('calibration', () => {
         if (pollers.has(key)) {
             return
         }
-        // Kick an immediate refresh so the UI sees state without
-        // waiting one full interval; failures are silent.
         refreshStatus(uid, channelName).catch(() => {})
         const intervalId = setInterval(async () => {
             await refreshStatus(uid, channelName)
@@ -275,13 +213,6 @@ export const useCalibrationStore = defineStore('calibration', () => {
         }
     }
 
-    /**
-     * Start a diagnosis on the channel. On success, the store begins
-     * polling the channel's status at 1 Hz. The poller stops itself
-     * when the status reaches a terminal phase. The returned value
-     * mirrors `DaemonClient.startCalibration` so callers can surface
-     * 409 conflicts or other errors.
-     */
     async function startCalibration(
         uid: UID,
         channelName: string,
@@ -293,11 +224,7 @@ export const useCalibrationStore = defineStore('calibration', () => {
         return result
     }
 
-    /**
-     * Cancel an in-flight diagnosis. The poller is left running so
-     * the UI observes the subsequent `Failed { reason: 'user_cancelled' }`
-     * transition before the poller naturally stops.
-     */
+    /** Leaves the poller running so the UI sees the `user_cancelled` failure. */
     async function cancelCalibration(
         uid: UID,
         channelName: string,
@@ -305,16 +232,7 @@ export const useCalibrationStore = defineStore('calibration', () => {
         return deviceStore.daemonClient.cancelCalibration(uid, channelName)
     }
 
-    /**
-     * Delete the persisted calibration. Clears the cached status and
-     * stops any in-flight poller so the UI immediately reflects the
-     * uncalibrated state.
-     *
-     * Snapshots the calibration BEFORE deleting so the prompt
-     * classifier can read `was_rpm_only` and the slider-bounds heuristic
-     * can read `speed_options`. If either applies, the channel joins
-     * the same reload-prompt bundle used by completion transitions.
-     */
+    /** Snapshots the calibration before the delete clears it: the prompt needs `was_rpm_only`. */
     async function deleteCalibration(
         uid: UID,
         channelName: string,
@@ -340,23 +258,11 @@ export const useCalibrationStore = defineStore('calibration', () => {
         return result
     }
 
-    /**
-     * Fetch the persisted calibration without touching the status
-     * map. Used by UI that wants to inspect calibration data after
-     * a diagnosis succeeded but doesn't have it cached locally.
-     */
     async function getStored(uid: UID, channelName: string): Promise<Calibration | undefined> {
         return deviceStore.daemonClient.getCalibration(uid, channelName)
     }
 
-    /**
-     * Replace the kick-boost, kick-duration, and walk-down override
-     * fields on the stored calibration. All fields are sent
-     * unconditionally; `null` clears the corresponding override. On
-     * success the cached `completed` status entry for the channel is
-     * refreshed with the returned calibration so any subscribed UI
-     * sees the new values.
-     */
+    /** `null` clears an override. */
     async function updateOverrides(
         uid: UID,
         channelName: string,
@@ -382,13 +288,8 @@ export const useCalibrationStore = defineStore('calibration', () => {
     }
 
     /**
-     * Pull every persisted calibration in one request and prime the
-     * `statuses` map with synthesised `completed` entries. Called once
-     * at app load so the tree menu can render a "calibrated" pill for
-     * every applicable channel without a request per channel.
-     *
-     * Channels that are mid-sweep (`in_progress` already in the map)
-     * are left alone so an active diagnosis is not overwritten.
+     * Synthesises `completed` statuses from one bulk request so the tree
+     * menu's calibrated pills need no request per channel.
      */
     async function refreshAllStatuses(): Promise<void> {
         const entries = await deviceStore.daemonClient.getAllCalibrations()
@@ -406,12 +307,6 @@ export const useCalibrationStore = defineStore('calibration', () => {
         }
     }
 
-    /**
-     * Begin a calibration batch on the daemon, then start polling its
-     * status. The daemon drives the queue, so the batch (and this
-     * poller) survive the wizard closing; a reload re-attaches via
-     * `ensureBatchPolling`.
-     */
     async function startBatch(
         channels: Array<{ device_uid: UID; channel_name: string }>,
         concurrency: number,
@@ -424,17 +319,11 @@ export const useCalibrationStore = defineStore('calibration', () => {
         return result
     }
 
-    /** Cancel the active batch. The poller observes the terminal state. */
+    /** Leaves the poller running to observe the terminal state. */
     async function cancelBatch(): Promise<boolean | ErrorResponse> {
         return deviceStore.daemonClient.cancelCalibrationBatch()
     }
 
-    /**
-     * Poll the batch status once. On the active->inactive transition,
-     * stop polling, refresh the calibrated badges, and offer a reload so
-     * the UI picks up the new effective options (mirrors the per-channel
-     * completion prompt, driven off the batch).
-     */
     async function refreshBatchStatus(): Promise<void> {
         const status = await deviceStore.daemonClient.getCalibrationBatchStatus()
         if (status === undefined) return // transport error: keep the last-known value
@@ -465,11 +354,6 @@ export const useCalibrationStore = defineStore('calibration', () => {
         }
     }
 
-    /**
-     * On app load, re-attach to a batch the daemon is still driving after
-     * a reload. Returns `true` when a batch is active so the caller can
-     * surface it (reopen the wizard).
-     */
     async function ensureBatchPolling(): Promise<boolean> {
         await refreshBatchStatus()
         if (batchStatus.value?.active === true) {
@@ -479,7 +363,6 @@ export const useCalibrationStore = defineStore('calibration', () => {
         return false
     }
 
-    /** Offer a reload when a batch finished with at least one calibration. */
     function promptBatchReloadIfNeeded(status: CalibrationBatchStatus): void {
         const calibrated = status.entries.filter((entry) => entry.phase === 'done').length
         if (calibrated === 0) return

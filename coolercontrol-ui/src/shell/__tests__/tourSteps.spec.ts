@@ -10,8 +10,7 @@ describe('tour steps', () => {
         expect(new Set(TOUR_STEPS.map((step) => step.key)).size).toBe(TOUR_STEPS.length)
     })
 
-    // The header carries no interface switch any more, so a step aimed at one
-    // would silently attach to nothing.
+    // The header has no interface switch; a step aimed at one attaches to nothing.
     it('aims at no interface switch', () => {
         expect(TOUR_STEPS.some((step) => step.selector === '#ui-mode-switch')).toBe(false)
     })

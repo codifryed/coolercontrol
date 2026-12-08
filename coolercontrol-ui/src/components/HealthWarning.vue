@@ -21,8 +21,6 @@ import {
 } from '@/models/DeviceHealth.ts'
 import { useDeviceHealth } from '@/composables/useDeviceHealth.ts'
 
-// Inline warning listing an entity's current device-health issues (failsafe,
-// missing or stale temp sources), so its edit page shows what is wrong.
 interface Props {
     kind: 'channel' | 'custom-sensor' | 'profile' | 'lcd'
     /** Device UID for channel and lcd kinds. */
@@ -83,9 +81,8 @@ const issues = computed((): Array<string> => {
     const lines: Array<string> = []
     const subject = failsafeSubject.value
     if (subject != null) {
-        // The device not answering is the cause of its channels' failsafe, so it is reported in
-        // their place: it is what the user can act on, and it says why a setting here has no
-        // effect right now.
+        // The device not answering causes its channels' failsafe, so it is reported in their
+        // place: it is what the user can act on.
         const unreachable = isDeviceUnreachable(subject.deviceUid)
         if (unreachable) {
             lines.push(unreachableText())

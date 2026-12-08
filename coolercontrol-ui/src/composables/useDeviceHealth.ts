@@ -17,7 +17,6 @@ export function useDeviceHealth() {
     const isDeviceUnreachable = (deviceUID: UID): boolean =>
         settingsStore.healthUnreachable.some((ref) => ref.device_uid === deviceUID)
 
-    // Without a channel, any failsafed channel of the device counts.
     const failsafeRef = (deviceUID: UID, channelName?: string): FailsafeRef | undefined =>
         settingsStore.healthFailsafe.find(
             (ref) =>

@@ -13,7 +13,6 @@ export const POWER_PROFILE_NAMES = ['power-saver', 'balanced', 'performance'] as
 
 export type PowerProfileName = (typeof POWER_PROFILE_NAMES)[number]
 
-/** The Mode mapped to the active profile when it is not the active Mode, otherwise undefined. */
 export function unappliedProfileMode(
     activeProfile: string | undefined,
     profileModes: Record<string, string>,
@@ -62,7 +61,6 @@ export function useSustained<T>(
     return computed(() => (sustained.value ? source() : undefined))
 }
 
-/** Whether `profile` is one of the names that has a translated label. */
 export function hasTranslatedLabel(profile: string): boolean {
     return (POWER_PROFILE_NAMES as readonly string[]).includes(profile)
 }

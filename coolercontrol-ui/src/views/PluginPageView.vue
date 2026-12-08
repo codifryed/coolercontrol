@@ -139,7 +139,6 @@ onUnmounted(() => {
         <span class="text-text-color-secondary text-lg">{{ t('layout.plugins.notFound') }}</span>
     </div>
     <div v-else class="flex flex-col w-full h-full">
-        <!-- Header toolbar -->
         <div class="flex items-center justify-between p-4">
             <div class="flex items-center gap-3">
                 <svg-icon
@@ -164,7 +163,6 @@ onUnmounted(() => {
                     {{ t('layout.topbar.restartDaemonAndUI') }}
                 </UiButton>
 
-                <!-- Enable/disable toggle -->
                 <UiSwitch
                     v-tooltip.top="
                         isDisabled ? t('layout.plugins.enable') : t('layout.plugins.disable')
@@ -173,7 +171,6 @@ onUnmounted(() => {
                     @update:model-value="togglePlugin"
                 />
 
-                <!-- Lifecycle controls (managed integration plugins only, when enabled) -->
                 <template v-if="isManaged && isIntegration">
                     <UiButton
                         v-tooltip.top="t('layout.plugins.start')"
@@ -209,7 +206,6 @@ onUnmounted(() => {
                     </UiButton>
                 </template>
 
-                <!-- Plugin info button (visible for plugins with UI) -->
                 <UiButton
                     v-if="hasUi"
                     v-tooltip.top="t('layout.plugins.info')"
@@ -227,7 +223,6 @@ onUnmounted(() => {
             </div>
         </div>
 
-        <!-- Full-page iframe (only when enabled and has UI) -->
         <div v-if="hasUi && !isDisabled" class="flex-1 min-h-0">
             <iframe
                 :ref="
@@ -244,7 +239,6 @@ onUnmounted(() => {
             </iframe>
         </div>
         <div v-else class="flex-1 p-6 overflow-auto">
-            <!-- Info/management page for disabled plugins or plugins without a UI -->
             <div class="max-w-2xl mx-auto space-y-4">
                 <div v-if="plugin.description" class="text-wrap italic text-text-color-secondary">
                     {{ plugin.description }}

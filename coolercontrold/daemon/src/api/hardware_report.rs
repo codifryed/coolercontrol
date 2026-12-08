@@ -27,7 +27,6 @@ pub struct ReportResponse {
     pub report: String,
 }
 
-/// GET /hardware-report
 pub async fn get_hardware_report(
     Query(query): Query<ReportQuery>,
     State(AppState {

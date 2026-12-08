@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Nothing in the build reads the manifest: it is copied verbatim out of public/, so a
-// typo or a renamed icon would ship as a silently un-installable app and only surface
-// as a bug report. These lock the fields browsers require and the icons it names.
+// typo or a renamed icon would ship as a silently un-installable app.
 
 import { describe, expect, it } from 'vitest'
 import { existsSync, readFileSync } from 'node:fs'

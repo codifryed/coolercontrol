@@ -1,11 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The language setting is stored as an intent, and this is where that intent
-// turns back into a locale. The rule that matters: a setting of `system` must
-// keep resolving from the browser every time, because storing the resolved
-// code instead is what let a German system silently overwrite a deliberate
-// choice whenever browser storage went away.
+// A setting of `system` must keep resolving from the browser every time:
+// storing the resolved code instead let a German system silently overwrite a
+// deliberate choice whenever browser storage went away.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -48,7 +46,6 @@ describe('resolveLanguage', () => {
         expect(resolveLanguage(SYSTEM_LANGUAGE)).toBe('de')
     })
 
-    // The whole point of the setting: an explicit choice outranks the system.
     it('keeps an explicit choice on a system with a different locale', () => {
         setBrowserLanguage('de-DE')
         expect(resolveLanguage('en')).toBe('en')
@@ -78,8 +75,6 @@ describe('languageSetting', () => {
         expect(languageSetting(undefined)).toBe('fr')
     })
 
-    // A first run with nothing stored anywhere follows the system, and stores
-    // that intent rather than the language it happens to resolve to today.
     it('defaults to following the system', () => {
         expect(languageSetting(undefined)).toBe(SYSTEM_LANGUAGE)
     })

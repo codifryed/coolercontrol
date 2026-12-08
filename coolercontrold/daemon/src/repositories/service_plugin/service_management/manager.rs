@@ -127,7 +127,7 @@ impl Manager {
 pub enum ServiceStatus {
     Unmanaged,
     Running,
-    Stopped(Option<String>), // Provide a reason if possible
+    Stopped(Option<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -145,10 +145,8 @@ pub struct ServiceDefinition {
 mod tests {
     use super::*;
 
-    /// Goal: `Disabled` stands in wherever no init system manages the plugins, so every
-    /// lifecycle call on it has to succeed and do nothing. A `restart` that fell through
-    /// to `unreachable!` would abort plugin registration on those systems.
-    /// Method: call it and require success.
+    /// `Disabled` stands in wherever no init system manages the plugins. A `restart` that fell
+    /// through to `unreachable!` would abort plugin registration on those systems.
     #[test]
     fn disabled_manager_restart_succeeds_and_does_nothing() {
         crate::sidecar::ensure_test_handle();

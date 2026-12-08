@@ -10,14 +10,12 @@ module.exports = {
         require('tailwindcss-themer')({
             defaultTheme: {
                 extend: {
-                    // the default theme that appears for a split second on load:
+                    // Shown for the pre-JS flash; a copy of dark-theme.
                     colors: {
-                        // dark-theme copy
                         accent: '#4d8cff',
                         'accent-gradient-to': '#ff21ff',
-                        // Contrast foreground for filled accent/error surfaces. These
-                        // placeholders cover the pre-JS flash; ThemeColorsStore recomputes
-                        // --colors-accent-fg / --colors-error-fg per theme at runtime.
+                        // Placeholders: ThemeColorsStore recomputes --colors-accent-fg and
+                        // --colors-error-fg per theme at runtime.
                         'accent-fg': '#1b1e23',
                         'error-fg': '#f5f6f9',
                         'bg-one': '#1b1e23',
@@ -40,20 +38,16 @@ module.exports = {
                 },
             },
             themes: [
-                // The last applicable theme here takes precedence.
+                // The last applicable theme here takes precedence. No mediaQuery on any
+                // theme: SettingsStore applies the theme class itself.
                 {
-                    // this theme is not currently used and considered Alpha
-                    // It still doesn't properly pull the color palette from the
-                    // desktop environment and is inconsistent.
                     name: 'system-theme',
                     selectors: ['.system-theme'],
-                    // mediaQuery: '@media (forced-colors: active)',
                     extend: {
                         colors: {
                             accent: 'AccentColor',
                             // No gradient: the OS palette offers no second brand color.
                             'accent-gradient-to': 'AccentColor',
-                            // accent: 'Highlight',
                             'bg-one': 'Canvas',
                             'bg-two': 'ButtonFace',
                             'border-one': 'ButtonBorder',
@@ -70,28 +64,12 @@ module.exports = {
                             warning: '#f1fa8c',
                             blue: '#568af2',
                             info: '#568af2',
-                            // additional possible:
-                            // 'accent-text': 'AccentColorText',
-                            // 'active-text': 'ActiveText',
-                            // 'button-face': 'ButtonFace',
-                            // 'button-text': 'ButtonText',
-                            // 'canvas-text': 'CanvasText',
-                            // field: 'Field',
-                            // 'field-text': 'FieldText',
-                            // 'gray-text': 'GrayText',
-                            // highlight: 'Highlight',
-                            // 'highlight-text': 'HighlightText',
-                            // 'link-text': 'LinkText',
-                            // mark: 'Mark',
-                            // 'mark-text': 'MarkText',
-                            // 'visited-text': 'VisitedText',
                         },
                     },
                 },
                 {
                     name: 'high-contrast-dark',
                     selectors: ['.high-contrast-dark'],
-                    // mediaQuery: '@media (prefers-color-scheme: dark) and (prefers-contrast: more)',
                     extend: {
                         colors: {
                             accent: '#00ff00',
@@ -119,7 +97,6 @@ module.exports = {
                 {
                     name: 'high-contrast-light',
                     selectors: ['.high-contrast-light'],
-                    // mediaQuery: '@media (prefers-color-scheme: light) and (prefers-contrast: more)',
                     extend: {
                         colors: {
                             accent: '#0000ff',
@@ -149,7 +126,6 @@ module.exports = {
                 {
                     name: 'light-theme',
                     selectors: ['.light-theme'],
-                    // mediaQuery: '@media (prefers-color-scheme: light)',
                     extend: {
                         colors: {
                             accent: '#4d8cff',
@@ -165,11 +141,10 @@ module.exports = {
                             white: '#f5f6f9',
                             pink: '#ff007f',
                             green: '#00ff7f',
-                            // The dark themes' bright spring green and pale
-                            // yellow wash out on light surfaces, so the two
-                            // status colors darken to keep WCAG AA against both
-                            // bg-one and bg-two. The green/yellow palette hues
-                            // stay as they are: they only tint tag backgrounds.
+                            // Bright green and pale yellow wash out on light surfaces,
+                            // so the status colors darken to keep WCAG AA against
+                            // bg-one and bg-two. The palette hues stay: they only
+                            // tint tag backgrounds.
                             success: '#166534',
                             red: '#ff5555',
                             error: '#ff5555',
@@ -183,15 +158,12 @@ module.exports = {
                 {
                     name: 'dark-theme',
                     selectors: ['.dark-theme'],
-                    // These don't work as expected for our setup. Left for reference. (SettingsStore)
-                    // mediaQuery: '@media (prefers-color-scheme: dark)',
                     extend: {
                         colors: {
                             accent: '#4d8cff',
                             'accent-gradient-to': '#ff21ff',
                             'bg-one': '#1b1e23',
                             'bg-two': '#2c313c',
-                            // 'border-one': '#343b48',
                             'border-one': '#484d5a',
                             'surface-hover': 'rgba(255, 255, 255, 0.05)',
                             'text-color': '#dce1ec',
@@ -214,7 +186,6 @@ module.exports = {
     ],
     theme: {
         colors: {
-            // The base Tailwind color set
             transparent: 'transparent',
             current: 'currentColor',
             black: colors.black,
@@ -229,8 +200,7 @@ module.exports = {
         },
         extend: {
             fontFamily: {
-                // Live values (duty, rpm, temps) carry the numeric face; the
-                // interface-font setting swaps both roles at the variable.
+                // The interface-font setting swaps both roles at the variable.
                 numeric: 'var(--font-numeric)',
             },
             keyframes: {
@@ -252,8 +222,8 @@ module.exports = {
                 'overlay-lg':
                     '0 8px 20px -2px rgb(0 0 0 / 0.55), 0 24px 56px -10px rgb(0 0 0 / 0.45)',
             },
-            // This seems to confict with our setup. Don't use:
-            //colors: {},
+            // No extend.colors: themed colors come from tailwindcss-themer and fixed ones from
+            // theme.colors; extending here conflicted with that split.
         },
     },
 }

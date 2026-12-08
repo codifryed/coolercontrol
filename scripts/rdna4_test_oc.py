@@ -11,12 +11,6 @@ import sys
 from pathlib import Path
 from time import sleep, time
 
-# ----------------------------------------------------------------------------------------------------------------------
-#
-# This is a script to help determine how RDNA4 sysfs settings will work for CoolerControl
-#
-# ----------------------------------------------------------------------------------------------------------------------
-
 log_format = "%(asctime)-15s %(levelname)-8s %(message)s"
 logging.basicConfig(
     level=logging.INFO,
@@ -34,7 +28,6 @@ class RDNA4Test:
         parser = argparse.ArgumentParser(
             description="A CoolerControl test script for RDNA3/4 sysfs fan control WITH OverClocks",
             exit_on_error=False,
-            # formatter_class=argparse.RawTextHelpFormatter,
         )
         parser.add_argument(
             "-v", "--version", action="version", version=f"\n {__VERSION__}"
@@ -168,7 +161,6 @@ class RDNA4Test:
         self._print_zero_rpm_enable()
         self._print_zero_rpm_stop_temp()
 
-        #  output the fan_curve contents
         fan_curve_points = self.get_fan_curve()
         log.info(f"Fan Curve Points: {fan_curve_points}")
         self.fan_curve_size = self._determine_fan_curve_size(fan_curve_points)
@@ -326,19 +318,6 @@ class RDNA4Test:
             return
         start_time = time()
         for index, (temp, duty) in enumerate(new_fan_curve):
-            # disable range validation for now:
-            # if temp < self.temp_min or temp > self.temp_max:
-            #     log.error(
-            #         f"Invalid temp: {temp}. "
-            #         f"Must be between allowed limits of {self.temp_min} and {self.temp_max}"
-            #     )
-            #     continue
-            # if duty < self.duty_min or duty > self.duty_max:
-            #     log.error(
-            #         f"Invalid duty: {duty}. "
-            #         f"Must be between allowed limits of {self.duty_min} and {self.duty_max}"
-            #     )
-            #     continue
             new_curve_point = f"{index} {temp} {duty}\n"
             if self.args.test:
                 log.debug(f"TEST Setting fan curve point: {new_curve_point}")
@@ -371,9 +350,7 @@ class RDNA4Test:
         return not_within_limits
 
     def apply_flat_simple_fan_curve(self, duty: int) -> None:
-        # validity check disabled to check driver reaction:
-        # if self._duty_not_within_limits(duty):
-        #     return
+        # No limit check: the point is to see how the driver reacts to out-of-range duty.
         new_fan_curve = []
         steps = [self.temp_min, self.temp_max]
         for _ in range(self.fan_curve_size - 2):
@@ -396,7 +373,7 @@ class RDNA4Test:
 
     @staticmethod
     def _max_1_sec_wait(start_time: float) -> None:
-        wait_time = 1.0 - (time() - start_time)  # test writing every second async
+        wait_time = 1.0 - (time() - start_time)
         if wait_time > 0:
             sleep(wait_time)
 
@@ -417,7 +394,7 @@ class RDNA4Test:
         if not self.zero_rpm_enable_path.exists():
             log.info("Zero RPM Enable does not exist")
             return
-        hwmon_enable = int(enable)  # 0 or 1
+        hwmon_enable = int(enable)
         if self.args.test:
             log.debug(f"TEST Setting zero RPM Enable: {enable}")
             return
@@ -516,7 +493,7 @@ class RDNA4Test:
             log.info(f"TEST Setting pp_od_clk_voltage: {mclk_speed_max_mhz}")
             return
         try:
-            # Should be careful. Stock is 1258 Mhz
+            # Stock max is 1258 MHz.
             self.pp_od_clk_voltage_path.write_text(f"m 1 {mclk_speed_max_mhz}\n")
             log.info(f"Set pp_od_clk_voltage to mclk_speed_max:{mclk_speed_max_mhz}")
         except Exception as e:
@@ -602,20 +579,16 @@ def main():
     input()
     test.wait_for_fan_stabilization()
 
-    ###
-    #  - separate commits - fan_curve, zero_rpm, zero_rpm_stop_temp
     log_line_filler()
     log.info(
         f"Standard Case: Disabling Zero RPM with {fan_speed_duty}% "
         f"Static Curve present and separate commits"
     )
     log_line_filler()
-    # apply clocks
     test.set_pp_od_clk_voltage(mclk_speed_max_mhz)
     test.commit_pp_od_clk_voltage()
     test.wait_for_freq_stabilization()
     test.read_sensors()
-    # standard case
     test.apply_flat_simple_fan_curve(fan_speed_duty)
     test.commit_fan_curve_changes()
     test.set_zero_rpm(False)
@@ -627,15 +600,12 @@ def main():
     test.wait_for_freq_stabilization()
     test.read_sensors()
 
-    ###
-    #  - batched commits - fan_curve, zero_rpm, zero_rpm_stop_temp
     reset_all(test)
     log_line_filler()
     log.info(
         f"Disabling Zero RPM with {fan_speed_duty}% Static Curve and batched commits"
     )
     log_line_filler()
-    # apply clocks
     test.set_pp_od_clk_voltage(mclk_speed_max_mhz)
     test.commit_pp_od_clk_voltage()
     test.wait_for_freq_stabilization()
@@ -652,13 +622,10 @@ def main():
     test.wait_for_freq_stabilization()
     test.read_sensors()
 
-    ###
-    #  - only - fan_curve
     reset_all(test)
     log_line_filler()
     log.info(f"Only {fan_speed_duty}% Static Curve")
     log_line_filler()
-    # apply clocks
     test.set_pp_od_clk_voltage(mclk_speed_max_mhz)
     test.commit_pp_od_clk_voltage()
     test.wait_for_freq_stabilization()
@@ -671,13 +638,10 @@ def main():
     test.wait_for_freq_stabilization()
     test.read_sensors()
 
-    ###
-    #  - only - zero_rpm
     reset_all(test)
     log_line_filler()
     log.info("Only Disabling Zero RPM")
     log_line_filler()
-    # apply clocks
     test.set_pp_od_clk_voltage(mclk_speed_max_mhz)
     test.commit_pp_od_clk_voltage()
     test.wait_for_freq_stabilization()
@@ -690,7 +654,6 @@ def main():
     test.wait_for_freq_stabilization()
     test.read_sensors()
 
-    # Done
     reset_all(test)
     log_line_filler()
     log.info("Testing Complete")

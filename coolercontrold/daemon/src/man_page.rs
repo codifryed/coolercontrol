@@ -39,7 +39,6 @@ fn write_page(cmd: Command, out: &mut impl Write) -> io::Result<()> {
     man.render_authors_section(out)
 }
 
-/// Every visible subcommand, each with its own arguments nested under it.
 fn commands_section(cmd: &Command) -> Roff {
     let mut roff = Roff::new();
     roff.control("SH", ["COMMANDS"]);
@@ -78,7 +77,6 @@ fn is_listed(arg: &Arg) -> bool {
     arg.is_hide_set().not() && arg.get_id() != "help"
 }
 
-/// The argument as typed: `-y, --yes`, `--output PATH` or `[SOURCE]`.
 fn arg_tag(arg: &Arg) -> Vec<Inline> {
     let value = arg.get_value_names().map_or_else(
         || arg.get_id().as_str().to_uppercase(),
@@ -135,9 +133,6 @@ mod tests {
         String::from_utf8(out).expect("the page is UTF-8")
     }
 
-    /// Goal: the single page is the whole CLI reference, so it has to carry every command a
-    /// user can run and none of the internal ones.
-    /// Method: look for each subcommand's name as a bold entry in the rendered page.
     #[test]
     fn page_lists_visible_commands_only() {
         let page = page();
@@ -156,8 +151,6 @@ mod tests {
         assert!(visible >= 8, "only {visible} visible commands");
     }
 
-    /// Goal: a subcommand's own flags are in the page, since no per-command page exists.
-    /// Method: check a flag with a value, a flag with a default, and a positional.
     #[test]
     fn page_carries_subcommand_arguments() {
         let page = page();
@@ -166,16 +159,14 @@ mod tests {
         assert!(page.contains("\\fI[SOURCE]\\fR"), "{page}");
     }
 
-    /// Repo-root page, relative to this crate. The freshness test skips where it is absent.
     #[cfg(feature = "gated-tests")]
     const PAGE_PATH: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../packaging/man/coolercontrold.8"
     );
 
-    /// Goal: catch a stale checked-in man page. It is a release artifact that packages install,
-    /// and it sat unchanged from 3.0.2 to 5.1 before this test existed.
-    /// Method: render the page and compare it to the file.
+    /// The page is a release artifact that packages install, and it sat unchanged from 3.0.2 to
+    /// 5.1 before this test existed.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn checked_in_man_page_is_current() {

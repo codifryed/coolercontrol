@@ -1,22 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Minimal PCI ID database parser.
-//!
-//! A focused streaming parser that reads `/usr/share/hwdata/pci.ids` (or alternative paths)
-//! line-by-line and extracts vendor, device, subvendor, and subdevice names for a
-//! specific set of PCI IDs.
-
 use anyhow::{anyhow, Result};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-/// Known filesystem locations for the pci.ids database file.
 const DB_PATHS: &[&str] = &["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"];
 
-/// Result of looking up a PCI device in the pci.ids database.
-/// All four fields are human-readable names from the pci.ids file.
 #[derive(Debug, Default)]
 #[allow(clippy::struct_field_names)]
 pub struct PciIdLookup {
@@ -26,7 +17,6 @@ pub struct PciIdLookup {
     pub subdevice_name: Option<String>,
 }
 
-/// Opens the first pci.ids file found at one of the known paths.
 /// A build-time pkg-config path (e.g., NixOS) is checked first if available.
 fn open_db_file() -> Result<File> {
     if let Some(dir) = option_env!("HWDATA_PKGDATADIR") {
@@ -43,10 +33,7 @@ fn open_db_file() -> Result<File> {
     Err(anyhow!("pci.ids database not found at any known path"))
 }
 
-/// Look up PCI device names by vendor/device/subsystem IDs.
-///
-/// Performs a single streaming pass through the pci.ids file, extracting
-/// only the requested names. Stops early once all possible data is found.
+/// Hand-written in place of the `pciid-parser` crate, for dependency weight.
 pub fn lookup_device(
     vendor_id: u16,
     device_id: u16,
@@ -64,7 +51,6 @@ pub fn lookup_device(
     )
 }
 
-/// Tracks parser state during a streaming scan of pci.ids.
 struct LookupState {
     result: PciIdLookup,
     vendor_id: u16,
@@ -73,23 +59,19 @@ struct LookupState {
     subsys_device_id: u16,
     in_target_vendor: bool,
     in_target_device: bool,
-    /// Whether we've already resolved the subvendor name.
     found_subvendor: bool,
 }
 
-/// Returns true when the subvendor is already resolved (or same as vendor).
 fn subvendor_resolved(state: &LookupState) -> bool {
     state.found_subvendor || state.subsys_vendor_id == state.vendor_id
 }
 
-/// Core lookup logic, separated from I/O for testability.
-///
-/// Parses the pci.ids line format:
+/// The pci.ids line format:
 /// - `VVVV  vendor_name`        (vendor: 4 hex digits at column 0)
 /// - `\tDDDD  device_name`      (device: tab + 4 hex digits)
 /// - `\t\tSSSS SSSS  subsystem` (subdevice: 2 tabs + two 4-hex groups)
-/// - `C XX  class_name`         (class section — we stop here)
-/// - `#` or empty               (comment/blank — skip)
+/// - `C XX  class_name`         (class section, where vendor data ends)
+/// - `#` or empty               (comment or blank)
 fn lookup_device_from_reader<R: BufRead>(
     reader: R,
     vendor_id: u16,
@@ -113,7 +95,7 @@ fn lookup_device_from_reader<R: BufRead>(
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        // Stop at the class section — no more vendor data after this.
+        // No vendor data follows the class section.
         if line.starts_with("C ") {
             break;
         }
@@ -122,7 +104,6 @@ fn lookup_device_from_reader<R: BufRead>(
         }
     }
 
-    // If subsys vendor == primary vendor, reuse the vendor name.
     if st.result.subvendor_name.is_none() && subsys_vendor_id == vendor_id {
         st.result.subvendor_name = st.result.vendor_name.clone();
     }
@@ -130,7 +111,6 @@ fn lookup_device_from_reader<R: BufRead>(
     Ok(st.result)
 }
 
-/// Dispatches a single non-empty, non-comment line to the correct handler.
 /// Returns `true` when the parser should stop (all needed data found).
 fn process_line(line: &str, st: &mut LookupState) -> bool {
     debug_assert!(
@@ -140,22 +120,16 @@ fn process_line(line: &str, st: &mut LookupState) -> bool {
     let bytes = line.as_bytes();
 
     if bytes[0] == b'\t' && bytes.get(1) == Some(&b'\t') {
-        // Subdevice line: \t\tSVVV SDDD  subsystem_name
         if st.in_target_device {
             if let Some(name) = parse_subdevice_line(line, st.subsys_vendor_id, st.subsys_device_id)
             {
                 st.result.subdevice_name = Some(name);
-                // Only stop if we already know the subvendor name
-                // (or it's the same as the primary vendor). Otherwise,
-                // keep scanning to find the subvendor entry later
-                // in the file.
+                // The subvendor's own vendor entry may come later in the file.
                 return subvendor_resolved(st);
             }
         }
     } else if bytes[0] == b'\t' {
-        // Device line: \tDDDD  device_name
-        // Moving to a new device means we won't find a subdevice match
-        // for the previous device.
+        // A new device line ends the previous device's subdevice entries.
         st.in_target_device = false;
         if st.in_target_vendor {
             if let Some((id, name)) = parse_device_line(line) {
@@ -171,13 +145,11 @@ fn process_line(line: &str, st: &mut LookupState) -> bool {
     false
 }
 
-/// Handles a vendor-level line (no leading tab). Returns `true` to stop.
+/// Returns `true` to stop.
 fn process_vendor_line(line: &str, st: &mut LookupState) -> bool {
     if st.in_target_vendor {
-        // Leaving the target vendor section.
         st.in_target_vendor = false;
         st.in_target_device = false;
-        // If subvendor is resolved, we have everything.
         if subvendor_resolved(st) {
             return true;
         }
@@ -189,7 +161,6 @@ fn process_vendor_line(line: &str, st: &mut LookupState) -> bool {
         } else if id == st.subsys_vendor_id && !st.found_subvendor {
             st.result.subvendor_name = Some(name);
             st.found_subvendor = true;
-            // If we already found the primary vendor, we're done.
             if st.result.vendor_name.is_some() {
                 return true;
             }
@@ -198,7 +169,6 @@ fn process_vendor_line(line: &str, st: &mut LookupState) -> bool {
     false
 }
 
-/// Parse a vendor line: `VVVV  vendor_name` (4 hex digits at column 0).
 fn parse_vendor_line(line: &str) -> Option<(u16, String)> {
     // Minimum: 4 hex + 1 space + 1 char = 6 bytes.
     if line.len() < 6 {
@@ -218,7 +188,6 @@ fn parse_vendor_line(line: &str) -> Option<(u16, String)> {
     Some((id, name))
 }
 
-/// Parse a device line: `\tDDDD  device_name` (tab + 4 hex digits).
 fn parse_device_line(line: &str) -> Option<(u16, String)> {
     // Line starts with \t, so real content is at index 1.
     let content = &line[1..];
@@ -234,8 +203,6 @@ fn parse_device_line(line: &str) -> Option<(u16, String)> {
     Some((id, name))
 }
 
-/// Parse a subdevice line and check if it matches the target IDs.
-/// Format: `\t\tSVVV SDDD  subsystem_name`
 fn parse_subdevice_line(
     line: &str,
     target_subvendor: u16,
@@ -266,8 +233,6 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
-    /// Minimal pci.ids content for testing. Includes two vendors, one
-    /// device with a subdevice entry, and the class-section terminator.
     const TEST_DB: &str = "\
 # Test PCI ID database
 1234  Test Vendor Inc.
@@ -286,8 +251,6 @@ C 00  Unclassified device
 
     #[test]
     fn lookup_full_match() {
-        // Goal: verify that all four name fields are populated when
-        // vendor, device, and subdevice all match.
         let result =
             lookup_device_from_reader(reader(TEST_DB), 0x1234, 0x5678, 0x1234, 0x0001).unwrap();
         assert_eq!(result.vendor_name.as_deref(), Some("Test Vendor Inc."));
@@ -302,8 +265,6 @@ C 00  Unclassified device
 
     #[test]
     fn lookup_different_subvendor() {
-        // Goal: verify that subvendor name comes from a different vendor
-        // entry when subsys_vendor_id differs from vendor_id.
         let result =
             lookup_device_from_reader(reader(TEST_DB), 0x1234, 0x5678, 0x4321, 0x9999).unwrap();
         assert_eq!(result.vendor_name.as_deref(), Some("Test Vendor Inc."));
@@ -314,8 +275,6 @@ C 00  Unclassified device
 
     #[test]
     fn lookup_vendor_only() {
-        // Goal: verify that when device ID doesn't match, only vendor
-        // name is populated.
         let result =
             lookup_device_from_reader(reader(TEST_DB), 0x1234, 0xFFFF, 0x1234, 0x0001).unwrap();
         assert_eq!(result.vendor_name.as_deref(), Some("Test Vendor Inc."));
@@ -325,7 +284,6 @@ C 00  Unclassified device
 
     #[test]
     fn lookup_unknown_vendor() {
-        // Goal: verify that a completely unknown vendor returns all None.
         let result =
             lookup_device_from_reader(reader(TEST_DB), 0xFFFF, 0x0000, 0xFFFF, 0x0000).unwrap();
         assert!(result.vendor_name.is_none());
@@ -336,8 +294,6 @@ C 00  Unclassified device
 
     #[test]
     fn lookup_no_subdevice_match() {
-        // Goal: verify that when device matches but subdevice doesn't,
-        // subdevice_name is None while others are populated.
         let result =
             lookup_device_from_reader(reader(TEST_DB), 0x1234, 0x5678, 0x1234, 0xBEEF).unwrap();
         assert_eq!(result.vendor_name.as_deref(), Some("Test Vendor Inc."));
@@ -347,7 +303,6 @@ C 00  Unclassified device
 
     #[test]
     fn lookup_second_device_in_vendor() {
-        // Goal: verify that the second device under a vendor is found.
         let result =
             lookup_device_from_reader(reader(TEST_DB), 0x1234, 0x5679, 0x1234, 0x0000).unwrap();
         assert_eq!(result.vendor_name.as_deref(), Some("Test Vendor Inc."));
@@ -356,8 +311,6 @@ C 00  Unclassified device
 
     #[test]
     fn stops_at_class_section() {
-        // Goal: verify the parser stops at the "C " class section marker,
-        // not attempting to parse class entries as vendors.
         let db = "\
 1234  Vendor
 C 00  Some Class
@@ -372,7 +325,6 @@ FFFF  Should Not Be Reached
 
     #[test]
     fn skips_comments_and_blank_lines() {
-        // Goal: verify comments and blank lines are ignored.
         let db = "\
 # This is a comment
 
@@ -386,7 +338,6 @@ FFFF  Should Not Be Reached
 
     #[test]
     fn parse_vendor_line_valid() {
-        // Goal: verify vendor line parsing extracts ID and name.
         let (id, name) = parse_vendor_line("8086  Intel Corporation").unwrap();
         assert_eq!(id, 0x8086);
         assert_eq!(name, "Intel Corporation");
@@ -394,19 +345,16 @@ FFFF  Should Not Be Reached
 
     #[test]
     fn parse_vendor_line_too_short() {
-        // Goal: verify lines shorter than minimum are rejected.
         assert!(parse_vendor_line("80").is_none());
     }
 
     #[test]
     fn parse_vendor_line_invalid_hex() {
-        // Goal: verify non-hex vendor IDs are rejected.
         assert!(parse_vendor_line("ZZZZ  Bad Vendor").is_none());
     }
 
     #[test]
     fn parse_device_line_valid() {
-        // Goal: verify device line parsing (with leading tab stripped).
         let (id, name) = parse_device_line("\t1234  Some Device").unwrap();
         assert_eq!(id, 0x1234);
         assert_eq!(name, "Some Device");
@@ -414,22 +362,18 @@ FFFF  Should Not Be Reached
 
     #[test]
     fn parse_subdevice_line_match() {
-        // Goal: verify subdevice line matches target IDs.
         let name = parse_subdevice_line("\t\t1234 5678  My Subsystem", 0x1234, 0x5678);
         assert_eq!(name.as_deref(), Some("My Subsystem"));
     }
 
     #[test]
     fn parse_subdevice_line_no_match() {
-        // Goal: verify subdevice line returns None for non-matching IDs.
         let name = parse_subdevice_line("\t\t1234 5678  My Subsystem", 0x0000, 0x0000);
         assert!(name.is_none());
     }
 
     #[test]
     fn subvendor_before_vendor_in_file() {
-        // Goal: verify that when the subsys vendor appears BEFORE the
-        // primary vendor in the file, both are still found.
         let db = "\
 4321  Subvendor First
 1234  Primary Vendor
@@ -444,7 +388,6 @@ FFFF  Should Not Be Reached
 
     #[test]
     fn empty_database() {
-        // Goal: verify empty input returns all None without error.
         let result = lookup_device_from_reader(reader(""), 0x1234, 0x5678, 0x1234, 0x0001).unwrap();
         assert!(result.vendor_name.is_none());
         assert!(result.device_name.is_none());
@@ -452,8 +395,6 @@ FFFF  Should Not Be Reached
 
     #[test]
     fn subvendor_after_vendor_no_subdevice() {
-        // Goal: verify when subvendor appears after the primary vendor and
-        // there is no subdevice match, both vendor names are still found.
         let db = "\
 1234  Primary Vendor
 \t5678  Device
@@ -476,10 +417,7 @@ FFFF  Should Not Be Reached
 
     #[test]
     fn subdevice_found_subvendor_later() {
-        // Goal: the critical case — subdevice match is found inside the
-        // primary vendor section, but the subvendor name appears later.
-        // Parser must NOT stop at the subdevice match; it must continue
-        // scanning to resolve the subvendor name.
+        // The parser must not stop at the subdevice match: the subvendor's entry comes later.
         let db = "\
 aaaa  Primary
 \tbbbb  Device X
@@ -503,9 +441,6 @@ cccc  The Subvendor
 
     #[test]
     fn subvendor_already_seen_before_subdevice() {
-        // Goal: when subvendor appears before the primary vendor,
-        // subdevice match should cause immediate stop since
-        // subvendor is already resolved.
         let db = "\
 cccc  Known Subvendor
 aaaa  Primary
@@ -521,7 +456,6 @@ ffff  Should Not Be Reached
 
     #[test]
     fn only_comments_database() {
-        // Goal: verify a database with only comments returns all None.
         let db = "\
 # Comment 1
 # Comment 2
@@ -533,8 +467,6 @@ ffff  Should Not Be Reached
 
     #[test]
     fn vendor_with_no_devices() {
-        // Goal: verify a vendor entry with no device children
-        // still resolves the vendor name.
         let db = "\
 1234  Lone Vendor
 5678  Another Vendor
@@ -546,37 +478,31 @@ ffff  Should Not Be Reached
 
     #[test]
     fn parse_device_line_too_short() {
-        // Goal: verify device lines shorter than minimum are rejected.
         assert!(parse_device_line("\t80").is_none());
     }
 
     #[test]
     fn parse_device_line_no_space_separator() {
-        // Goal: verify device lines without the required space are rejected.
         assert!(parse_device_line("\t1234X Device").is_none());
     }
 
     #[test]
     fn parse_subdevice_line_too_short() {
-        // Goal: verify subdevice lines shorter than minimum are rejected.
         assert!(parse_subdevice_line("\t\t1234 567", 0x1234, 0x567).is_none());
     }
 
     #[test]
     fn parse_subdevice_line_no_space_between_ids() {
-        // Goal: verify subdevice lines without space between IDs are rejected.
         assert!(parse_subdevice_line("\t\t1234X5678  Name", 0x1234, 0x5678).is_none());
     }
 
     #[test]
     fn parse_vendor_line_no_space_separator() {
-        // Goal: verify vendor lines without the required space are rejected.
         assert!(parse_vendor_line("1234XBad Vendor").is_none());
     }
 
     #[test]
     fn boundary_ids_zero() {
-        // Goal: verify zero IDs (0x0000) work correctly.
         let db = "\
 0000  Zero Vendor
 \t0000  Zero Device
@@ -590,7 +516,6 @@ ffff  Should Not Be Reached
 
     #[test]
     fn boundary_ids_max() {
-        // Goal: verify maximum IDs (0xFFFF) work correctly.
         let db = "\
 ffff  Max Vendor
 \tffff  Max Device
@@ -604,8 +529,6 @@ ffff  Max Vendor
 
     #[test]
     fn stops_scanning_for_subvendor_at_class_section() {
-        // Goal: verify parser stops at class section even when still
-        // looking for a subvendor.
         let db = "\
 aaaa  Primary
 \tbbbb  Device
@@ -624,8 +547,6 @@ cccc  Unreachable Subvendor
 
     #[test]
     fn multiple_vendors_same_device_id() {
-        // Goal: verify the correct device is matched under the right vendor,
-        // not under a different vendor with the same device ID.
         let db = "\
 aaaa  Vendor A
 \t1111  Device From A

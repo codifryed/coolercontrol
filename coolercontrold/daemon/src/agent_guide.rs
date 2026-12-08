@@ -19,8 +19,8 @@ const TUNING: &str = include_str!("../resources/auto_profiles.toml");
 const APPENDIX_OPEN: &str = "\n## Appendix: tuning file\n\n```toml\n";
 const APPENDIX_CLOSE: &str = "```\n";
 
-/// Prints the guide and its appendix. Output goes to stdout rather than the logger: this runs
-/// before logging is set up, and the reader is an agent's shell.
+/// Stdout rather than the logger: this runs before logging is set up, and the reader is an
+/// agent's shell.
 pub fn print() {
     // A closed pipe (`agent-guide | head`) is an ordinary way for this command to end, not a
     // failure worth a panic, so a write error just stops the output.
@@ -41,10 +41,6 @@ mod tests {
 
     const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
-    /// Goal: the printed guide ends with the tuning file inside one closed code fence, which a
-    /// stray fence in either file would break. Method: write the guide to a buffer and assert
-    /// the tuning text is there whole, and that neither part carries a fence of its own that
-    /// would end the appendix early.
     #[test]
     fn printed_guide_ends_with_the_tuning_file() {
         let mut printed = Vec::new();
@@ -70,7 +66,6 @@ mod tests {
     /// let every check below pass over nothing.
     const ENDPOINT_COUNT_MIN: usize = 25;
 
-    /// Every `METHOD /path` code span in `guide`, as a lowercase method and its path.
     fn named_endpoints(guide: &str) -> Vec<(String, &str)> {
         let mut endpoints = Vec::new();
         // Odd segments of a split on backticks are the code spans.
@@ -89,8 +84,6 @@ mod tests {
         endpoints
     }
 
-    /// Goal: the parser the checks below rest on finds code spans and nothing else.
-    /// Method: a sample with an endpoint, a bare path, prose naming a method, and a code fence.
     #[test]
     fn named_endpoints_reads_only_method_and_path_spans() {
         let sample = "Call `GET /devices` then `/status`.\n\n```sh\ncurl x\n```\n\nPOST /modes \
@@ -104,9 +97,6 @@ mod tests {
         );
     }
 
-    /// Goal: the guide never sends an agent to an endpoint this daemon does not serve. A route
-    /// renamed or removed has to fail here, not in a user's session.
-    /// Method: look up every endpoint the guide names in the spec built from the route table.
     #[test]
     fn every_named_endpoint_is_served() {
         let spec = serde_json::to_value(crate::api::openapi_spec()).expect("the spec serializes");
@@ -120,10 +110,7 @@ mod tests {
         }
     }
 
-    /// Goal: an agent holds an access token, never the UI's session, so the guide must not
-    /// name a session-only endpoint.
-    /// Method: every named endpoint either takes a bearer token or, like the handshake, takes
-    /// no credentials at all.
+    /// An agent holds an access token, never the UI's session.
     #[test]
     fn every_named_endpoint_takes_a_token() {
         let spec = serde_json::to_value(crate::api::openapi_spec()).expect("the spec serializes");
@@ -140,9 +127,6 @@ mod tests {
         }
     }
 
-    /// Goal: the guide points at the spec command and names the roles and presets as the API
-    /// spells them, so an agent can paste them.
-    /// Method: check the guide for the command and for each wire string of the generate enums.
     #[test]
     fn guide_names_the_spec_command_and_generate_values() {
         assert!(GUIDE.contains("coolercontrold openapi"));

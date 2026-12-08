@@ -72,7 +72,7 @@ pub async fn create(
     }))
 }
 
-/// Trims a token label and holds it to the name rules: labels are shown and logged like names.
+/// Labels are shown and logged like names, so they follow the name rules.
 fn validate_label(label: &str) -> Result<String, CCError> {
     let label = label.trim();
     if label.is_empty() {
@@ -126,10 +126,6 @@ pub async fn delete(
 mod tests {
     use super::*;
 
-    /// Goal: labels follow the name rules after trimming: not blank, at most 50 characters in
-    /// any script, and no control or formatting characters.
-    /// Method: validate a padded label, the length limit in a multibyte script, and each
-    /// refused kind.
     #[test]
     fn labels_follow_the_name_rules() {
         assert_eq!(validate_label("  ci runner ").unwrap(), "ci runner");

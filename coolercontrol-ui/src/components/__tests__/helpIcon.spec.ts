@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The point of the shared help icon is that hovering only previews while
-// clicking pins the text open, so a multi-line list can be read without
-// keeping the pointer still. Both halves are asserted here because the
-// hover-open path is what makes the pinned path easy to break.
+// Both hover preview and click pin are asserted because the hover-open path is
+// what makes the pinned path easy to break.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
@@ -96,7 +94,6 @@ describe('HelpIcon', () => {
         wrapper.unmount()
     })
 
-    // A button with a popover still has to be reachable without a pointer.
     it('opens from the keyboard, since Enter and Space fire a click', async () => {
         const wrapper = mountIcon()
         await trigger(wrapper).trigger('click')

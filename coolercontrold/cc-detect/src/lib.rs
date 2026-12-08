@@ -56,12 +56,10 @@ use superio::DetectedChip;
 /// Super-I/O bus to probe.
 pub const DETECTION_SUPPORTED: bool = cfg!(target_arch = "x86_64");
 
-/// Complete detection results.
 #[derive(Debug, Clone, Serialize)]
 pub struct DetectionResults {
     pub detected_chips: Vec<DetectedChipInfo>,
     pub blacklisted: Vec<String>,
-    /// Drivers the kernel refused to load because of their signature.
     pub signature_rejected: Vec<String>,
     /// Drivers handed to the kernel without a probe, because the probe could
     /// not run. See `kernel_probe`.
@@ -69,14 +67,12 @@ pub struct DetectionResults {
     pub environment: EnvironmentInfo,
 }
 
-/// A driver loaded without a chip id, and what came of it.
 #[derive(Debug, Clone, Serialize)]
 pub struct KernelProbedDriver {
     pub driver: String,
     pub module_status: String,
 }
 
-/// Information about a detected chip and its module load status.
 #[derive(Debug, Clone, Serialize)]
 pub struct DetectedChipInfo {
     pub name: String,
@@ -88,7 +84,6 @@ pub struct DetectedChipInfo {
     pub module_status: String,
 }
 
-/// Environment information included in results.
 #[derive(Debug, Clone, Serialize)]
 pub struct EnvironmentInfo {
     pub is_container: bool,
@@ -96,15 +91,6 @@ pub struct EnvironmentInfo {
     pub has_dev_port: bool,
 }
 
-/// Run the full Super-I/O detection pipeline.
-///
-/// # Arguments
-/// * `load_modules` - If `true`, also load detected kernel modules via modprobe.
-/// * `override_path` - Optional path to a TOML file with additional chip definitions to merge
-///   into the compiled-in database at runtime. Pass `None` to skip.
-///
-/// # Returns
-/// Detection results including detected chips, skipped drivers, and environment info.
 #[cfg(target_arch = "x86_64")]
 #[must_use]
 pub fn run_detection(load_modules: bool, override_path: Option<&Path>) -> DetectionResults {
@@ -129,7 +115,6 @@ pub fn run_detection(load_modules: bool, override_path: Option<&Path>) -> Detect
         return detect_without_probe(&env, env_info, load_modules);
     }
 
-    // Load chip database
     let mut db = ChipDatabase::load_compiled();
     if let Some(path) = override_path {
         if path.exists() {
@@ -137,7 +122,6 @@ pub fn run_detection(load_modules: bool, override_path: Option<&Path>) -> Detect
         }
     }
 
-    // Open /dev/port
     let mut port = match port_io::DevPort::open() {
         Ok(port) => port,
         Err(err) => {
@@ -166,10 +150,8 @@ pub fn run_detection(load_modules: bool, override_path: Option<&Path>) -> Detect
         }
     };
 
-    // Run detection
     let detected = superio::detect_superio(&mut port, &db);
 
-    // Process results and optionally load modules
     process_results(&detected, load_modules, &env, env_info)
 }
 
@@ -191,8 +173,6 @@ fn lockdown_inferred(open_error: &port_io::PortIoError, has_raw_io_access: bool)
     }
 }
 
-/// The results of a detection whose probe could not run: no chips, and the
-/// installed out-of-tree drivers handed to the kernel when that is allowed.
 #[cfg(target_arch = "x86_64")]
 fn detect_without_probe(
     env: &Environment,
@@ -207,9 +187,6 @@ fn detect_without_probe(
     results
 }
 
-/// Whether installed out-of-tree drivers stand in for a probe that could not
-/// run: only when module loading was asked for, and modprobe can run here.
-///
 /// The environment's own verdict on the probe is not consulted: `/dev/port` can
 /// be present and still refuse to open.
 #[cfg(target_arch = "x86_64")]
@@ -220,7 +197,6 @@ fn should_load_without_probe(env: &Environment, load_modules: bool) -> bool {
     env.can_load_modules()
 }
 
-/// Non-x86_64 stub: detection is not supported.
 #[cfg(not(target_arch = "x86_64"))]
 pub fn run_detection(_load_modules: bool, _override_path: Option<&Path>) -> DetectionResults {
     info!("Super-I/O detection is only supported on x86_64");
@@ -232,7 +208,6 @@ pub fn run_detection(_load_modules: bool, _override_path: Option<&Path>) -> Dete
 }
 
 impl DetectionResults {
-    /// Nothing detected and nothing loaded yet.
     #[must_use]
     pub fn empty(environment: EnvironmentInfo) -> Self {
         Self {
@@ -297,7 +272,6 @@ fn process_results(
     }
 }
 
-/// Attempt to print detection results in a human-readable table format.
 pub fn output_results(results: &DetectionResults) {
     for probed in &results.kernel_probed {
         info!(
@@ -400,10 +374,6 @@ mod tests {
         assert!(results.blacklisted.is_empty());
     }
 
-    /// Goal: the no-probe fallback runs under lockdown, without `/dev/port`,
-    /// and when a present `/dev/port` refused to open, and never when loading
-    /// is off or modprobe cannot run. A container counts only with module
-    /// access. Method: each gate flipped from a locked-down base.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn fallback_runs_whenever_modules_can_be_loaded() {
@@ -447,9 +417,6 @@ mod tests {
         assert!(should_load_without_probe(&no_modprobe, true).not());
     }
 
-    /// Goal: a refused `/dev/port` open counts as lockdown only for `EPERM`
-    /// met while holding raw I/O access. Method: each errno with and without
-    /// the access.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn lockdown_is_inferred_from_a_refused_open() {
@@ -461,9 +428,7 @@ mod tests {
         const EACCES: i32 = 13;
         let open_failed = |errno: i32| PortIoError::OpenFailed(Error::from_raw_os_error(errno));
         assert!(lockdown_inferred(&open_failed(EPERM), true));
-        // Without the capability the kernel refuses regardless of lockdown.
         assert!(lockdown_inferred(&open_failed(EPERM), false).not());
-        // File permissions or an LSM refused, not lockdown.
         assert!(lockdown_inferred(&open_failed(EACCES), true).not());
         assert!(lockdown_inferred(&open_failed(EACCES), false).not());
         assert!(lockdown_inferred(&open_failed(ENOENT), true).not());

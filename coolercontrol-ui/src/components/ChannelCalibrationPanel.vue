@@ -106,10 +106,8 @@ async function onClearCalibration(): Promise<void> {
     await clearCalibration(channelLabel.value)
 }
 
-// Resume polling on mount in case a sweep was already running (e.g. the
-// user reloaded the page mid-calibration). Mount is the popover-open
-// equivalent here: hosts mount this panel only while their popover is
-// open, so the lifecycle hook fires at the right moment.
+// A sweep may already be running, e.g. after a reload mid-calibration. Hosts
+// mount this panel only while their popover is open.
 onMounted(() => {
     calibrationStore.ensurePolling(props.deviceUID, props.channelName).catch(() => {})
     // Refresh alert states so the active-alert blocking hint is current.

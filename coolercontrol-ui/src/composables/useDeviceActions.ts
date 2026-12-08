@@ -1,11 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Device hardware-settings mutations (confirm + save + toast + daemon
-// restart), ported from the old tree's extension-settings popover and the
-// settings Device tab. Lives here so the shell's DevicePage stays free of
-// direct PrimeVue imports (dependency discipline).
-
 import { useConfirm } from '@/shell/confirm'
 import { useDialog } from '@/shell/dialog'
 import { useToast } from '@/shell/toast'
@@ -39,7 +34,6 @@ export function useDeviceActions() {
 
     const saveAndRestart = async (ccSetting: CoolerControlDeviceSettingsDTO): Promise<boolean> => {
         const result = await deviceStore.daemonClient.saveCCDeviceSettings(ccSetting.uid, ccSetting)
-        // give the system a moment to make sure the setting has been saved
         await deviceStore.sleep(50)
         if (result === true) {
             toast.add({
@@ -178,7 +172,7 @@ export function useDeviceActions() {
     }
 
     // Both directions write system files and rebuild every kernel's boot image, so the user
-    // sees the exact command first. Resolves once the request is answered or the user backs out.
+    // sees the exact command first.
     const openOverdrivePlan = async (
         action: OverdriveAction,
         proceed: (rebuild: boolean) => Promise<void>,
@@ -213,10 +207,8 @@ export function useDeviceActions() {
         settingsStore.applyThinkPadFanControl(enable)
     }
 
-    // Writes one device's enable/disable state into its CC settings in place,
-    // returning the settings to save (or null if the device has no settings).
-    // The daemon stamps device and channel detection memos itself, so
-    // client-supplied names are ignored (write-deprecated).
+    // No names are written: the daemon stamps device and channel detection memos
+    // itself and ignores client-supplied ones.
     const writeDeviceEnableState = (
         deviceUID: UID,
         deviceEnabled: boolean,
@@ -232,9 +224,7 @@ export function useDeviceActions() {
             for (const [channelName, enabled] of channelStates) {
                 let channelSettings = ccSetting.channel_settings.get(channelName)
                 if (channelSettings == null) {
-                    // only already-applied channel changes exist in
-                    // channel_settings; enabled channels with no settings are
-                    // not persisted
+                    // Enabled channels with no settings are not persisted.
                     if (enabled) continue
                     channelSettings = new CCChannelSettings()
                     ccSetting.channel_settings.set(channelName, channelSettings)
@@ -280,11 +270,8 @@ export function useDeviceActions() {
         }
     }
 
-    // Batch sensor/device enable/disable across any number of devices,
-    // preserving the old settings Device tab semantics: one confirm, then each
-    // changed device is saved, then a single daemon restart on success. On
-    // daemon rejection the error is shown verbatim (dependency messages) and
-    // the daemon is NOT restarted.
+    // A daemon rejection is shown verbatim because it names the blocking
+    // dependency.
     const applySensorChangesBatch = (
         edits: Map<UID, { deviceEnabled: boolean; channelStates: Map<string, boolean> }>,
         onDone: (outcome: SensorChangeOutcome) => void,
@@ -321,10 +308,8 @@ export function useDeviceActions() {
                     )
                     if (result instanceof ErrorResponse) {
                         // Only what was not persisted goes back: the devices saved before
-                        // this one are live in the daemon and the store must keep matching
-                        // them. Without this the caller re-seeds from a store holding
-                        // edits the daemon refused, showing them as current and computing
-                        // no pending changes.
+                        // this one are live in the daemon. Without this the caller re-seeds
+                        // from a store holding refused edits and computes no pending changes.
                         for (const stale of snapshots.slice(index)) {
                             restoreDeviceEnableState(stale)
                         }
@@ -342,8 +327,6 @@ export function useDeviceActions() {
                 await deviceStore.daemonClient.shutdownDaemon()
                 await deviceStore.waitAndReload()
             },
-            // Backing out of the confirm is not a failure: the pending edits are
-            // still the user's, so callers must be able to leave them alone.
             reject: () => onDone('cancelled'),
         })
     }

@@ -13,7 +13,7 @@ export class Alert {
     name: string
     /** Legacy single source; mirrors channel_sources[0]. */
     channel_source: ChannelSource
-    /** All watched sources; every entry shares the same ChannelMetric. */
+    /** Every entry shares the same ChannelMetric. */
     channel_sources: Array<ChannelSource> = []
     min: number
     max: number
@@ -58,12 +58,11 @@ export interface SourceState {
     state: AlertState
 }
 
-/** The watched sources, tolerating pre-multi-source payloads. */
+/** Tolerates pre-multi-source payloads. */
 export function alertSources(alert: Alert): Array<ChannelSource> {
     return alert.channel_sources.length > 0 ? alert.channel_sources : [alert.channel_source]
 }
 
-/** True while a user-set silence timestamp lies in the future. */
 export function alertIsSilenced(alert: Alert): boolean {
     return alertIsSilencedAt(alert, Date.now())
 }
@@ -81,11 +80,6 @@ export enum AlertState {
     Error = 'Error',
 }
 
-/**
- * 获取AlertState的本地化显示名称
- * @param state AlertState枚举值
- * @returns 本地化的显示名称
- */
 export function getAlertStateDisplayName(state?: AlertState): string {
     const { t } = i18n.global
     switch (state ?? AlertState.Inactive) {
@@ -127,8 +121,8 @@ export function getAlertStateIcon(state?: AlertState): string {
     }
 }
 
-/** What a log entry represents. `state` is the worst of all sources, so it cannot
- *  say which machine moved: a trigger beside an Error is `state: Error` too. */
+/** `state` is the worst of all sources, so it cannot say which machine moved:
+ *  a trigger beside an Error is `state: Error` too. */
 export enum AlertLogKind {
     Triggered = 'triggered',
     StillActive = 'stillActive',
@@ -163,7 +157,6 @@ export class AlertLog {
     }
 }
 
-/** How a log entry should be surfaced, or null when it must not interrupt. */
 export interface AlertToast {
     severity: 'error' | 'warn' | 'info'
     summaryKey: string

@@ -10,12 +10,6 @@ import sys
 from pathlib import Path
 from time import sleep, time
 
-# ----------------------------------------------------------------------------------------------------------------------
-#
-# This is a script to help determine how RDNA4 sysfs settings will work for CoolerControl
-#
-# ----------------------------------------------------------------------------------------------------------------------
-
 log_format = "%(asctime)-15s %(levelname)-8s %(name)s - %(message)s"
 logging.basicConfig(
     level=logging.INFO,
@@ -33,7 +27,6 @@ class RDNA4Test:
         parser = argparse.ArgumentParser(
             description="A CoolerControl test script for RDNA3/4 sysfs fan control",
             exit_on_error=False,
-            # formatter_class=argparse.RawTextHelpFormatter,
         )
         parser.add_argument(
             "-v", "--version", action="version", version=f"\n {__VERSION__}"
@@ -132,7 +125,6 @@ class RDNA4Test:
         self._print_zero_rpm_enable()
         self._print_zero_rpm_stop_temp()
 
-        #  output the fan_curve contents
         fan_curve_points = self.get_fan_curve()
         log.info(f"Fan Curve Points: {fan_curve_points}")
         self.fan_curve_size = self._determine_fan_curve_size(fan_curve_points)
@@ -263,19 +255,6 @@ class RDNA4Test:
             return
         start_time = time()
         for index, (temp, duty) in enumerate(new_fan_curve):
-            # disable range validation for now:
-            # if temp < self.temp_min or temp > self.temp_max:
-            #     log.error(
-            #         f"Invalid temp: {temp}. "
-            #         f"Must be between allowed limits of {self.temp_min} and {self.temp_max}"
-            #     )
-            #     continue
-            # if duty < self.duty_min or duty > self.duty_max:
-            #     log.error(
-            #         f"Invalid duty: {duty}. "
-            #         f"Must be between allowed limits of {self.duty_min} and {self.duty_max}"
-            #     )
-            #     continue
             new_curve_point = f"{index} {temp} {duty}\n"
             if self.args.test:
                 log.debug(f"TEST Setting fan curve point: {new_curve_point}")
@@ -308,9 +287,7 @@ class RDNA4Test:
         return not_within_limits
 
     def apply_flat_simple_fan_curve(self, duty: int) -> None:
-        # validity check disabled to check driver reaction:
-        # if self._duty_not_within_limits(duty):
-        #     return
+        # No limit check: the point is to see how the driver reacts to out-of-range duty.
         new_fan_curve = []
         steps = [self.temp_min, self.temp_max]
         for _ in range(self.fan_curve_size - 2):
@@ -327,7 +304,7 @@ class RDNA4Test:
 
     @staticmethod
     def _max_1_sec_wait(start_time: float) -> None:
-        wait_time = 1.0 - (time() - start_time)  # test writing every second async
+        wait_time = 1.0 - (time() - start_time)
         if wait_time > 0:
             sleep(wait_time)
 
@@ -348,7 +325,7 @@ class RDNA4Test:
         if not self.zero_rpm_enable_path.exists():
             log.info("Zero RPM Enable does not exist")
             return
-        hwmon_enable = int(enable)  # 0 or 1
+        hwmon_enable = int(enable)
         if self.args.test:
             log.debug(f"TEST Setting zero RPM Enable: {enable}")
             return
@@ -564,7 +541,6 @@ def main():
     force_zero_rpm_with_curve(test)
     force_zero_rpm_with_curve_separate_commits(test)
 
-    # Done
     reset_all(test)
     log_line_filler()
     log.info("Testing Complete")

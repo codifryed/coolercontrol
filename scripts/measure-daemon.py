@@ -4,11 +4,10 @@
 
 """Measure CPU / wakeups / memory for the coolercontrold process (all threads).
 
-Pure stdlib; reads /proc directly so it works on an SBC without psutil. The most telling metric for
-the tokio-vs-compio comparison is wakeups/s (voluntary context switches): it counts how often the
-runtime activates, where compio's io_uring batching should beat tokio's blocking-pool fs reads.
-The summary also splits wakeups by thread group (main poll loop, worker pool, sidecar) so you can
-see where they occur.
+Pure stdlib; reads /proc directly so it works on an SBC without psutil. The most telling metric is
+wakeups/s (voluntary context switches): it counts how often the runtime activates. The summary
+also splits wakeups by thread group (main poll loop, worker pool, sidecar) so you can see where
+they occur.
 
 Usage:
     ./measure-daemon.py                 # 5s samples until Ctrl-C, then a summary
@@ -61,7 +60,7 @@ def cpu_jiffies(pid):  # utime+stime across all threads of the process
     return int(r[11]) + int(r[12])  # fields 14 (utime) + 15 (stime)
 
 
-# Wakeup-accounting buckets, keyed off the thread name (Name: in status, max 15 chars).
+# Keyed off the thread name, which the kernel truncates to 15 chars.
 GROUPS = ("main", "pool", "sidecar", "other")
 
 
@@ -77,7 +76,7 @@ def thread_group(name):
 
 def ctxt(
     pid,
-):  # voluntary/nonvoluntary switches over all threads, plus voluntary split by group
+):
     vol = nonvol = 0
     groups = dict.fromkeys(GROUPS, 0)
     for s in glob.glob(f"/proc/{pid}/task/*/status"):

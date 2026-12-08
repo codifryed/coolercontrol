@@ -72,9 +72,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio_util::sync::CancellationToken;
 
-/// Hard cap on how long the main loop waits for device preloads
-/// before forcing a snapshot. See module-level doc for the full
-/// timing model and why this is independent of `poll_rate`.
+/// Independent of `poll_rate`: see the module doc.
 const SNAPSHOT_TIMEOUT_MS: u64 = 400;
 const WAKE_PAUSE_MINIMUM_S: u64 = 1;
 // setting (temp) images is pretty quick, <2s, but gifs can take significantly longer >3-4s
@@ -82,12 +80,6 @@ const LCD_TIMEOUT_S: u64 = 5;
 const LCD_MAX_UPDATE_RATE_S: f64 = 2.0;
 const FULL_SECOND_MS: u64 = 1000;
 
-/// Run the main loop of the application.
-///
-/// This involves periodically checking for changes in the configuration, processing all
-/// devices, and checking for changes in the sleep state of the system.
-///
-/// The main loop will exit when the application receives a termination signal.
 pub async fn run(
     config: Rc<Config>,
     repos: Repos,
@@ -170,14 +162,11 @@ pub async fn run(
                 .await;
             }
         }
-        // run_token has been cancelled. Signal each repo to abort
-        // in-flight queued work so the moro scope's spawned preload
-        // tasks self-bail instead of holding the scope open while we
-        // wait. Critical for hwmon: a slow device's mid-tick preload
-        // would otherwise keep the scope alive long enough for
-        // liqctld's watch_child grace window to fire and force-kill
-        // the python service before liquidctl_repo::shutdown could
-        // /quit it cleanly.
+        // Abort each repo's queued work so the scope's spawned preload tasks bail instead of
+        // holding the scope open. Critical for hwmon: a slow device's mid-tick preload would
+        // otherwise keep the scope alive long enough for liqctld's watch_child grace window to
+        // fire and force-kill the python service before liquidctl_repo::shutdown could /quit it
+        // cleanly.
         for repo in repos.iter() {
             repo.abort_pending().await;
         }
@@ -196,12 +185,8 @@ async fn next_tick(loop_interval: &mut rt::Interval, sleep_listener: &SleepListe
     }
 }
 
-/// Aligns the main loop's timing with the system clock.
-///
-/// This function calculates the current time in milliseconds since the last full second
-/// and determines how long to wait before the next full second mark. This ensures that
-/// the main loop ticks at a consistent sub-second position, which helps Frontends maintain
-/// consistent timestamps without random start-timing fluctuation.
+/// Ticking at a consistent sub-second position gives frontends consistent timestamps, free of
+/// random start-timing fluctuation.
 async fn align_loop_timing_with_clock() {
     let current_millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -211,13 +196,9 @@ async fn align_loop_timing_with_clock() {
     rt::sleep(Duration::from_millis(wait_duration)).await;
 }
 
-/// Runs the `preload_statuses` of every repository concurrently, for at most `snapshot_timeout`.
-///
-/// The timeout bounds the engine's reaction time. If it wins, at least one device is taking
-/// longer than the snapshot budget, and the tick goes on with whatever the cache holds so the
-/// snapshot/processor phase fires on time. The late reads finish on the scope, in the
-/// background, and land in the next tick's snapshot. See the module-level doc for the full
-/// timing model.
+/// If the timeout wins, at least one device is slower than the snapshot budget: the tick goes on
+/// with what the cache holds, and the late reads finish on the scope and land in the next tick's
+/// snapshot.
 ///
 /// The preloads are awaited here, and spawned only once they are late. A scope polls its tasks
 /// through a `FuturesUnordered`, which wakes its parent again whenever it has polled every task
@@ -244,11 +225,6 @@ async fn preload_statuses<'s>(
     }
 }
 
-/// Fires the status snapshot tasks for all repositories and processes scheduled speeds.
-///
-/// This function triggers all repository status updates concurrently, ensuring that snapshots
-/// for all devices are taken simultaneously. It subsequently calls `fire_lcd_update` to manage
-/// LCD updates and `process_scheduled_speeds` to apply any scheduled speed settings.
 fn fire_snapshots_and_processes<'s>(
     repos: &'s Repos,
     engine: &'s Rc<Engine>,
@@ -257,7 +233,6 @@ fn fire_snapshots_and_processes<'s>(
     all_devices: &AllDevices,
     scope: &'s Scope<'s, 's, Result<()>>,
 ) {
-    // snapshots for all devices should be done at the same time. (this is very fast)
     // One instant for the whole tick, so every device's entry for it carries the same time.
     let timestamp = Local::now();
     for repo in repos.iter() {
@@ -270,12 +245,9 @@ fn fire_snapshots_and_processes<'s>(
     status_handle.broadcast_status(all_devices);
 }
 
-/// This function will fire off the LCD Update job which often takes a long time (>1.0s, <2.0s)
-/// due to device communication time currently needed. It runs in its own task; the CPU-bound
-/// image generation and PNG write run on the blocking pool via `rt::spawn_blocking` so they do
-/// not stall the other jobs in the main loop, and the whole job times out to avoid piling up.
-///
-/// Due to the long-running time of this function, it will be called every other loop tick.
+/// An LCD update is slow (>1.0s, <2.0s) in device communication, so it runs in its own task and
+/// times out rather than pile up. The CPU-bound image generation and PNG write go to the
+/// blocking pool so they do not stall the other jobs in the main loop.
 fn fire_lcd_update<'s>(
     engine: &Rc<Engine>,
     lcd_update_trigger: &mut LCDUpdateTrigger,
@@ -332,14 +304,6 @@ async fn sleep_arm_tick(
     debug!("Skipping polling loop operations while system is entering/leaving sleep mode.");
 }
 
-/// Handles the actions needed to properly wake the system from sleep mode.
-///
-/// This function ensures that the necessary delays are observed to allow hardware components
-/// to fully power up before re-initializing and re-applying device settings. It checks if
-/// settings should be applied on boot and takes appropriate actions, such as reinitializing
-/// devices and applying saved device settings. Additionally, it reinitializes all status
-/// histories to maintain sequential data integrity.
-///
 /// False when a new sleep began during the pause: re-init and re-apply would only run against
 /// devices that are suspending, so they wait for the next wake.
 async fn wake_from_sleep(
@@ -409,25 +373,15 @@ async fn wake_pause(watchdog: &Watchdog, sleep_listener: &SleepListener, total: 
     }
 }
 
-/// A helper struct used to limit LCD updates to a maximum frequency.
-///
-/// This is needed because the current LCD driver implementation requires us to send a complete
-/// image to the device on every update, which takes a significant amount of time.
-///
-/// `LCDUpdateTrigger` is used to manage the rate at which LCD updates are performed. It ensures
-/// that LCD updates are not performed too frequently by maintaining a count of main loop
-/// iterations and comparing it to a calculated threshold. The threshold is calculated by
-/// dividing the maximum allowed LCD update rate (2.0 seconds) by the configured poll rate.
+/// The LCD driver needs a complete image sent on every update, which is slow, so updates are
+/// limited to one per `LCD_MAX_UPDATE_RATE_S`.
 struct LCDUpdateTrigger {
     loop_count: usize,
     trigger_count: usize,
 }
 
 impl LCDUpdateTrigger {
-    /// Creates a new `LCDUpdateTrigger` with the given poll rate in seconds.
-    ///
-    /// The `loop_count` is initialized to the calculated `trigger_count` so that the first
-    /// iteration of the main loop will trigger an LCD update.
+    /// `loop_count` starts at `trigger_count`, so the first tick triggers an LCD update.
     fn new(poll_rate_secs: f64) -> Self {
         let trigger_count = Self::calc_lcd_update_rate(poll_rate_secs);
         Self {
@@ -436,11 +390,6 @@ impl LCDUpdateTrigger {
         }
     }
 
-    /// Calculates the number of main loop ticks between LCD updates.
-    ///
-    /// This function returns the number of main loop ticks between LCD updates based on the
-    /// configured poll rate. The calculated value is the ceiling of the division of the
-    /// maximum allowed LCD update rate (2.0 seconds) by the configured poll rate.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn calc_lcd_update_rate(poll_rate: f64) -> usize {
         let lcd_update_rate = LCD_MAX_UPDATE_RATE_S / poll_rate;
@@ -508,9 +457,8 @@ mod tests {
         });
     }
 
-    /// Goal: a preload slower than the snapshot timeout does not hold the tick, and still
-    /// finishes in the background. Method: preloads that wait for a third party, who shows up
-    /// only after the timeout has let the tick go on.
+    /// The preloads wait for a third party, who shows up only after the timeout has let the tick
+    /// go on.
     #[test]
     fn a_late_preload_finishes_in_the_background() {
         let meeting = Rc::new(Barrier::new(3));
@@ -530,13 +478,10 @@ mod tests {
             assert_eq!(finished_at_timeout.get(), 0);
             // The scope ends only once its tasks have.
             assert_eq!(finished.get(), 2);
-            // The late poll is still timed, in full.
             assert_eq!(repos.poll_time.stats_ms().count, 1);
         });
     }
 
-    /// Goal: each tick's poll of every device is timed once. Method: run the preloads of two
-    /// ticks and count the recorded polls.
     #[test]
     fn each_tick_records_one_whole_poll_time() {
         let repos: Repos = Rc::new(
@@ -564,7 +509,6 @@ mod tests {
         assert!(poll_time_ms.min <= poll_time_ms.max);
     }
 
-    /// The allocations of one warm `preload_statuses` over `repos` that finishes in time.
     #[cfg(feature = "gated-tests")]
     fn warm_preload_allocations(repos: &Repos) -> u64 {
         rt::test_runtime(async {
@@ -583,9 +527,6 @@ mod tests {
         })
     }
 
-    /// Goal: a tick's preload that finishes in time allocates a fixed two times, plus once
-    /// per repo, and never what a spawn on the scope costs. Method: count a warm preload over
-    /// one stub repo, over two and over all six.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn an_in_time_preload_allocates_twice_plus_once_per_repo() {
@@ -627,9 +568,7 @@ mod tests {
         assert_eq!(warm_preload_allocations(&six_repos), 8);
     }
 
-    /// A repo with a slow sleep preparation must already be covered by the widened deadline,
-    /// and a sleep is prepared once however many ticks it lasts. Record the budget state from
-    /// inside the preparation, then tick the sleep arm twice.
+    /// A repo with a slow sleep preparation must already be covered by the widened deadline.
     #[test]
     fn the_sleep_arm_widens_before_preparing_once() {
         let watchdog = Rc::new(Watchdog::supervised(Duration::from_secs(30)));
@@ -681,9 +620,8 @@ mod tests {
         assert!(sleep_prepared);
     }
 
-    /// logind sleeps once the delay lock is gone, so it must outlast the preparation and then
-    /// be released. Hold a pipe as the lock, record whether it is held from inside the
-    /// preparation, then check it is gone after the tick.
+    /// logind sleeps once the delay lock is gone, so it must outlast the preparation. A pipe
+    /// stands in for the lock.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn the_sleep_arm_releases_the_lock_after_preparing() {
@@ -726,8 +664,7 @@ mod tests {
     }
 
     /// Released on the unit's own deadline, logind would sleep on it and the freeze would read
-    /// as a wedge. Hold a pipe as the lock, point the watchdog at a missing service manager so
-    /// the widening fails, tick, and check the lock is still held.
+    /// as a wedge. A missing service manager socket makes the widening fail.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn the_sleep_arm_keeps_the_lock_until_the_deadline_is_widened() {
@@ -758,8 +695,7 @@ mod tests {
     }
 
     /// logind waits on the delay lock for only a few seconds, so a sleep signal must start a
-    /// tick rather than wait out the poll. Take the interval's first tick, signal a sleep, then
-    /// poll the next tick once with the interval far from due.
+    /// tick rather than wait out the poll.
     #[test]
     fn a_sleep_signal_starts_a_tick_at_once() {
         use futures_util::FutureExt;
@@ -775,8 +711,8 @@ mod tests {
         });
     }
 
-    /// A sleep that begins during the wake pause must end it at once, since logind is waiting
-    /// on the delay lock. Signal a sleep, then poll a long pause once.
+    /// logind is waiting on the delay lock, so a sleep that begins during the wake pause must
+    /// end it at once.
     #[test]
     fn a_new_sleep_cuts_the_wake_pause_short() {
         use futures_util::FutureExt;
@@ -790,8 +726,7 @@ mod tests {
         });
     }
 
-    /// A further wake is handled after this one, so it must not cut the pause short. Signal a
-    /// wake, then poll a long pause once: it is still waiting.
+    /// A further wake is handled after this one, so it must not cut the pause short.
     #[test]
     fn a_further_wake_leaves_the_wake_pause_running() {
         use futures_util::FutureExt;
@@ -805,7 +740,6 @@ mod tests {
         });
     }
 
-    /// With no signal the pause runs to the end and reports it. Pause briefly and check.
     #[test]
     fn an_undisturbed_wake_pause_runs_to_the_end() {
         let watchdog = Watchdog::disabled();
@@ -818,22 +752,14 @@ mod tests {
         });
     }
 
-    /// Regression: the snapshot timeout must stay at the historical
-    /// 400 ms value. It bounds engine reaction latency to a
-    /// temperature change to `poll_rate + SNAPSHOT_TIMEOUT_MS` and
-    /// is what guarantees a wedged device cannot push that out.
-    /// See the module-level doc for the full rationale.
+    /// A change here changes the engine's reaction latency: see the module doc.
     #[test]
     fn snapshot_timeout_holds_at_legacy_400ms() {
         assert_eq!(SNAPSHOT_TIMEOUT_MS, 400);
     }
 
-    /// Sanity bound on worst-case engine reaction latency at the
-    /// minimum poll rate. If either the snapshot timeout or the
-    /// minimum supported poll rate is changed, this bound forces
-    /// a deliberate review: thermal control quality depends on
-    /// this latency staying well below CPU/GPU thermal time
-    /// constants.
+    /// Forces a deliberate review when the snapshot timeout or the minimum poll rate changes:
+    /// control quality depends on this latency staying well below CPU/GPU thermal time constants.
     #[test]
     fn worst_case_reaction_latency_at_min_poll_rate_under_one_second() {
         let min_poll_rate = Duration::from_millis(500);

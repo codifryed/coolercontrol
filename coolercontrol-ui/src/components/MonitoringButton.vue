@@ -4,7 +4,6 @@
 -->
 
 <script setup lang="ts">
-// Header button to a channel's or sensor's page under Monitoring.
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import { mdiChartLine } from '@mdi/js'

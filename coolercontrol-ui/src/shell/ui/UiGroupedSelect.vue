@@ -11,7 +11,6 @@ import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka
 import { computed, ref } from 'vue'
 import UiGroupedListbox, { type UiOptionGroup } from '@/shell/ui/UiGroupedListbox.vue'
 
-// Single-select dropdown over a grouped option list; closes on selection.
 const model = defineModel<string | undefined>()
 const props = withDefaults(
     defineProps<{

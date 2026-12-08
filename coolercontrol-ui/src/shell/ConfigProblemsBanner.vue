@@ -3,8 +3,7 @@
   SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-<!-- A strip across the shell for as long as a config file is invalid. It cannot
-     be dismissed: the feature behind the file is off until the next start. -->
+<!-- Not dismissible: the feature behind the file is off until the next start. -->
 
 <script setup lang="ts">
 // @ts-ignore

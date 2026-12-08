@@ -1,21 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Pure selection logic for the machine-scope hardware notices. Kept free of
-// i18n so it can be tested directly; the strings live in useHardwareText.
+// Kept free of i18n so it can be tested directly; the strings live in useHardwareText.
 import { SystemFindingKind, type SystemFinding } from '@/models/DeviceHealth.ts'
 
 /**
- * Findings worth putting in front of a user. `DetectionUnsupported` is a
- * statement about the build, not a problem with this machine, so it would put a
- * docs link in front of every non-x86_64 user whose fans work. The daemon
- * leaves it out of its actionable set for the same reason.
+ * `DetectionUnsupported` is a statement about the build, not a problem with this
+ * machine, so it would put a docs link in front of every non-x86_64 user whose fans
+ * work. The daemon leaves it out of its actionable set for the same reason.
  */
 export function actionableFindings(findings: Array<SystemFinding>): Array<SystemFinding> {
     return findings.filter((finding) => finding.kind !== SystemFindingKind.DetectionUnsupported)
 }
 
-/** Which headline the cooling notice leads with, or none when all is well. */
 export type HardwareNoticeKind = 'blockedByEnvironment' | 'noChannels' | 'noneControllable'
 
 /**

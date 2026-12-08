@@ -16,7 +16,6 @@ const THREAD_FREQ_HSL_END = [292, 70, 50]
 const isThreadFreq = (channel: ChannelStatus): boolean =>
     channel.name.startsWith(CPU_THREAD_FREQ_PREFIX)
 
-// Only a CPU device's thread channels take the violet band; any other device colors them as usual.
 const takesThreadBand = (device: Device, channel: ChannelStatus): boolean =>
     device.type === DeviceType.CPU && isThreadFreq(channel)
 
@@ -30,7 +29,7 @@ function setDeviceColors(
     let numberOfColors: number = 0
     for (const device of selectedDevices) {
         if (!device.status_history.length) {
-            continue // no statuses means no colors needed for this device
+            continue
         }
         // Thread channels have a ramp of their own, so turning them on shifts no other color.
         numberOfColors += device.status.channels.filter((c) => !takesThreadBand(device, c)).length
@@ -74,7 +73,6 @@ function setDeviceColors(
     }
 }
 
-// Colors every CPU thread frequency channel from the violet band, spread across all of them.
 function setThreadFreqColors(
     devices: Array<Device>,
     deviceSettings: Map<UID, DeviceUISettings>,
@@ -106,7 +104,7 @@ function setThreadFreqColors(
     })
 }
 
-// The violet band at `t` from 0 to 1, as an rgb() string like the d3 ramps give.
+// An rgb() string, matching what the d3 ramps give.
 export function threadFreqColor(t: number): string {
     const [h, s, l] = THREAD_FREQ_HSL_START.map(
         (start, i) => start + (THREAD_FREQ_HSL_END[i] - start) * t,
@@ -136,10 +134,6 @@ function createColors(
     return colors
 }
 
-/**
- * Sets a range for the color scheme, so that we use the parts of the color schemes that we want.
- * @param interpolatedColorFn
- */
 function getRange(interpolatedColorFn: (t: number) => string): Array<number> {
     switch (interpolatedColorFn) {
         case d3chromatic.interpolateReds:

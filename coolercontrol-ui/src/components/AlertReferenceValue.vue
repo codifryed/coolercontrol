@@ -4,7 +4,6 @@
 -->
 
 <script setup lang="ts">
-// One reference value in the alert editor. Selecting it offers to use it as a threshold.
 import { computed } from 'vue'
 import { DropdownMenuItem } from 'reka-ui'
 import { useI18n } from 'vue-i18n'
@@ -20,11 +19,10 @@ import {
 
 const props = withDefaults(
     defineProps<{
-        // The number as shown. Exactly this is applied, with no headroom added.
+        // Applied exactly as shown, with no headroom added.
         text: string
         thresholds: Thresholds
         label?: string
-        // Shown on hover, e.g. the sysfs file a driver limit comes from.
         hint?: string
     }>(),
     { label: '', hint: '' },

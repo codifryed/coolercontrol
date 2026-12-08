@@ -47,9 +47,7 @@ impl ApiActor<DetectMessage> for DetectActor {
                 load_modules,
                 respond_to,
             } => {
-                // run_detection probes I/O ports and optionally calls modprobe — both
-                // are blocking operations. Offload to the blocking thread pool so the
-                // async runtime is not stalled.
+                // Probes I/O ports and may call modprobe, both blocking.
                 let override_path = self.override_path.clone();
                 let result = crate::rt::spawn_blocking(move || {
                     cc_detect::run_detection(load_modules, Some(&override_path))
@@ -62,13 +60,9 @@ impl ApiActor<DetectMessage> for DetectActor {
     }
 }
 
-/// Cloneable handle for serialized Super-I/O hardware detection.
-///
-/// The actor processes one detection at a time. This is a hardware-safety
-/// requirement: concurrent I/O port probing of the same Super-I/O chip
-/// would interleave config-mode entry/exit sequences and could corrupt chip state.
-/// Channel capacity 1 allows one request to queue while another is running;
-/// further requests await send, which is an async yield, not a thread block.
+/// One detection at a time: concurrent I/O port probing of a Super-I/O chip
+/// would interleave config-mode entry/exit sequences and could corrupt chip
+/// state. Capacity 1 lets one request queue; further requests await the send.
 #[derive(Clone)]
 pub struct DetectHandle {
     sender: mpsc::Sender<DetectMessage>,

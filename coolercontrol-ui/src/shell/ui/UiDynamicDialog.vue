@@ -4,8 +4,7 @@
 -->
 
 <script setup lang="ts">
-// Host for kit dynamic dialogs (shell/dialog.ts). One item per open dialog so
-// each can provide its own dialogRef; stacking is supported.
+// One item per open dialog so each can provide its own dialogRef.
 import { openDialogs } from '@/shell/dialog'
 import UiDialogHostItem from '@/shell/ui/UiDialogHostItem.vue'
 </script>

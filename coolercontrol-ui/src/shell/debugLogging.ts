@@ -3,7 +3,6 @@
 
 import type { HealthDetails } from '@/models/HealthCheck.ts'
 
-/** The Settings row that turns debug logging off, for the indicators to link to. */
 export const DEBUG_LOGGING_SETTING_ROUTE = Object.freeze({
     name: 'settings',
     params: { tabNumber: 'setting-debug-logging' },
@@ -23,7 +22,7 @@ export function isDebugLogging(details: HealthDetails): boolean {
     return DEBUG_LEVELS.has(details.log_level)
 }
 
-/** The env var or flag that turned debug on, which the setting cannot turn off. */
+/** The setting cannot turn off debug that an env var or flag forced on. */
 export function debugForcedBy(details: HealthDetails): 'env' | 'flag' | undefined {
     if (!isDebugLogging(details)) return undefined
     const source = details.log_level_source
@@ -31,7 +30,7 @@ export function debugForcedBy(details: HealthDetails): 'env' | 'flag' | undefine
     return undefined
 }
 
-/** Parses the daemon's `hh:mm:ss` uptime. Hours can run past two digits. */
+/** Hours can run past two digits. */
 export function uptimeSeconds(uptime: string): number | undefined {
     const match = /^(\d+):([0-5]\d):([0-5]\d)$/.exec(uptime)
     if (match == null) return undefined
@@ -52,9 +51,8 @@ export function formatJournalSince(date: Date): string {
 }
 
 /**
- * Exports everything logged since the daemon started, which is when debug began, since the
- * level only changes on a restart. Plugins log to their own units. Without a start time it
- * falls back to the current boot.
+ * Debug began when the daemon started, since the level only changes on a restart. Plugins
+ * log to their own units.
  */
 export function journalCommand(startedAt: Date | undefined): string {
     const units = "-u coolercontrold -u 'cc-plugin-*'"

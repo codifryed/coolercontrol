@@ -19,7 +19,6 @@ pub mod utils;
 /// copying its names.
 pub type ScheduledChannel = Rc<DeviceChannelProfileSetting>;
 
-/// One tick's duty for a scheduled channel.
 pub type ChannelDuty = (ScheduledChannel, Duty);
 
 #[derive(Debug, Clone)]
@@ -56,10 +55,8 @@ impl DeviceChannelProfileSetting {
     }
 }
 
-/// For `DeviceChannelProfileSetting` the `device_uid` and `channel_name` are the unique identifier and
-/// there should only exist one Profile-setting per `device_uid` and `channel_name` combination. This not
-/// only enforces this, but also allows us to use the `DeviceChannelProfileSetting` as a key in
-/// a `HashMap`. This requires that we ignore the enum variant for comparison methods.
+/// Equality and hashing ignore the enum variant: only one Profile-setting may exist per
+/// `device_uid` and `channel_name` combination, and this lets it key a `HashMap`.
 impl PartialEq for DeviceChannelProfileSetting {
     fn eq(&self, other: &Self) -> bool {
         self.device_uid() == other.device_uid() && self.channel_name() == other.channel_name()
@@ -106,8 +103,7 @@ impl Default for NormalizedGraphProfile {
 }
 
 impl PartialEq for NormalizedGraphProfile {
-    /// Only compare `ProfileUID`
-    /// This allows us to update the Profile settings easily, and the UID is what matters anyway.
+    /// Only the `ProfileUID` is compared, which allows us to update the Profile settings easily.
     fn eq(&self, other: &Self) -> bool {
         self.profile_uid == other.profile_uid
     }
@@ -151,13 +147,4 @@ impl SpeedProfileData {
     fn return_processed_duty(&self) -> Option<u8> {
         self.duty
     }
-
-    // could use in future for special cases:
-    // async fn apply_if(&mut self, processor: Rc<dyn Processor>, predicate: impl Fn(&Self) -> bool) -> Self {
-    //     if predicate() {
-    //         processor.process(self).await
-    //     } else {
-    //         self
-    //     }
-    // }
 }

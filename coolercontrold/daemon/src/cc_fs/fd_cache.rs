@@ -30,27 +30,21 @@ use std::rc::Rc;
 /// A slot in a device's read table. `u16` because a device has tens of attributes, not thousands.
 pub type ReadIndex = u16;
 
-/// One attribute's slot: the path it was registered with, and its descriptor once opened.
 #[derive(Debug)]
 struct Entry {
     path: PathBuf,
     file: Option<File>,
 }
 
-/// Descriptors held open for one device's per-tick attributes, addressed by slot.
-///
-/// Cloning shares one table (the handle is an `Rc`), so a device's table follows its driver info.
-/// Dropping the last clone closes every descriptor.
+/// Cloning shares one table, so a device's table follows its driver info.
 #[derive(Clone, Debug, Default)]
 pub struct SysfsFdCache {
     entries: Rc<RefCell<Vec<Entry>>>,
 }
 
 impl SysfsFdCache {
-    /// Installs the device's read table. Called once, after detection settles the channel set.
-    ///
-    /// Replacing a populated table drops every descriptor it held, which is what makes this safe
-    /// to call again on a re-detect even though nothing does today.
+    /// Called once, after detection settles the channel set. Replacing a populated table drops
+    /// every descriptor it held, so a re-detect could call it again.
     pub fn install(&self, paths: Vec<PathBuf>) {
         *self.entries.borrow_mut() = paths
             .into_iter()
@@ -58,8 +52,6 @@ impl SysfsFdCache {
             .collect();
     }
 
-    /// Reads one registered attribute, reusing its descriptor when there is one.
-    ///
     /// Blocks until the driver answers: call it on the device's IO thread, or yield to the
     /// runtime after it.
     ///
@@ -96,8 +88,8 @@ impl SysfsFdCache {
         }
     }
 
-    /// Writes a registered attribute by its path: open, write, close. Each `store()` stands
-    /// alone, so a held descriptor buys a write nothing and none is kept. Blocks like a read.
+    /// Each `store()` stands alone, so a held descriptor buys a write nothing and none is kept.
+    /// Blocks like a read.
     ///
     /// # Errors
     ///
@@ -112,7 +104,6 @@ impl SysfsFdCache {
         Ok(std::fs::write(&entry.path, data)?)
     }
 
-    /// The path a slot was registered with, for logs and for the caller's own assertions.
     #[must_use]
     pub fn path_of(&self, index: ReadIndex) -> Option<PathBuf> {
         self.entries
@@ -121,8 +112,7 @@ impl SysfsFdCache {
             .map(|entry| entry.path.clone())
     }
 
-    /// Releases every held descriptor, keeping the table. Used when the devices behind them may be
-    /// gone (suspend).
+    /// For when the devices behind the descriptors may be gone (suspend). The table is kept.
     pub fn clear(&self) {
         for entry in self.entries.borrow_mut().iter_mut() {
             entry.file = None;
@@ -146,8 +136,6 @@ impl SysfsFdCache {
         self.len() == 0
     }
 
-    /// The first read of a slot, or the first after an eviction: open, hold, then read.
-    ///
     /// Held even if this read fails: only a dead-descriptor errno on a later read evicts it, so a
     /// value-level failure does not reopen every tick.
     fn open_and_read(&self, index: ReadIndex) -> Result<SysfsValue> {
@@ -202,10 +190,6 @@ mod tests {
     use super::*;
     use std::ops::Not;
 
-    /// Goal: a held descriptor must report the file's current contents, not the bytes seen when it
-    /// was opened. This is the whole premise of the cache: kernfs regenerates an attribute on
-    /// every read at offset 0. Method: read a value through the cache, rewrite the same inode, and
-    /// read again through the same cache.
     #[test]
     fn held_descriptor_sees_rewritten_values() {
         let dir = tempfile::tempdir().unwrap();
@@ -219,9 +203,6 @@ mod tests {
         }
     }
 
-    /// Goal: repeated reads of one slot must reuse a single descriptor, and separate slots must
-    /// each get their own. Method: read one slot twice and a second slot once, asserting the
-    /// held count after each step.
     #[test]
     fn each_slot_holds_exactly_one_descriptor() {
         let dir = tempfile::tempdir().unwrap();
@@ -240,9 +221,6 @@ mod tests {
         assert_eq!(cache.len(), 2);
     }
 
-    /// Goal: `clear` must release every descriptor, and reads after it must still work by
-    /// reopening. Method: populate the cache, clear it, then read again and check the value and
-    /// the held count.
     #[test]
     fn clear_releases_descriptors_and_reads_still_work() {
         let dir = tempfile::tempdir().unwrap();
@@ -259,9 +237,6 @@ mod tests {
         assert_eq!(cache.len(), 1);
     }
 
-    /// Goal: eviction must force the next read to reopen, which is how a dead descriptor recovers.
-    /// Method: read a path, evict it, then read again and assert the value is correct and exactly
-    /// one descriptor is held.
     #[test]
     fn eviction_forces_a_reopen() {
         let dir = tempfile::tempdir().unwrap();
@@ -278,9 +253,6 @@ mod tests {
         assert_eq!(cache.len(), 1);
     }
 
-    /// Goal: only errnos that mean a dead descriptor may evict. Evicting on a value-level failure
-    /// would reopen every tick for a suspended GPU or an unconnected sensor slot, undoing the
-    /// cache. Method: classify one error per errno, plus a non-io error.
     #[test]
     fn only_dead_descriptor_errnos_evict() {
         for errno in [libc::ENODEV, libc::ESTALE, libc::EBADF, libc::ENOENT] {
@@ -301,8 +273,6 @@ mod tests {
         assert!(SysfsFdCache::is_dead_descriptor(&parse_err).not());
     }
 
-    /// Goal: a failed open must not leave anything held, so a missing attribute costs one failed
-    /// open per tick and nothing else. Method: read a path that does not exist.
     #[test]
     fn a_missing_path_holds_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -313,9 +283,7 @@ mod tests {
         assert!(cache.is_empty());
     }
 
-    /// Goal: a first read that opens but fails at the value level must keep its descriptor, so a
-    /// suspended GPU or an unconnected sensor slot does not reopen every tick. Method: register a
-    /// directory, which opens but fails every read with EISDIR, and read it twice.
+    /// A directory opens but fails every read with EISDIR, standing in for a value-level failure.
     #[test]
     fn a_failed_first_read_holds_the_descriptor() {
         let dir = tempfile::tempdir().unwrap();
@@ -327,9 +295,6 @@ mod tests {
         assert_eq!(cache.len(), 1);
     }
 
-    /// Goal: a slot outside the table must fail its own read and touch nothing else, since a
-    /// wrong slot is a programming error the caller has to see. Method: read past the end of a
-    /// one-entry table, then read the real slot.
     #[test]
     fn an_unregistered_slot_fails_without_touching_the_table() {
         let dir = tempfile::tempdir().unwrap();
@@ -345,9 +310,6 @@ mod tests {
         assert_eq!(cache.read_index(0).unwrap().trimmed_str().unwrap(), "45000");
     }
 
-    /// Goal: a warm read is the per-tick path for every sensor of every device, so it must not
-    /// allocate: no path clone and no boxed operation. Method: read once to open and hold the
-    /// descriptor, then count the allocations of a second read of the same slot.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_warm_read_allocates_nothing() {
@@ -364,10 +326,9 @@ mod tests {
         assert_eq!(allocations, 0, "a warm read allocated");
     }
 
-    /// Goal: document the limitation that keeps user files off this path. A descriptor follows the
-    /// inode, so a file replaced by rename (what editors and scripts do) is invisible to the
-    /// cache, while a sysfs attribute cannot be replaced that way. Method: read, replace the path
-    /// with a different inode, read again, and assert the stale value.
+    /// Documents the limitation that keeps user files off this path: a descriptor follows the
+    /// inode, so a file replaced by rename (what editors and scripts do) is invisible to the cache,
+    /// while a sysfs attribute cannot be replaced that way.
     #[test]
     fn a_replaced_inode_is_not_seen() {
         let dir = tempfile::tempdir().unwrap();

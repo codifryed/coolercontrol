@@ -1,16 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The Qt app renders some UI of its own (dialogs, tray) but has no translation
-// pipeline, so those strings would be English-only while the SPA ships 12 locales.
-// Rather than run a second Linguist pipeline that translators would have to keep in
-// sync, the SPA pushes the strings Qt needs and Qt caches them. The cache is required
-// anyway: once the renderer is discarded to the tray there is nobody left to ask.
+// Qt has no translation pipeline, so the SPA pushes the strings Qt's own dialogs and
+// tray need and Qt caches them. A second Linguist pipeline was rejected: translators
+// would have to keep it in sync. The cache is required anyway: once the renderer is
+// discarded to the tray there is nobody left to ask.
 //
-// Keys are written out one per line on purpose. An unused-key sweep only sees literal
-// translate calls, so building these from a template literal would get them pruned.
+// Keys are written out literally on purpose: the unused-key sweep only sees literal
+// translate calls and would prune keys built from a template literal.
 
-/** Keys Qt looks up. Kept in sync with the C++ side by qtStrings.spec.ts. */
+/** Kept in sync with the C++ side by qtStrings.spec.ts. */
 export const QT_STRING_KEYS = [
     'closePrompt.title',
     'closePrompt.body',

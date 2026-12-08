@@ -6,7 +6,6 @@
 <script setup lang="ts">
 import type { ThemeSwatch } from '@/shell/themes.ts'
 
-// Page, card, accent and text, so a theme is recognizable before applying it.
 defineProps<{ colors?: ThemeSwatch }>()
 </script>
 

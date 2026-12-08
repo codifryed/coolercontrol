@@ -27,13 +27,8 @@ const BASEREG_LSB: u8 = 0x61;
 const SCH56XX_BASEREG_LSB: u8 = 0x66;
 const SCH56XX_BASEREG_MSB: u8 = 0x67;
 
-/// The I/O port addresses to probe for Super-I/O chips.
-pub const SUPERIO_ADDRS: [(u16, u16); 2] = [
-    (0x2E, 0x2F), // Primary address/data port pair
-    (0x4E, 0x4F), // Secondary address/data port pair
-];
+pub const SUPERIO_ADDRS: [(u16, u16); 2] = [(0x2E, 0x2F), (0x4E, 0x4F)];
 
-/// Information about a detected Super-I/O chip.
 #[derive(Debug, Clone)]
 pub struct DetectedChip {
     pub name: String,
@@ -45,7 +40,6 @@ pub struct DetectedChip {
     pub active: bool,
 }
 
-/// Run Super-I/O detection on all standard addresses.
 pub fn detect_superio(port_io: &mut dyn PortIo, db: &ChipDatabase) -> Vec<DetectedChip> {
     let custom_chips = all_custom_chips();
     let mut detected = Vec::new();
@@ -55,7 +49,6 @@ pub fn detect_superio(port_io: &mut dyn PortIo, db: &ChipDatabase) -> Vec<Detect
 
         let mut unknown_id: Option<u16> = None;
 
-        // Fast path: try reading ID without entering config mode.
         match try_fast_path(port_io, addr_reg, data_reg, db) {
             Ok((Some(chip), _)) => {
                 info!(
@@ -63,7 +56,7 @@ pub fn detect_superio(port_io: &mut dyn PortIo, db: &ChipDatabase) -> Vec<Detect
                     chip.name, addr_reg, chip.device_id, chip.driver
                 );
                 detected.push(chip);
-                continue; // Skip fallback for this address.
+                continue;
             }
             Ok((None, id)) => {
                 unknown_id = id;
@@ -74,7 +67,6 @@ pub fn detect_superio(port_io: &mut dyn PortIo, db: &ChipDatabase) -> Vec<Detect
             }
         }
 
-        // Fallback path: try each family with config mode entry.
         match try_fallback_path(port_io, addr_reg, data_reg, db, &custom_chips) {
             Ok((Some(chip), _)) => {
                 info!(
@@ -107,8 +99,7 @@ pub fn detect_superio(port_io: &mut dyn PortIo, db: &ChipDatabase) -> Vec<Detect
     detected
 }
 
-/// Fast path: read chip ID without entering config mode (non-invasive).
-/// Returns the detected chip (if found) and any unrecognized device ID for consolidated logging.
+/// The second value is an unrecognized device ID, for the caller's consolidated log.
 fn try_fast_path(
     port_io: &mut dyn PortIo,
     addr_reg: u16,
@@ -123,7 +114,6 @@ fn try_fast_path(
         return Ok((None, None));
     }
 
-    // Check for ITE eSPI-to-LPC Bridge.
     if id == ITE_ESPI_BRIDGE_ID {
         warn!(
             "ITE eSPI-to-LPC Bridge detected at 0x{addr_reg:02X}. \
@@ -133,7 +123,6 @@ fn try_fast_path(
         return Ok((None, None));
     }
 
-    // Try to match against the database.
     if let Some((_, chip)) = db.find_chip(id) {
         if chip.has_driver() {
             let base_addr = read_base_address(
@@ -168,9 +157,8 @@ fn try_fast_path(
     Ok((None, Some(id)))
 }
 
-/// Fallback path: try each chip family with config mode entry sequences.
-/// Returns the detected chip (if found) and the first unrecognized device ID seen across
-/// all families, for consolidated logging in the caller.
+/// The second value is the first unrecognized device ID seen across all families, for the
+/// caller's consolidated log.
 fn try_fallback_path(
     port_io: &mut dyn PortIo,
     addr_reg: u16,
@@ -184,7 +172,6 @@ fn try_fallback_path(
     let mut unknown_id: Option<u16> = None;
 
     for (family_idx, family) in db.families.iter().enumerate() {
-        // Get custom chips for this family, if any.
         let family_custom_chips: Vec<&CustomChip> = custom_chips
             .iter()
             .filter(|(idx, _)| *idx == family_idx)
@@ -216,7 +203,6 @@ fn try_fallback_path(
     Ok((None, unknown_id))
 }
 
-/// Try detecting a chip using custom detection functions.
 fn try_custom_chip_detection(
     port_io: &mut dyn PortIo,
     addr_reg: u16,
@@ -258,9 +244,8 @@ fn try_custom_chip_detection(
     Ok(None)
 }
 
-/// Probe a single chip family at the given address.
-/// Returns the detected chip (if found) and any unrecognized device ID for consolidated logging.
-/// A driverless-but-recognized match returns `(None, None)` -- known chip, just unsupported.
+/// The second value is an unrecognized device ID. A recognized but driverless chip returns
+/// `(None, None)`.
 fn probe_family(
     port_io: &mut dyn PortIo,
     addr_reg: u16,
@@ -270,7 +255,6 @@ fn probe_family(
 ) -> Result<(Option<DetectedChip>, Option<u16>), PortIoError> {
     debug!("Probing family: {} at 0x{:02X}", family.name, addr_reg);
 
-    // Enter config mode with family-specific password sequence.
     let entry_seq = family.entry_sequence(addr_reg);
     for &byte in entry_seq {
         port_io.outb(addr_reg, byte)?;
@@ -280,7 +264,6 @@ fn probe_family(
         return Ok((Some(chip), None));
     }
 
-    // Read the standard device ID.
     let id = read_device_id(port_io, addr_reg, data_reg)?;
     debug!("Family {}: read device ID 0x{:04X}", family.name, id);
 
@@ -288,7 +271,6 @@ fn probe_family(
         return Ok((None, None));
     }
 
-    // Match against this family's TOML chips.
     let mut matched_no_driver = false;
     for chip in &family.chips {
         if chip.matches_id(id) {
@@ -330,7 +312,6 @@ fn probe_family(
     Ok((None, Some(id)))
 }
 
-/// Read the 16-bit device ID from registers 0x20 (high) and 0x21 (low).
 fn read_device_id(
     port_io: &mut dyn PortIo,
     addr_reg: u16,
@@ -343,7 +324,6 @@ fn read_device_id(
     Ok(u16::from(hi) << 8 | u16::from(lo))
 }
 
-/// Read base address and activation status for a chip.
 fn read_chip_details(
     port_io: &mut dyn PortIo,
     addr_reg: u16,
@@ -356,7 +336,6 @@ fn read_chip_details(
     Ok((base_addr, active))
 }
 
-/// Select a logical device and read its I/O base address.
 fn read_base_address(
     port_io: &mut dyn PortIo,
     addr_reg: u16,
@@ -364,7 +343,6 @@ fn read_base_address(
     logdev: u8,
     base_registers: BaseRegisters,
 ) -> Result<u16, PortIoError> {
-    // Select logical device
     port_io.outb(addr_reg, LOGDEVREG)?;
     port_io.outb(data_reg, logdev)?;
 
@@ -380,24 +358,20 @@ fn read_base_address(
     Ok(u16::from(msb) << 8 | u16::from(lsb))
 }
 
-/// Check if a logical device is activated.
 fn read_activation(
     port_io: &mut dyn PortIo,
     addr_reg: u16,
     data_reg: u16,
     logdev: u8,
 ) -> Result<bool, PortIoError> {
-    // Select logical device
     port_io.outb(addr_reg, LOGDEVREG)?;
     port_io.outb(data_reg, logdev)?;
 
-    // Read activation register
     port_io.outb(addr_reg, ACTREG)?;
     let act = port_io.inb(data_reg)?;
     Ok((act & ACTMASK) != 0)
 }
 
-/// Exit Super-I/O config mode.
 fn exit_superio(port_io: &mut dyn PortIo, addr_reg: u16, data_reg: u16) -> Result<(), PortIoError> {
     // SMSC/Winbond exit: write 0xAA to address register
     port_io.outb(addr_reg, 0xAA)?;
@@ -417,7 +391,6 @@ mod tests {
         ChipDatabase::load_compiled()
     }
 
-    /// Create a mock with enough values to run through full detection on both addresses.
     /// Values are returned in sequence for any `inb()` call regardless of port.
     fn mock_for_full_scan(mut reads: Vec<u8>) -> MockPortIo {
         // Pad with 0xFF for any remaining reads (fallback families, 2nd address, etc.)
@@ -427,15 +400,10 @@ mod tests {
 
     #[test]
     fn test_fast_path_detects_ite_chip() {
-        // IT8686E has devid 0x8686
-        // Fast path reads: hi=0x86, lo=0x86 (valid ITE chip)
-        // Then read_base_address: logdev_write, MSB=0x02, LSB=0x90
-        // Then read_activation: logdev_write, act=0x01
         let mut mock = mock_for_full_scan(vec![
             0x86, 0x86, // fast path device ID at 0x2E
             0x02, 0x90, // base address
             0x01, // activation
-                  // remaining reads for 0x4E and fallback: all 0xFF (padded)
         ]);
         let db = make_test_db();
         let results = detect_superio(&mut mock, &db);
@@ -451,9 +419,6 @@ mod tests {
 
     #[test]
     fn sch5627_reads_base_from_0x66() {
-        // Goal: an SCH5627 reports the base address sensors-detect reads, high byte at 0x67
-        // then low byte at 0x66. Method: script the custom path's reads and check both the
-        // assembled address and the order of the registers selected.
         let mut mock = MockPortIo::new(vec![
             0xC6, // device ID
             0x02, // base address high byte
@@ -484,7 +449,6 @@ mod tests {
 
     #[test]
     fn test_fast_path_no_chip() {
-        // All reads return 0xFF = no chip anywhere
         let mut mock = mock_for_full_scan(vec![]);
         let db = make_test_db();
         let results = detect_superio(&mut mock, &db);
@@ -494,20 +458,16 @@ mod tests {
     #[test]
     fn test_espi_bridge_warning() {
         let mut mock = mock_for_full_scan(vec![
-            0x88,
-            0x83, // eSPI bridge ID at 0x2E fast path
-                 // Everything else: 0xFF (padded)
+            0x88, 0x83, // eSPI bridge ID at 0x2E fast path
         ]);
         let db = make_test_db();
         let results = detect_superio(&mut mock, &db);
-        // eSPI bridge should not be reported as a detected chip
         assert!(results.is_empty());
     }
 
     #[test]
     fn test_fast_path_unknown_id() {
-        // 0xABCD is a valid device ID (non-zero, non-0xFFFF) but not in any chip DB family.
-        // The fast path should log it and return no detection.
+        // 0xABCD is a valid device ID that is in no chip family.
         let mut mock = mock_for_full_scan(vec![0xAB, 0xCD]);
         let db = make_test_db();
         let results = detect_superio(&mut mock, &db);
@@ -519,10 +479,7 @@ mod tests {
 
     #[test]
     fn test_fallback_unknown_id() {
-        // Fast path: 0x0000 = chip not readable without config mode entry.
-        // Fallback ITE: reads 0xABCD = valid but not in any DB family.
-        // All other families: padded 0xFF = no chip.
-        // Fast path (2) + ITE devid (2) = 4 reads before ITE returns None.
+        // The fast path reads 0x0000, so the ITE fallback reads 0xABCD: valid, in no family.
         let mut mock = mock_for_full_scan(vec![0x00, 0x00, 0xAB, 0xCD]);
         let db = make_test_db();
         let results = detect_superio(&mut mock, &db);
@@ -548,12 +505,8 @@ mod tests {
 
     #[test]
     fn test_fallback_detects_winbond_chip() {
-        // Trace of reads before Winbond family device ID read:
-        // Fast path at 0x2E: 2 reads (hi, lo) -> 0x0000 = no chip
-        // Fallback (order: ITE=0, Winbond=1, NatSemi=2, SMSC=3):
-        //   ITE standard: 2 reads (hi, lo) -> 0x0000 (no custom chips)
-        // Total before Winbond: 4 reads
-        // Then Winbond standard: 2 reads -> 0x5200 (W83627HF)
+        // Fallback order is ITE, Winbond, NatSemi, SMSC, and ITE has no custom chips, so the
+        // Winbond device ID follows two fast path reads and two ITE reads.
         let mut reads = vec![0x00; 4]; // fast path (2) + ITE devid (2)
         reads.extend([0x52, 0x00]); // Winbond family: W83627HF ID (8-bit devid)
         reads.extend([0x02, 0x90]); // base address

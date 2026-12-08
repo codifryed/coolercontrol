@@ -62,7 +62,6 @@ else
     defines=(--define "branch ${SAFE_REF}")
 fi
 
-# The chroot matches the container's Fedora release and architecture.
 fedora="$(rpm -E '%fedora')"
 arch="$(uname -m)"
 readonly ROOT="fedora-${fedora}-${arch}"

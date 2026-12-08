@@ -16,7 +16,7 @@ const props = withDefaults(
         min?: number
         max?: number
         // Recommended band inside min/max. Values outside it still apply, they
-        // just render in the warning color. Defaults to min/max, i.e. no band.
+        // just render in the warning color.
         safeMin?: number
         safeMax?: number
         step?: number
@@ -47,17 +47,15 @@ const stepBy = (direction: number): void => {
     model.value = round(clamp((model.value ?? 0) + direction * props.step))
 }
 
-// Wheel-over-input adjusts the value, as the raw inputs this component replaced did. It
-// lives here rather than in each view: the views attached their listeners by querying
-// class and id hooks that only existed on those raw inputs, so every one of them silently
-// became a no-op. Scrolling up raises the value, matching the increment button above.
+// Wheel handling lives here rather than in each view: view listeners found their inputs
+// through class and id hooks that only the replaced raw inputs had, so each silently became
+// a no-op. Scrolling up raises the value, matching the increment button.
 const onWheel = (event: WheelEvent): void => {
     if (props.disabled || event.deltaY === 0) return
     event.preventDefault()
     stepBy(event.deltaY < 0 ? 1 : -1)
 }
 
-// Press-and-hold repeats the step: one step on press, then auto-repeat.
 let holdDelay: ReturnType<typeof setTimeout> | undefined
 let holdRepeat: ReturnType<typeof setInterval> | undefined
 const stopHold = (): void => {

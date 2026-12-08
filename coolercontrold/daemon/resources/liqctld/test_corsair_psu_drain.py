@@ -23,8 +23,6 @@ import unittest
 from liquidctl.pmbus import CommandCode as CMD
 from liquidctl.pmbus import WriteBit
 
-# `main.py` lives next to this test; make it importable regardless of
-# the caller's CWD or PYTHONPATH so the test runs from anywhere.
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
@@ -43,10 +41,8 @@ _WAKE_REPLY = [0xFE, 0x03] + [0] * (_CORSAIR_REPORT_LENGTH - 2)
 
 
 class FakeCorsairPsu:
-    """A PSU with both a landed report queue and reports still in flight.
-
-    Stands in for the driver and its `device` at once, since `_exec` reaches through `self._write`
-    and `self._read` to the one and `self.device` to the other.
+    """Stands in for the driver and its `device` at once, since `_exec` reaches through
+    `self._write` and `self._read` to the one and `self.device` to the other.
     """
 
     def __init__(self, landed=(), in_flight=()):
@@ -82,38 +78,31 @@ class FakeCorsairPsu:
 
 class CorsairPsuReportResyncTestCase(unittest.TestCase):
     def test_an_in_flight_reply_defeats_the_unpatched_driver(self):
-        # Goal: reproduce the exact resume failure, and show why draining alone did not fix it.
         # The wake-up reply has not landed when the drain runs, so it arrives right after and is
-        # read as the answer. Method: liquidctl's own `_exec` against an in-flight wake reply.
+        # read as the answer.
         psu = FakeCorsairPsu(in_flight=[_WAKE_REPLY])
         with self.assertRaises(AssertionError):
             _ORIGINAL_CORSAIR_PSU_EXEC(psu, WriteBit.WRITE, CMD.PAGE, [0])
 
     def test_an_in_flight_reply_is_skipped(self):
-        # Goal: the fix. Matching the reply against the request steps over a report that answers
-        # something else, whenever it happens to arrive. Method: the same in-flight wake reply.
         psu = FakeCorsairPsu(in_flight=[_WAKE_REPLY])
         reply = _exec_resyncing_reads(psu, WriteBit.WRITE, CMD.PAGE, [0])
         self.assertEqual(reply[1], int(CMD.PAGE))
 
     def test_a_landed_backlog_is_cleared_before_the_write(self):
-        # Goal: a backlog that has already arrived is discarded cheaply rather than read through
-        # one report at a time. Method: several stale reports, all landed.
         psu = FakeCorsairPsu(landed=[_WAKE_REPLY] * 6)
         reply = _exec_resyncing_reads(psu, WriteBit.WRITE, CMD.PAGE, [0])
         self.assertEqual(reply[1], int(CMD.PAGE))
         self.assertEqual(psu.landed, [])
 
     def test_an_in_step_stream_is_unaffected(self):
-        # Goal: the ordinary case must behave exactly as before, since this runs on every command.
-        # Method: nothing queued and nothing in flight.
+        # This runs on every command, so the ordinary case must be unchanged.
         psu = FakeCorsairPsu()
         reply = _exec_resyncing_reads(psu, WriteBit.WRITE, CMD.PAGE, [0])
         self.assertEqual(reply[1], int(CMD.PAGE))
 
     def test_a_device_answering_nothing_recognisable_raises(self):
-        # Goal: the negative space. Skipping reports must be bounded, or a genuinely broken PSU
-        # would be read forever. Method: more junk in flight than the resync budget allows.
+        # Skipping must be bounded, or a broken PSU would be read forever.
         psu = FakeCorsairPsu(in_flight=[_WAKE_REPLY] * (_CORSAIR_MAX_RESYNC_READS + 2))
         with self.assertRaises(LiquidctlException):
             _exec_resyncing_reads(psu, WriteBit.WRITE, CMD.PAGE, [0])

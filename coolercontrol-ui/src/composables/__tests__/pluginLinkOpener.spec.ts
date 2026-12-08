@@ -6,7 +6,6 @@ import { openerDocument, type OpenerLook } from '../pluginLinkOpener'
 
 const LOOK: OpenerLook = { colorScheme: 'dark', radius: '8px', ringColor: 'rgb(255, 255, 255)' }
 
-// What the opener frame's document parses to, as a browser would see it.
 function parse(html: string): Document {
     return new DOMParser().parseFromString(html, 'text/html')
 }

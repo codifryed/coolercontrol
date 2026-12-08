@@ -166,8 +166,6 @@ impl Engine {
         self.overrides.log_device_channel(device_uid, channel_name)
     }
 
-    /// This is used to set the config Setting model configuration.
-    /// Currently used at startup to apply saved settings and by Modes.
     pub async fn set_config_setting(&self, device_uid: &String, setting: &Setting) -> Result<()> {
         match &setting.kind {
             SettingKind::Reset {
@@ -335,10 +333,8 @@ impl Engine {
             s == ChannelExtensionNames::AutoHWCurve || s == ChannelExtensionNames::AmdRdnaGpu
         });
         let hw_curve_enabled = self.is_hw_curve_enabled(device_uid, channel_name)?;
-        // clear any profile setting for this channel first:
         self.overlay_commander
             .clear_channel_setting_all_commanders(device_uid, channel_name);
-        // Note: this logic only applies to Graph Profiles.
         if channel_supports_hw_curve
             // specific internal temp channels are verified by the device repos
             && &temp_source.device_uid == device_uid
@@ -365,8 +361,6 @@ impl Engine {
         }
     }
 
-    /// Hands a Graph Profile to the channel's own firmware curve. Split from
-    /// `set_graph_profile` so that function stays inside the line budget.
     async fn apply_hw_curve_profile(
         &self,
         device_uid: &UID,
@@ -439,7 +433,6 @@ impl Engine {
             .into_iter()
             .map(|f| f.uid)
             .collect::<Vec<FunctionUID>>();
-        // Resolve sub-members for Mix-type members and validate hierarchy
         let mut member_sub_profiles: HashMap<ProfileUID, Vec<Profile>> =
             HashMap::with_capacity(member_profiles.len());
         for member in &member_profiles {
@@ -447,7 +440,6 @@ impl Engine {
                 let sub_members = self
                     .get_ordered_member_profiles(member.member_profile_uids())
                     .await?;
-                // Single-level enforcement: sub-members must all be Graph or Fixed
                 if sub_members
                     .iter()
                     .any(|p| p.p_type() != ProfileType::Graph && p.p_type() != ProfileType::Fixed)
@@ -458,7 +450,6 @@ impl Engine {
                         member.name
                     ));
                 }
-                // Validate sub-member functions exist (Graph profiles only)
                 if sub_members
                     .iter()
                     .filter(|p| p.p_type() == ProfileType::Graph)
@@ -479,7 +470,6 @@ impl Engine {
             return Err(anyhow!("All Member Profile Functions should be present"));
         }
         if speed_options.fixed_enabled {
-            // clear any profile setting for this channel first:
             self.overlay_commander
                 .clear_channel_setting_all_commanders(device_uid, channel_name);
             // This could potentially take significant time for slow devices:
@@ -548,7 +538,6 @@ impl Engine {
         let member_profile_members = self
             .get_ordered_member_profiles(member_profile.member_profile_uids())
             .await?;
-        // Resolve sub-members if the overlay's member Mix has Mix sub-members
         let mut member_sub_profiles: HashMap<ProfileUID, Vec<Profile>> =
             HashMap::with_capacity(member_profile_members.len());
         if member_profile.p_type() == ProfileType::Mix {
@@ -562,7 +551,6 @@ impl Engine {
             }
         }
         if speed_options.fixed_enabled {
-            // clear any profile setting for this channel first:
             self.overlay_commander
                 .clear_channel_setting_all_commanders(device_uid, channel_name);
             // This could potentially take significant time for slow devices:
@@ -594,7 +582,6 @@ impl Engine {
             .into())
         }
     }
-    /// Handles applying LCD Settings for all `LcdModes`.
     pub async fn set_lcd(
         &self,
         device_uid: &UID,
@@ -655,7 +642,6 @@ impl Engine {
         })
     }
 
-    /// This function processes the image file for the specified device channel.
     pub async fn process_lcd_image(
         &self,
         device_uid: &String,
@@ -710,8 +696,8 @@ impl Engine {
         })
     }
 
-    /// Saves the image a channel currently displays. One file per channel: a single shared
-    /// file let a second screen overwrite the first screen's image.
+    /// One file per channel: a single shared file let a second screen overwrite the first
+    /// screen's image.
     pub async fn save_lcd_image(
         &self,
         device_uid: &str,
@@ -729,7 +715,6 @@ impl Engine {
         .await
     }
 
-    /// Writes a per-channel image into `dir` and returns its absolute path for the config.
     async fn save_channel_image(
         dir: &Path,
         device_uid: &str,
@@ -753,8 +738,6 @@ impl Engine {
         })
     }
 
-    /// Saves an LCD shutdown image to the dedicated subdirectory.
-    /// Returns the absolute path string for storage in config.
     pub async fn save_lcd_shutdown_image(
         &self,
         device_uid: &str,
@@ -772,7 +755,6 @@ impl Engine {
         .await
     }
 
-    /// Applies all persisted LCD shutdown images to their respective devices.
     /// Called during daemon shutdown before hardware is reset.
     pub async fn apply_lcd_shutdown_images(&self) {
         // No device is written to in safe mode, and no screen was taken to hand back.
@@ -817,7 +799,6 @@ impl Engine {
             .await;
     }
 
-    /// Applies a user-configured LCD shutdown image to a device channel.
     async fn apply_explicit_lcd_shutdown(
         &self,
         device_uid: &UID,
@@ -885,8 +866,6 @@ impl Engine {
         }
     }
 
-    /// Applies the default shutdown image for LCD channels currently in Temp or Carousel
-    /// mode that do not have an explicit shutdown setting configured.
     async fn apply_default_lcd_shutdown_images(
         &self,
         channels_with_settings: &HashSet<(String, String)>,
@@ -898,9 +877,6 @@ impl Engine {
         }
     }
 
-    /// Finds LCD device channels that need a default shutdown image applied.
-    /// These are channels currently in Temp or Carousel mode without an explicit
-    /// shutdown setting.
     fn find_lcd_channels_needing_default_shutdown(
         &self,
         channels_with_settings: &HashSet<(String, String)>,
@@ -960,7 +936,6 @@ impl Engine {
         lcd.mode_name() == LcdModeName::Image && Self::lcd_image_is_missing(lcd)
     }
 
-    /// Processes and applies the embedded default shutdown image to a single LCD channel.
     async fn apply_default_shutdown_image(&self, device_uid: &UID, channel_name: &str) {
         let lcd_info = {
             let Some(device_lock) = self.all_devices.get(device_uid) else {
@@ -1055,9 +1030,8 @@ impl Engine {
         })
     }
 
-    /// Reads the driver-reported attributes of one channel on demand. An unknown device or a
-    /// channel it does not have is `NotFound`, so a stale or mistyped path reads as such rather
-    /// than as a server fault.
+    /// An unknown device or a channel it does not have is `NotFound`, so a stale or mistyped path
+    /// reads as such rather than as a server fault.
     pub async fn channel_attributes(
         &self,
         device_uid: &UID,
@@ -1118,7 +1092,6 @@ impl Engine {
         Ok(forward_attributes(&forward, source_attributes))
     }
 
-    /// Retrieves the saved image file
     pub async fn get_lcd_image(
         &self,
         device_uid: &UID,
@@ -1244,8 +1217,6 @@ impl Engine {
         }
     }
 
-    /// Processes and applies the speed of all devices that have a scheduled setting.
-    /// Normally triggered by a loop/timer.
     pub fn process_scheduled_speeds<'s>(&'s self, scope: &'s Scope<'s, 's, Result<()>>) {
         let start = Instant::now();
         self.graph_commander.process_all_profiles();
@@ -1261,22 +1232,20 @@ impl Engine {
         trace!("Update and Processing time taken: {:?}", start.elapsed());
     }
 
-    /// This is used to reinitialize liquidctl devices after waking from sleep
     pub async fn reinitialize_devices(&self) {
         if let Some(liquidctl_repo) = self.repos.get(&DeviceType::Liquidctl) {
             liquidctl_repo.reinitialize_devices().await;
         }
     }
 
-    /// Lets every repository restore device state the system's sleep may have lost.
     pub async fn restore_devices_after_sleep(&self) {
         for repo in self.repos.values() {
             repo.restore_after_sleep().await;
         }
     }
 
-    /// This reinitialized the status history for all devices. This is helpful for example when
-    /// waking from sleep, as the status history is no longer sequential.
+    /// Needed for example after waking from sleep, as the status history is no longer
+    /// sequential.
     pub async fn reinitialize_all_status_histories(&self) -> Result<()> {
         let poll_rate = self.config.get_settings()?.poll_rate;
         for repo in self.repos.values() {
@@ -1307,14 +1276,11 @@ impl Engine {
         }
     }
 
-    /// This function finds out if the give Profile UID is in use, and if so, updates
-    /// the settings for those devices.
     pub async fn profile_updated(&self, profile_uid: &ProfileUID) {
         let mut affected_mix_profiles = self
             .get_profiles_affected_by(profile_uid, ProfileType::Mix)
             .await;
-        // Also find parent Mix profiles that contain an affected child Mix.
-        // Single-level nesting means one extra pass suffices.
+        // Single-level nesting means one extra pass for parent Mixes suffices.
         if affected_mix_profiles.is_empty().not() {
             let child_mix_uids: Vec<ProfileUID> = affected_mix_profiles
                 .iter()
@@ -1348,23 +1314,14 @@ impl Engine {
                         continue;
                     };
                     if setting_profile_uid == profile_uid {
-                        // If this device channel setting contains the updated Profile:
                         self.set_profile(device_uid, &setting.channel_name, profile_uid)
                             .await
                             .ok();
                     } else if affected_mix_profiles
                         .iter()
+                        .chain(&affected_overlay_profiles)
                         .any(|p| &p.uid == setting_profile_uid)
                     {
-                        // otherwise, IF the device channel setting contains an affected Mix Profile
-                        self.set_profile(device_uid, &setting.channel_name, setting_profile_uid)
-                            .await
-                            .ok();
-                    } else if affected_overlay_profiles
-                        .iter()
-                        .any(|p| &p.uid == setting_profile_uid)
-                    {
-                        // otherwise, IF the device channel setting contains an affected Overlay Profile
                         self.set_profile(device_uid, &setting.channel_name, setting_profile_uid)
                             .await
                             .ok();
@@ -1374,8 +1331,6 @@ impl Engine {
         }
     }
 
-    /// This function finds out if the give Profile UID is in use, and if so resets
-    /// the settings for those devices to the default profile.
     pub async fn profile_deleted(&self, profile_uid: &UID) -> Result<()> {
         let mut affected_mix_profiles = self
             .config
@@ -1451,8 +1406,6 @@ impl Engine {
         Ok(())
     }
 
-    /// This function finds out if the given Function UID is in use, and if so updates
-    /// the settings for those devices with the associated profile.
     pub async fn function_updated(&self, function_uid: &UID) {
         let affected_profiles = self
             .config
@@ -1503,8 +1456,6 @@ impl Engine {
         }
     }
 
-    /// This function finds out if the given Function UID is in use, and if so resets
-    /// the Function for those Profiles to the default Function (Identity).
     pub async fn function_deleted(&self, function_uid: &UID) {
         let mut affected_profiles = self
             .config
@@ -1515,12 +1466,11 @@ impl Engine {
             .filter(|profile| &profile.function_uid == function_uid)
             .collect::<Vec<Profile>>();
         for profile in &mut affected_profiles {
-            profile.function_uid = DEFAULT_FUNCTION_UID.to_string(); // the default function
+            profile.function_uid = DEFAULT_FUNCTION_UID.to_string();
             if let Err(err) = self.config.update_profile(profile.clone()) {
                 error!("Error updating Profile: {profile:?} {err}");
                 continue;
             }
-            // This handles affected Mix Profiles:
             self.profile_updated(&profile.uid).await;
         }
     }
@@ -1562,7 +1512,6 @@ impl Engine {
         Ok(users)
     }
 
-    /// The name the user knows a device by, also for one that is not connected.
     fn device_display_name(&self, device_uid: &str) -> String {
         let device_uid = device_uid.to_string();
         let raw_name = self.all_devices.get(&device_uid).map_or_else(
@@ -1634,9 +1583,7 @@ impl Engine {
         Ok(enabled)
     }
 
-    /// Resolves to the in-memory snapshot, else a `Completed`
-    /// synthesized from the persisted calibration, else `NotStarted`.
-    /// Never 404s.
+    /// Never 404s: falls back to the persisted calibration, then `NotStarted`.
     pub fn calibration_status(&self, key: &ChannelKey) -> CalibrationStatus {
         if let Some(in_memory) = self.calibration_statuses.borrow().get(key).cloned() {
             return in_memory;
@@ -1708,7 +1655,6 @@ impl Engine {
         entries
     }
 
-    /// Replace the override fields on the stored calibration. Returns
     /// `None` when the channel has no calibration (handler maps to
     /// 404). Dispatch picks up the new values on its next call since
     /// the kick helpers are pure functions of the calibration.
@@ -1749,12 +1695,9 @@ impl Engine {
         Ok(Some(cal))
     }
 
-    /// Remove the calibration and persist. `Ok(true)` if an entry
-    /// existed. Also drops the in-memory status and `FanStateMap`
-    /// entry so the popover stops rendering the cached `Completed`
-    /// view and any in-flight `complete_kick` is defused. For
-    /// `was_rpm_only` channels, also clears `status_history` duties
-    /// so the chart no longer shows calibration-derived values.
+    /// `Ok(true)` if an entry existed. Drops the in-memory status and
+    /// `FanStateMap` entry so the popover stops rendering the cached
+    /// `Completed` view and any in-flight `complete_kick` is defused.
     pub async fn delete_calibration(&self, key: &ChannelKey) -> Result<bool> {
         let existed = self.calibration_store.has(key);
         if existed {
@@ -1782,8 +1725,6 @@ impl Engine {
         Ok(existed)
     }
 
-    /// Fill `status_history` entries whose `duty` is `None` with
-    /// `rpm_to_true_duty(rpm)` from the just-completed calibration.
     /// Returns `true` if any entry was filled; that result drives
     /// `Calibration::was_rpm_only`. Stepped calibrations short-circuit
     /// since the mapping is a no-op for them.
@@ -1818,12 +1759,10 @@ impl Engine {
         device_lock.borrow_mut().clear_channel_duty(&key.1);
     }
 
-    /// Drive a per-channel calibration diagnosis end-to-end. Registers
-    /// in the `DiagnosisRegistry` so the cancel endpoint can interrupt,
-    /// runs `calibration::run_diagnosis` with `self` as the host, and
-    /// flushes the store on success. A disk-write failure becomes
-    /// `PersistFailed`; the in-memory calibration stays usable. Returns
-    /// `WriteFailed` if a diagnosis is already in flight on the channel.
+    /// Registers in the `DiagnosisRegistry` so the cancel endpoint can
+    /// interrupt. A disk-write failure becomes `PersistFailed`; the
+    /// in-memory calibration stays usable. Returns `WriteFailed` if a
+    /// diagnosis is already in flight on the channel.
     pub async fn start_calibration_diagnosis(
         &self,
         device_uid: DeviceUID,
@@ -1883,7 +1822,6 @@ impl Engine {
         outcome
     }
 
-    /// Logs a terminal diagnosis outcome and renders it as the status event.
     fn log_calibration_outcome(
         &self,
         key: &ChannelKey,
@@ -1937,9 +1875,7 @@ impl Engine {
         }
     }
 
-    /// Send a desktop notification describing the terminal outcome of a
-    /// calibration sweep. Cancellations are suppressed (user-initiated;
-    /// they already know).
+    /// Cancellations are suppressed (user-initiated; they already know).
     fn broadcast_calibration_outcome(
         &self,
         key: &ChannelKey,
@@ -2000,25 +1936,20 @@ impl Engine {
         self.diagnosis_registry.cancel(key)
     }
 
-    /// Used as a REST guard on manual/profile setters and by the UI
-    /// to render the in-progress state.
     pub fn is_calibration_in_progress(&self, key: &ChannelKey) -> bool {
         self.diagnosis_registry.is_in_flight(key)
     }
 
-    /// Whether the device is detected and has the channel, so a request naming it can act.
     pub fn has_channel(&self, key: &ChannelKey) -> bool {
         crate::modes::channel_is_available(&self.all_devices, &key.0, &key.1)
     }
 
-    /// Shared handle for calibration-aware callers (alert suppression).
     pub fn diagnosis_registry(&self) -> Rc<DiagnosisRegistry> {
         Rc::clone(&self.diagnosis_registry)
     }
 
-    /// Validate and install a calibration batch without running it; the
-    /// actor spawns `drive_calibration_batch` next. Maps the state
-    /// machine's typed rejection onto a daemon error for the boundary.
+    /// Validates and installs the batch without running it; the actor
+    /// spawns `drive_calibration_batch` next.
     pub fn begin_calibration_batch(
         &self,
         channels: Vec<ChannelKey>,
@@ -2065,11 +1996,9 @@ impl Engine {
             })
     }
 
-    /// Calibrate every channel in the active batch, `concurrency` at a
-    /// time: process the queue in groups, awaiting each group before the
-    /// next. Spawned by the actor so the daemon owns the queue (a UI
-    /// reload never strands the remaining fans). A borrow is never held
-    /// across `await`.
+    /// Spawned by the actor so the daemon owns the queue (a UI reload
+    /// never strands the remaining fans). A borrow is never held across
+    /// `await`.
     pub async fn drive_calibration_batch(&self) {
         let Some(keys) = self.calibration_batch.entry_keys() else {
             return;
@@ -2088,10 +2017,8 @@ impl Engine {
         self.calibration_batch.set_inactive();
     }
 
-    /// Run one group of channels concurrently, recording each entry's
-    /// terminal phase as its sweep finishes. The `moro_local` scope lets
-    /// the spawned sweeps borrow `&self` without a `'static` bound and
-    /// joins them all before returning.
+    /// The `moro_local` scope lets the spawned sweeps borrow `&self`
+    /// without a `'static` bound and joins them all before returning.
     async fn drive_calibration_group(&self, keys: &[ChannelKey], base_index: usize) {
         moro_local::async_scope!(|scope| {
             for (offset, key) in keys.iter().enumerate() {
@@ -2111,9 +2038,8 @@ impl Engine {
         .await;
     }
 
-    /// Cancel the active batch: trip its queue and interrupt every
-    /// in-flight sweep (a concurrent group can have several). `false`
-    /// when no batch is active.
+    /// Interrupts every in-flight sweep: a concurrent group can have
+    /// several. `false` when no batch is active.
     pub fn cancel_calibration_batch(&self) -> bool {
         if self.calibration_batch.is_active().not() {
             return false;
@@ -2124,9 +2050,7 @@ impl Engine {
         true
     }
 
-    /// Assemble the batch status view: the driver's phase per channel plus
-    /// live percent/stage for the running one. `None` when no batch has
-    /// run this session.
+    /// `None` when no batch has run this session.
     pub fn calibration_batch_status(&self) -> Option<CalibrationBatchStatus> {
         let snapshot = self.calibration_batch.snapshot()?;
         let entries = snapshot
@@ -2153,8 +2077,6 @@ impl Engine {
         }
     }
 
-    /// Live percent/stage for a `Running` entry, lifted from its
-    /// per-channel status. `(None, None)` for any other phase.
     fn batch_entry_progress(&self, entry: &BatchEntry) -> (Option<u8>, Option<String>) {
         if entry.phase != BatchEntryPhase::Running {
             return (None, None);
@@ -2177,9 +2099,8 @@ fn log_save_failure(not_saved: &str, failed: &str, err: &anyhow::Error) {
     }
 }
 
-/// Classify a diagnosis outcome into a batch entry phase, preserving the
-/// failure detail for the UI. Cancellation is distinct from failure so
-/// the user sees "skipped" rather than an error.
+/// Cancellation is distinct from failure so the user sees "skipped"
+/// rather than an error.
 fn batch_phase_for_outcome(
     outcome: &std::result::Result<Calibration, DiagnosisFailure>,
 ) -> (BatchEntryPhase, Option<String>) {
@@ -2190,9 +2111,7 @@ fn batch_phase_for_outcome(
     }
 }
 
-/// Render a `CalibrationWarning` into a short, user-facing sentence.
-/// Used by the SSE notification body so the desktop alert tells the
-/// user what was off about their fan. The popover renders its own
+/// Feeds the desktop notification body; the popover renders its own
 /// localized version of the same information.
 fn describe_warning(warning: &calibration::CalibrationWarning) -> String {
     match warning {
@@ -2222,7 +2141,6 @@ fn describe_warning(warning: &calibration::CalibrationWarning) -> String {
     }
 }
 
-/// Render a `DiagnosisFailure` into a short, user-facing reason.
 /// Used by the notification body, so kept compact (no nested types).
 fn describe_failure(failure: &DiagnosisFailure) -> String {
     match failure {
@@ -2256,8 +2174,6 @@ fn describe_failure(failure: &DiagnosisFailure) -> String {
     }
 }
 
-/// Build the per-device-type writer cache from an existing repos map.
-/// One `Rc<RepoWriter>` per device type, reused for every write.
 fn build_duty_writers_by_type(repos_by_type: &ReposByType) -> DutyWritersByType {
     let mut writers = HashMap::with_capacity(repos_by_type.len());
     for (device_type, repo) in repos_by_type {
@@ -2469,7 +2385,6 @@ mod tests {
         )
     }
 
-    // Only ThinkPad devices get their cached fan control state updated.
     #[test]
     fn thinkpad_fan_control_info_updated() {
         let thinkpad = device_with_thinkpad_info("thinkpad", Some(false));
@@ -2511,7 +2426,6 @@ mod tests {
         }
     }
 
-    // Returns false when the setting is not an LCD variant.
     #[test]
     fn externally_applied_no_lcd() {
         let setting = Setting {
@@ -2521,7 +2435,6 @@ mod tests {
         assert!(!Engine::current_setting_is_externally_applied(&setting));
     }
 
-    // Returns false when LCD settings exist but no image path is set.
     #[test]
     fn externally_applied_lcd_no_image_path() {
         let setting = Setting {
@@ -2533,8 +2446,6 @@ mod tests {
         assert!(!Engine::current_setting_is_externally_applied(&setting));
     }
 
-    // Returns false when the image path starts with config_dir
-    // (i.e. the image was saved internally by the daemon).
     #[test]
     fn externally_applied_internal_image_path() {
         let internal_path = paths::config_dir()
@@ -2550,8 +2461,6 @@ mod tests {
         assert!(!Engine::current_setting_is_externally_applied(&setting));
     }
 
-    // Returns true when the image path does NOT start with config_dir
-    // (i.e. the image was set by an external service).
     #[test]
     fn externally_applied_external_image_path() {
         let external_path = "/tmp/external_lcd_image.png".to_string();
@@ -2566,11 +2475,6 @@ mod tests {
 
     #[test]
     fn describe_failure_temp_gates_name_the_offending_sensor() {
-        // Goal: the desktop notification body (built from
-        // describe_failure) names the hot sensor for both temp gates,
-        // reports how many other sensors are over the limit, and appends
-        // the disable/cool hint, so the user sees which reading to
-        // address rather than a bare number.
         let preflight = describe_failure(&DiagnosisFailure::PreflightTempTooHigh {
             observed: 86.0,
             limit: 75.0,
@@ -2588,7 +2492,6 @@ mod tests {
             "body: {preflight}"
         );
 
-        // A lone hot sensor gets no "other sensors" clause.
         let abort = describe_failure(&DiagnosisFailure::TempAbortedAt {
             observed: 90.0,
             limit: 85.0,

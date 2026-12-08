@@ -25,9 +25,6 @@ import UiInput from '@/shell/ui/UiInput.vue'
 import UiSelect from '@/shell/ui/UiSelect.vue'
 import UiTable from '@/shell/ui/UiTable.vue'
 
-// Alert log listing: newest first by default, searchable, paged. With an
-// alertUID it shows only that alert's logs; without one it shows all logs
-// and rows navigate to their alert.
 const props = defineProps<{ alertUID?: string }>()
 
 const deviceStore = useDeviceStore()
@@ -41,7 +38,6 @@ const openAlert = (alertUID: string) => {
     router.push({ name: 'monitoring-alert', params: { alertUID } })
 }
 
-// Announced rows carry the live state colour; quiet per-source rows stay muted.
 const logStateClass = (log: AlertLog): string =>
     log.quiet ? 'text-text-color-secondary' : getAlertStateClass(log.state)
 

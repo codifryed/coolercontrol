@@ -23,7 +23,6 @@ import { activeToasts, type StoredToast, useToast } from '@/shell/toast'
 const { t } = useI18n()
 const { remove, removeAll, pauseAll, resumeAll } = useToast()
 
-// error/danger share the red style; info/primary share accent.
 const styleFor = (
     severity: string | undefined,
 ): { icon: string; color: string; border: string } => {
@@ -44,8 +43,7 @@ const styleFor = (
     }
 }
 
-// Copy is offered on the diagnostic severities, where the detail text is worth
-// keeping (API errors, warnings).
+// Copy only on diagnostic severities, whose detail text is worth keeping.
 const isDiagnostic = (severity: string | undefined): boolean =>
     severity === 'error' || severity === 'danger' || severity === 'warn'
 
@@ -66,8 +64,6 @@ const copy = async (toast: StoredToast): Promise<void> => {
         <div
             class="pointer-events-none fixed left-1/2 top-4 z-[1400] flex -translate-x-1/2 flex-col items-center"
         >
-            <!-- The stack scrolls within the viewport instead of growing off
-                 screen, and hover/focus pauses every countdown. -->
             <div
                 v-if="activeToasts.length > 0"
                 class="pointer-events-auto flex max-h-[calc(100vh-5rem)] w-[24rem] max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto"

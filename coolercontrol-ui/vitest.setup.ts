@@ -5,13 +5,11 @@
  * Node 26 exposes `localStorage` as a built-in global that stays undefined
  * unless the process was started with `--localstorage-file`. Vitest's jsdom
  * window *is* globalThis, so that getter shadows jsdom's own storage: every
- * module-level `localStorage` read then fails while the test file is being
- * collected, which takes the whole file down rather than one test.
+ * module-level `localStorage` read then fails at collection, which takes the
+ * whole test file down. On Node 22 jsdom's storage is intact and this does nothing.
  *
- * Install a spec-shaped storage when the global is missing. On Node 22 jsdom's
- * storage is intact and this does nothing. `Storage` is replaced alongside it
- * so `vi.spyOn(Storage.prototype, ...)` still intercepts calls, which the
- * recents tests rely on to simulate a storage that refuses to write.
+ * `Storage` is replaced too so `vi.spyOn(Storage.prototype, ...)` still
+ * intercepts calls, which the recents tests rely on.
  */
 
 class MemoryStorage {

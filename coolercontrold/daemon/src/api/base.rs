@@ -52,14 +52,12 @@ pub async fn handshake(State(health): State<HealthHandle>) -> Json<Handshake> {
     })
 }
 
-/// `document_csp` is the document's whole `Content-Security-Policy`, composed at startup.
 pub fn web_app_service(document_csp: HeaderValue) -> axum::routing::MethodRouter {
     axum::routing::get_service(static_files(&ASSETS_DIR, &GZIP_ASSETS, document_csp))
 }
 
-/// The fallback's stack over `files` and their gzip `variants`. Each stage is a plain service
-/// rather than `middleware::from_fn`, which boxes a future and the next service on every
-/// request.
+/// Each stage is a plain service rather than `middleware::from_fn`, which boxes a future and
+/// the next service on every request.
 fn static_files(
     files: &'static Dir<'static>,
     variants: &'static Dir<'static>,
@@ -75,13 +73,9 @@ const ETAG_GZIP: HeaderValue = HeaderValue::from_static(ASSETS_ETAG_GZIP);
 /// Longest gzip lookup key built on the stack. Vite's hashed names run to about 40 bytes.
 const VARIANT_PATH_MAX_BYTES: usize = 256;
 
-/// Swaps in the build-time gzip of a file for clients that accept it.
-///
-/// Everything else stays as served: the lookup, redirects, 404s, the content type and
-/// `Last-Modified`, all of which describe the original file. Only a 200 has its body
-/// replaced, and only when a gzip copy exists, so the daemon never compresses a static file
-/// per request. A strong `ETag` names one coding (RFC 9110 8.8.3), so a 200 or 304 for a
-/// client that accepts the copy carries the gzip tag.
+/// Only a 200 has its body replaced, and only when a gzip copy exists, so the daemon never
+/// compresses a static file per request. A strong `ETag` names one coding (RFC 9110 8.8.3), so
+/// a 200 or 304 for a client that accepts the copy carries the gzip tag.
 #[derive(Clone)]
 struct Precompressed<S> {
     inner: S,
@@ -119,7 +113,6 @@ where
 }
 
 pin_project! {
-    /// The inner service's future, finished by [`swap_in_gzip`].
     struct PrecompressedFuture<F> {
         #[pin]
         inner: F,
@@ -181,8 +174,6 @@ fn swap_in_gzip(
     response
 }
 
-/// The gzip copy of the file `ServeDir` serves for `request_path`, if the build made one.
-///
 /// `ServeDir` percent-decodes the path. Bundle names are plain ASCII, so an encoded path is
 /// simply served uncompressed rather than decoded twice.
 ///
@@ -220,8 +211,7 @@ fn gzip_variant(variants: &'static Dir<'static>, request_path: &str) -> Option<&
         .map(include_dir::File::contents)
 }
 
-/// Whether `Accept-Encoding` allows gzip: named outright, or covered by `*`, at a nonzero
-/// quality. A named entry wins over the wildcard, as RFC 9110 specifies.
+/// A named entry wins over the wildcard, as RFC 9110 specifies.
 fn accepts_gzip(headers: &HeaderMap) -> bool {
     let mut wildcard = false;
     let entries = headers
@@ -256,8 +246,7 @@ fn is_zero_quality(parameter: &str) -> bool {
         .is_ok_and(|quality| quality <= 0.0)
 }
 
-/// The document's policy when nothing may frame it. `FramePolicy` widens `frame-ancestors`
-/// for configured origins.
+/// `FramePolicy` widens `frame-ancestors` for configured origins.
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
     script-src 'self'; \
     style-src 'self' 'unsafe-inline'; \
@@ -281,8 +270,8 @@ const CACHE_REVALIDATE: HeaderValue = HeaderValue::from_static("no-cache");
 const TYPE_CSS: HeaderValue = HeaderValue::from_static("text/css; charset=utf-8");
 const TYPE_JS: HeaderValue = HeaderValue::from_static("text/javascript; charset=utf-8");
 
-/// How a served file may be cached. Derived from the path alone, because what the fallback
-/// serves is fixed at compile time by `include_dir!`.
+/// Derived from the path alone, because what the fallback serves is fixed at compile time by
+/// `include_dir!`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CachePolicy {
     /// The document. Carries the CSP and must never be pinned, or clients strand on an old build.
@@ -321,9 +310,7 @@ impl CachePolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StaticAsset;
 
-/// Sets the content type, cache policy and CSP of every file the fallback serves, and marks
-/// it a `StaticAsset`. Only the fallback is wrapped in this, so API and SSE requests never
-/// reach it.
+/// Only the fallback is wrapped in this, so API and SSE requests never reach it.
 #[derive(Clone)]
 struct CacheHeaders<S> {
     inner: S,
@@ -370,7 +357,6 @@ where
 }
 
 pin_project! {
-    /// The inner service's future, finished by [`apply_cache_headers`].
     struct CacheHeadersFuture<F> {
         #[pin]
         inner: F,
@@ -535,8 +521,7 @@ mod tests {
     use axum::Router;
     use tower::ServiceExt;
 
-    /// Goal: pin the handshake body, which the UI and the desktop app both read before
-    /// login. Method: serialize it and compare.
+    /// The UI and the desktop app both read this body before login.
     #[test]
     fn handshake_serializes_shake_and_safe_mode() {
         let handshake = Handshake {
@@ -549,18 +534,15 @@ mod tests {
         );
     }
 
-    /// The policy of a daemon with no `frame_ancestors` configured.
     fn default_csp() -> HeaderValue {
         crate::api::frame_policy::FramePolicy::default().document_csp
     }
 
-    /// Puts `router` behind the cache headers, with that policy.
     fn with_document_csp(router: Router) -> Router {
         Router::new().fallback_service(CacheHeaders::new(router, default_csp()))
     }
 
-    // Goal: the document CSP allows only same-origin scripts, with no qrc: source (#633).
-    // Method: request "/" through the CSP middleware and inspect the header.
+    // The document CSP must carry no qrc: source (#633).
     #[tokio::test]
     async fn test_csp_header_set_on_index() {
         let app = with_document_csp(Router::new().route("/", get(|| async { "index" })));
@@ -621,9 +603,7 @@ mod tests {
         assert_eq!(response.headers().get("cache-control").unwrap(), "no-cache");
     }
 
-    // Goal: an installed app has to notice a new manifest. Method: serve the manifest path
-    // through the middleware and assert it revalidates rather than pinning for a year,
-    // which is what every unhashed path got before.
+    // An installed app has to notice a new manifest.
     #[tokio::test]
     async fn test_manifest_is_revalidated() {
         let app =
@@ -643,9 +623,6 @@ mod tests {
         assert!(response.headers().get("content-security-policy").is_none());
     }
 
-    // Goal: a year-pinned service worker would freeze notification behavior at whatever
-    // build first cached it. Method: assert it revalidates, and that lifting the CSP
-    // branch out of the cache branch did not cost it the JS charset it had before.
     #[tokio::test]
     async fn test_service_worker_revalidates_and_keeps_charset() {
         let app =
@@ -668,8 +645,7 @@ mod tests {
         );
     }
 
-    // Goal: a 304 carries no Content-Type, as RFC 9110 asks, yet keeps its cache headers.
-    // Method: a stand-in for the validator that answers .js and .css paths with a bare 304.
+    // RFC 9110: a 304 carries no Content-Type.
     #[tokio::test]
     async fn test_not_modified_gains_no_content_type() {
         let not_modified = || async { http::StatusCode::NOT_MODIFIED };
@@ -691,9 +667,8 @@ mod tests {
         }
     }
 
-    // Goal: negative space for the widened revalidation list. A hashed bundle whose name
-    // merely resembles one of those paths must stay pinned, or every load refetches the
-    // whole app. Method: two near-miss paths that must not match.
+    // A hashed bundle whose name merely resembles an unhashed path must stay pinned, or every
+    // load refetches the whole app.
     #[tokio::test]
     async fn test_hashed_assets_stay_pinned() {
         for path in [
@@ -720,9 +695,6 @@ mod tests {
         }
     }
 
-    // Goal: the whole cache decision is one pure function, so cover it directly instead of
-    // paying a Router per case. Method: the paths the build actually emits, plus the
-    // near-misses that must not be mistaken for the unhashed ones.
     #[test]
     fn test_cache_policy_for_path() {
         let cases = [
@@ -735,7 +707,6 @@ mod tests {
             // A hashed bundle named after an unhashed path must not steal its policy.
             ("/assets/notification-sw-abc123.js", CachePolicy::Pinned),
             ("/assets/manifest.webmanifest", CachePolicy::Pinned),
-            // Unhashed and served under a fixed name, so they have to revalidate.
             ("/favicon.ico", CachePolicy::Revalidate),
             ("/icons/app-512.png", CachePolicy::Revalidate),
             ("/icons/alert-triggered.png", CachePolicy::Revalidate),
@@ -745,9 +716,8 @@ mod tests {
         }
     }
 
-    // Goal: an unhashed asset revalidates for the cost of a 304, not the whole body every
-    // load, on every libc. Method: drive the real fallback stack, take the validator it
-    // sends, send it back, and require a 304 that still carries the cache headers.
+    // An unhashed asset revalidates for the cost of a 304, not the whole body, on every libc:
+    // musl cannot read the creation time `include_dir` needs (see `last_modified`).
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn test_unhashed_assets_carry_a_validator() {
@@ -789,8 +759,6 @@ mod tests {
         headers
     }
 
-    // Goal: gzip is accepted when named or wildcarded at a nonzero quality, and refused when
-    // absent or zeroed, with a named entry overriding the wildcard.
     #[test]
     fn test_accepts_gzip() {
         for (values, expected) in [
@@ -825,8 +793,6 @@ mod tests {
         ],
     );
 
-    // Goal: a request path finds its gzip copy, directories map to index.html as ServeDir
-    // does, and paths without a copy or with percent-encoding find none.
     #[test]
     fn test_gzip_variant_lookup() {
         assert_eq!(
@@ -839,9 +805,6 @@ mod tests {
         assert_eq!(gzip_variant(&TEST_VARIANTS, "/assets/../index.html"), None);
     }
 
-    // Goal: negative space for the stack-built key. A path longer than the buffer finds no
-    // copy instead of panicking. Method: a path right at the boundary, one byte past it, and
-    // one well past it.
     #[test]
     fn test_gzip_variant_rejects_overlong_paths() {
         let at_limit = "a".repeat(VARIANT_PATH_MAX_BYTES - ".gz".len());
@@ -854,7 +817,6 @@ mod tests {
         }
     }
 
-    /// The originals of `TEST_VARIANTS`.
     static TEST_FILES: Dir<'static> = Dir::new(
         "",
         &[
@@ -869,8 +831,7 @@ mod tests {
         ],
     );
 
-    /// The status and allocations of serving `request()` through `app`. Served twice first,
-    /// so the counted one meets a warm stack, as in a client's steady loading.
+    /// Served twice first, so the counted one meets a warm stack.
     #[cfg(feature = "gated-tests")]
     async fn served_allocations(
         app: &Router,
@@ -884,15 +845,10 @@ mod tests {
         (response.unwrap().status(), allocations)
     }
 
-    // Goal: the fallback's stages cost no more than the `StaticAsset` marker over serving the
-    // file bare, a 304 no more than a 200, and a gzip copy only its swapped body, the length
-    // axum then sets, and its one extra header. Method: count one hashed bundle request
-    // through a router over a bare `ServeDir` and over the production stack, both over the
-    // same test files.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn test_static_stack_allocations() {
-        // The extension map's box and its table, until the router stops needing the marker.
+        // The extension map's box and its table, the cost of inserting the `StaticAsset` marker.
         const MARKER_ALLOCATIONS: u64 = 2;
         // The boxed gzip body and the `Content-Length` value axum formats for it, plus the
         // header map outgrowing its first six slots once `Content-Encoding` joins the ETag.
@@ -948,8 +904,6 @@ mod tests {
         );
     }
 
-    /// The precompressed layer in front of a stand-in for ServeDir that answers every path
-    /// with the given status and a plain body.
     async fn serve_precompressed(
         path: &str,
         accept_encoding: Option<&str>,
@@ -969,7 +923,6 @@ mod tests {
             .unwrap()
     }
 
-    /// The `ETag` the stand-in for ServeDir sends.
     const STAND_IN_ETAG: &str = "\"original\"";
 
     async fn body_bytes(response: axum::response::Response) -> Vec<u8> {
@@ -979,8 +932,6 @@ mod tests {
             .to_vec()
     }
 
-    // Goal: a client that accepts gzip gets the build-time copy, labelled as gzip, with the
-    // original's content type kept and caches told the response varies.
     #[tokio::test]
     async fn test_gzip_copy_is_served_when_accepted() {
         let response =
@@ -992,7 +943,6 @@ mod tests {
         assert_eq!(body_bytes(response).await, b"GZ-APP");
     }
 
-    // Goal: a client that does not accept gzip gets the original, still marked as varying.
     #[tokio::test]
     async fn test_original_is_served_without_gzip() {
         for accept_encoding in [None, Some("br"), Some("gzip;q=0")] {
@@ -1005,7 +955,6 @@ mod tests {
         }
     }
 
-    // Goal: a file with no gzip copy passes through untouched, with no Vary added.
     #[tokio::test]
     async fn test_file_without_a_copy_is_untouched() {
         let response =
@@ -1016,9 +965,7 @@ mod tests {
         assert_eq!(body_bytes(response).await, b"original");
     }
 
-    // Goal: a 304 keeps its own body and gains no Content-Encoding, yet takes Vary and the
-    // gzip tag, which it must repeat from the gzip 200 it stands for. Method: a stand-in 304
-    // with a marker body, requested with gzip accepted.
+    // A 304 must repeat the tag of the gzip 200 it stands for.
     #[tokio::test]
     async fn test_not_modified_keeps_its_body_and_takes_the_gzip_tag() {
         let response = serve_precompressed(
@@ -1034,8 +981,6 @@ mod tests {
         assert_eq!(body_bytes(response).await, b"original");
     }
 
-    /// `path` through the production stack over the test files, accepting gzip or not, and
-    /// holding `if_none_match` when given.
     async fn serve_stack(
         path: &str,
         accept_gzip: bool,
@@ -1054,9 +999,6 @@ mod tests {
             .unwrap()
     }
 
-    // Goal: the gzip and identity copies carry different strong ETags, so no cache can
-    // confirm one with the other's 304. Method: the production stack over the test files, for
-    // a 200 of each coding and a gzip revalidation by its own tag.
     #[tokio::test]
     async fn test_each_coding_carries_its_own_etag() {
         let response = serve_stack("/assets/app.js", true, None).await;
@@ -1080,9 +1022,7 @@ mod tests {
         assert_eq!(response.headers()[ETAG], identity_etag);
     }
 
-    // Goal: every gzip copy the build embedded decompresses to exactly the file it stands
-    // for, so a client can never get stale or corrupt content. Method: walk every copy; a
-    // daemon-only build embeds none, and the loop is then empty.
+    // A daemon-only build embeds no copies, and the loop is then empty.
     #[test]
     fn test_embedded_gzip_copies_match_their_originals() {
         use std::io::Read;
@@ -1109,10 +1049,7 @@ mod tests {
         }
     }
 
-    // Goal: end to end through the production fallback, every file with a gzip copy is
-    // served gzipped to a client that accepts it and decompresses to the original, while a
-    // client that does not gets the original. Method: every embedded copy; a daemon-only
-    // build embeds none, and the loop is then empty.
+    // A daemon-only build embeds no copies, and the loop is then empty.
     #[tokio::test]
     async fn test_fallback_serves_embedded_gzip_copies() {
         use std::io::Read;
@@ -1149,8 +1086,6 @@ mod tests {
         }
     }
 
-    // Goal: every file the fallback serves carries the `StaticAsset` marker, which is what keeps
-    // the API compression layer off it. Method: a route behind the same middleware.
     #[tokio::test]
     async fn test_static_responses_carry_the_marker() {
         let app =
@@ -1172,9 +1107,6 @@ mod tests {
         );
     }
 
-    // Goal: the charset override keys off the extension, not off /assets/, so an unhashed
-    // stylesheet added to public/ later still declares UTF-8. Method: a .css path outside
-    // the hashed prefix, which takes the named-path fallthrough arm.
     #[tokio::test]
     async fn test_unhashed_css_still_declares_charset() {
         let app = with_document_csp(Router::new().route("/theme.css", get(|| async { "body{}" })));
@@ -1259,7 +1191,6 @@ mod tests {
             .await
             .unwrap();
 
-        // The middleware should not override Content-Type for non-CSS/JS assets.
         let content_type = response
             .headers()
             .get("content-type")

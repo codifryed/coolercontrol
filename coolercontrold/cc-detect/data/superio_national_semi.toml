@@ -1,4 +1,3 @@
-# National Semiconductor / Infineon Super-I/O chips
 # These chips require no config mode entry password.
 
 [family]

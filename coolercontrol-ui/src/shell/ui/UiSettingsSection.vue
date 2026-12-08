@@ -4,8 +4,7 @@
 -->
 
 <script setup lang="ts">
-// Top level of the settings page: a heading over a run of UiSettingsCards.
-// It sits outside the cards so it never reads as one more row.
+// The heading sits outside the cards so it never reads as one more row.
 withDefaults(defineProps<{ title: string; description?: string }>(), { description: '' })
 </script>
 

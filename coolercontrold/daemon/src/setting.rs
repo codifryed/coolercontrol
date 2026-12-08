@@ -163,7 +163,6 @@ pub enum LcdModeKind {
 }
 
 impl LcdSettings {
-    /// The mode-name discriminant, for comparisons and the wire `mode` string.
     pub fn mode_name(&self) -> LcdModeName {
         match self.mode {
             LcdModeKind::None => LcdModeName::None,
@@ -174,7 +173,6 @@ impl LcdSettings {
         }
     }
 
-    /// The processed image path, if this is an `Image` mode with one set.
     pub fn image_file_processed(&self) -> Option<&String> {
         match &self.mode {
             LcdModeKind::Image {
@@ -184,7 +182,6 @@ impl LcdSettings {
         }
     }
 
-    /// The temp source, if this is a `Temp` mode with one set.
     pub fn temp_source(&self) -> Option<&TempSource> {
         match &self.mode {
             LcdModeKind::Temp { temp_source } => temp_source.as_ref(),
@@ -192,14 +189,12 @@ impl LcdSettings {
         }
     }
 
-    /// Whether this is a `Temp` mode showing that temp. The device is part of the match:
-    /// devices name their temps alike.
+    /// The device is part of the match: devices name their temps alike.
     pub fn shows_temp(&self, device_uid: &str, temp_name: &str) -> bool {
         self.temp_source()
             .is_some_and(|source| source.device_uid == device_uid && source.temp_name == temp_name)
     }
 
-    /// The carousel settings, if this is a `Carousel` mode with them set.
     pub fn carousel(&self) -> Option<&LcdCarouselSettings> {
         match &self.mode {
             LcdModeKind::Carousel { carousel } => carousel.as_ref(),
@@ -209,8 +204,7 @@ impl LcdSettings {
 }
 
 impl std::fmt::Display for LcdModeKind {
-    /// The lowercase mode name, matching the serialized `mode` tag and the prior `LcdModeName`
-    /// display, so existing log/format sites keep their output.
+    /// Matches the serialized `mode` tag.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
             LcdModeKind::None => "none",
@@ -224,9 +218,7 @@ impl std::fmt::Display for LcdModeKind {
 }
 
 impl LcdModeKind {
-    /// Builds the variant for `mode`, taking the matching field from the provided options. The
-    /// others are dropped, which is behavior-preserving: the old flat struct's mismatched fields
-    /// (e.g. a `temp_source` on an Image setting) were already ignored at apply-time.
+    /// Fields of the other modes are dropped: apply never read them.
     pub fn from_name(
         mode: LcdModeName,
         image_file_processed: Option<String>,
@@ -257,8 +249,6 @@ pub struct LcdCarouselSettings {
 
     /// The interval in seconds (2-900) in which to change images in the carousel.
     pub interval: u64,
-    // The list of channel sources to display.
-    // pub channel_sources: Vec<ChannelSource>,
 }
 
 impl Default for LcdCarouselSettings {
@@ -266,16 +256,15 @@ impl Default for LcdCarouselSettings {
         Self {
             images_path: None,
             interval: 4,
-            // channel_sources: Vec::new(),
         }
     }
 }
 
-/// Upper bound for `CoolerControlSettings::startup_delay`. Some systems need a
-/// long wait before their hardware answers, so this is generous.
+/// Generous: some systems need a long wait before their hardware answers.
 pub const STARTUP_DELAY_SECONDS_MAX: u16 = 120;
 
-/// `CoolerControlSettings::device_listener_enabled` when the config does not set it.
+/// Opt-in: each event triggers liquidctl scans, extra load on systems with frequent USB plug
+/// events, for a small benefit.
 pub const DEVICE_LISTENER_ENABLED_DEFAULT: bool = false;
 
 /// General Settings for `CoolerControl`
@@ -418,7 +407,6 @@ pub struct DeviceExtensionsUpdate {
 }
 
 impl CCDeviceSettingsUpdate {
-    /// The settings to save: this update, with `saved` filling the extensions it leaves out.
     pub fn merged_onto(self, saved: &DeviceExtensions) -> CCDeviceSettings {
         let extensions = self.extensions;
         CCDeviceSettings {
@@ -656,9 +644,9 @@ impl Default for Function {
             uid: DEFAULT_FUNCTION_UID.to_string(),
             name: "Default Function".to_string(),
             step_size_min: 2,
-            step_size_max: 100,          // 0 = fixed step size
-            step_size_min_decreasing: 0, // 0 = disabled/symmetric step size
-            step_size_max_decreasing: 0, // 0 = fixed step size
+            step_size_max: 100,
+            step_size_min_decreasing: 0,
+            step_size_max_decreasing: 0,
             threshold_hopping: true,
             bypass_min_at_extremes: false,
             kind: FunctionKind::Identity,
@@ -792,8 +780,7 @@ impl CustomSensorMetric {
         self == Self::Temp
     }
 
-    /// This metric's value of the temp or channel `name` in `device`'s history entry `index`
-    /// (0 is the oldest). `None` when the name is absent or carries no such value.
+    /// `index` 0 is the oldest history entry.
     pub fn read_at(self, device: &Device, index: usize, name: &str) -> Option<f64> {
         match self {
             Self::Temp => device.temp_at(index, name),
@@ -803,13 +790,11 @@ impl CustomSensorMetric {
         }
     }
 
-    /// This metric's value of the temp or channel `name` in `device`'s newest entry.
     pub fn read_latest(self, device: &Device, name: &str) -> Option<f64> {
         let index = device.history_len().checked_sub(1)?;
         self.read_at(device, index, name)
     }
 
-    /// This metric's value in one channel sample. A channel carries no temp.
     pub fn of_channel(self, sample: ChannelSample) -> Option<f64> {
         match self {
             Self::Temp => None,
@@ -820,8 +805,7 @@ impl CustomSensorMetric {
         }
     }
 
-    /// The largest offset, in either direction, a Scale & Offset sensor of this metric
-    /// takes. Temperatures keep their range; the other metrics span far wider values.
+    /// Temperatures keep their range; the other metrics span far wider values.
     pub fn offset_limit(self) -> f64 {
         match self {
             Self::Temp => 100.,
@@ -844,7 +828,7 @@ impl Scale {
         self.0
     }
 
-    /// Exactly 1: the value passes through as it did before the scale existed.
+    /// Exactly 1: the value passes through unchanged.
     #[allow(clippy::float_cmp)]
     pub fn is_identity(self) -> bool {
         self.0 == 1.
@@ -857,7 +841,6 @@ impl Default for Scale {
     }
 }
 
-/// Why a Custom Sensor value read from the API or the config file is refused.
 #[derive(Debug, Clone, Error, PartialEq)]
 pub enum CustomSensorError {
     #[error("scale must be a finite number")]
@@ -900,14 +883,12 @@ impl From<Scale> for f64 {
     }
 }
 
-/// One input of a Custom Sensor. The sensor's metric says whether `name` is a temp or a
-/// channel of the device.
+/// The sensor's metric says whether `name` is a temp or a channel of the device.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SensorSource {
-    /// The device holding the current values.
     pub device_uid: DeviceUID,
 
-    /// The internal temp or channel name on that device. NOT the label.
+    /// The internal name, NOT the label.
     pub name: String,
 
     pub weight: Weight,
@@ -932,9 +913,8 @@ pub struct CustomSensor {
     pub parents: Vec<CustomSensorId>,
 }
 
-/// The most sources a Mix Custom Sensor takes. Not a hard limit, just protects the API.
+/// Not a hard limit, just protects the API.
 pub const CUSTOM_SENSOR_SOURCES_MAX: usize = 50;
-/// The longest time window, in seconds, of an averaging Custom Sensor.
 pub const TIME_WINDOW_SECONDS_MAX: u16 = 300;
 
 /// Variant-specific payload of a `CustomSensor`, internally tagged on `cs_type`. Exactly one
@@ -978,7 +958,6 @@ pub enum CustomSensorKind<S = SensorSource> {
 }
 
 impl<S> CustomSensorKind<S> {
-    /// The same kind with every source converted, or the first conversion error.
     fn try_map_sources<T, E>(
         self,
         convert: impl FnMut(S) -> Result<T, E>,
@@ -1019,7 +998,6 @@ impl<S> CustomSensorKind<S> {
         Ok(kind)
     }
 
-    /// The same kind with every source converted.
     fn map_sources<T>(self, mut convert: impl FnMut(S) -> T) -> CustomSensorKind<T> {
         match self.try_map_sources(|source| Ok::<T, Infallible>(convert(source))) {
             Ok(kind) => kind,
@@ -1029,7 +1007,6 @@ impl<S> CustomSensorKind<S> {
 }
 
 impl CustomSensor {
-    /// The sources this sensor reads from. `File` sensors have none.
     pub fn sources(&self) -> &[SensorSource] {
         match &self.kind {
             CustomSensorKind::Mix { sources, .. }
@@ -1040,7 +1017,6 @@ impl CustomSensor {
         }
     }
 
-    /// Mutable access to this sensor's sources, or `None` for `File` sensors.
     pub fn sources_mut(&mut self) -> Option<&mut Vec<SensorSource>> {
         match &mut self.kind {
             CustomSensorKind::Mix { sources, .. }
@@ -1052,7 +1028,6 @@ impl CustomSensor {
     }
 }
 
-// Wire shape of `CustomSensor` (see the NOTE on that type).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 struct CustomSensorWire {
     /// The ID MUST be unique: it names the sensor's temp or, for any other metric, its channel
@@ -1099,8 +1074,7 @@ struct SensorSourceWire {
     weight: Weight,
 }
 
-// The key a source travels under. Temp is declared first, so it wins when a payload
-// carries both.
+// Temp is declared first, so it wins when a payload carries both keys.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 enum SourceNodeWire {
@@ -1161,7 +1135,6 @@ impl SensorSourceWire {
         Self { node, weight }
     }
 
-    /// The runtime source, or why the key does not fit the sensor's metric.
     fn into_source(self, metric: CustomSensorMetric) -> Result<SensorSource, CustomSensorError> {
         match self.node {
             SourceNodeWire::Temp { temp_source } => {
@@ -1253,8 +1226,6 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
 
-    /// Goal: a client that predates `per_thread_freq` can still read saved device settings.
-    /// Method: device settings JSON with extensions that lack the field, then with it set.
     #[test]
     fn device_extensions_without_per_thread_freq_deserialize() {
         let mut settings = json!({
@@ -1283,8 +1254,6 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
-    /// Goal: a save that leaves extensions out keeps the saved ones. Method: merge saves that
-    /// omit each extension, all of them, and the whole object onto non-default saved values.
     #[test]
     fn a_save_keeps_the_extensions_it_omits() {
         let base = json!({ "name": "Device", "disable": false, "channel_settings": {} });
@@ -1306,8 +1275,6 @@ mod tests {
         assert!(merged.extensions.per_thread_freq);
     }
 
-    /// Goal: a save that sends extensions sets them, defaults included, and keeps the rest of the
-    /// update. Method: merge a full save of default values onto non-default saved values.
     #[test]
     fn a_save_sets_the_extensions_it_sends() {
         let update = update_from(json!({
@@ -1331,9 +1298,6 @@ mod tests {
         "fan1".to_string()
     }
 
-    // Verifies a SpeedFixed setting serializes to the legacy flat shape and deserializes
-    // back to an equal value, so existing UI clients reading the REST response continue
-    // to work unchanged.
     #[test]
     fn speed_fixed_json_round_trip() {
         let setting = Setting {
@@ -1349,7 +1313,6 @@ mod tests {
         assert_eq!(parsed, setting);
     }
 
-    // Verifies a Profile setting serializes to the legacy flat shape and round-trips.
     #[test]
     fn profile_json_round_trip() {
         let setting = Setting {
@@ -1367,8 +1330,6 @@ mod tests {
         assert_eq!(parsed, setting);
     }
 
-    // Verifies a Lighting setting nests under the `lighting` key (legacy shape) and
-    // round-trips, including the inner LightingSettings fields.
     #[test]
     fn lighting_json_round_trip() {
         let setting = Setting {
@@ -1399,7 +1360,6 @@ mod tests {
         assert_eq!(parsed, setting);
     }
 
-    // Verifies an Lcd setting nests under the `lcd` key (legacy shape) and round-trips.
     #[test]
     fn lcd_json_round_trip() {
         let setting = Setting {
@@ -1434,8 +1394,6 @@ mod tests {
         }
     }
 
-    // An Image LcdSettings keeps the lowercase `mode` tag and `image_file_processed` beside the
-    // shared fields, and omits the other modes' fields. Round-trips to the Image variant.
     #[test]
     fn lcd_image_mode_round_trip() {
         let lcd_settings = lcd(LcdModeKind::Image {
@@ -1452,7 +1410,6 @@ mod tests {
         assert!(matches!(parsed.mode, LcdModeKind::Image { .. }));
     }
 
-    // A Temp LcdSettings carries `temp_source` under the `temp` tag and omits other modes' fields.
     #[test]
     fn lcd_temp_mode_round_trip() {
         let lcd_settings = lcd(LcdModeKind::Temp {
@@ -1468,8 +1425,6 @@ mod tests {
         assert!(matches!(parsed.mode, LcdModeKind::Temp { .. }));
     }
 
-    // Goal: an LCD shows a temp only when both the device and the name match, and only in
-    // Temp mode. Method: one Temp LCD asked about its own temp and each near miss.
     #[test]
     fn lcd_shows_temp_matches_device_and_name() {
         let showing = lcd(LcdModeKind::Temp {
@@ -1484,7 +1439,6 @@ mod tests {
         assert!(lcd(LcdModeKind::Liquid).shows_temp("dev-1", "Temp1").not());
     }
 
-    // A Carousel LcdSettings carries `carousel` under the `carousel` tag.
     #[test]
     fn lcd_carousel_mode_round_trip() {
         let lcd_settings = lcd(LcdModeKind::Carousel {
@@ -1499,7 +1453,6 @@ mod tests {
         assert!(matches!(parsed.mode, LcdModeKind::Carousel { .. }));
     }
 
-    // A unit mode (None) serializes to just the lowercase tag beside the shared fields.
     #[test]
     fn lcd_none_mode_serializes_tag_only() {
         let v = serde_json::to_value(lcd(LcdModeKind::None)).unwrap();
@@ -1512,8 +1465,7 @@ mod tests {
         assert!(matches!(parsed.mode, LcdModeKind::None));
     }
 
-    // A legacy Image payload that still carries other modes' fields (temp_source, carousel) must
-    // deserialize and ignore them, so pre-refactor configs/clients keep working.
+    // Configs and clients from before the mode enum still send the other modes' fields.
     #[test]
     fn lcd_reads_legacy_dead_fields() {
         let legacy = json!({
@@ -1529,8 +1481,7 @@ mod tests {
         assert!(matches!(parsed.mode, LcdModeKind::Image { .. }));
     }
 
-    // The no-op colors field always serializes (4.3.x requires it after a downgrade) and its
-    // absence still deserializes (files written by the brief colors-less dev builds).
+    // 4.3.x requires `colors` after a downgrade; colors-less dev builds wrote files without it.
     #[test]
     fn lcd_colors_downgrade_compat() {
         let serialized = serde_json::to_value(lcd(LcdModeKind::Liquid)).unwrap();
@@ -1561,9 +1512,7 @@ mod tests {
         }
     }
 
-    // A Fixed Profile keeps `p_type: "Fixed"` and `speed_fixed` beside the shared fields
-    // (uid/name/function_uid) and omits every other type's fields. Dropping the previously-null
-    // speed_profile/temp_source and the empty member_profile_uids is the intended output reduction.
+    // Omitting the other types' fields, once null or empty, is intended.
     #[test]
     fn profile_fixed_round_trip() {
         let p = profile(ProfileKind::Fixed {
@@ -1582,8 +1531,6 @@ mod tests {
         assert_eq!(parsed.kind, p.kind);
     }
 
-    // A Graph Profile carries speed_profile/temp_source/temp_min/temp_max under `p_type: "Graph"`
-    // and omits the other types' fields.
     #[test]
     fn profile_graph_round_trip() {
         let p = profile(ProfileKind::Graph {
@@ -1605,7 +1552,6 @@ mod tests {
         assert_eq!(parsed.kind, p.kind);
     }
 
-    // A Mix Profile carries member_profile_uids + mix_function_type under `p_type: "Mix"`.
     #[test]
     fn profile_mix_round_trip() {
         let p = profile(ProfileKind::Mix {
@@ -1623,7 +1569,6 @@ mod tests {
         assert_eq!(parsed.kind, p.kind);
     }
 
-    // An Overlay Profile carries member_profile_uids + offset_profile under `p_type: "Overlay"`.
     #[test]
     fn profile_overlay_round_trip() {
         let p = profile(ProfileKind::Overlay {
@@ -1640,7 +1585,6 @@ mod tests {
         assert_eq!(parsed.kind, p.kind);
     }
 
-    // A Default Profile serializes to just `p_type: "Default"` beside the shared fields.
     #[test]
     fn profile_default_serializes_tag_only() {
         let v = serde_json::to_value(profile(ProfileKind::Default)).unwrap();
@@ -1653,9 +1597,7 @@ mod tests {
         assert!(matches!(parsed.kind, ProfileKind::Default));
     }
 
-    // A legacy Fixed payload that still carries the other types' fields (null speed_profile, empty
-    // member_profile_uids, null offset_profile) must deserialize and ignore them, so pre-refactor
-    // configs and existing REST/TOML clients keep working.
+    // Configs and clients from before the kind enum still send the other types' fields.
     #[test]
     fn profile_reads_legacy_dead_fields() {
         let legacy = json!({
@@ -1695,8 +1637,6 @@ mod tests {
         }
     }
 
-    // A Standard Function keeps `f_type: "Standard"` plus deviance/only_downward beside the shared
-    // step-size fields, and omits the EMA-only sample_window. The shared fields stay present.
     #[test]
     fn function_standard_round_trip() {
         let f = function(FunctionKind::Standard {
@@ -1716,8 +1656,7 @@ mod tests {
         assert_eq!(parsed.kind, f.kind);
     }
 
-    // The removed EMA type is rejected at the deserialization boundary; config-file conversion
-    // happens in the TOML parser, not here, so REST clients get a clear error instead.
+    // Config files convert the removed EMA type in the TOML parser; REST clients get an error.
     #[test]
     fn function_removed_ema_type_rejected() {
         let payload = json!({
@@ -1732,8 +1671,6 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // An Identity Function serializes to just `f_type: "Identity"` beside the shared fields, with
-    // none of the type-specific fields.
     #[test]
     fn function_identity_serializes_tag_only() {
         let v = serde_json::to_value(function(FunctionKind::Identity)).unwrap();
@@ -1747,8 +1684,7 @@ mod tests {
         assert!(matches!(parsed.kind, FunctionKind::Identity));
     }
 
-    // A legacy Standard payload that still carries the EMA-only sample_window must deserialize and
-    // ignore it, so pre-refactor configs and REST clients keep working.
+    // Configs and clients from before the EMA removal still send `sample_window`.
     #[test]
     fn function_reads_legacy_dead_fields() {
         let legacy = json!({
@@ -1777,8 +1713,6 @@ mod tests {
         );
     }
 
-    // Without the f_type discriminator there is no variant to construct, so the payload is rejected
-    // at the deserialization boundary.
     #[test]
     fn function_missing_f_type_rejected() {
         let payload = json!({ "uid": "x", "name": "x", "duty_minimum": 2 });
@@ -1786,7 +1720,6 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // The f_type() accessor maps each kind back to its FunctionType discriminant.
     #[test]
     fn function_f_type_accessor() {
         assert_eq!(
@@ -1804,9 +1737,7 @@ mod tests {
         );
     }
 
-    // Verifies the Reset variant serializes to `{ "reset_to_default": true }`, matching
-    // the legacy shape so any external service plugin or older client emitting that
-    // payload continues to deserialize correctly.
+    // Service plugins and older clients emit this shape.
     #[test]
     fn reset_true_json_round_trip() {
         let setting = Setting {
@@ -1824,9 +1755,8 @@ mod tests {
         assert_eq!(parsed, setting);
     }
 
-    // Verifies Reset with `false` is also a valid round-trip. The engine treats `false`
-    // as a no-op, but the type must still survive serialization without loss so
-    // misconfigured input is preserved verbatim rather than silently dropped.
+    // `false` is an engine no-op but must survive, so misconfigured input is not silently
+    // dropped.
     #[test]
     fn reset_false_json_round_trip() {
         let setting = Setting {
@@ -1840,10 +1770,8 @@ mod tests {
         assert_eq!(parsed, setting);
     }
 
-    // Locks in the deserialization precedence for malformed multi-key payloads: the
-    // first variant declared in `SettingKind` wins. Reset is declared first so that a
-    // payload carrying both `reset_to_default` and `speed_fixed` is interpreted as a
-    // reset, matching the engine dispatch order in `engine/main.rs`.
+    // Reset is declared first, so a payload carrying both keys is a reset, matching the engine
+    // dispatch order in `engine/main.rs`.
     #[test]
     fn multi_key_input_picks_first_declared_variant() {
         let payload = json!({
@@ -1860,10 +1788,7 @@ mod tests {
         ));
     }
 
-    // A Setting payload with no kind-discriminating field is invalid by construction
-    // and must be rejected at the deserialization boundary so it cannot reach the
-    // engine. The previous flat struct silently produced an "Invalid Setting" error
-    // at apply-time; with the enum it fails to parse at all.
+    // Rejected at parse, so a kind-less setting cannot reach the engine.
     #[test]
     fn empty_kind_rejected() {
         let payload = json!({ "channel_name": "fan1" });
@@ -1879,8 +1804,6 @@ mod tests {
         }
     }
 
-    // The flat runtime source travels as the nested `temp_source` key that clients and stored
-    // configs use, and reads back to the same source.
     #[test]
     fn custom_sensor_source_keeps_its_wire_shape() {
         let sensor = CustomSensor {
@@ -1906,8 +1829,7 @@ mod tests {
         assert_eq!(parsed.sources(), &[sample_source()]);
     }
 
-    // A payload from a client that predates the metric carries none and is a temperature
-    // sensor. Responses always state the metric.
+    // Clients that predate the metric send none.
     #[test]
     fn custom_sensor_metric_defaults_to_temp() {
         let payload = json!({
@@ -1927,8 +1849,6 @@ mod tests {
         assert_eq!(v["metric"], json!("Temp"));
     }
 
-    // A non-temperature sensor's sources travel under `channel_source` and read back to
-    // the same runtime source a temperature sensor would hold.
     #[test]
     fn custom_sensor_channel_source_round_trip() {
         let sensor = CustomSensor {
@@ -1960,8 +1880,6 @@ mod tests {
         assert_eq!(parsed.sources(), sensor.sources());
     }
 
-    // The source key must fit the metric: a temp key on a channel metric, or a channel key
-    // on a temperature sensor, is rejected at the deserialization boundary.
     #[test]
     fn custom_sensor_source_key_must_match_the_metric() {
         let temp_source = json!({
@@ -1991,9 +1909,6 @@ mod tests {
         assert!(unknown_metric.is_err());
     }
 
-    // A Mix sensor serializes to the legacy flat shape: the cs_type tag and mix_function sit
-    // beside id, sources is present, and no other variant's fields leak in. It deserializes
-    // back to the Mix variant.
     #[test]
     fn custom_sensor_mix_round_trip() {
         let sensor = CustomSensor {
@@ -2021,9 +1936,7 @@ mod tests {
         ));
     }
 
-    // A File sensor serializes with only file_path beside the tag. The fields belonging to
-    // other variants are absent, not null. mix_function in particular was always present on
-    // the old flat struct, so its absence is the notable wire change. Round-trips to File.
+    // `mix_function` was always present on the old flat struct; its absence is a wire change.
     #[test]
     fn custom_sensor_file_round_trip() {
         let sensor = CustomSensor {
@@ -2047,8 +1960,6 @@ mod tests {
         assert!(matches!(parsed.kind, CustomSensorKind::File { .. }));
     }
 
-    // An Offset sensor serializes with offset and sources beside the tag and nothing from
-    // the other variants, then deserializes back with the offset value preserved.
     #[test]
     fn custom_sensor_offset_round_trip() {
         let sensor = CustomSensor {
@@ -2075,8 +1986,6 @@ mod tests {
         assert!(matches!(parsed.kind, CustomSensorKind::Offset { offset, .. } if offset == -7.));
     }
 
-    // A scale is any finite factor whose magnitude lies between the two bounds, on either
-    // sign. Zero, anything outside the bounds and non-finite values are refused.
     #[test]
     fn scale_takes_only_usable_factors() {
         for valid in [
@@ -2105,9 +2014,7 @@ mod tests {
         assert!(Scale::try_from(1.000_001).unwrap().is_identity().not());
     }
 
-    // The typed errors read as the messages the API and the config loader have always
-    // reported. Method: compare each variant's text, taking two from the code that raises
-    // them.
+    // The API and the config loader report these messages verbatim.
     #[test]
     fn custom_sensor_errors_keep_their_messages() {
         assert_eq!(
@@ -2131,8 +2038,6 @@ mod tests {
         );
     }
 
-    // Each metric reads its own value of the named temp or channel. A name that is absent,
-    // or present without that value, reads as nothing: rpm is not duty, a channel is no temp.
     #[test]
     fn metric_reads_its_own_value() {
         use crate::device::{ChannelStatus, DeviceInfo, DeviceType, Status, TempStatus};
@@ -2183,7 +2088,6 @@ mod tests {
         assert_eq!(read(CustomSensorMetric::RPM, "missing"), None);
     }
 
-    // Temperatures keep the offset range they always had; every other metric gets the wide one.
     #[test]
     fn offset_limit_follows_the_metric() {
         assert_eq!(CustomSensorMetric::Temp.offset_limit(), 100.);
@@ -2197,8 +2101,7 @@ mod tests {
         }
     }
 
-    // An Offset payload from before the scale carries a whole offset and no scale, and reads
-    // as scale 1. A scale and a decimal offset round-trip. An unusable scale is refused.
+    // Payloads from before the scale carry a whole offset and no scale.
     #[test]
     fn custom_sensor_offset_scale_defaults_to_one() {
         let payload = |extra: Value| {
@@ -2234,8 +2137,6 @@ mod tests {
         assert!(zero_scale.is_err());
     }
 
-    // A TimeAverage sensor serializes with time_window_seconds and sources beside the tag.
-    // mix_function and the other variants' fields are absent. Round-trips to TimeAverage.
     #[test]
     fn custom_sensor_time_average_round_trip() {
         let sensor = CustomSensor {
@@ -2263,8 +2164,6 @@ mod tests {
         ));
     }
 
-    // An ExponentialMovingAvg sensor serializes like TimeAverage but under its own tag, and
-    // round-trips back to the EMA variant.
     #[test]
     fn custom_sensor_ema_round_trip() {
         let sensor = CustomSensor {
@@ -2289,9 +2188,7 @@ mod tests {
         ));
     }
 
-    // A legacy persisted File row carries fields that are no longer part of the File variant
-    // (mix_function, sources, offset, time_window_seconds). The internally-tagged enum must
-    // ignore those dead siblings and deserialize cleanly, so existing configs keep loading.
+    // Persisted File rows from before the kind enum carry the other variants' fields.
     #[test]
     fn custom_sensor_reads_legacy_payload_with_dead_fields() {
         let legacy = json!({
@@ -2309,8 +2206,6 @@ mod tests {
         assert!(matches!(parsed.kind, CustomSensorKind::File { .. }));
     }
 
-    // Without the cs_type discriminator there is no variant to construct, so the payload is
-    // rejected at the deserialization boundary rather than defaulting silently.
     #[test]
     fn custom_sensor_missing_cs_type_rejected() {
         let payload = json!({ "id": "x", "mix_function": "Avg", "sources": [] });
@@ -2318,8 +2213,6 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // mix_function is required for Mix and no longer Option, so a Mix payload missing it
-    // fails to parse instead of reaching a runtime validator branch.
     #[test]
     fn custom_sensor_mix_without_mix_function_rejected() {
         let payload = json!({ "id": "x", "cs_type": "Mix", "sources": [] });
@@ -2327,8 +2220,6 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // time_window_seconds is required for TimeAverage and no longer Option, so a payload
-    // missing it fails to parse.
     #[test]
     fn custom_sensor_time_average_without_window_rejected() {
         let payload = json!({ "id": "x", "cs_type": "TimeAverage", "sources": [] });

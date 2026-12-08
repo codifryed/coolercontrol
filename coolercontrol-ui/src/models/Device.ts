@@ -16,11 +16,6 @@ export enum DeviceType {
     SERVICE_PLUGIN = 'ServicePlugin',
 }
 
-/**
- * 获取DeviceType的本地化显示名称
- * @param type DeviceType枚举值
- * @returns 本地化的显示名称
- */
 export function getDeviceTypeDisplayName(type: DeviceType): string {
     const { t } = i18n.global
     switch (type) {

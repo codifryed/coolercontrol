@@ -9,25 +9,21 @@
 
 import { type SystemPalette, systemPaletteFrom } from '@/shell/themes.ts'
 
-/** True inside another page's frame. False in a browser tab and in the Qt app. */
 const isEmbedded = (): boolean => window.parent !== window
 
-/** The moments of startup an embedding page is told about. */
 export type EmbedNotice = 'load-start' | 'palette-request' | 'load-end'
 
 /**
- * Tells the embedding page how far startup has come. Sent to any origin: the
- * message is a constant, and only a page the daemon allows can be the parent.
- * Does nothing outside a frame.
+ * Sent to any origin: the message is a constant, and only a page the daemon allows
+ * can be the parent.
  */
 export const notifyEmbedder = (notice: EmbedNotice): void => {
     if (isEmbedded()) window.parent.postMessage({ type: `coolercontrol:${notice}` }, '*')
 }
 
 /**
- * Whether a message is the embedding page's. Any window can post here, the UI's
- * own plugin frames included, so the sender has to be the page directly above,
- * on this scheme and hostname. Its port is free to differ.
+ * Any window can post here, the UI's own plugin frames included, so the sender has to
+ * be the page directly above, on this scheme and hostname. Its port is free to differ.
  */
 const isFromEmbedder = (event: MessageEvent<unknown>): boolean => {
     if (event.source !== window.parent) return false
@@ -43,11 +39,7 @@ const isFromEmbedder = (event: MessageEvent<unknown>): boolean => {
     }
 }
 
-/**
- * Asks the embedding page for its palette and hands over every one it sends. The
- * page may send again at any time, to follow its own theme. Does nothing outside
- * a frame.
- */
+/** The page may send again at any time to follow its own theme, so the listener stays. */
 export const requestEmbedderPalette = (apply: (palette: SystemPalette) => void): void => {
     if (!isEmbedded()) return
     window.addEventListener('message', (event: MessageEvent<unknown>) => {

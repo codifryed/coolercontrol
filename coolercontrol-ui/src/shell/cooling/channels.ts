@@ -17,9 +17,6 @@ export interface CoolingDeviceGroup {
     channels: CoolingChannel[]
 }
 
-// A channel is a fan/pump channel iff it has speed_options; it is controllable
-// iff speed_options.fixed_enabled. Same structural rule as the legacy tree, less
-// the fan inputs that report another unit: those are sensors.
 export function coolingChannels(
     devices: Iterable<Device>,
     unitOf: ChannelUnitOf,
@@ -47,7 +44,7 @@ export function coolingChannels(
     return groups
 }
 
-// Pinned-item id, identical to the legacy tree's format so pins are shared.
+// The menu order's child id format, which persisted pins share.
 export function pinId(deviceUID: UID, channelName: string): string {
     return `${deviceUID}_${channelName}`
 }

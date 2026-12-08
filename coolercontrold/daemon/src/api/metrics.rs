@@ -230,9 +230,7 @@ mod tests {
 
     #[test]
     fn prometheus_text_is_golden() {
-        // Goal: the scrape text for the shared status fixture stays byte for byte, NaN and
-        // shortest float formatting included. Method: compare the whole body in both device
-        // orders; the order of devices is not part of the contract.
+        // Both device orders pass: the order of devices is not part of the contract.
         use crate::api::status_golden::{device_dtos, fixture, responses};
         let fixture = fixture();
         let responses = responses(&fixture);

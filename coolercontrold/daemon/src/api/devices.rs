@@ -31,8 +31,6 @@ use std::fmt;
 use std::ops::Not;
 use std::str::FromStr;
 
-/// Returns a list of all detected devices and their associated information.
-/// Does not return Status, that's for another more-fine-grained endpoint
 pub async fn get(
     State(AppState {
         device_handle,
@@ -48,10 +46,8 @@ pub async fn get(
     }))
 }
 
-/// Snapshot of every persisted calibration keyed by `(device_uid,
-/// channel_name)`. Built once per request that needs to surface
-/// calibration-aware channel state so the per-channel adjustment loop
-/// is O(1) per channel instead of O(N) actor round-trips.
+/// Built once per request, so the per-channel adjustment is a map lookup instead of an actor
+/// round-trip per channel.
 pub async fn build_calibration_map(
     calibration_handle: &CalibrationHandle,
 ) -> HashMap<ChannelKey, Calibration> {
@@ -63,14 +59,8 @@ pub async fn build_calibration_map(
     map
 }
 
-/// Overwrite each channel's `speed_options.min_duty` / `max_duty` with
-/// the calibration-aware effective range. Channels without a persisted
-/// calibration (or whose calibration is `Stepped` / passthrough) keep
-/// their raw device limits.
-///
-/// Applied at every API serialization boundary so external clients see
-/// a consistent, calibration-aware range without having to fetch and
-/// merge calibration state themselves.
+/// Applied at every API serialization boundary, so clients see a calibration-aware range
+/// without fetching and merging calibration state themselves.
 pub fn apply_effective_speed_options(
     devices: &mut [DeviceDto],
     cal_map: &HashMap<ChannelKey, Calibration>,
@@ -85,8 +75,6 @@ pub fn apply_effective_speed_options(
     }
 }
 
-/// Returns all the currently applied settings for the given device.
-/// It returns the Config Settings model, which includes all possibilities for each channel.
 pub async fn device_settings_get(
     Path(path): Path<DevicePath>,
     State(AppState { device_handle, .. }): State<AppState>,
@@ -138,11 +126,8 @@ pub async fn device_setting_profile_modify(
         .map_err(handle_error)
 }
 
-/// Returns `Err(CCError::Conflict)` when a calibration diagnosis is
-/// currently in flight for the channel addressed by `path`. The
-/// channel is owned by the diagnoser during a sweep; manual and
-/// profile updates would race with the sweep's writes and silently
-/// no-op in the dispatch path, so we reject them at the API edge.
+/// The diagnoser owns the channel during a sweep: manual and profile updates would race its
+/// writes and silently no-op in the dispatch path, so they are rejected at the API edge.
 async fn reject_when_calibrating(
     calibration_handle: &crate::api::actor::CalibrationHandle,
     path: &DeviceChannelPath,
@@ -179,7 +164,6 @@ pub async fn device_setting_lcd_modify(
         .map_err(handle_error)
 }
 
-/// Returns the extra attributes the driver reports for one channel, read when requested.
 pub async fn device_channel_attributes_get(
     Path(path): Path<DeviceChannelPath>,
     State(AppState { device_handle, .. }): State<AppState>,
@@ -191,7 +175,6 @@ pub async fn device_channel_attributes_get(
         .map_err(handle_error)
 }
 
-/// To retrieve the currently applied image
 pub async fn get_device_lcd_image(
     Path(path): Path<DeviceChannelPath>,
     State(AppState { device_handle, .. }): State<AppState>,
@@ -205,7 +188,6 @@ pub async fn get_device_lcd_image(
     ))
 }
 
-/// Used to apply LCD settings that contain images.
 pub async fn update_device_setting_lcd_image(
     Path(path): Path<DeviceChannelPath>,
     Query(lcd_image_update_query): Query<LcdImageUpdateQuery>,
@@ -229,7 +211,6 @@ pub async fn update_device_setting_lcd_image(
         .map_err(handle_error)
 }
 
-/// Used to process image files for previewing
 pub async fn process_device_lcd_images(
     Path(path): Path<DeviceChannelPath>,
     State(AppState { device_handle, .. }): State<AppState>,
@@ -248,7 +229,6 @@ pub async fn process_device_lcd_images(
         .map_err(handle_error)
 }
 
-/// Upload and save an LCD image to display when the daemon shuts down.
 pub async fn set_device_lcd_shutdown_image(
     Path(path): Path<DeviceChannelPath>,
     State(AppState { device_handle, .. }): State<AppState>,
@@ -269,7 +249,6 @@ pub async fn set_device_lcd_shutdown_image(
         .map_err(handle_error)
 }
 
-/// Remove the saved LCD shutdown image for the given device channel.
 pub async fn delete_device_lcd_shutdown_image(
     Path(path): Path<DeviceChannelPath>,
     State(AppState { device_handle, .. }): State<AppState>,
@@ -312,8 +291,8 @@ pub async fn device_setting_reset(
         .map_err(handle_error)
 }
 
-/// Set `AseTek` Cooler driver type
-/// This is needed to set `Legacy690Lc` or `Modern690Lc` device driver type
+/// Legacy and modern 690LC coolers share USB ID 2433:b200, so only the user can say which driver
+/// applies.
 pub async fn asetek_type_update(
     Path(path): Path<DevicePath>,
     State(AppState { device_handle, .. }): State<AppState>,
@@ -440,17 +419,16 @@ pub struct SettingPWMMode {
     pwm_mode: u8,
 }
 
-/// The form field carrying the uploaded files. The trailing brackets are what
-/// the UI's form serializer emits for a repeated field.
+/// The trailing brackets are what the UI's form serializer emits for a repeated field.
 const LCD_IMAGE_FIELD: &str = "images[]";
 
 /// Only a single image is ever applied to a channel, so a second upload is
 /// rejected before its body is buffered.
 const LCD_IMAGE_COUNT_MAX: usize = 1;
 
-/// Drop-in for `Multipart` on the LCD image routes. Identical on the wire; it exists so
-/// the documented request body is the form `LcdImageForm::parse` reads, instead of
-/// aide's untyped `array`, which client generators cannot use.
+/// Identical to `Multipart` on the wire. It exists so the documented request body is the form
+/// `LcdImageForm::parse` reads, instead of aide's untyped `array`, which client generators
+/// cannot use.
 pub struct LcdImageMultipart(Multipart);
 
 impl<S: Send + Sync> FromRequest<S> for LcdImageMultipart {
@@ -521,8 +499,7 @@ fn binary_file_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::S
     schemars::json_schema!({ "type": "string", "format": "binary" })
 }
 
-/// Which part of `LcdImageForm` a multipart field feeds. Resolved before the
-/// field is consumed, because reading a body invalidates the borrowed name.
+/// Resolved before the field is consumed, because reading a body invalidates the borrowed name.
 enum LcdFormField {
     Mode,
     Brightness,
@@ -531,8 +508,8 @@ enum LcdFormField {
     Unknown,
 }
 
-/// The multipart form shared by every LCD image endpoint. Fields are read as
-/// they stream in, so an unsupported upload is rejected before it is buffered.
+/// Fields are read as they stream in, so an unsupported upload is rejected before it is
+/// buffered.
 #[derive(Debug)]
 struct LcdImageForm {
     mode: String,
@@ -562,7 +539,7 @@ impl LcdImageForm {
                     }
                     images.push(read_image(field).await?);
                 }
-                // Unknown fields are ignored, matching the previous parser.
+                // Ignored, so an older or newer client can send extras.
                 LcdFormField::Unknown => {}
             }
         }
@@ -618,6 +595,7 @@ async fn read_image(field: Field<'_>) -> Result<(Mime, Vec<u8>), CCError> {
     let content_type = field
         .content_type()
         .and_then(|ct| Mime::from_str(ct).ok())
+        // PNG is what the UI produces for a processed image.
         .unwrap_or(mime::IMAGE_PNG);
     if image::supported_image_types().contains(&content_type).not() {
         return Err(CCError::UserError {
@@ -678,7 +656,6 @@ pub struct LcdImageUpdateQuery {
     log: Option<bool>,
 }
 
-/// Serde deserialization decorator to map empty Strings to None,
 fn empty_string_as_none<'de, D, T>(de: D) -> anyhow::Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -721,8 +698,7 @@ mod tests {
         image_part(Some("image/png"), PNG_BYTES)
     }
 
-    /// Feeds the parts through the real axum extractor, so a test covers the
-    /// same path a request takes rather than a hand-built stand-in.
+    /// Through the real axum extractor, so a test covers the path a request takes.
     async fn parse_parts(parts: &[String]) -> Result<LcdImageForm, CCError> {
         let body = format!("{}--{BOUNDARY}--\r\n", parts.concat());
         let request = Request::builder()
@@ -737,7 +713,6 @@ mod tests {
         LcdImageForm::parse(multipart).await
     }
 
-    /// Every field the UI sends on the settings-apply path round-trips.
     #[tokio::test]
     async fn parses_a_complete_form() {
         let form = parse_parts(&[
@@ -757,8 +732,7 @@ mod tests {
         assert_eq!(form.images[0].1, PNG_BYTES.as_bytes());
     }
 
-    /// The preview path sends only a mode and the file, so the optional
-    /// settings must stay unset rather than reject the request.
+    /// The preview path sends only a mode and the file.
     #[tokio::test]
     async fn omitted_optionals_stay_unset() {
         let form = parse_parts(&[text_part("mode", "image"), png_part()])
@@ -769,8 +743,7 @@ mod tests {
         assert_eq!(form.orientation, None);
     }
 
-    /// A browser submits an untouched control as an empty string, which means
-    /// unset and not a parse failure.
+    /// A browser submits an untouched control as an empty string.
     #[tokio::test]
     async fn empty_optionals_are_unset() {
         let form = parse_parts(&[
@@ -799,7 +772,6 @@ mod tests {
         assert!(error.to_string().contains("Invalid brightness value"));
     }
 
-    /// A value past the field's range is a client error, not a silent clamp.
     #[tokio::test]
     async fn rejects_an_out_of_range_number() {
         let error = parse_parts(&[
@@ -852,8 +824,6 @@ mod tests {
         assert!(error.to_string().contains("Only image types"));
     }
 
-    /// A part without its own content type is assumed to be a PNG, which is
-    /// what the UI produces for a processed image.
     #[tokio::test]
     async fn defaults_a_typeless_part_to_png() {
         let form = parse_parts(&[text_part("mode", "image"), image_part(None, PNG_BYTES)])
@@ -863,8 +833,6 @@ mod tests {
         assert_eq!(form.images[0].0, mime::IMAGE_PNG);
     }
 
-    /// Unknown fields are skipped so an older or newer client can send extras
-    /// without breaking the request.
     #[tokio::test]
     async fn ignores_unknown_fields() {
         let form = parse_parts(&[
@@ -901,10 +869,7 @@ mod tests {
             .contains("Invalid LCD mode name: hologram"));
     }
 
-    /// Goal: every LCD image route documents the form the handler reads, so generated
-    /// clients can upload, and the documented file field is the one `parse` accepts.
-    /// Method: read each route's request body from the generated spec and the form schema
-    /// it references.
+    /// Generated clients can upload only if the documented file field is the one `parse` accepts.
     #[test]
     fn lcd_image_routes_document_the_form() {
         let spec = serde_json::to_value(crate::api::openapi_spec()).expect("the spec serializes");

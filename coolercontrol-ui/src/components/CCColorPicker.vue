@@ -18,8 +18,6 @@ import { useI18n } from 'vue-i18n'
 import { useDeviceStore } from '@/stores/DeviceStore.ts'
 import { useThemeColorsStore } from '@/stores/ThemeColorsStore.ts'
 
-//! This is our own custom color picker component, which is similar to the ElColorPicker component,
-//! but with more custom control.
 const colorModel = defineModel<Color>({ required: true })
 
 const props = defineProps<{
@@ -29,9 +27,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
     (e: 'open', value: boolean): void
-    // Emitted instead of a save when the chosen color equals default-color:
-    // the parent clears its stored user color so the non-user-defined color
-    // takes over again (and keeps tracking future palette changes).
+    // Emitted instead of a save when the chosen color equals default-color, so the
+    // parent clears its user color and the default keeps tracking palette changes.
     (e: 'reset'): void
 }>()
 
@@ -60,14 +57,11 @@ const triggerStyle = computed(() =>
 )
 const iconSize = computed(() => deviceStore.getREMSize(props.size ? props.size * 0.9 : 4.25))
 
-// We store all colors as hex internally (text input, etc)
 const currentColor: Ref<Color> = ref(colorStore.rgbToHex(colorModel.value))
 const popoverOpen = ref(false)
-// used to help determine closing behavior, whether closed by OK or clicking away/cancel.
 let newColorApplied: boolean = false
 
-// Preview only: shows the default in the picker and stays open for review;
-// nothing applies until Save.
+// Preview only: nothing applies until Save.
 const resetToDefault = (): void => {
     if (props.defaultColor == null) return
     currentColor.value = colorStore.rgbToHex(props.defaultColor)
@@ -79,15 +73,12 @@ const closeAndSave = (): void => {
         props.defaultColor != null &&
         currentColor.value.toLowerCase() === colorStore.rgbToHex(props.defaultColor).toLowerCase()
     ) {
-        // Saving the exact default clears the user override instead of
-        // pinning the default as a new user color.
         emit('reset')
     } else {
         colorModel.value =
             colorFormat.value === ColorFormat.HEX
                 ? currentColor.value
                 : colorStore.hexToRgbString(currentColor.value)
-        // note: the color model is updated with a reactive delay, so logging is error-prone
     }
     popoverOpen.value = false
 }
@@ -112,9 +103,8 @@ onUnmounted(() => {
 })
 
 const popoverClose = (): void => {
-    // hide from the above buttons also triggers this:
+    // Also runs after Save closes the popover.
     if (!newColorApplied) {
-        // reset to starting color
         currentColor.value = colorStore.rgbToHex(colorModel.value)
     }
     newColorApplied = false
@@ -126,9 +116,8 @@ watch(colorModel, () => {
     currentColor.value = colorStore.rgbToHex(colorModel.value)
 })
 const handleRedIssue = (newColor: Color): void => {
-    // This fixes an issue with a component glitch due to full-red being at both the beginning
-    // and end of the UI color spectrum. This works around that issue by telling the component
-    // which end of the spectrum to go to.
+    // Full red sits at both ends of the picker's hue spectrum; stepping through
+    // #ff0001 tells it which end to go to.
     if (newColor.toLowerCase() === '#ff0000') {
         currentColor.value = '#ff0001'
         nextTick(() => (currentColor.value = '#ff0000'))

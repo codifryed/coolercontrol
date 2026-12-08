@@ -3,19 +3,15 @@
   SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-<!-- Header trigger for the search palette. A button dressed as an input, never
-     a real one: a real field would take the first keystroke, then lose it when
-     the modal opened and moved focus. Collapses to an icon on mobile, where the
-     header has no room.
+<!-- A button dressed as an input, never a real one: a real field would take the
+     first keystroke, then lose it when the modal opened and moved focus. Sized
+     to its content: it accepts no text, so a wide field would be dead header
+     space.
 
-     Sized to its content rather than a fixed width: it opens a modal on click
-     instead of accepting text, so the wide field a real search bar needs would
-     only be dead header space.
-
-     Styled as UiButton's outline variant at size md, so it sits level with the
-     Modes button beside it. bg-control rather than a tinted overlay:
-     surface-hover is itself an alpha wash (and 0.25 in the high-contrast
-     themes), so layering opacity on it washed the field out into a light slab. -->
+     Matches UiButton's outline variant at size md, so it sits level with the
+     Modes button. bg-control rather than a tinted overlay: surface-hover is
+     itself an alpha wash (0.25 in the high-contrast themes), so layering
+     opacity on it washed the field out. -->
 
 <script setup lang="ts">
 // @ts-ignore
@@ -35,9 +31,7 @@ const deviceStore = useDeviceStore()
 const { width } = useWindowSize()
 const isMobile = computed(() => width.value < 768)
 
-// A button fires click for Enter and Space as well as for the mouse; those
-// carry detail 0. The palette uses this to decide whether closing should hand
-// focus back here.
+// Enter and Space fire click with detail 0, which marks a keyboard open.
 const onClick = (event: MouseEvent): void => openPalette(event.detail === 0)
 </script>
 

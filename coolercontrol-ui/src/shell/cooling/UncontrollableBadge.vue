@@ -4,9 +4,8 @@
 -->
 
 <script setup lang="ts">
-// Marks a fan channel the daemon has determined it cannot drive, with the
-// reason in the tooltip. Cooling panel only, and silent for working hardware:
-// there is nothing to tell a user about a fan that already does what they ask.
+// Silent for working hardware: there is nothing to tell a user about a fan that
+// already does what they ask.
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import { mdiFanOff } from '@mdi/js'

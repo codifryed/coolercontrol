@@ -13,7 +13,6 @@ use crate::repositories::liquidctl::supported_devices::device_support::{DeviceSu
 
 #[derive(Debug)]
 pub struct CorsairHidPsuSupport;
-// corsair_hid_psu.py
 
 impl CorsairHidPsuSupport {
     pub fn new() -> Self {

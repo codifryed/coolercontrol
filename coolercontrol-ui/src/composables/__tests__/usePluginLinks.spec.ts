@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // A plugin's frame is untrusted: it can post an openLink message at any time, with anything
-// in it. These tests pin what the UI does with one before the user is asked.
+// in it.
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
@@ -132,7 +132,6 @@ describe('usePluginLinks', () => {
         links.requestLink('my-plugin', 'https://example.com/one', false, NO_FIELD)
         closeDialog(openDialogs[0].id)
 
-        // The second try at a link.
         links.requestLink('my-plugin', 'https://example.com/two', false, NO_FIELD)
         expect(openDialogs).toHaveLength(1)
         expect(openDialogs[0].options.data.url.pathname).toBe('/two')
@@ -166,7 +165,6 @@ describe('usePluginLinks', () => {
             expect(openDialogs).toHaveLength(1)
             closeDialog(openDialogs[0].id)
 
-            // One prompt for that input, not a new run of them.
             links.requestLink('my-plugin', 'https://example.com/four', false, NO_FIELD)
             expect(openDialogs).toHaveLength(0)
         },
@@ -219,7 +217,6 @@ describe('usePluginLinks', () => {
         }
         expect(activeToasts).toHaveLength(1)
 
-        // A valid link still gets its prompt in that time.
         links.requestLink('my-plugin', 'https://example.com/', false, isFrameClick)
         expect(openDialogs).toHaveLength(1)
         closeDialog(openDialogs[0].id)

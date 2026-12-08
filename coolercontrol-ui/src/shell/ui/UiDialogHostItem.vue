@@ -8,8 +8,8 @@ import { computed, provide, ref, watch } from 'vue'
 import UiModal from '@/shell/ui/UiModal.vue'
 import { closeDialog, type DynamicDialogInstance, type OpenDialog } from '@/shell/dialog'
 
-// Renders one opened dialog, providing the `dialogRef` its component injects
-// (mirrors PrimeVue's DynamicDialog contract: .data + .close()).
+// Mirrors PrimeVue's DynamicDialog contract: the component injects a
+// `dialogRef` with .data and .close().
 const props = defineProps<{ dialog: OpenDialog }>()
 
 const isOpen = ref(true)
@@ -18,7 +18,6 @@ const chrome = computed<Record<string, any>>(() => props.dialog.options.props ??
 const close = (result?: any): void => {
     closeDialog(props.dialog.id, result)
 }
-// Closing via escape / overlay / the X sets isOpen false; route it to close().
 watch(isOpen, (value) => {
     if (!value) close()
 })

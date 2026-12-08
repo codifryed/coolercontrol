@@ -15,9 +15,6 @@ import { THEME_CSS_VAR_NAMES } from '@/shell/themes.ts'
 
 export type PluginIframeMode = 'modal' | 'full_page'
 
-// Note: the former `closeCallback` parameter was removed when the plugin UI moved from a modal
-// to a full-page view. The `close()` postMessage and its handler are now no-ops kept for
-// backward compatibility; there is no longer anything to close or a callback to invoke.
 export function usePluginIframe(pluginId: string, mode: PluginIframeMode) {
     const deviceStore = useDeviceStore()
     const settingsStore = useSettingsStore()
@@ -123,11 +120,9 @@ export function usePluginIframe(pluginId: string, mode: PluginIframeMode) {
                 postToIframe('style', mainStyleLinkEl())
                 break
             case 'customStyle': {
-                // Always read the resolved CSS variable values from the parent document so
-                // the iframe gets the correct colours for any theme (not just Custom).
-                // Sent from the theme's own variable list rather than a copy of it here, so
-                // a token added to a theme reaches plugin UIs instead of silently resolving
-                // to nothing in an iframe that asked for it.
+                // Resolved from the parent document so every theme reaches the iframe, not
+                // just Custom. Sent from the theme's own variable list rather than a copy, so
+                // a token added to a theme cannot silently resolve to nothing in a plugin.
                 const rootStyle = getComputedStyle(document.documentElement)
                 const customStyle = Object.fromEntries(
                     THEME_CSS_VAR_NAMES.map((name) => [
@@ -178,8 +173,8 @@ export function usePluginIframe(pluginId: string, mode: PluginIframeMode) {
                 break
             }
             case 'close':
-                // No-op: plugins previously used close() to dismiss a modal, but the plugin UI
-                // is now full-page. Kept for backward compatibility with existing plugin code.
+                // No-op kept so existing plugins that call close() do not break: the plugin
+                // UI is full-page, so there is nothing to close.
                 break
             case 'restart':
                 handleRestart()

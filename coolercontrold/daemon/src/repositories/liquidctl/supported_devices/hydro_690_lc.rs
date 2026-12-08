@@ -42,7 +42,7 @@ impl DeviceSupport for Hydro690LcSupport {
             },
         );
         channels.insert(
-            "fan".to_string(), // fan supports speed profiles
+            "fan".to_string(),
             ChannelInfo {
                 label: None,
                 kind: ChannelKind::Speed(SpeedOptions {
@@ -90,7 +90,6 @@ impl DeviceSupport for Hydro690LcSupport {
     }
 
     fn get_color_channel_modes(&self, _channel_name: Option<&str>) -> Vec<LightingMode> {
-        // alert temp is also supported for this device
         // "rainbow" color mode is not supported on the Hydro690Lc (Only for EVGA)
         let color_modes = vec![
             ColorMode::new("blackout", 0, 0, false, false),

@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Serializes hardware report generation onto the main runtime.
-//!
 //! The report reads sysfs through `cc_fs`, whose futures are not `Send`, so it
-//! cannot run inside an Axum handler directly. Routing it through an actor is
-//! the same arrangement every other repository-touching endpoint uses.
+//! cannot run inside an Axum handler directly.
 
 use anyhow::Result;
 use log::error;
@@ -125,8 +122,6 @@ impl ApiActor<HardwareReportMessage> for HardwareReportActor {
     }
 }
 
-/// Cloneable handle for generating the hardware report.
-///
 /// Capacity 1: the report is a human-triggered support action, not something
 /// polled, so queueing more than one has no value and bounds the sysfs work a
 /// burst of requests can start.
@@ -156,8 +151,8 @@ impl HardwareReportHandle {
         Ok(rx.await?)
     }
 
-    /// Hands a fresh scan back to the retained state. Called by `POST /detect`,
-    /// which is the only request that can load modules after startup.
+    /// Called by `POST /detect`, the only request that can load modules after
+    /// startup.
     pub async fn refresh_detection(&self, results: cc_detect::DetectionResults) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         let msg = HardwareReportMessage::RefreshDetection {

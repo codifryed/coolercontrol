@@ -7,7 +7,7 @@ package coolercontrol.models.v1;
 
 // DriverInfo is used to describe the driver for a device.
 message DriverInfo {
-  /// If available the driver name or class.
+  // If available the driver name or class.
   optional string name = 1;
 
   // If available the driver's version.

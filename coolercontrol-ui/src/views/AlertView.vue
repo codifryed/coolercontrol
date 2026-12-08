@@ -62,8 +62,7 @@ interface AvailableChannelSources {
 
 const props = defineProps<Props>()
 const deviceStore = useDeviceStore()
-// We need to use the raw state to watch for changes, as the pinia reactive proxy isn't properly
-// reacting to changes from Vue's shallowRef & triggerRef anymore.
+// Watch the raw state: the pinia proxy missed shallowRef and triggerRef updates (issue 369).
 const rawStore = toRaw(deviceStore.$state)
 const settingsStore = useSettingsStore()
 const router = useRouter()
@@ -141,7 +140,6 @@ const fillChannelSources = async (): Promise<void> => {
             })
         }
         for (const channel of device.status.channels) {
-            // Duties and RPMs are separate sources for Alerts:
             if (channel.duty != null) {
                 const value = channel.duty
                 const metric = channel.name.toLowerCase().includes('load')
@@ -179,9 +177,7 @@ const findChannel = (
                 channel.metric === metric,
         )
 const startingChannelKeys = (): Array<string> => {
-    // Edit: use the alert's own sources. Create: honor an optional
-    // ?device/&channel/&metric query (from the Monitoring "create alert" row
-    // convenience) to preselect the source.
+    // The ?device/&channel/&metric query comes from the Monitoring "create alert" row.
     if (!shouldCreateAlert) {
         return alertSources(alert)
             .map((source) =>
@@ -411,7 +407,6 @@ const onSourcesChange = (value: string | string[] | undefined): void => {
     if (!Array.isArray(value)) return
     const hadNone = chosenChannelKeys.value.length === 0
     chosenChannelKeys.value = value
-    // A first pick starts locked. Any pick that reads above the locked range unlocks it.
     if (hadNone) thresholdsUnlocked.value = false
     if (needsUnlock(selectedMetric.value, liveReadings())) thresholdsUnlocked.value = true
     if (hadNone && selectedMetric.value != null) {

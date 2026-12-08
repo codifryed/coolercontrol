@@ -1,15 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tuning data for the auto-create-profiles wizard.
-//!
-//! The per-kind, per-preset "setups" (curve shapes, function parameters, EMA windows, the pump
-//! duty, the case pressure bias) live in `resources/auto_profiles.toml`, compiled in via
-//! `include_str!`. Contributors tweak that file and open a PR; the `embedded_tuning_*` tests parse
-//! and validate the exact embedded copy, so a malformed edit fails CI rather than reaching a
-//! running daemon. Only *parameters* live in the file: control flow (which temp each kind follows,
-//! when smoothing applies, the minimum-duty floor, entity assembly) stays in the parent module
-//! because it carries safety invariants.
+//! The per-kind, per-preset setups live in `resources/auto_profiles.toml`, compiled in via
+//! `include_str!`. `embedded_tuning_parses_and_validates` checks the exact embedded copy, so
+//! a malformed edit fails CI rather than reaching a running daemon. Only parameters live in the
+//! file: control flow (which temp each kind follows, when smoothing applies, the minimum-duty
+//! floor, entity assembly) stays in the parent module because it carries safety invariants.
 
 use super::Preset;
 use crate::device::{Duty, Temp};
@@ -18,8 +14,6 @@ use std::collections::HashMap;
 use std::ops::Not;
 use std::sync::LazyLock;
 
-/// The embedded tuning file. Editing it is a code change (PR); the tests below validate this exact
-/// string in CI.
 static TUNING_TOML: &str = include_str!("../../../resources/auto_profiles.toml");
 
 /// The shape a generated curve must have to read as a curve in the UI rather than a cliff. The
@@ -30,7 +24,6 @@ static TUNING_TOML: &str = include_str!("../../../resources/auto_profiles.toml")
 pub const MIN_CURVE_POINTS: usize = 3;
 pub const MIN_CURVE_TEMP_SPREAD: Temp = 20.0;
 
-/// The parsed, validated tuning data, built once on first access.
 pub static TUNING: LazyLock<TuningConfig> = LazyLock::new(|| {
     // These `expect`s cannot fire in a shipped build: the tests below parse and validate the same
     // embedded string in CI, so any malformed edit fails tests before release.
@@ -42,7 +35,6 @@ pub static TUNING: LazyLock<TuningConfig> = LazyLock::new(|| {
     config
 });
 
-/// The full tuning table: shared functions plus one setup group per fan kind.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuningConfig {
@@ -59,7 +51,8 @@ pub struct TuningConfig {
 /// The nominal fan model that converts an authored PWM curve to the true-duty scale a calibrated
 /// channel reads. `nominal_dead_zone_percent` is the PWM a typical fan starts turning at: below it
 /// a raw channel writes duty the fan cannot use, while a calibrated channel has that span removed
-/// already. See the file header for why this is one figure rather than each fan's own calibration.
+/// already. The `auto_profiles.toml` header says why this is one figure, not each fan's own
+/// calibration.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScaleTuning {
@@ -89,10 +82,9 @@ impl ScaleTuning {
     }
 }
 
-/// A named hysteresis function referenced by graph entries. A spec with none of
-/// `deviance`/`only_downward`/`response_delay` is a plain (Identity) function; any of them present
-/// makes it a Standard function. `name` is the display name of the generated function entity. The
-/// `step_size_*` fields are optional: an unset one keeps the daemon default (2/100/0/0).
+/// A spec with none of `deviance`/`only_downward`/`response_delay` is a plain (Identity)
+/// function; any of them makes it a Standard function. An unset `step_size_*` keeps the daemon
+/// default.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FunctionSpec {
@@ -113,8 +105,8 @@ pub struct FunctionSpec {
     pub step_size_max_decreasing: Option<Duty>,
 }
 
-/// The three presets every fan kind must define. Missing one is a deserialization error, so
-/// completeness is enforced by the type rather than by a runtime check.
+/// A missing preset is a deserialization error, so completeness is enforced by the type rather
+/// than by a runtime check.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PresetMap {
@@ -133,7 +125,6 @@ impl PresetMap {
     }
 }
 
-/// One preset's setup: either a constant duty or a temperature-driven curve.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SetupEntry {
@@ -148,17 +139,16 @@ pub enum SetupEntry {
     },
 }
 
-/// EMA smoothing for a graph entry: the source temp is wrapped in an N-second EMA custom sensor
-/// (skipped when the system has no custom-sensors device).
+/// The source temp is wrapped in an N-second EMA custom sensor, skipped when the system has no
+/// custom-sensors device.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SmoothingSpec {
     pub ema_window_seconds: u16,
 }
 
-/// Radiator curves keyed by the available temp signal. The CPU-fallback band reuses the
-/// `cpu_cooler` curve in the parent module, and the GPU member of a radiator Mix reuses
-/// `case.member`, so neither has a table here.
+/// The CPU-fallback band reuses the `cpu_cooler` curve in the parent module, and the GPU member
+/// of a radiator Mix reuses `case.member`, so neither has a table here.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RadiatorBands {
@@ -166,7 +156,6 @@ pub struct RadiatorBands {
     pub liquid: PresetMap,
 }
 
-/// Case-fan tuning: the shared Mix member curve plus the case pressure parameters.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaseTuning {
@@ -174,9 +163,6 @@ pub struct CaseTuning {
     pub pressure: PressureTuning,
 }
 
-/// Case pressure parameter: the slowed role runs `bias_percent` below the shared thermal demand,
-/// which the parent module turns into an overlay offset graph. The request picks the role:
-/// exhaust for positive pressure, intake for negative.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PressureTuning {
@@ -184,8 +170,6 @@ pub struct PressureTuning {
 }
 
 impl TuningConfig {
-    /// Validates every curve, smoothing window, function reference, and percent field. Returns the
-    /// first problem found so a malformed edit surfaces a clear reason.
     pub fn validate(&self) -> Result<(), String> {
         let labeled: [(&str, &PresetMap); 7] = [
             ("cpu_cooler", &self.cpu_cooler),
@@ -246,8 +230,6 @@ impl TuningConfig {
     }
 }
 
-/// A curve must carry at least `MIN_CURVE_POINTS` points spanning `MIN_CURVE_TEMP_SPREAD`, with
-/// temps strictly increasing, duties non-decreasing and no more than 100%.
 fn validate_curve(kind: &str, preset: &str, curve: &[(Temp, Duty)]) -> Result<(), String> {
     if curve.len() < MIN_CURVE_POINTS {
         return Err(format!(
@@ -278,7 +260,6 @@ fn validate_curve(kind: &str, preset: &str, curve: &[(Temp, Duty)]) -> Result<()
     Ok(())
 }
 
-/// A percent field must be within 0..=100.
 fn validate_percent(label: &str, value: Duty) -> Result<(), String> {
     if value > 100 {
         return Err(format!("{label} must be within 0..=100, got {value}"));
@@ -286,7 +267,6 @@ fn validate_percent(label: &str, value: Duty) -> Result<(), String> {
     Ok(())
 }
 
-/// A function's optional step-size fields must each be within 0..=100.
 fn validate_function(name: &str, spec: &FunctionSpec) -> Result<(), String> {
     for (field, value) in [
         ("step_size_min", spec.step_size_min),
@@ -305,9 +285,6 @@ fn validate_function(name: &str, spec: &FunctionSpec) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// Goal: the compiled-in tuning file parses and passes validation, so a malformed edit fails
-    /// CI rather than a running daemon. Method: force the `LazyLock` (which parses and validates)
-    /// and spot check representative entries to guard against silent structural drift.
     #[test]
     fn embedded_tuning_parses_and_validates() {
         let tuning = &*TUNING;
@@ -328,9 +305,7 @@ mod tests {
         ));
     }
 
-    /// Goal: no Performance preset smooths its temp, so every Performance profile reacts at once.
-    /// Method: walk every kind's Performance entry in the embedded file and assert none of them
-    /// sets smoothing.
+    /// Every Performance profile must react at once.
     #[test]
     fn performance_presets_never_smooth() {
         let kinds = [
@@ -352,9 +327,7 @@ mod tests {
         }
     }
 
-    /// Goal: the Silent pump stays a staircase rather than drifting back into a ramp: a pump gains
-    /// little from continuous speed changes. Method: assert its curve holds each speed across a
-    /// flat pair of points, and that its function carries the hysteresis that keeps it from
+    /// A pump gains little from continuous speed changes, and the hysteresis keeps it from
     /// flapping across a riser.
     #[test]
     fn silent_pump_curve_is_a_staircase() {
@@ -376,10 +349,8 @@ mod tests {
         );
     }
 
-    /// Goal: the GPU curve reused as a radiator Mix member can never lift the fan on its own, so
-    /// an idle card leaves the loop curve in charge. Method: for every preset, assert the GPU
-    /// curve's opening duty is no higher than the opening duty of each radiator band it is mixed
-    /// with. Lowering a radiator curve's opening below the GPU curve's breaks this.
+    /// An idle card must leave the loop curve in charge of the fan. Lowering a radiator curve's
+    /// opening below the GPU curve's breaks this.
     #[test]
     fn the_gpu_member_never_outbids_an_idle_radiator() {
         for preset in [Preset::Silent, Preset::Balanced, Preset::Performance] {
@@ -397,7 +368,6 @@ mod tests {
         }
     }
 
-    /// The duty a graph entry holds below its first knee.
     fn opening_duty(entry: &SetupEntry) -> Duty {
         match entry {
             SetupEntry::Graph { curve, .. } => curve[0].1,
@@ -405,8 +375,6 @@ mod tests {
         }
     }
 
-    /// Goal: the nominal conversion behaves at the ends and in the middle, since every calibrated
-    /// curve goes through it. Method: convert the boundary duties and one mid-curve value.
     #[test]
     fn pwm_to_true_duty_maps_the_scale_ends_and_middle() {
         let scale = &TUNING.scale;
@@ -435,8 +403,7 @@ mod tests {
         );
     }
 
-    /// Goal: a dead zone of 100 would divide by zero when converting, so it is rejected at load.
-    /// Method: set it to 100 and assert validation fails.
+    /// A dead zone of 100 would divide by zero when converting.
     #[test]
     fn rejects_a_full_dead_zone() {
         let bad = TUNING_TOML.replacen(
@@ -471,8 +438,6 @@ mod tests {
         )
     }
 
-    /// Goal: a graph entry referencing a function with no table is rejected. Method: rewrite one
-    /// real function reference to a nonexistent name and assert validation fails.
     #[test]
     fn rejects_unknown_function_reference() {
         let bad = TUNING_TOML.replacen("function = \"balanced\"", "function = \"nope\"", 1);
@@ -481,8 +446,6 @@ mod tests {
         assert!(config.validate().is_err());
     }
 
-    /// Goal: a curve whose temps do not strictly increase is rejected. Method: replace a real CPU
-    /// cooler curve with a backwards one and assert validation fails.
     #[test]
     fn rejects_non_monotonic_curve() {
         let bad = with_first_curve_replaced("curve = [[45.0, 25], [40.0, 40], [75.0, 70]]");
@@ -491,8 +454,6 @@ mod tests {
         assert!(config.validate().is_err());
     }
 
-    /// Goal: a curve with fewer points than the UI needs to draw a curve is rejected. Method:
-    /// collapse a real curve to two points and assert validation fails.
     #[test]
     fn rejects_curve_with_too_few_points() {
         let bad = with_first_curve_replaced("curve = [[45.0, 25], [85.0, 100]]");
@@ -501,8 +462,6 @@ mod tests {
         assert!(config.validate().is_err());
     }
 
-    /// Goal: a curve spanning less than the minimum is rejected, since the UI would draw it as a
-    /// cliff. Method: squeeze a real curve into a 10C span and assert validation fails.
     #[test]
     fn rejects_curve_with_narrow_spread() {
         let bad = with_first_curve_replaced("curve = [[45.0, 25], [50.0, 40], [55.0, 100]]");
@@ -511,8 +470,6 @@ mod tests {
         assert!(config.validate().is_err());
     }
 
-    /// Goal: a curve duty above 100% is rejected. Method: bump one curve point past 100 and assert
-    /// validation fails.
     #[test]
     fn rejects_duty_over_one_hundred() {
         let bad = with_first_curve_replaced("curve = [[45.0, 25], [60.0, 40], [85.0, 150]]");
@@ -521,8 +478,6 @@ mod tests {
         assert!(config.validate().is_err());
     }
 
-    /// Goal: an entire missing preset is caught at parse time (completeness by type). Method: drop
-    /// the `cpu_cooler.performance` table and assert deserialization fails.
     #[test]
     fn missing_preset_fails_to_parse() {
         let bad = TUNING_TOML.replace("[cpu_cooler.performance]", "[cpu_cooler.unused]");

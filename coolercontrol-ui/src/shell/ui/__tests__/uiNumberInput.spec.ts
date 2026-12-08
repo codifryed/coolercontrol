@@ -135,7 +135,6 @@ describe('UiNumberInput grouped', () => {
     })
 
     it('follows grouping as it is switched on and off', async () => {
-        // The alert editor groups only the rpm metric, and the metric can change.
         const wrapper = mountInput({ modelValue: 438_300, grouped: true })
         const input = wrapper.get('input')
         await wrapper.setProps({ grouped: false })

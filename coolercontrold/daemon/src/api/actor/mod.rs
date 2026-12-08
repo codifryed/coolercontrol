@@ -1,14 +1,9 @@
 // SPDX-FileCopyrightText: 2024 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Nearly every async Web Framework out there is designed for multithreaded work-stealing
-//! asynchronous runtimes. But our use case is different and requires a different approach.
-//! This Actor module contains actor models to handle our application state and communicate
-//! with the Web Framework over channels. This enables easy integration into those frameworks
-//! which require Send + Sync, while keeping our internal logic and state !Send + !Sync.
-//!
-//! Note: we may want to use more Actors in the future in other parts of the application,
-//! but shared state is sometimes preferred.
+//! Web frameworks assume a multithreaded work-stealing runtime and require
+//! Send + Sync. These actors own our !Send + !Sync state and talk to the
+//! framework over channels.
 
 mod auth;
 mod backup;
@@ -60,11 +55,10 @@ pub trait ApiActor<M> {
     async fn handle_message(&mut self, msg: M);
 }
 
-/// This is the async function to run any `ApiActor` in its own spawned task.
 async fn run_api_actor<M>(mut api_actor: impl ApiActor<M>, cancel_token: CancellationToken) {
     loop {
         tokio::select! {
-            // This *might* be unnecessary, but guarantees that this task is shut down.
+            // Ends the actor at shutdown even while handle clones still keep its channel open.
             () = cancel_token.cancelled() => {
                 break;
             }

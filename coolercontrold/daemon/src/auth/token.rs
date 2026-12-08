@@ -19,7 +19,6 @@ use uuid::Uuid;
 
 use crate::paths;
 
-/// Length of a hex-encoded SHA-256 digest.
 const DIGEST_HEX_LEN: usize = 64;
 
 fn default_write_access() -> bool {
@@ -68,8 +67,6 @@ pub fn verify_token(raw: &str, hash: &str) -> bool {
     }
 }
 
-/// Hex-encoded SHA-256 of a raw token.
-///
 /// A distinct type from the raw token and from the argon2 `hash`, all three of which are
 /// otherwise interchangeable strings. Only `digest_token` can produce one, so a digest
 /// can never be compared against a raw secret by accident.
@@ -80,8 +77,8 @@ pub fn verify_token(raw: &str, hash: &str) -> bool {
 pub struct TokenDigest(String);
 
 impl TokenDigest {
-    /// Compare two digests without leaking where they diverge. Length is not secret, so
-    /// checking it first is safe; the byte comparison itself must not short-circuit.
+    /// Length is not secret, so checking it first is safe; the byte comparison itself must
+    /// not short-circuit.
     fn matches(&self, other: &Self) -> bool {
         if self.0.len() != other.0.len() {
             return false;
@@ -90,8 +87,6 @@ impl TokenDigest {
     }
 }
 
-/// SHA-256 of a raw token.
-///
 /// Tokens are `cc_` plus 122 bits of `Uuid::new_v4` randomness, so a password KDF's
 /// cost factor buys nothing here: brute force is infeasible at any hash speed, and
 /// there is no precomputable space for a salt to defend. A fast digest with a
@@ -134,7 +129,6 @@ async fn save_tokens_at(tokens_path: &Path, tokens: &[StoredToken]) -> Result<()
     sidecar_fs::write_private_atomic(tokens_path, json.into_bytes()).await
 }
 
-/// A token that matched, and whether it still needs its digest persisted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenMatch {
     pub id: String,
@@ -153,7 +147,7 @@ pub struct LegacyToken {
     hash: String,
 }
 
-/// The cheap pass: one constant-time 32-byte compare per stored digest.
+/// The cheap pass: one constant-time compare of the hex digest per stored token.
 pub fn match_digest(raw_token: &str, tokens: &[StoredToken]) -> Option<TokenMatch> {
     let now = Local::now();
     let presented = digest_token(raw_token);
@@ -191,8 +185,8 @@ pub fn legacy_tokens(tokens: &[StoredToken]) -> Vec<LegacyToken> {
         .collect()
 }
 
-/// Whether the token `id` is still stored and unexpired. The argon2 pass matches against a
-/// snapshot, so its verdict must be confirmed against the live store.
+/// The argon2 pass matches against a snapshot, so its verdict must be confirmed against the
+/// live store.
 pub fn is_current(tokens: &[StoredToken], id: &str, now: DateTime<Local>) -> bool {
     debug_assert!(id.is_empty().not());
     tokens
@@ -218,8 +212,8 @@ mod tests {
     use super::*;
     use std::ops::Not;
 
-    /// Goal: tokens minted before 5.0.0 still verify after an argon2 upgrade.
-    /// Method: a fixed hash of a fake token written by argon2 0.5.3.
+    /// A fixed hash of a fake token written by argon2 0.5.3: tokens minted before 5.0.0 must
+    /// still verify after an argon2 upgrade.
     #[test]
     fn verify_token_accepts_argon2_0_5_hash() {
         let raw = "cc_0123456789abcdef0123456789abcdef";
@@ -229,8 +223,6 @@ mod tests {
         assert!(verify_token(&generate_token(), stored).not());
     }
 
-    /// Builds a stored token carrying both a digest and an argon2 hash, as `create`
-    /// does since 5.0.0.
     fn stored_token(raw: &str, write_access: bool) -> StoredToken {
         StoredToken {
             id: "test-id".to_string(),
@@ -244,7 +236,6 @@ mod tests {
         }
     }
 
-    /// Builds a token as it looked before 5.0.0: an argon2 hash and no digest.
     fn legacy_token(raw: &str, write_access: bool) -> StoredToken {
         StoredToken {
             digest: None,
@@ -257,7 +248,6 @@ mod tests {
         let token = generate_token();
         assert!(token.starts_with("cc_"));
         assert_eq!(token.len(), 35); // "cc_" (3) + uuid simple (32) = 35
-                                     // Verify the UUID part is valid hex
         let uuid_part = &token[3..];
         assert!(uuid_part.chars().all(|c| c.is_ascii_hexdigit()));
     }
@@ -285,7 +275,6 @@ mod tests {
         assert!(verify_token(&wrong_token, &hash).not());
     }
 
-    /// Goal: the digest is a stable, correctly sized lowercase hex SHA-256.
     #[test]
     fn test_digest_token_shape_and_stability() {
         let raw = generate_token();
@@ -297,7 +286,7 @@ mod tests {
         assert_ne!(first, digest_token(&generate_token()));
     }
 
-    /// Goal: a known vector, so a swapped hash algorithm cannot pass silently.
+    /// A known vector, so a swapped hash algorithm cannot pass silently.
     #[test]
     fn test_digest_token_known_vector() {
         assert_eq!(
@@ -306,7 +295,6 @@ mod tests {
         );
     }
 
-    /// Goal: length mismatch and content mismatch both fail; identity passes.
     #[test]
     fn test_digests_match() {
         let digest = digest_token("a");
@@ -317,8 +305,6 @@ mod tests {
         assert!(short.matches(&digest).not());
     }
 
-    /// Goal: a stored digest matches its raw token, keeps the read-only scope, and asks for
-    /// no upgrade.
     #[test]
     fn test_match_digest_finds_match() {
         let raw = generate_token();
@@ -328,7 +314,6 @@ mod tests {
         assert_eq!(result.upgrade_digest, None);
     }
 
-    /// Goal: a digest match carries the stored write access through.
     #[test]
     fn test_match_digest_finds_match_with_write_access() {
         let raw = generate_token();
@@ -338,7 +323,6 @@ mod tests {
         assert_eq!(result.upgrade_digest, None);
     }
 
-    /// Goal: an expired token matches in neither pass.
     #[test]
     fn test_expired_token_matches_no_pass() {
         let raw = generate_token();
@@ -350,7 +334,6 @@ mod tests {
         assert!(legacy_tokens(&[expired]).is_empty());
     }
 
-    /// Goal: expiry is enforced on the legacy path too, not just the digest path.
     #[test]
     fn test_expired_legacy_token_is_not_a_candidate() {
         let raw = generate_token();
@@ -361,8 +344,6 @@ mod tests {
         assert!(legacy_tokens(&[expired]).is_empty());
     }
 
-    /// Goal: a token with an expiry still in the future matches, so expiry refuses only
-    /// lapsed tokens.
     #[test]
     fn test_match_digest_accepts_non_expired() {
         let raw = generate_token();
@@ -375,7 +356,6 @@ mod tests {
         assert!(result.write_access);
     }
 
-    /// Goal: a raw token matching no stored digest yields no match.
     #[test]
     fn test_match_digest_no_match() {
         let raw = generate_token();
@@ -383,8 +363,6 @@ mod tests {
         assert_eq!(match_digest(&raw, &[stored_token(&other, false)]), None);
     }
 
-    /// Goal: a pre-5.0.0 token still matches on the argon2 pass, and hands back the digest
-    /// the caller must persist so it never pays argon2 again.
     #[test]
     fn test_match_legacy_upgrades_legacy_token() {
         let raw = generate_token();
@@ -395,10 +373,8 @@ mod tests {
         assert_eq!(result.upgrade_digest, Some(digest_token(&raw)));
     }
 
-    /// Goal: prove a token carrying a digest never reaches the argon2 pass.
-    ///
-    /// Method: store a token whose `digest` is of token A but whose `hash` is of
-    /// token B. It must not be a legacy candidate, or presenting B would match B's hash.
+    /// The `digest` is of token A but the `hash` is of token B. It must not be a legacy
+    /// candidate, or presenting B would match B's hash.
     #[test]
     fn test_digest_bearing_token_never_falls_back_to_argon2() {
         let token_a = generate_token();
@@ -415,8 +391,8 @@ mod tests {
         assert!(legacy_tokens(&[mismatched]).is_empty());
     }
 
-    /// Goal: the digest pass finds a migrated token even when an unrelated legacy token sits
-    /// first in the store, so a migrated token is never delayed by someone else's KDF.
+    /// An unrelated legacy token sits first in the store: a migrated token must never be
+    /// delayed by someone else's KDF.
     #[test]
     fn test_digest_pass_skips_legacy_tokens() {
         let legacy_raw = generate_token();
@@ -460,9 +436,7 @@ mod tests {
         });
     }
 
-    /// Goal: the token store never sits in a file created in place, which is readable at the
-    /// umask mode until its chmod. Method: watch the directory while a save replaces a
-    /// readable store; the file must only be renamed in, private, with the saved tokens.
+    /// A file created in place is readable at the umask mode until its chmod.
     #[cfg(feature = "gated-tests")]
     #[test]
     fn save_tokens_renames_a_private_file_into_place() {
@@ -505,8 +479,8 @@ mod tests {
         assert!(tokens[0].write_access);
     }
 
-    /// Goal: a tokens file written before 5.0.0 loads with no digest, so those tokens
-    /// route to the legacy pass instead of silently failing to validate.
+    /// Tokens from a file written before 5.0.0 must route to the legacy pass instead of
+    /// silently failing to validate.
     #[test]
     fn test_deserialize_without_digest_defaults_to_none() {
         let json = r#"[{
@@ -523,7 +497,7 @@ mod tests {
         assert_eq!(tokens[0].digest, None);
     }
 
-    /// Goal: DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0). A 4.3.x daemon reads
+    /// DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0). A 4.3.x daemon reads
     /// `hash` and knows nothing of `digest`, so `hash` must still be present and
     /// valid on everything we write.
     #[test]
@@ -567,7 +541,6 @@ mod tests {
         proptest! {
             #![proptest_config(crate::property::config())]
 
-            /// Goal: any presented value digests to the stored shape, 64 lowercase hex.
             #[test]
             fn any_value_digests_to_lower_hex(raw in any::<String>()) {
                 let digest = digest_token(&raw);
@@ -579,7 +552,6 @@ mod tests {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
             }
 
-            /// Goal: each stored token matches its own raw value and nothing else does.
             #[test]
             fn only_the_exact_token_matches(
                 raws in prop::collection::hash_set(any::<String>(), 1..6),

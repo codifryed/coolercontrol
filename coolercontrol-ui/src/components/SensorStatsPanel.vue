@@ -47,7 +47,6 @@ interface Props {
     payload: WindowStatsPayload | null
     rangeMinutes: number
     attributes: Array<ChannelAttribute>
-    // The limits drawn on the chart, matched to their rows by sysfs name.
     limitLines: Array<LimitLine>
 }
 
@@ -60,7 +59,6 @@ const { displayOf } = useLifetimeStats()
 const { formatStat, formatJitter, unitSuffix, windowLabelOf } = useStatFormat()
 
 const lines = computed((): Array<WindowLineStats> => props.payload?.lines ?? [])
-// The unit an rpm line's label names, undefined for a speed and for the other lines.
 const unitOf = (line: WindowLineStats): string | undefined =>
     line.dataType === DataType.RPM
         ? settingsStore.channelUnit(line.deviceUID, line.channelName)
@@ -74,9 +72,8 @@ const fanUnit = computed((): string | undefined =>
 const colors = useThemeColorsStore()
 
 interface AttributeMark {
-    // The line colour when the attribute is drawn and on the chart.
+    // null when off the chart.
     color: string | null
-    // Drawn, but outside the scale's current range (a 110 °C limit on a 0 to 100 axis).
     offChart: boolean
 }
 const attributeMarks = computed((): Map<string, AttributeMark> => {
@@ -110,9 +107,8 @@ const stallDutyMin = (deviceUID: UID, channelName: string): number => {
     return stallDutyMinOf(status?.phase === 'completed' ? status.calibration : undefined)
 }
 
-// The behaviour rows, keyed by line name. They read the device's status history over the same
-// window as the other stats, so they follow the time range and zoom. Time in range is the
-// exception: it covers the whole history.
+// Follows the stats window and zoom, except time in range, which covers the whole history: it
+// describes the channel's usual behaviour, not the visible slice.
 const details = computed((): Map<string, LineDetail> => {
     const result = new Map<string, LineDetail>()
     const payload = props.payload
@@ -258,7 +254,7 @@ const timeInRangeLabel = computed((): string => {
     const minutes = Math.round((readings * settingsStore.ccSettings.poll_rate) / 60)
     return t('components.chartStats.lastMinutes', { minutes: Math.max(1, minutes) })
 })
-// The longest bar's share. At least one band holds a reading, so it is above zero.
+// At least one band holds a reading, so this is above zero.
 const peakShare = computed((): number =>
     Math.max(...(activeTimeInRange.value?.bands ?? []).map((band) => band.share)),
 )

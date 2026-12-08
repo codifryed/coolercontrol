@@ -49,8 +49,6 @@ impl OpenRcManager {
             .await
     }
 
-    /// Waits until the service is no longer running.
-    ///
     /// Acting on a stop that has been reported but not finished is what leaves two
     /// processes alive: the old supervisor is still up when the next start creates a
     /// second one, and `supervise-daemon` keeps respawning the child of each.
@@ -99,7 +97,6 @@ impl ServiceManager for OpenRcManager {
         // strands a supervised process that no later service command can reach, and
         // `supervise-daemon` goes on respawning its child until the machine reboots.
         if let ServiceStatus::Unmanaged = self.status(service_id).await? {
-            // Never installed, or already removed: there is nothing to stop or unlink.
             return Ok(());
         }
         self.stop(service_id).await?;
@@ -153,7 +150,7 @@ impl ServiceManager for OpenRcManager {
         #[allow(clippy::match_same_arms)]
         match code {
             0 => Ok(ServiceStatus::Running),
-            // Exit code 3 is the POSIX standard for "stopped".
+            // Exit code 3 is the LSB init script status for "not running".
             3 => Ok(ServiceStatus::Stopped(Some(status_text))),
             // Exit code 1: either "does not exist" or a crashed/unclear state.
             1 if status_text.contains("does not exist") => Ok(ServiceStatus::Unmanaged),
@@ -202,7 +199,6 @@ fn create_service_file(
     script
 }
 
-/// Builds the `supervise_daemon_args` value from user and env settings.
 fn build_supervise_daemon_args(service_definition: &ServiceDefinition) -> String {
     let mut parts = Vec::with_capacity(4);
     if let Some(username) = &service_definition.username {
@@ -230,8 +226,7 @@ fn build_supervise_daemon_args(service_definition: &ServiceDefinition) -> String
 /// so the shell parses the assignment in this script and then `eval` parses the resulting
 /// value a second time. Escaping only for the assignment is not enough: a value written
 /// as a backslash-escaped backtick leaves a literal backtick pair in the variable, and
-/// the `eval` then executes it. The allowlist this replaced hid that by deleting the
-/// character outright.
+/// the `eval` then executes it.
 ///
 /// So each word is single-quoted for the `eval`, then escaped for the double-quoted
 /// assignment that carries it there. Single quotes are what make a value inert: the shell
@@ -249,12 +244,8 @@ fn openrc_word(value: &str) -> String {
     escape_dquoted(&single_quoted(value))
 }
 
-/// Warns about an argument `OpenRC` cannot carry through unaltered.
-///
-/// `$command_args` is expanded unquoted, so the shell field-splits it before `eval`
-/// rejoins the fields with single spaces. Nothing here can prevent that, but a plugin
-/// that behaves differently under `OpenRC` than under systemd should say why rather than
-/// leave the author to find it.
+/// `$command_args` field splitting (see [`openrc_word`]) cannot be prevented, so a plugin
+/// that behaves differently under `OpenRC` than under systemd says why.
 fn warn_about_collapsed_whitespace(service_definition: &ServiceDefinition) {
     for arg in &service_definition.args {
         if whitespace_is_collapsed(arg) {
@@ -267,7 +258,6 @@ fn warn_about_collapsed_whitespace(service_definition: &ServiceDefinition) {
     }
 }
 
-/// Whether the shell's field splitting would alter this argument's whitespace.
 fn whitespace_is_collapsed(arg: &str) -> bool {
     arg.split_whitespace().collect::<Vec<_>>().join(" ") != arg
 }
@@ -356,13 +346,10 @@ mod tests {
         )
     }
 
-    /// Puts a generated assignment through a real shell exactly the way OpenRC does, and
-    /// returns the words `supervise-daemon` would receive.
-    ///
-    /// This is the only honest way to test the escaping. Two layers parse the value, the
+    /// Puts a generated assignment through a real shell the way OpenRC does, and returns
+    /// the words `supervise-daemon` would receive. Two layers parse the value, the
     /// assignment and then `eval`, and reasoning about their composition by hand is what
-    /// produced a command injection on the first attempt. `printf` prints one word per
-    /// line, which is what the caller compares against.
+    /// produced a command injection.
     #[cfg(feature = "gated-tests")]
     fn words_after_eval(assignment: &str, variable: &str) -> Vec<String> {
         // `eval set -- $var` unquoted, which is exactly how `supervise-daemon.sh`
@@ -393,14 +380,10 @@ mod tests {
         words_after_eval(&command_args_of(args), "command_args")
     }
 
-    /// Goal: an argument arrives at the plugin byte for byte, including every character
-    /// the old allowlist deleted. This is the reported bug, checked through a real shell
-    /// rather than against an expected string.
     #[test]
     fn init_scripts_default_to_openrcs_own_directory() {
-        // Goal: a daemon with no CC_SERVICE_DIR override writes where OpenRC has always
-        // read from. Method: the override is sandboxed off in test builds, so resolving
-        // this manager's default must give that directory back unchanged.
+        // The CC_SERVICE_DIR override is sandboxed off in test builds, so the default
+        // resolves unchanged.
         assert_eq!(
             paths::service_dir(Path::new(DEFAULT_OPENRC_DIR)),
             PathBuf::from("/etc/init.d")
@@ -432,9 +415,8 @@ mod tests {
         assert_eq!(args_as_the_plugin_sees_them(args.clone()), args);
     }
 
-    /// Goal: the injection this escaping exists to stop. `supervise-daemon.sh` runs the
-    /// value through `eval`, so a value carrying a command substitution or a variable
-    /// reference would be executed or expanded as root. Each must arrive as literal text.
+    /// `supervise-daemon.sh` runs the value through `eval`, so a command substitution or a
+    /// variable reference would be executed or expanded as root.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn arguments_are_never_expanded_or_executed_by_the_eval() {
@@ -458,8 +440,6 @@ mod tests {
         );
     }
 
-    /// Goal: an argument containing whitespace arrives as one argument. The `eval` is
-    /// what makes this possible, since single quotes survive to be parsed there.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn whitespace_stays_inside_one_argument() {
@@ -469,8 +449,7 @@ mod tests {
         );
     }
 
-    /// Goal: the program path goes through the same two layers, since `$command` is
-    /// expanded unquoted inside the same `eval`.
+    /// `$command` is expanded unquoted inside the same `eval`.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn the_program_path_survives_the_eval() {
@@ -483,8 +462,7 @@ mod tests {
         );
     }
 
-    /// Goal: an environment value reaches `supervise-daemon` as a single `VAR=value`
-    /// argument, because `supervise_daemon_args` is expanded inside the same `eval`.
+    /// `supervise_daemon_args` is expanded inside the same `eval`.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn environment_values_survive_the_eval() {
@@ -507,9 +485,8 @@ mod tests {
         assert!(words.contains(&"--no-new-privs".to_string()), "{words:?}");
     }
 
-    /// Goal: the wait for a reported stop to finish must terminate. An unbounded wait
-    /// here would hang plugin registration on a service that never goes down, which is
-    /// worse than the orphan it exists to prevent. Method: bound the loop arithmetic.
+    /// An unbounded wait would hang plugin registration on a service that never goes down,
+    /// which is worse than the orphan it exists to prevent.
     #[test]
     fn stop_verification_terminates() {
         let window = STOP_VERIFY_INTERVAL * u32::from(STOP_VERIFY_ATTEMPTS);
@@ -520,9 +497,6 @@ mod tests {
         );
     }
 
-    /// Goal: the one thing OpenRC cannot carry verbatim is recognised, so the author is
-    /// told rather than left to find that the plugin behaves differently from systemd.
-    /// Method: the predicate the warning is gated on, over the shapes that matter.
     #[test]
     fn collapsed_whitespace_is_recognised() {
         for altered in ["--flag  value", " --flag", "--flag ", "a  b  c"] {
@@ -538,8 +512,6 @@ mod tests {
 
     #[test]
     fn service_file_contains_required_directives() {
-        // A basic service file must contain the shebang, supervisor,
-        // command, logger directives, and depend block.
         let script =
             create_service_file("Test Plugin", "cc-plugin-test-plugin", &base_definition());
         assert!(script.starts_with("#!/sbin/openrc-run"));
@@ -553,8 +525,6 @@ mod tests {
 
     #[test]
     fn service_file_does_not_use_old_background_mode() {
-        // The script must use supervise-daemon, not the older
-        // command_background approach.
         let script =
             create_service_file("Test Plugin", "cc-plugin-test-plugin", &base_definition());
         assert!(script.contains("command_background").not());
@@ -565,8 +535,6 @@ mod tests {
 
     #[test]
     fn service_file_logs_to_syslog() {
-        // Both stdout and stderr must be piped through logger to
-        // syslog, matching the main daemon's init script pattern.
         let script =
             create_service_file("Test Plugin", "cc-plugin-test-plugin", &base_definition());
         assert!(script.contains("output_logger=\"logger -et '${RC_SVCNAME}'\""));
@@ -575,17 +543,14 @@ mod tests {
 
     #[test]
     fn service_file_includes_user_when_specified() {
-        // When a username is provided, the supervise-daemon must
-        // receive the -u flag to run as that user.
         let mut def = base_definition();
         def.username = Some("cc-plugin-user".to_string());
         let script = create_service_file("Test Plugin", "cc-plugin-test-plugin", &def);
         assert!(script.contains("supervise_daemon_args=\"-u 'cc-plugin-user' --no-new-privs\""));
     }
 
-    /// Goal: an unprivileged plugin must not be able to climb back out through a setuid binary
-    /// or a file capability, since running it as its own user is the only thing containing it.
-    /// Methodology: generate with a username and check for the bare flag.
+    /// Running as its own user is the only thing containing an unprivileged plugin, so it
+    /// must not climb back out through a setuid binary or a file capability.
     #[test]
     fn service_file_blocks_privilege_escalation_for_an_unprivileged_plugin() {
         let mut def = base_definition();
@@ -596,9 +561,8 @@ mod tests {
         assert!(script.contains("--no-new-privs"), "{script}");
     }
 
-    /// Goal: a plugin the user deliberately gave root must keep working. The flag would add
-    /// nothing there (it is already root) but would break a setuid or capability helper it calls.
-    /// Methodology: generate without a username, which is how a privileged plugin is expressed.
+    /// The flag would add nothing for root, but would break a setuid or capability helper
+    /// the plugin calls. A privileged plugin is expressed by the absence of a username.
     #[test]
     fn service_file_does_not_restrict_a_privileged_plugin() {
         let script =
@@ -609,7 +573,6 @@ mod tests {
 
     #[test]
     fn service_file_omits_daemon_args_when_unneeded() {
-        // Without a username or envs, supervise_daemon_args must be absent.
         let script =
             create_service_file("Test Plugin", "cc-plugin-test-plugin", &base_definition());
         assert!(script.contains("supervise_daemon_args").not());
@@ -617,8 +580,6 @@ mod tests {
 
     #[test]
     fn service_file_includes_env_vars() {
-        // Environment variables must appear as -e flags in
-        // supervise_daemon_args.
         let mut def = base_definition();
         def.envs = Some(vec![env("MY_VAR", "value")]);
         let script = create_service_file("Test Plugin", "cc-plugin-test-plugin", &def);
@@ -627,8 +588,6 @@ mod tests {
 
     #[test]
     fn service_file_combines_user_and_env_vars() {
-        // When both username and env vars are set, they must appear
-        // together in supervise_daemon_args.
         let mut def = base_definition();
         def.username = Some("cc-plugin-user".to_string());
         def.envs = Some(vec![env("KEY", "val")]);
@@ -639,8 +598,6 @@ mod tests {
 
     #[test]
     fn service_file_omits_daemon_args_for_empty_envs() {
-        // An empty envs list with no username must not produce
-        // supervise_daemon_args.
         let mut def = base_definition();
         def.envs = Some(vec![]);
         let script = create_service_file("Test Plugin", "cc-plugin-test-plugin", &def);

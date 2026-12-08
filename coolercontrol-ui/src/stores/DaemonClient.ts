@@ -60,21 +60,17 @@ import type {
 } from '@/models/AccessToken.ts'
 import type { BackupInfo, BackupList } from '@/models/Backup.ts'
 
-/**
- * This is a Daemon Client class that handles all the direct communication with the daemon API.
- * To be used in the Device Store.
- */
 export default class DaemonClient {
     public readonly daemonURL: string
-    // This is used specifically for SSE connections, which work better with http in Chrome
-    // public readonly daemonHttpURL: string
-    // the daemon shouldn't take this long to respond, otherwise there's something wrong - aka not present:
+    // A healthy daemon never takes this long; past it, assume it is not present.
     private daemonTimeout: number = 10_000
-    private daemonTimeoutExtended: number = 15_000 // this is for image processing calls that can take significantly longer
+    // Image processing and mode activation run longer, and a login timing out under startup
+    // load would raise a needless password prompt.
+    private daemonTimeoutExtended: number = 15_000
     private daemonInitialConnectionTimeout: number = 20_000 // to allow extra time for the daemon to come up
     private daemonCompleteHistoryTimeout: number = 30_000 // takes a long time on a slow connection
     private killClientTimeout: number = 11_000
-    private killClientTimeoutExtended: number = 16_000 // this is for image processing calls that can take significantly longer
+    private killClientTimeoutExtended: number = 16_000
     private responseLogging: boolean = false
     private readonly userId: string = 'CCAdmin'
     public readonly defaultPasswd: string = 'coolAdmin'
@@ -86,14 +82,10 @@ export default class DaemonClient {
     constructor(daemonAddress: string, daemonPort: number, sslEnabled: boolean) {
         const prefix = sslEnabled ? 'https' : 'http'
         this.daemonURL = `${prefix}://${daemonAddress}:${daemonPort}/`
-        // this.daemonHttpURL = `http://${daemonAddress}:${daemonPort}/`
     }
 
-    /**
-     * Get the CoolerControl Daemon API Client. We generate a new instance for every call because otherwise the instance
-     * holds on to the responses for its lifetime, never releasing them for GC.
-     * @private
-     */
+    // A new instance per call: a long-lived one holds on to its responses and
+    // they are never released for GC.
     private getClient(): AxiosInstance {
         const client = axios.create({
             baseURL: this.daemonURL,
@@ -102,7 +94,7 @@ export default class DaemonClient {
             withCredentials: true,
             responseType: 'json',
             transitional: {
-                // `false` - throw SyntaxError if JSON parsing failed (Note: responseType must be set to 'json'):
+                // Throw SyntaxError on bad JSON; only works with responseType 'json'.
                 silentJSONParsing: false,
                 clarifyTimeoutError: true,
             },
@@ -165,22 +157,18 @@ export default class DaemonClient {
         this.unauthorizedCallback = callback
     }
 
-    /** Called when the daemon refuses a save over a config file changed on disk. */
     setChangedOnDiskCallback(callback: () => void): void {
         this.changedOnDiskCallback = callback
     }
 
-    /** The daemon started in safe mode. Known from the handshake, before login. */
+    /** Set by the handshake, so it is known before login. */
     safeMode: boolean = false
     /** The daemon found the UI settings file invalid, so nothing is saved to it. */
     uiSettingsInvalid: boolean = false
 
-    /**
-     * Makes a request handshake to confirm basic daemon connectivity.
-     */
     async handshake(quick: boolean = false): Promise<boolean> {
         try {
-            // first connection attempt should work harder; a quick one is a single short
+            // The first connection attempt works harder; a quick one is a single short
             // try, for a caller that polls.
             const timeout = quick ? 2_000 : this.daemonInitialConnectionTimeout
             const response = await this.getClient().get('/handshake', {
@@ -230,7 +218,6 @@ export default class DaemonClient {
                     retries: 1,
                 },
             })
-            // this.logDaemonResponse(response, 'Logs')
             return response.data
         } catch (err) {
             this.logError(err)
@@ -352,9 +339,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Requests all devices from the daemon.
-     */
     async requestDevices(): Promise<DeviceResponseDTO> {
         try {
             const response = await this.getClient().get('/devices')
@@ -366,9 +350,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * requests and loads all the statuses for each device.
-     */
     async completeStatusHistory(): Promise<StatusResponseDTO> {
         try {
             const response = await this.getClient().post(
@@ -388,9 +369,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Requests the most recent status for all devices and adds it to the current status array
-     */
     async recentStatus(): Promise<StatusResponseDTO> {
         try {
             const response = await this.getClient().post('/status', {})
@@ -405,10 +383,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Fetches the running per-channel min/max/avg/count stats from the daemon.
-     * Returns an empty response on failure so callers can render a sane baseline.
-     */
+    /** Empty on failure so callers can render a sane baseline. */
     async getStats(): Promise<StatsResponseDTO> {
         try {
             const response = await this.getClient().get('/stats')
@@ -420,10 +395,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Reads the extra attributes the driver reports for one channel (limits, fan target).
-     * Returns an empty list on failure, including daemons older than the endpoint.
-     */
+    /** Empty on failure, including daemons older than the endpoint. */
     async getChannelAttributes(
         deviceUID: UID,
         channelName: string,
@@ -440,10 +412,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Resets all running stats on the daemon and returns the new baseline
-     * (count=1, min=max=avg=most-recent-value per channel).
-     */
+    /** The returned baseline is count=1, min=max=avg=latest value per channel. */
     async resetStats(): Promise<StatsResponseDTO> {
         try {
             const response = await this.getClient().delete('/stats')
@@ -455,10 +424,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Sends the UI Settings to the daemon for persistence.
-     * @param uiSettings {UISettingsDTO}
-     */
     async saveUISettings(uiSettings: UISettingsDTO): Promise<boolean> {
         try {
             const response = await this.getClient().put('/settings/ui', instanceToPlain(uiSettings))
@@ -470,16 +435,11 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Retrieves the persisted UI Settings from the daemon.
-     * @returns {UISettingsDTO}
-     */
     async loadUISettings(): Promise<UISettingsDTO> {
         try {
             const response = await this.getClient().get('/settings/ui')
             this.logDaemonResponse(response, 'Load UI Settings')
             if ((response.data as string).length == 0) {
-                // new blank config file
                 return new UISettingsDTO()
             }
             return plainToInstance(UISettingsDTO, response.data as object)
@@ -492,9 +452,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Retrieves the sparse user-defined name overrides document.
-     */
     async loadNameOverrides(): Promise<NameOverrides> {
         try {
             const response = await this.getClient().get('/settings/overrides')
@@ -506,9 +463,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Sets or removes (null) the user-defined display name for a device.
-     */
+    /** `null` removes the override. */
     async saveDeviceNameOverride(
         deviceUID: UID,
         name: string | null,
@@ -531,9 +486,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Sets or removes (null) the user-defined display label for a channel.
-     */
+    /** `null` removes the override. */
     async saveChannelLabelOverride(
         deviceUID: UID,
         channelName: string,
@@ -557,9 +510,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Retrieves general CoolerControl settings from the daemon
-     */
     async loadCCSettings(): Promise<CoolerControlSettingsDTO> {
         try {
             const response = await this.getClient().get('/settings')
@@ -571,9 +521,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Persists and applies general CoolerControl settings
-     */
     async saveCCSettings(ccSettings: CoolerControlSettingsDTO): Promise<boolean> {
         try {
             const response = await this.getClient().patch('/settings', instanceToPlain(ccSettings))
@@ -585,10 +532,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Retrieves the system power profiles, the active one, and the profile to Mode mapping.
-     * Undefined when the request fails, which is not the same as a daemon offering no profiles.
-     */
+    /** Undefined means the request failed, not that the daemon offers no profiles. */
     async getPowerProfiles(): Promise<PowerProfileStateDTO | undefined> {
         try {
             const response = await this.getClient().get('/power-profiles')
@@ -600,9 +544,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Replaces the power profile to Mode mapping. Every referenced Mode must exist.
-     */
+    /** Every referenced Mode must exist. */
     async savePowerProfileModes(dto: PowerProfileModesDTO): Promise<boolean> {
         try {
             const response = await this.getClient().put(
@@ -617,9 +559,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Retrieves general CoolerControl settings for All Devices from the daemon
-     */
     async loadCCAllDeviceSettings(): Promise<CoolerControlAllDeviceSettingsDTO> {
         try {
             const response = await this.getClient().get('/settings/devices')
@@ -627,14 +566,10 @@ export default class DaemonClient {
             return plainToInstance(CoolerControlAllDeviceSettingsDTO, response.data as object)
         } catch (err: any) {
             this.logError(err)
-            // This is loaded at startup, hence simple Error log and continue
             return new CoolerControlAllDeviceSettingsDTO()
         }
     }
 
-    /**
-     * Retrieves general CoolerControl settings for a specific Device from the daemon
-     */
     async loadCCDeviceSettings(
         deviceUID: UID,
         device_name: string,
@@ -650,10 +585,8 @@ export default class DaemonClient {
     }
 
     /**
-     * Persists and applies general CoolerControl settings for a specific device.
-     * Returns `true` on success or an `ErrorResponse` carrying the daemon's
-     * message on failure (e.g. when a disable would orphan a Profile temp source
-     * or a Custom Sensor source).
+     * The error carries the daemon's message, e.g. when a disable would orphan a
+     * Profile temp source or a Custom Sensor source.
      */
     async saveCCDeviceSettings(
         deviceUID: UID,
@@ -677,11 +610,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Requests the Device Settings set for the specified Device UID.
-     * Will return an empty array if there are no Settings for the device.
-     * @param deviceUID
-     */
     async loadDeviceSettings(deviceUID: UID): Promise<DeviceSettingsReadDTO> {
         try {
             const response = await this.getClient().get(`/devices/${deviceUID}/settings`)
@@ -693,12 +621,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Applies the specified device setting to the daemon.
-     * @param deviceUID
-     * @param channelName
-     * @param setting
-     */
     async saveDeviceSettingManual(
         deviceUID: UID,
         channelName: string,
@@ -717,12 +639,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Applies the specified device setting to the daemon.
-     * @param deviceUID
-     * @param channelName
-     * @param setting
-     */
     async saveDeviceSettingProfile(
         deviceUID: UID,
         channelName: string,
@@ -741,12 +657,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Applies the specified device setting to the daemon.
-     * @param deviceUID
-     * @param channelName
-     * @param setting
-     */
     async saveDeviceSettingLcd(
         deviceUID: UID,
         channelName: string,
@@ -790,8 +700,8 @@ export default class DaemonClient {
         } catch (err: any) {
             this.logError(err)
             if (err.response != null && err.response.data != null) {
-                // Needed as Axios does not support a dynamic response type (different response type for success & error)
-                // see: https://github.com/axios/axios/issues/2434 (closed...)
+                // Axios cannot pick a response type per outcome, so the error body is an
+                // arraybuffer too: https://github.com/axios/axios/issues/2434
                 const decoder = new TextDecoder('utf-8')
                 return plainToInstance(
                     ErrorResponse,
@@ -865,8 +775,8 @@ export default class DaemonClient {
         } catch (err: any) {
             this.logError(err)
             if (err.response != null && err.response.data != null) {
-                // Needed as Axios does not support a dynamic response type (different response type for success & error)
-                // see: https://github.com/axios/axios/issues/2434 (closed...)
+                // Axios cannot pick a response type per outcome, so the error body is an
+                // arraybuffer too: https://github.com/axios/axios/issues/2434
                 const decoder = new TextDecoder('utf-8')
                 return plainToInstance(
                     ErrorResponse,
@@ -878,12 +788,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Applies the specified device setting to the daemon.
-     * @param deviceUID
-     * @param channelName
-     * @param setting
-     */
     async saveDeviceSettingLighting(
         deviceUID: UID,
         channelName: string,
@@ -902,12 +806,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Applies the specified device setting to the daemon.
-     * @param deviceUID
-     * @param channelName
-     * @param setting
-     */
     async saveDeviceSettingPWM(
         deviceUID: UID,
         channelName: string,
@@ -926,11 +824,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Applies the specified device setting to the daemon.
-     * @param deviceUID
-     * @param channelName
-     */
     async saveDeviceSettingReset(deviceUID: UID, channelName: string): Promise<boolean> {
         try {
             const response = await this.getClient().put(
@@ -944,10 +837,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Retrieves the persisted Functions from the daemon.
-     * @returns {FunctionsDTO}
-     */
     async loadFunctions(): Promise<FunctionsDTO> {
         try {
             const response = await this.getClient().get('/functions')
@@ -959,10 +848,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Sends the Functions to the daemon for persistence of order ONLY.
-     * @param functions {FunctionsDTO}
-     */
     async saveFunctionsOrder(functions: FunctionsDTO): Promise<boolean> {
         try {
             const response = await this.getClient().post(
@@ -977,10 +862,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Sends the newly created Function to the daemon for persistence.
-     * @param fun
-     */
     async saveFunction(fun: Function): Promise<boolean> {
         try {
             const response = await this.getClient().post('/functions', instanceToPlain(fun))
@@ -992,10 +873,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Sends the newly updated Function to the daemon for persistence and updating of settings.
-     * @param fun
-     */
     async updateFunction(fun: Function): Promise<boolean> {
         try {
             const response = await this.getClient().put('/functions', instanceToPlain(fun))
@@ -1007,11 +884,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Deletes the function from the daemon with the associated UID.
-     * It also updates any settings that are affected.
-     * @param functionsUID
-     */
+    /** The daemon also updates any settings that used it. */
     async deleteFunction(functionsUID: UID): Promise<boolean> {
         try {
             const response = await this.getClient().delete(`/functions/${functionsUID}`)
@@ -1023,10 +896,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Retrieves the persisted Profiles from the daemon.
-     * @returns {ProfilesDTO}
-     */
     async loadProfiles(): Promise<ProfilesDTO> {
         try {
             const response = await this.getClient().get('/profiles')
@@ -1038,10 +907,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Sends the Profiles to the daemon for persistence of order ONLY.
-     * @param profiles {ProfilesDTO}
-     */
     async saveProfilesOrder(profiles: ProfilesDTO): Promise<boolean> {
         try {
             const response = await this.getClient().post(
@@ -1056,10 +921,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Sends the newly created Profile to the daemon for persistence.
-     * @param profile
-     */
     async saveProfile(profile: Profile): Promise<boolean> {
         try {
             const response = await this.getClient().post('/profiles', instanceToPlain(profile))
@@ -1071,10 +932,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Sends the newly updated Profile to the daemon for persistence and updating of settings.
-     * @param profile
-     */
     async updateProfile(profile: Profile): Promise<boolean> {
         try {
             const response = await this.getClient().put('/profiles', instanceToPlain(profile))
@@ -1087,10 +944,8 @@ export default class DaemonClient {
     }
 
     /**
-     * Asks the daemon to generate a proposed set of profiles, functions, and custom sensors for
-     * the given fan assignments and presets. Nothing is persisted: the proposal is previewed and
-     * the user confirms before the normal save endpoints persist it. Returns undefined on error.
-     * @param request
+     * Nothing is persisted: the user previews the proposal and confirms before the
+     * normal save endpoints persist it.
      */
     async generateProfiles(
         request: GenerateProfilesRequest,
@@ -1108,11 +963,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Deletes the Profile from the daemon with the associated UID.
-     * It also updates any settings that are affected.
-     * @param profileUID
-     */
+    /** The daemon also updates any settings that used it. */
     async deleteProfile(profileUID: UID): Promise<boolean> {
         try {
             const response = await this.getClient().delete(`/profiles/${profileUID}`)
@@ -1221,7 +1072,6 @@ export default class DaemonClient {
     }
 
     async getActiveModeUIDs(): Promise<ActiveModeDTO> {
-        // This action will also deactivate the mode if it is not currently active
         try {
             const response = await this.getClient().get('/modes-active')
             this.logDaemonResponse(response, 'Get Active Mode')
@@ -1254,11 +1104,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * This function retrieves custom sensors data from a server and returns an array of CustomSensor
-     * instances.
-     * @returns An array of CustomSensor objects is being returned.
-     */
     async getCustomSensors(): Promise<Array<CustomSensor>> {
         try {
             const response = await this.getClient().get('/custom-sensors')
@@ -1275,15 +1120,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * The function `getCustomSensor` retrieves a custom sensor by its ID and returns either the custom
-     * sensor object or an error response.
-     * @param {string} customSensorID - The `customSensorID` parameter is a string that represents the ID
-     * of a custom sensor. It is used to retrieve information about a specific custom sensor from the
-     * server.
-     * @returns The function `getCustomSensor` returns a Promise that resolves to either a `CustomSensor`
-     * object or an `ErrorResponse` object.
-     */
     async getCustomSensor(customSensorID: string): Promise<CustomSensor | ErrorResponse> {
         try {
             const response = await this.getClient().get(`/custom-sensors/${customSensorID}`)
@@ -1299,13 +1135,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * The function `saveCustomSensor` saves a custom sensor by making a POST request to the
-     * daemon and returns a boolean indicating whether the operation was successful or not.
-     * @param {CustomSensor} sensor - The `sensor` parameter is an object of type `CustomSensor`. It
-     * represents a custom sensor that needs to be saved.
-     * @returns a Promise<boolean>.
-     */
     async saveCustomSensor(sensor: CustomSensor): Promise<undefined | ErrorResponse> {
         try {
             const response = await this.getClient().post('/custom-sensors', instanceToPlain(sensor))
@@ -1321,13 +1150,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * The function `updateCustomSensor` updates a custom sensor by making a PUT request to the daemon
-     * and returns a boolean indicating whether the update was successful or not.
-     * @param {CustomSensor} sensor - The `sensor` parameter is an object of type `CustomSensor`. It
-     * represents the sensor that needs to be updated.
-     * @returns a Promise<boolean>.
-     */
     async updateCustomSensor(sensor: CustomSensor): Promise<undefined | ErrorResponse> {
         try {
             const response = await this.getClient().put('/custom-sensors', instanceToPlain(sensor))
@@ -1343,13 +1165,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * The function `deleteCustomSensor` is an asynchronous function that deletes a custom sensor by its
-     * ID and returns a boolean indicating whether the deletion was successful or not.
-     * @param {String} customSensorID - The `customSensorID` parameter is a string that represents the ID
-     * of the custom sensor that you want to delete.
-     * @returns a Promise that resolves to a boolean value.
-     */
     async deleteCustomSensor(customSensorID: string): Promise<undefined | ErrorResponse> {
         try {
             const response = await this.getClient().delete(`/custom-sensors/${customSensorID}`)
@@ -1393,10 +1208,8 @@ export default class DaemonClient {
     }
 
     /**
-     * The paste-ready hardware support report. Generated by the daemon, which
-     * is the only thing that can enumerate liquidctl devices safely. `full`
-     * adds the whole hwmon tree; the compact default is trimmed to stay
-     * pasteable.
+     * Generated by the daemon, the only thing that can enumerate liquidctl
+     * devices safely. The compact default is trimmed to stay pasteable.
      */
     async loadHardwareReport(full: boolean): Promise<string> {
         try {
@@ -1474,9 +1287,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Enables or Disables ThinkPad Fan Control.
-     */
     async thinkPadFanControl(enable: boolean): Promise<undefined | ErrorResponse> {
         try {
             const response = await this.getClient().put('/thinkpad-fan-control', { enable: enable })
@@ -1492,7 +1302,6 @@ export default class DaemonClient {
         }
     }
 
-    /** The AMD GPU overdrive setup state. Undefined when it could not be read. */
     async getAmdGpuOverdrive(): Promise<AmdGpuOverdriveStatus | undefined> {
         try {
             const response = await this.getClient().get('/amd-gpu-overdrive')
@@ -1504,7 +1313,6 @@ export default class DaemonClient {
         }
     }
 
-    /** What enabling or disabling AMD GPU overdrive would do, for the user to confirm. */
     async getAmdGpuOverdrivePlan(
         action: OverdriveAction,
     ): Promise<AmdGpuOverdrivePlan | ErrorResponse> {
@@ -1522,9 +1330,8 @@ export default class DaemonClient {
     }
 
     /**
-     * Starts AMD GPU overdrive setup, which then runs in the background. Without `rebuild`,
-     * only the module option is written and the boot image rebuild is left to the user.
-     * Returns the new state or an ErrorResponse.
+     * Runs in the background. Without `rebuild`, only the module option is written
+     * and the boot image rebuild is left to the user.
      */
     async amdGpuOverdriveEnable(rebuild: boolean): Promise<AmdGpuOverdriveStatus | ErrorResponse> {
         try {
@@ -1541,10 +1348,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Starts removing the AMD GPU overdrive setting, which then runs in the background.
-     * Returns the new state or an ErrorResponse.
-     */
+    /** Runs in the background. */
     async amdGpuOverdriveDisable(): Promise<AmdGpuOverdriveStatus | ErrorResponse> {
         try {
             const response = await this.getClient().delete('/amd-gpu-overdrive')
@@ -1557,9 +1361,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Sets the AseTek device driver type.
-     */
     async setAseTekDeviceType(
         deviceUID: UID,
         isLegacy690: boolean,
@@ -1580,9 +1381,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Sends a shutdown signal to the daemon. Systemd normally will restart the services automatically.
-     */
+    /** systemd normally restarts the daemon after this. */
     async shutdownDaemon(): Promise<boolean> {
         try {
             const response = await this.getClient().post('/shutdown', {})
@@ -1593,8 +1392,6 @@ export default class DaemonClient {
             return false
         }
     }
-
-    /* Plugins */
 
     async loadPlugins(): Promise<PluginsDto> {
         try {
@@ -1705,8 +1502,6 @@ export default class DaemonClient {
         return this.postPluginAction(pluginId, 'enable', 'Enable Plugin')
     }
 
-    /* Config Backups */
-
     async listBackups(): Promise<BackupList | ErrorResponse> {
         try {
             const response = await this.getClient().get('/backups')
@@ -1773,8 +1568,6 @@ export default class DaemonClient {
         }
     }
 
-    /* Access Tokens */
-
     async listTokens(): Promise<AccessTokenInfo[] | ErrorResponse> {
         try {
             const response = await this.getClient().get('/tokens')
@@ -1832,8 +1625,6 @@ export default class DaemonClient {
             }
         }
     }
-
-    /* Stress Test */
 
     private handleStressTestError(err: any): ErrorResponse {
         if (err.response?.status === 404) {
@@ -2025,10 +1816,8 @@ export default class DaemonClient {
     }
 
     /**
-     * Start a per-channel calibration diagnosis. Returns `true` on
-     * 202 Accepted; an ErrorResponse on 409 (already in flight) or
-     * any other failure. The diagnosis itself runs asynchronously on
-     * the daemon; poll `getCalibrationStatus` to track progress.
+     * 409: a diagnosis is already in flight. It runs asynchronously; poll
+     * `getCalibrationStatus` to track progress.
      */
     async startCalibration(deviceUID: UID, channelName: string): Promise<boolean | ErrorResponse> {
         try {
@@ -2048,10 +1837,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Cancel the in-flight calibration for a channel. Returns `true`
-     * on success, `ErrorResponse` when nothing was running (404).
-     */
+    /** 404: nothing was running. */
     async cancelCalibration(deviceUID: UID, channelName: string): Promise<boolean | ErrorResponse> {
         try {
             const response = await this.getClient().post(
@@ -2070,11 +1856,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Begin a calibration batch. Returns `true` on 202, an
-     * ErrorResponse on 409 (a batch is already active) or other failure.
-     * The daemon drives the queue; poll `getCalibrationBatchStatus`.
-     */
+    /** 409: a batch is already active. The daemon drives the queue; poll its status. */
     async startCalibrationBatch(
         channels: Array<{ device_uid: UID; channel_name: string }>,
         concurrency: number,
@@ -2098,11 +1880,9 @@ export default class DaemonClient {
     }
 
     /**
-     * Fetch the active or most recent calibration batch. Returns `null`
-     * when no batch has run this session (or the daemon predates this
-     * endpoint), `undefined` on transport failure (so the caller keeps
-     * the last-known value). This is polled on every app load, so a 404
-     * is treated as "no batch" silently rather than logged as an error.
+     * `null`: no batch this session, or a daemon older than the endpoint. That
+     * 404 is not logged since this runs on every app load. `undefined`: transport
+     * failure, so the caller keeps the last-known value.
      */
     async getCalibrationBatchStatus(): Promise<CalibrationBatchStatus | null | undefined> {
         try {
@@ -2118,10 +1898,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Cancel the active calibration batch. Returns `true` on success,
-     * `ErrorResponse` when none was active (404).
-     */
+    /** 404: no batch was active. */
     async cancelCalibrationBatch(): Promise<boolean | ErrorResponse> {
         try {
             const response = await this.getClient().post(`/calibrations/batch/cancel`)
@@ -2138,12 +1915,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Fetch every persisted calibration in a single request. Returns
-     * an empty array on transport failure so callers don't need to
-     * distinguish "no calibrations" from "network error" -- both
-     * render the same in the UI (no tree pill).
-     */
+    /** Empty on failure: no calibrations and a network error render the same. */
     async getAllCalibrations(): Promise<CalibrationEntry[]> {
         try {
             const response = await this.getClient().get(`/calibrations`)
@@ -2156,10 +1928,6 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Fetch the persisted calibration for a channel. Returns
-     * `undefined` when no calibration is stored (HTTP 404).
-     */
     async getCalibration(deviceUID: UID, channelName: string): Promise<Calibration | undefined> {
         try {
             const response = await this.getClient().get(
@@ -2176,11 +1944,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Delete the persisted calibration for a channel. Returns
-     * `true` when an entry was removed, `false` when there was
-     * nothing to delete, `ErrorResponse` on any other failure.
-     */
+    /** `false`: nothing was stored (404). */
     async deleteCalibration(deviceUID: UID, channelName: string): Promise<boolean | ErrorResponse> {
         try {
             const response = await this.getClient().delete(
@@ -2202,13 +1966,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Replace the kick-boost, kick-duration, and walk-down override
-     * fields on a stored calibration. All fields in the body are sent
-     * unconditionally; `null` clears the corresponding override.
-     * Returns the updated `Calibration` on success, `undefined` on
-     * 404 (no calibration stored), `ErrorResponse` on other failures.
-     */
+    /** `null` clears an override. `undefined`: no calibration stored (404). */
     async patchCalibrationOverrides(
         deviceUID: UID,
         channelName: string,
@@ -2240,11 +1998,8 @@ export default class DaemonClient {
     }
 
     /**
-     * Map device duties to the true duties that reproduce them on a
-     * calibrated channel. Order and length match the request. Returns
-     * `undefined` when the channel has no stored calibration, and an
-     * `ErrorResponse` for a stepped calibration (409), which is written
-     * through unmapped and so has nothing to convert.
+     * Order and length match the request. 409: a stepped calibration is written
+     * through unmapped, so there is nothing to convert.
      */
     async mapCalibrationDuties(
         deviceUID: UID,
@@ -2272,12 +2027,7 @@ export default class DaemonClient {
         }
     }
 
-    /**
-     * Poll the calibration status for a channel. Always returns a
-     * `CalibrationStatus` on success (the daemon represents "no
-     * diagnosis ever observed" as a `NotStarted` variant rather
-     * than HTTP 404). Returns `undefined` only on transport errors.
-     */
+    /** No diagnosis yet is a 200 `NotStarted`, so `undefined` means a transport error. */
     async getCalibrationStatus(
         deviceUID: UID,
         channelName: string,

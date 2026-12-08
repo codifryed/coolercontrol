@@ -18,9 +18,8 @@ import { setGroupOrder } from '@/shell/panelOrder.ts'
 export type LibraryKind = 'profiles' | 'functions'
 
 export interface LibraryLists {
-    // Entity uids and folder ids, in the order the panel shows them.
     rootIds: string[]
-    // Folder id -> the entity uids it holds. Keyed for every folder in rootIds.
+    // Keyed for every folder in rootIds.
     folderChildren: Record<string, string[]>
 }
 
@@ -44,8 +43,6 @@ export function newFolderId(kind: LibraryKind): string {
     return `${FOLDER_PREFIX[kind]}${uuidV4()}`
 }
 
-// Unknown entities land at root, at the end. Duplicates keep their first
-// mention, and ids without an entity are dropped.
 export function buildLibraryLists(
     menuOrder: MenuOrderIds[],
     kind: LibraryKind,
@@ -95,7 +92,6 @@ export function removeFolderEntry(menuOrder: MenuOrderIds[], folderId: string): 
     return menuOrder.filter((entry) => entry.id !== folderId)
 }
 
-// Top to bottom, folders expanded in place.
 export function flatLibraryOrder(menuOrder: MenuOrderIds[], kind: LibraryKind): string[] {
     const order: string[] = []
     const seen = new Set<string>()
@@ -114,7 +110,6 @@ export function flatLibraryOrder(menuOrder: MenuOrderIds[], kind: LibraryKind): 
     return order
 }
 
-// Sorts in place, like the flat-list helper it replaces. Unknown ids go last.
 export function sortEntitiesByTree<T>(
     menuOrder: MenuOrderIds[],
     kind: LibraryKind,
@@ -147,7 +142,6 @@ export function removeFolder(lists: LibraryLists, folderId: string): LibraryList
     }
 }
 
-// An empty name drops the entry and falls back to the panel's default label.
 export function setFolderName(
     names: Array<[string, string]>,
     id: string,

@@ -17,15 +17,14 @@ pub const WINDOW: Duration = Duration::from_mins(15);
 pub const THRESHOLD: u32 = 64;
 const COOLDOWN: Duration = Duration::from_mins(15);
 
-/// The most password attempts one key can make within a `WINDOW` under its own backoff.
 pub const SINGLE_KEY_MAX_ATTEMPTS_PER_WINDOW: u32 = auth_throttle::max_attempts_within(WINDOW);
 
 const _: () = assert!(THRESHOLD >= 4 * SINGLE_KEY_MAX_ATTEMPTS_PER_WINDOW);
 // A cooldown outlasts the window that tripped it, so the breaker reopens on a clean count.
 const _: () = assert!(COOLDOWN.as_secs() >= WINDOW.as_secs());
 
-/// Remote keys remembered after a password success. Bounded so the map cannot grow with
-/// traffic; only a correct password adds to it, so an attacker cannot fill it.
+/// Bounded so the map cannot grow with traffic; only a correct password adds to it, so
+/// an attacker cannot fill it.
 const KNOWN_GOOD_CAPACITY: usize = 32;
 /// Session cookies last a year, so a fresh login is rare. A month covers the admin's
 /// usual networks without keeping a key that has since changed hands.
@@ -35,13 +34,12 @@ const _: () = assert!(KNOWN_GOOD_CAPACITY > 0);
 
 #[derive(Debug)]
 struct BreakerState {
-    /// Start of the current counting window, `None` before the first attempt.
     window_start: Option<Instant>,
     /// Attempts charged in the current window: failures, plus attempts still in flight.
     charged: u32,
     tripped_until: Option<Instant>,
-    /// Each known-good key and when it last proved the password. In memory only: a
-    /// restart forgets them, which only costs a remote admin a wait during an attack.
+    /// In memory only: a restart forgets them, which only costs a remote admin a wait
+    /// during an attack.
     known_good: HashMap<PeerKey, Instant>,
 }
 
@@ -64,7 +62,6 @@ impl RemoteBreaker {
         }
     }
 
-    /// Charges a remote password attempt, or refuses it with the cooldown remaining.
     /// Charged on arrival, so a concurrent burst trips it rather than overshooting, which
     /// also bounds the hashes queued behind the auth actor.
     pub fn admit(&self, now: Instant) -> Result<BreakerCharge<'_>, Duration> {
@@ -92,7 +89,6 @@ impl RemoteBreaker {
         Err(COOLDOWN)
     }
 
-    /// Whether `peer` proved the password recently enough to bypass the breaker.
     pub fn is_known_good(&self, peer: PeerKey, now: Instant) -> bool {
         self.lock()
             .known_good
@@ -100,8 +96,6 @@ impl RemoteBreaker {
             .is_some_and(|proved_at| now.duration_since(*proved_at) < KNOWN_GOOD_TTL)
     }
 
-    /// Remembers a remote key that just proved the password. Expired keys go first, then
-    /// the least recently proven if the set is still full.
     pub fn remember(&self, peer: PeerKey, now: Instant) {
         debug_assert!(
             peer != PeerKey::Loopback,
@@ -126,8 +120,8 @@ impl RemoteBreaker {
         assert!(known_good.len() <= KNOWN_GOOD_CAPACITY);
     }
 
-    /// Takes back one charge. A charge from a window that has since rolled over is gone
-    /// already, and must not be taken from its successor.
+    /// A charge from a window that has since rolled over is gone already, and must not be
+    /// taken from its successor.
     fn refund(&self, window_start: Instant) {
         let mut state = self.lock();
         if state.window_start == Some(window_start) {
@@ -158,8 +152,6 @@ impl BreakerState {
         Some(remaining)
     }
 
-    /// Starts a fresh window once the current one has run its length, and returns the
-    /// window this moment falls in.
     fn roll_window(&mut self, now: Instant) -> Instant {
         match self.window_start {
             Some(start) if now.duration_since(start) < WINDOW => start,
@@ -172,8 +164,8 @@ impl BreakerState {
     }
 }
 
-/// A remote attempt's charge, settled once its verdict is known. Dropping it unsettled
-/// keeps the charge: a request abandoned mid-flight still spent a hash.
+/// Dropping it unsettled keeps the charge: a request abandoned mid-flight still spent a
+/// hash.
 #[derive(Debug)]
 #[must_use]
 pub struct BreakerCharge<'a> {
@@ -182,8 +174,8 @@ pub struct BreakerCharge<'a> {
 }
 
 impl BreakerCharge<'_> {
-    /// A rejection keeps the charge. A success or a non-verdict gives back only this
-    /// attempt's own charge, never anyone else's: an admin login must not reopen the gate.
+    /// A success or a non-verdict gives back only this attempt's own charge: an admin login
+    /// must not reopen the gate.
     pub fn settle(self, outcome: Option<CredentialOutcome>) {
         match outcome {
             Some(CredentialOutcome::Rejected) => {}
@@ -206,8 +198,6 @@ mod tests {
         }
     }
 
-    /// Goal: exactly `THRESHOLD` remote attempts are admitted per window, and the next one
-    /// trips the breaker for the full cooldown.
     #[test]
     fn trips_after_the_threshold() {
         let breaker = RemoteBreaker::new();
@@ -220,8 +210,6 @@ mod tests {
         );
     }
 
-    /// Goal: attempts still in flight count, so a concurrent burst from many peers cannot
-    /// all slip past the check before any of them fails.
     #[test]
     fn in_flight_attempts_count() {
         let breaker = RemoteBreaker::new();
@@ -233,8 +221,6 @@ mod tests {
         drop(held);
     }
 
-    /// Goal: a success returns only its own charge. It neither resets the count mid-attack
-    /// nor lifts a trip already in force.
     #[test]
     fn success_does_not_reset() {
         let breaker = RemoteBreaker::new();
@@ -247,7 +233,6 @@ mod tests {
         assert_eq!(breaker.lock().charged, THRESHOLD - 1);
     }
 
-    /// Goal: an attempt with no verdict gives its charge back.
     #[test]
     fn non_verdict_is_refunded() {
         let breaker = RemoteBreaker::new();
@@ -256,7 +241,6 @@ mod tests {
         assert_eq!(breaker.lock().charged, 0);
     }
 
-    /// Goal: an abandoned attempt stays charged.
     #[test]
     fn dropped_charge_is_kept() {
         let breaker = RemoteBreaker::new();
@@ -265,7 +249,6 @@ mod tests {
         assert_eq!(breaker.lock().charged, 1);
     }
 
-    /// Goal: the breaker reopens on its own after the cooldown, with a clean window.
     #[test]
     fn reopens_after_the_cooldown() {
         let breaker = RemoteBreaker::new();
@@ -277,7 +260,6 @@ mod tests {
         assert_eq!(breaker.lock().charged, 1);
     }
 
-    /// Goal: failures from an old window do not carry into the next one.
     #[test]
     fn a_new_window_starts_clean() {
         let breaker = RemoteBreaker::new();
@@ -288,8 +270,6 @@ mod tests {
         assert!(breaker.admit(later).is_err());
     }
 
-    /// Goal: a refund for a charge from a window that has rolled over leaves the new
-    /// window's count alone.
     #[test]
     fn stale_refund_is_ignored() {
         let breaker = RemoteBreaker::new();
@@ -305,8 +285,6 @@ mod tests {
         PeerKey::from_ip(std::net::IpAddr::from([192, 0, 2, last_octet]))
     }
 
-    /// Goal: a key is known-good after proving the password, and only until its entry
-    /// expires. Unknown keys never are.
     #[test]
     fn known_good_lasts_for_its_ttl() {
         let breaker = RemoteBreaker::new();
@@ -318,8 +296,6 @@ mod tests {
         assert!(breaker.is_known_good(remote(2), now).not());
     }
 
-    /// Goal: the set stays bounded however many keys prove the password, and eviction takes
-    /// the least recently proven key, never the one just added.
     #[test]
     fn known_good_stays_bounded() {
         let breaker = RemoteBreaker::new();
@@ -333,7 +309,6 @@ mod tests {
         assert!(breaker.is_known_good(remote(0), last).not());
     }
 
-    /// Goal: proving the password again refreshes a key's entry rather than adding one.
     #[test]
     fn remembering_again_refreshes() {
         let breaker = RemoteBreaker::new();
@@ -345,7 +320,6 @@ mod tests {
         assert_eq!(breaker.lock().known_good.len(), 1);
     }
 
-    /// Goal: a poisoned lock degrades to "breaker still works".
     #[test]
     fn poisoned_lock_still_serves() {
         let breaker = RemoteBreaker::new();

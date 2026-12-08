@@ -15,8 +15,7 @@ const props = defineProps<{
     currentName: string
     saveNameFunction: (newName: string) => Promise<boolean>
     /**
-     * The name that applies when the field is cleared, shown as its
-     * placeholder. Defaults to the current name for entities that keep it.
+     * The name that applies when the field is cleared, shown as its placeholder.
      */
     fallbackName?: string
 }>()
@@ -43,8 +42,7 @@ const startEditingName = (): void => {
 }
 const saveNameInline = async (): Promise<void> => {
     const sanitized = deviceStore.sanitizeString(nameInput.value)
-    // emitting to the menu that the name has been updated can also occur in the caller's saveFunction.
-    // It will also need to update the base model's name without an entity refresh.
+    // No entity refresh follows: saveNameFunction must update the model's name itself.
     const success = await props.saveNameFunction(sanitized)
     if (!success) {
         nameInput.value = props.currentName

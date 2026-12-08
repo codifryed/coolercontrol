@@ -67,7 +67,7 @@ for (const device of deviceStore.allDevices()) {
 const daemonSetting = computed<DeviceSettingReadDTO | undefined>(() =>
     settingsStore.allDaemonDeviceSettings.get(props.deviceUID)?.settings.get(props.channelName),
 )
-const defaultColor = 'rgb(255, 255, 255)' // default LED color
+const defaultColor = 'rgb(255, 255, 255)'
 const rgbString = (rgbTuple: [number, number, number]): string =>
     `rgb(${rgbTuple[0]}, ${rgbTuple[1]}, ${rgbTuple[2]})`
 const defaultSpeed: string =
@@ -79,8 +79,8 @@ const defaultSpeed: string =
             ? lightingSpeeds[2]
             : lightingSpeeds[Math.floor(lightingSpeeds.length / 2)]
 
-// One ref per possible color for the page's lifetime. The pickers bind to these,
-// and only the first `selectedNumberOfColors` are ever shown or saved.
+// One ref per possible color for the page's lifetime; only the first
+// `selectedNumberOfColors` are ever shown or saved.
 const colorsUI: Array<Ref<string>> = Array.from({ length: absoluteMaxColors }, () =>
     ref(defaultColor),
 )
@@ -109,10 +109,9 @@ const seedFromDaemonSetting = (): void => {
 }
 seedFromDaemonSetting()
 
-// Activating a Mode rewrites this channel's lighting in the daemon, as does any
-// other client. The state above is seeded once, so follow the daemon whenever its
-// setting really changes. Compared as a signature string: every settings reload
-// hands back new DTO objects, so object identity would fire on unrelated saves.
+// Activating a Mode or another client can rewrite this setting in the daemon, so follow it.
+// Compared as a signature string: every settings reload hands back new DTO objects, so
+// object identity would fire on unrelated saves.
 watch(
     () => JSON.stringify(daemonSetting.value?.lighting ?? null),
     () => {
@@ -165,8 +164,7 @@ const defaultLabel = computed(() =>
     settingsStore.defaultChannelLabel(props.deviceUID, props.channelName),
 )
 const saveNameFunction = async (newName: string): Promise<boolean> => {
-    // User names are persisted as daemon name overrides. An empty name removes
-    // the override and falls back to the detected label, which has to be read
+    // An empty name falls back to the detected label, which has to be read
     // before saving drops the override it is derived from.
     const applied = newName.length > 0 ? newName : defaultLabel.value
     const success = await settingsStore.saveChannelName(props.deviceUID, props.channelName, newName)
@@ -200,7 +198,7 @@ const speedOptions = computed(() =>
 )
 const changeLightingSpeed = (value: string | string[] | undefined): void => {
     if (value == null || Array.isArray(value)) {
-        return // do not update on unselect
+        return
     }
     selectedSpeed.value = value
 }

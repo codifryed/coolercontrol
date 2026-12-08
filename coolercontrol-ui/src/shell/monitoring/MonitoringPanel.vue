@@ -64,7 +64,7 @@ const deviceStore = useDeviceStore()
 const settingsStore = useSettingsStore()
 const { currentDeviceStatus } = storeToRefs(deviceStore)
 
-// Mutable copies so rows are drag-sortable; rebuilt when devices change.
+// Mutable copies so rows are drag-sortable.
 const groups = ref<ReturnType<typeof monitoringSensors>>([])
 watchEffect(() => {
     groups.value = monitoringSensors(deviceStore.allDevices())
@@ -105,14 +105,10 @@ const setDeviceColor = (deviceUID: UID, newColor: Color): void => {
 // portalled content, which would otherwise hide the trigger under it.
 const openColorDevice = ref<UID | undefined>(undefined)
 
-// The header names a device, so it goes where the device does, and carries the
-// same two actions its row in the Devices panel has.
 const deviceTarget = (deviceUID: UID): RouteLocationRaw => ({
     name: 'devices-device',
     params: { deviceUID },
 })
-// One device order, shared by every panel. Only the devices this panel lists
-// move within it; the rest keep their slots.
 const persistDeviceOrder = (): void => {
     settingsStore.menuOrder = reorderTopLevel(
         settingsStore.menuOrder,
@@ -161,8 +157,7 @@ const sensorSpins = (sensor: MonitoringSensor): boolean => {
     )
 }
 
-// Primary live value: temp > watts > freq > load(duty) > rpm; formats follow
-// SensorTable's conventions.
+// Formats follow SensorTable's conventions.
 const liveValue = (sensor: MonitoringSensor): string => {
     const values = currentDeviceStatus.value.get(sensor.deviceUID)?.get(sensor.channelName)
     if (values == null) return ''
@@ -192,10 +187,7 @@ const togglePin = (sensor: MonitoringSensor): void => {
         : [...settingsStore.pinnedIds, id]
 }
 
-// Alert convenience: temp sensors get a plain new-alert button; fan channels
-// (those reporting rpm) get a "fail alert" prefilled to catch 0 rpm; other
-// value types (duty/load/watts/freq) get no button. Nor does a sensor in another
-// unit: a flow or a pressure of 0 is not a failed fan.
+// A sensor in another unit gets no fail alert: a flow or a pressure of 0 is not a failed fan.
 type AlertKind = 'temp' | 'fan'
 const alertKind = (sensor: MonitoringSensor): AlertKind | null => {
     if (sensor.isTemp) return 'temp'
@@ -235,9 +227,6 @@ const toggleDashboardPin = (dashboard: Dashboard): void =>
         ? settingsStore.pinnedIds.filter((pinned) => pinned !== dashboard.uid)
         : [...settingsStore.pinnedIds, dashboard.uid])
 
-// One list in the order things were pinned, as the Home panel shows them.
-// Grouping by kind put a dashboard pinned last above sensors pinned first, and
-// made a drag here mean something different from the same drag there.
 type PinnedRow =
     | { kind: 'dashboard'; key: string; dashboard: Dashboard }
     | { kind: 'sensor'; key: string; sensor: MonitoringSensor }
@@ -272,7 +261,6 @@ const setSensorColor = (sensor: MonitoringSensor, newColor: Color): void => {
 const sensorDefaultColor = (deviceUID: UID, channelName: string): Color | undefined =>
     settingsStore.allUIDeviceSettings.get(deviceUID)?.sensorsAndChannels.get(channelName)
         ?.defaultColor
-// Reset clears the user override so the non-user-defined color applies again.
 const resetSensorColor = (sensor: MonitoringSensor): void => {
     const setting = settingsStore.allUIDeviceSettings
         .get(sensor.deviceUID)
@@ -280,7 +268,6 @@ const resetSensorColor = (sensor: MonitoringSensor): void => {
     if (setting != null) setting.userColor = undefined
 }
 
-// Explicit drag order wins; otherwise home dashboard first, then store order.
 const orderedDashboards = ref<Dashboard[]>([])
 watchEffect(() => {
     const entry = settingsStore.menuOrder.find((item) => item.id === 'dashboards')
@@ -307,7 +294,6 @@ const persistDashboardOrder = (): void => {
     )
 }
 
-// Shared with the search palette so the two cannot drift.
 const { addDashboard } = useDashboardActions()
 
 const orderedAlerts = ref<typeof settingsStore.alerts>([])
@@ -328,8 +314,8 @@ const persistAlertOrder = (): void => {
 }
 // The same set the header bell uses, so an expiring silence updates both.
 const activeAlertCount = computed(() => settingsStore.alertsNeedingAttention.length)
-// Menu glyph: shape encodes silenced/disabled, color keeps the live state
-// (silenced alerts still evaluate; a red sleep bell means firing-but-muted).
+// Shape encodes silenced/disabled; color keeps the live state, since silenced alerts
+// still evaluate.
 const alertMenuIcon = (alert: Alert): string => {
     if (!alert.enabled) return mdiBellOffOutline
     if (alertIsSilenced(alert)) return mdiBellSleepOutline
@@ -361,7 +347,6 @@ const listedSensorRoute = (sensor: MonitoringSensor) =>
         settingsStore.channelUnit,
     )
 
-// The row wrapper needs the same target its link uses, so both read it here.
 const dashboardTarget = (dashboardUID: UID): RouteLocationRaw => ({
     name: 'monitoring-dashboard',
     params: { dashboardUID },

@@ -31,13 +31,10 @@ use std::time::{Duration, Instant};
 
 const HWMON_CLASS_PATH: &str = "/sys/class/hwmon";
 
-/// Appended when the compact report is trimmed, so the dropped detail is still
-/// reachable rather than silently gone.
 const TRIM_NOTICE: &str = "\n[trimmed, the full report has the rest]\n";
 
-/// Discord's message limit. The compact report is meant to be pasted whole, so
-/// it is trimmed with a pointer to the full report rather than being allowed to
-/// run past this and get truncated by the client.
+/// Discord's message limit: the client truncates past it, so the compact report is trimmed with a
+/// pointer to the full one.
 pub const COMPACT_CHARACTER_BUDGET: usize = 2000;
 
 /// Room held back for the ```` ``` ```` fences the UI wraps the text in when
@@ -46,20 +43,15 @@ pub const COMPACT_CHARACTER_BUDGET: usize = 2000;
 /// then overflow it by the length of the fences themselves.
 const CODE_FENCE_RESERVE: usize = "```\n\n```".len();
 
-/// What the compact report may actually occupy.
 const COMPACT_TRIM_TARGET: usize = COMPACT_CHARACTER_BUDGET - CODE_FENCE_RESERVE;
 
 const _: () = assert!(COMPACT_TRIM_TARGET < COMPACT_CHARACTER_BUDGET);
 
-/// What one device's sysfs reads may take before the report gives up on it.
-///
 /// Sized off the worst honest case measured: an Aquacomputer Octo answers each
 /// `pwmN` over its own HID round trip at 200-400ms, so its eight channels cost
 /// a legitimate 1.5-3s. Past this a driver is not slow, it is not answering.
 const DEVICE_READ_BUDGET: Duration = Duration::from_secs(5);
 
-/// What every device's reads may take together.
-///
 /// Kept under the actor's own `GENERATE_TIMEOUT` so a machine with several
 /// slow devices still returns a report naming them. The actor's notice is the
 /// last resort and tells the user nothing about which device is at fault.
@@ -67,17 +59,13 @@ const REPORT_READ_BUDGET: Duration = Duration::from_secs(15);
 
 const _: () = assert!(DEVICE_READ_BUDGET.as_millis() < REPORT_READ_BUDGET.as_millis());
 
-/// Stands in for a device's channels when its driver stopped answering.
-///
 /// Naming the device is the whole point: this is the line a maintainer needs,
 /// and it is the one thing an all-or-nothing timeout cannot produce.
 const UNRESPONSIVE_NOTE: &str = "did not answer in time, the driver may be stuck";
 
-/// Follows the value of a control file its driver registered read-only. No space, so each
-/// `name=value` in the raw state stays one word.
+/// No space, so each `name=value` in the raw state stays one word.
 const READ_ONLY_MARK: &str = "(read-only)";
 
-/// One hwmon device as the report sees it.
 struct ReportDevice {
     path: PathBuf,
     name: String,
@@ -107,8 +95,6 @@ fn report_io() -> DeviceIo {
     DeviceIo::isolated_or_inline("report", DEVICE_READ_BUDGET)
 }
 
-/// The report's remaining time for sysfs reads.
-///
 /// One budget spans every stage, so a device that stalls the scan cannot then
 /// spend the full tree's time as well. Copied rather than borrowed: it is two
 /// words and every stage reads it independently.
@@ -124,8 +110,6 @@ impl ReadBudget {
         }
     }
 
-    /// How long the next device may take: its own cap, or whatever is left of
-    /// the report's, whichever is smaller. `None` once the budget is spent.
     fn for_device(self) -> Option<Duration> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -135,8 +119,6 @@ impl ReadBudget {
     }
 }
 
-/// Bounds one device's sysfs reads by what is left of the report's budget.
-///
 /// `None` means the device did not answer in time, which every caller turns
 /// into a line naming it. A driver that stops answering must cost the report
 /// that one device and nothing else.
@@ -168,8 +150,6 @@ async fn within_budget<T>(
     Some(value)
 }
 
-/// Builds the report. `full` adds the whole hwmon tree with per-channel state.
-///
 /// `detection` is what the *startup* probe found, retained rather than re-run:
 /// module loading only happens at startup, so that run is the one that explains
 /// an unbound chip, and reading a report must never poke I/O ports as a side
@@ -354,7 +334,6 @@ async fn write_fan_summary(report: &mut String, devices: &[ReportDevice], budget
     }
 }
 
-/// One line per channel the reader needs told about, and nothing for the rest.
 async fn summary_notes(device: &ReportDevice) -> String {
     let mut notes = String::new();
     for fan in &device.fans {
@@ -375,15 +354,12 @@ async fn summary_notes(device: &ReportDevice) -> String {
     notes
 }
 
-/// One non-hwmon device, reduced to what a maintainer needs.
-///
 /// Built by each repository from the daemon's live device list. Deliberately
 /// has no field for a serial number or a device id: this ends up in a pasted
 /// report, and liqctld's own payload carries a serial that must not travel
 /// with it.
 #[derive(Clone)]
 pub struct DeviceSummary {
-    /// Which repository serves it, so the report can group by section.
     pub device_type: DeviceType,
     pub name: String,
     /// False when the user has disabled the device. Disabled devices are
@@ -396,8 +372,6 @@ pub struct DeviceSummary {
     /// The driver's own version: liquidctl's for liquidctl devices, the
     /// proprietary driver's for Nvidia.
     pub driver_version: Option<String>,
-    /// Speed channels the device exposes, and how many can actually be driven.
-    ///
     /// Counted from the same `speed_options` the channel verdicts come from, so
     /// counts and verdicts can never disagree. Informational: these
     /// repositories have no sysfs-level evidence to back a stronger claim.
@@ -566,7 +540,6 @@ async fn write_full_tree(report: &mut String, devices: &[ReportDevice], budget: 
     }
 }
 
-/// One line per fan channel with the raw pwm state behind its verdict.
 async fn channel_lines(device: &ReportDevice) -> String {
     let mut lines = String::new();
     for fan in &device.fans {
@@ -624,16 +597,13 @@ async fn raw_state(device: &ReportDevice, number: u8) -> String {
     state
 }
 
-/// Reads one sysfs attribute for the full dump. A missing or unreadable file
-/// is reported as absent rather than failing the report.
+/// A missing or unreadable file is reported as absent rather than failing the report.
 async fn read_attribute(io: &DeviceIo, base_path: &Path, file_name: &str) -> String {
     io.read_text(&base_path.join(file_name))
         .await
         .map_or_else(|_| "-".to_string(), |value| value.trim().to_string())
 }
 
-/// The channel name with its driver label when it has one.
-///
 /// Eight headers all called `fanN` are indistinguishable in a pasted report,
 /// and the label is what tells the user which one is the front intake.
 fn channel_title(fan: &HwmonChannelInfo) -> String {
@@ -645,9 +615,8 @@ fn channel_title(fan: &HwmonChannelInfo) -> String {
     }
 }
 
-/// Why this channel earned a line: that it is hidden, that it cannot be
-/// driven, or both. A hidden channel that is also uncontrollable says both,
-/// because fixing the second does not bring it back.
+/// A hidden channel that is also uncontrollable says both, because fixing the second does not bring
+/// it back.
 async fn channel_notes(
     device: &ReportDevice,
     fan: &HwmonChannelInfo,
@@ -668,7 +637,6 @@ async fn channel_notes(
     notes.join(", ")
 }
 
-/// The channels this device lost individually, keyed by name.
 fn hidden_channels(
     hidden: &HiddenHardware,
     canonical: &Path,
@@ -681,8 +649,7 @@ fn hidden_channels(
         .collect()
 }
 
-/// Reports how many of a device's fans the app is not showing. Silent at zero,
-/// which is every ordinary machine.
+/// Silent at zero, which is every ordinary machine.
 fn hidden_channel_suffix(count: usize) -> String {
     if count == 0 {
         return String::new();
@@ -690,9 +657,7 @@ fn hidden_channel_suffix(count: usize) -> String {
     format!(", {count} hidden")
 }
 
-/// Whether the report may read this device's channels.
-///
-/// Everything except a liquidctl duplicate and a device that did not answer at
+/// Safe for everything except a liquidctl duplicate and a device that did not answer at
 /// startup. The first is one piece of hardware with another process actively
 /// talking to it, and a read here can break its transfers. The second may still
 /// be stuck in its driver, and each read would park another thread beside it.
@@ -746,8 +711,6 @@ fn unanswered_device(path: &Path, hidden: &HiddenHardware) -> ReportDevice {
     }
 }
 
-/// The trailing "hidden: ..." note, or nothing for a device the app shows.
-///
 /// Silent when the daemon kept the device, which is the common case: a marker
 /// on every line would bury the few that matter.
 fn exclusion_suffix(device: &ReportDevice) -> String {
@@ -760,8 +723,6 @@ fn verdict_for(device: &ReportDevice, fan: &HwmonChannelInfo) -> ChannelVerdict 
     fans::diagnose_fan_channel(&device.name, fan, false).verdict
 }
 
-/// Builds the compact report's device list without re-reading sysfs.
-///
 /// The repository already read every one of these files at startup and kept
 /// the result, so a report that walks the tree again is repeating work, and on
 /// a device that talks over a bus it is repeating work that can fail. `--full`
@@ -868,9 +829,6 @@ async fn read_fans(path: &Path, name: &str, io: &DeviceIo) -> Vec<HwmonChannelIn
         .collect()
 }
 
-/// Enumerates hwmon and builds each device's fan channels with the exact same
-/// `init_fans` the daemon uses.
-///
 /// A device the daemon kept is read through its own worker; `new_io` starts one for the rest.
 async fn scan_hwmon(
     hidden: &HiddenHardware,
@@ -958,8 +916,8 @@ fn retained_io(retained: &[Rc<HwmonDriverInfo>], hwmon_path: &Path) -> Option<De
 ///
 /// Normally the entry itself. A driver on the old registration API, `applesmc`
 /// before Linux 7.3 among them, keeps its name and attributes on the parent
-/// device, which is where the daemon reads them too. Without this such a
-/// device was missing from the full report.
+/// device, which is where the daemon reads them too. Reading only the entry
+/// leaves such a device out of the full report.
 async fn attribute_dir(hwmon_path: &Path, io: &DeviceIo) -> Option<(PathBuf, String)> {
     for dir in [hwmon_path.to_path_buf(), hwmon_path.join("device")] {
         let Ok(name) = io.read_text(&dir.join("name")).await else {
@@ -1105,10 +1063,8 @@ mod tests {
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
 
-    /// Goal: the compact report stays pasteable into Discord *after* the UI
-    /// wraps it in a code fence. Method: feed the trimmer a report far over the
-    /// limit and check that the fenced result still fits, since a report
-    /// trimmed to exactly the limit would overflow once fenced.
+    /// Checked fenced: a report trimmed to exactly the limit would overflow once the UI wraps it in
+    /// a code fence.
     #[test]
     fn compact_report_is_trimmed_to_the_paste_budget() {
         let oversized = "a line of hwmon detail\n".repeat(400);
@@ -1122,16 +1078,12 @@ mod tests {
         assert!(trimmed.contains(TRIM_NOTICE.trim()));
     }
 
-    /// Goal: a report already within budget must be returned untouched, so the
-    /// common case carries no trim notice.
     #[test]
     fn short_report_is_left_alone() {
         let report = "CoolerControl hardware report\nBoard    ACME X\n".to_string();
         assert_eq!(trim_to_budget(report.clone()), report);
     }
 
-    /// Goal: every verdict has a human label. A missing arm would otherwise
-    /// only surface when a user pastes a report with a blank reason in it.
     #[test]
     fn every_verdict_has_a_label() {
         for verdict in [
@@ -1168,9 +1120,6 @@ mod tests {
         }
     }
 
-    /// Goal: a report full of `fanN` lines cannot tell the user which header
-    /// is which. The driver's label is the only thing that can, so it rides
-    /// along whenever the driver publishes one.
     #[test]
     fn channel_titles_carry_the_driver_label() {
         assert_eq!(
@@ -1183,9 +1132,6 @@ mod tests {
         assert_eq!(channel_title(&fan("fan2", Some("  "))), "fan2");
     }
 
-    /// Goal: a channel the user disabled must say so on its own line, and the
-    /// device line must account for it. Otherwise the counts disagree with the
-    /// app and nothing explains the difference.
     #[test]
     fn hidden_channels_are_counted_and_explained() {
         assert_eq!(hidden_channel_suffix(2), ", 2 hidden");
@@ -1200,20 +1146,14 @@ mod tests {
         );
     }
 
-    /// Goal: an hwmon device the daemon hid must say so. Without it, a chip
-    /// that is deliberately covered by its liquidctl entry reads as a device
-    /// the app failed to pick up, which is the opposite of what happened.
     #[test]
     fn hidden_hwmon_devices_say_why() {
         let hidden = report_device("corsairpsu", Some(HwmonExclusion::DuplicateOfLiquidctl));
         assert_eq!(exclusion_suffix(&hidden), ", handled by liquidctl");
     }
 
-    /// Goal: a device another repository serves is still in the app and its
-    /// sysfs files are still read, so the report must call it neither hidden
-    /// nor unused. amdgpu is dropped by the hwmon name blacklist purely
-    /// because the GPU repository owns it, and either word asserts something
-    /// the user can see is false.
+    /// amdgpu is dropped by the hwmon name blacklist only because the GPU repository owns it, so
+    /// calling it hidden or unused would be false.
     #[test]
     fn a_device_served_elsewhere_is_neither_hidden_nor_unused() {
         for reason in [
@@ -1227,16 +1167,11 @@ mod tests {
         }
     }
 
-    /// Goal: the marker stays off the devices the app actually shows. One on
-    /// every line would bury the few that matter.
     #[test]
     fn shown_hwmon_devices_carry_no_marker() {
         assert_eq!(exclusion_suffix(&report_device("nct6687", None)), "");
     }
 
-    /// Goal: every exclusion reason can explain itself, including the ones a
-    /// maintainer sees rarely. A blank suffix in a pasted report is worse than
-    /// no suffix, because it looks like a bug in the reporter.
     #[test]
     fn every_exclusion_has_a_label() {
         for reason in [
@@ -1264,9 +1199,6 @@ mod tests {
         }
     }
 
-    /// Goal: a disabled device still appears, marked as disabled. Without it,
-    /// "CoolerControl cannot see my cooler" and "I turned that cooler off"
-    /// produce identical reports, which sends a support thread the wrong way.
     #[test]
     fn disabled_devices_are_listed_and_marked() {
         let mut report = String::new();
@@ -1278,16 +1210,12 @@ mod tests {
             ],
         );
         assert!(report.contains("Old Pump [kraken2], disabled"), "{report}");
-        // The enabled device must not pick up the marker.
         assert!(
             report.contains("NZXT Kraken [kraken2]  2 fan(s)"),
             "{report}"
         );
     }
 
-    /// Goal: every repository that can own a fan gets a heading and a count.
-    /// A maintainer reading a pasted report should be able to account for every
-    /// fan on the machine, not just the ones hwmon exposes.
     #[test]
     fn every_repository_reports_its_fan_counts() {
         let mut report = String::new();
@@ -1329,11 +1257,7 @@ mod tests {
         })
     }
 
-    /// Goal: the compact report describes a device the daemon already read
-    /// without touching sysfs for it again. Method: hand it a retained driver
-    /// whose path does not exist, and require its channels to come through
-    /// anyway. A path that cannot be read is the strongest possible proof that
-    /// nothing was read.
+    /// The retained path does not exist, so channels coming through prove nothing was read.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn retained_devices_are_not_re_read() {
@@ -1352,10 +1276,6 @@ mod tests {
         assert_eq!(devices[0].fans.len(), 2, "retained channels must survive");
     }
 
-    /// Goal: a device with an individually hidden channel still gets read.
-    /// The repository filters those channels out before retaining, so the
-    /// retained copy cannot show what went missing, and reusing it would
-    /// silently drop the hidden-channel lines.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_device_with_a_hidden_channel_is_re_read() {
@@ -1367,9 +1287,6 @@ mod tests {
             (canonical, "fan7".to_string()),
             ChannelExclusion::UserDisabled,
         );
-        // The retained path does not resolve, so nothing is found to re-read
-        // and the fan list comes back empty rather than silently reusing the
-        // retained channels.
         let devices = crate::rt::test_runtime(async {
             collect_retained(
                 &retained,
@@ -1382,10 +1299,7 @@ mod tests {
         assert_eq!(devices.len(), 1);
     }
 
-    /// Goal: a kept device whose worker already went unreachable is reported as not answering,
-    /// at once, rather than as a device with no fans or after waiting out its budget. Method: a
-    /// retained device with a hidden channel, so it is re-read, behind a worker timed out to the
-    /// threshold.
+    /// The hidden channel forces the re-read; the worker is timed out to the unreachable threshold.
     #[test]
     fn an_unreachable_kept_device_is_reported_as_not_answering() {
         crate::rt::test_runtime(async {
@@ -1422,9 +1336,6 @@ mod tests {
         });
     }
 
-    /// Goal: a device that did not answer at startup is listed as not answering without starting a
-    /// worker for it, so a driver still stuck cannot park one more thread per report. Method: the
-    /// compact path with such a device recorded, and a worker factory that panics if called.
     #[test]
     fn an_unanswered_device_is_listed_without_a_worker() {
         let dir = tempfile::tempdir().unwrap();
@@ -1449,9 +1360,6 @@ mod tests {
         assert_eq!(devices[0].excluded, Some(HwmonExclusion::Unanswered));
     }
 
-    /// Goal: the full scan spots an unanswered device before reading its name, on the entry and on
-    /// an old-style driver's `device` directory alike, and only for that exclusion. Method: a
-    /// tempdir entry recorded under each path in turn, then under another reason.
     #[test]
     fn the_full_scan_finds_an_unanswered_entry_before_reading() {
         let dir = tempfile::tempdir().unwrap();
@@ -1472,13 +1380,6 @@ mod tests {
         assert_eq!(unanswered_entry(&HiddenHardware::default(), &entry), None);
     }
 
-    /// Goal: the report must not read a device liquidctl is talking to.
-    ///
-    /// `corsairpsu` is excluded from the daemon precisely because liqctld owns
-    /// the same PSU, and its hwmon reads go out over USB HID. Scanning it here
-    /// was slow and made liqctld's own transfers fail with "possible conflict
-    /// with another program". Every other exclusion is a device nothing else is
-    /// using, so those stay scannable.
     #[test]
     fn a_device_liquidctl_owns_is_never_read() {
         assert!(scan_is_safe(Some(HwmonExclusion::DuplicateOfLiquidctl)).not());
@@ -1496,9 +1397,6 @@ mod tests {
         }
     }
 
-    /// Goal: a device we chose not to read is still listed, and says why plus
-    /// where its fans are accounted for. Omitting it would read as the report
-    /// having missed the hardware.
     #[test]
     fn an_unscanned_device_is_still_listed() {
         let device = report_device("corsairpsu", Some(HwmonExclusion::DuplicateOfLiquidctl));
@@ -1516,8 +1414,6 @@ mod tests {
         assert!(report.contains("Liquidctl section"), "{report}");
     }
 
-    /// Goal: a repository with nothing on this machine says so. A missing
-    /// heading reads as "the report forgot", and sends the reader looking.
     #[test]
     fn a_repository_with_no_devices_says_so() {
         let mut report = String::new();
@@ -1525,9 +1421,8 @@ mod tests {
         assert_eq!(report.matches("no devices").count(), 3, "{report}");
     }
 
-    /// Goal: a driver loaded without a probe shows up with its outcome, so a
-    /// locked-down report explains why a chip appeared or did not. Method: a
-    /// Secure Boot run with one attempt, read from the compact summary.
+    /// A driver loaded without a probe is listed with its outcome, so a locked-down report explains
+    /// why a chip appeared or did not.
     #[test]
     fn kernel_probed_drivers_are_listed() {
         let mut detection = cc_detect::DetectionResults::empty(cc_detect::EnvironmentInfo {
@@ -1548,10 +1443,7 @@ mod tests {
         );
     }
 
-    /// Goal: a chip line carries the address and device id, matching the
-    /// startup detection log, so a pasted report and a pasted log can be lined
-    /// up against each other. Base address is detail for `--full` only, to keep
-    /// the compact form inside the paste budget.
+    /// Base address is `--full` only, to keep the compact form inside the paste budget.
     #[test]
     fn chip_lines_carry_address_and_device_id() {
         let detection = cc_detect::DetectionResults {
@@ -1586,8 +1478,6 @@ mod tests {
         assert!(full.contains("base address 0x0A20"), "{full}");
     }
 
-    /// Goal: hwmon devices sort numerically. Lexicographic order puts hwmon10
-    /// ahead of hwmon2, which reads as a bug in a report a human is scanning.
     #[test]
     fn hwmon_devices_sort_numerically() {
         let mut paths = [
@@ -1603,21 +1493,17 @@ mod tests {
         assert_eq!(order, vec![1, 2, 10]);
     }
 
-    /// Goal: an unexpected directory name must not panic or vanish, it sorts
-    /// last so the report still shows it.
     #[test]
     fn unparseable_hwmon_name_sorts_last() {
         assert_eq!(hwmon_index(Path::new("/sys/class/hwmon/oddball")), u32::MAX);
     }
 
-    /// Goal: a device the daemon knows by its `hwmonN/device` directory sorts
-    /// with its hwmon entry, not last. `applesmc` before Linux 7.3 is one.
+    /// `applesmc` before Linux 7.3 is known by its `hwmonN/device` directory.
     #[test]
     fn a_device_directory_sorts_by_its_hwmon_entry() {
         assert_eq!(hwmon_index(Path::new("/sys/class/hwmon/hwmon4/device")), 4);
     }
 
-    /// A fake hwmon tree in a temp directory, removed by the caller.
     async fn seed_files(dir: &Path, files: &[(&str, &str)]) {
         cc_fs::create_dir_all(dir).await.unwrap();
         for (file, value) in files {
@@ -1627,10 +1513,6 @@ mod tests {
         }
     }
 
-    /// Goal: the full report finds a device whose name and attributes live on
-    /// the parent device, which is how `applesmc` registered before Linux 7.3.
-    /// Reading only `hwmonN/name` left it out. Method: one entry of each
-    /// layout, and one with no name anywhere.
     #[test]
     #[serial]
     fn a_device_named_on_its_parent_is_still_found() {
@@ -1657,10 +1539,7 @@ mod tests {
         });
     }
 
-    /// Goal: the driver link resolves from either path the daemon knows a
-    /// device by. A retained `applesmc` device carries its `device` directory,
-    /// which used to report no driver link. Method: a fake entry whose device
-    /// directory links to its driver.
+    /// A retained `applesmc` device carries its `device` directory.
     #[test]
     #[serial]
     fn the_driver_resolves_from_the_entry_and_from_its_device_directory() {
@@ -1681,9 +1560,6 @@ mod tests {
         });
     }
 
-    /// Goal: a device the report cannot read has no fans to show, and the report says nothing
-    /// more, since the reason was the daemon's to log at start. Method: an Apple device of
-    /// each kind and a plain one, all with their directory gone.
     #[test]
     fn an_unreadable_device_has_no_fans() {
         crate::rt::test_runtime(async {
@@ -1701,9 +1577,7 @@ mod tests {
         });
     }
 
-    /// Goal: the report gives the reason an Apple fan cannot be driven in its driver's own
-    /// terms, and marks the file behind it. Method: per driver a fan with one control file
-    /// read-only, and an Intel fan with no mode file at all, as the summary reads them.
+    /// Per driver a fan with one control file read-only, and an Intel fan with no mode file at all.
     #[test]
     #[serial]
     fn a_locked_apple_fan_names_its_read_only_file() {
@@ -1774,10 +1648,8 @@ mod tests {
         });
     }
 
-    /// Goal: a re-read Apple device describes its fans the way the daemon
-    /// sees them, and its raw line carries the driver's own fan files. The
-    /// generic reader only knows `pwmN`, so it reported a working Apple fan as
-    /// having no pwm. Method: a fake device per Apple driver, and a plain one.
+    /// The generic reader only knows `pwmN`, so it would report a working Apple fan as having no
+    /// pwm.
     #[test]
     #[serial]
     fn an_apple_device_is_read_through_its_own_driver() {
@@ -1831,9 +1703,7 @@ mod tests {
         });
     }
 
-    /// Goal: with detection switched off the report says so rather than
-    /// asserting an environment it never observed. Reporting NoDevPort when no
-    /// probe ran would be a claim we cannot back.
+    /// Reporting NoDevPort when no probe ran would be a claim we cannot back.
     #[test]
     fn absent_detection_asserts_nothing_about_the_environment() {
         let mut report = String::new();
@@ -1845,9 +1715,6 @@ mod tests {
         assert!(findings.contains("Secure Boot").not());
     }
 
-    /// Goal: when detection ran but its findings could not be derived, the
-    /// report says so rather than claiming there are no findings. An empty
-    /// finding list is the only case that prints "none".
     #[test]
     fn unreadable_machine_facts_are_not_reported_as_none() {
         let detection = cc_detect::DetectionResults::empty(cc_detect::EnvironmentInfo {
@@ -1869,8 +1736,6 @@ mod tests {
         assert!(empty.contains("not determined").not(), "{empty}");
     }
 
-    /// Goal: a fresh budget hands a device its own cap, not the whole report's.
-    /// One device must never be able to spend every other device's time.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_fresh_budget_caps_each_device_at_its_own_limit() {
@@ -1880,11 +1745,8 @@ mod tests {
         assert_eq!(allowed, DEVICE_READ_BUDGET);
     }
 
-    /// Goal: near the end of the report the remainder is smaller than a device's
-    /// cap, and the smaller of the two has to win. Method: build a budget whose
-    /// deadline is deliberately closer than `DEVICE_READ_BUDGET`. Without this
-    /// the last devices scanned could overrun the actor's own timeout between
-    /// them and lose the whole report.
+    /// Otherwise the last devices scanned could overrun the actor's own timeout between them and
+    /// lose the whole report.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_nearly_spent_budget_hands_out_only_what_is_left() {
@@ -1896,9 +1758,6 @@ mod tests {
         assert!(allowed < DEVICE_READ_BUDGET);
     }
 
-    /// Goal: a spent budget refuses rather than handing out a zero-length one,
-    /// so the caller reports the device by name instead of silently reading it
-    /// with no time at all.
     #[test]
     fn a_spent_budget_hands_out_nothing() {
         let budget = ReadBudget {
@@ -1907,8 +1766,6 @@ mod tests {
         assert!(budget.for_device().is_none());
     }
 
-    /// Goal: work that finishes inside the budget is returned untouched. The
-    /// common case must pay nothing for the bound being there.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -1926,13 +1783,9 @@ mod tests {
         });
     }
 
-    /// Goal: a driver that stops answering costs the report that one device and
-    /// nothing else. Method: give a sleep far longer than the budget and check
-    /// the helper gives up well inside the sleep, so the caller can carry on
-    /// with the rest of the tree. The harness runs the rest of the suite
-    /// alongside this one and a preempted timer only ever fires late, so the
-    /// bound is judged on the fastest of several attempts. Abandonment itself
-    /// is not a timing claim, so every attempt must show it.
+    /// The suite runs alongside and a preempted timer only fires late, so the bound is judged on
+    /// the fastest of several attempts. Abandonment is not a timing claim, so every attempt must
+    /// show it.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -1966,9 +1819,6 @@ mod tests {
         });
     }
 
-    /// Goal: the full tree names the device that stopped answering instead of
-    /// dropping the whole report. That line is the entire point of the report,
-    /// and an all-or-nothing timeout is exactly what cannot produce it.
     #[test]
     #[serial]
     fn the_full_tree_names_a_device_that_did_not_answer() {
@@ -1982,8 +1832,6 @@ mod tests {
         });
     }
 
-    /// Goal: the negative space. A device that answered carries no such note,
-    /// so the marker keeps meaning something when it does appear.
     #[test]
     #[serial]
     #[cfg(feature = "gated-tests")]
@@ -1997,10 +1845,6 @@ mod tests {
         });
     }
 
-    /// Goal: an unresponsive device stays in the fan summary. Its `fans` is
-    /// empty because the scan gave up, and the summary skips empty devices, so
-    /// without an explicit branch the one device worth reporting is the one
-    /// that vanishes.
     #[test]
     #[serial]
     fn the_fan_summary_keeps_a_device_that_did_not_answer() {
@@ -2015,9 +1859,7 @@ mod tests {
         });
     }
 
-    /// Goal: on an architecture with no Super-I/O bus (aarch64), the report says
-    /// the probe is unsupported rather than claiming a blocked environment. This
-    /// runs on every host, so the non-x86 path stays covered on x86 CI too.
+    /// Runs on every host, so the non-x86 path stays covered on x86 CI too.
     #[test]
     fn unsupported_architecture_reports_no_environment_claim() {
         let mut report = String::new();

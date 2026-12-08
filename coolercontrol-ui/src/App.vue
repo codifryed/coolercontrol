@@ -39,7 +39,6 @@ import { useI18n } from 'vue-i18n'
 const { t, locale } = useI18n({ useScope: 'global' })
 const loaded: Ref<boolean> = ref(false)
 const initSuccessful = ref(true)
-// The daemon started in safe mode: the shell is replaced by the repair screen.
 const safeMode = ref(false)
 const deviceStore = useDeviceStore()
 const router = useRouter()
@@ -48,8 +47,7 @@ const settingsStore = useSettingsStore()
 const calibrationStore = useCalibrationStore()
 const daemonState = useDaemonState()
 const emitter: Emitter<Record<EventType, any>> = inject('emitter')!
-// True only when the app opened at the root URL (captured in main.ts before the
-// router rewrote the hash); gates the configured-start-page redirect below.
+// Captured in main.ts before the router rewrote the hash.
 const startedAtRoot = inject<boolean>('startedAtRoot', false)
 
 const daemonPort: Ref<number> = ref(deviceStore.getDaemonPort())
@@ -141,8 +139,7 @@ const finishStep = (): any => ({
 const filterPresent = (list: any[]): any[] =>
     list.filter((s) => document.querySelector(s.attachTo.element) !== null)
 
-// filterPresent drops any absent anchor, such as #rail-plugins when no plugins
-// are installed.
+// Anchors can be absent, such as #rail-plugins when no plugins are installed.
 const buildTourSteps = (): any[] =>
     filterPresent([
         ...TOUR_STEPS.map((step) => makeStep(step.selector, step.key, step.placement)),
@@ -180,18 +177,13 @@ const onTourFinished = (): void => {
 
 emitter.on('start-tour', startTour)
 
-/**
- * This is the Startup procedure for the UI application:
- */
 onMounted(async () => {
     deviceStore.connectToQtIPC()
 
     notifyEmbedder('load-start')
     settingsStore.followEmbedderPalette()
 
-    // Add theme change event listener
     window.addEventListener('theme-changed', () => {
-        // Ensure custom theme is correctly applied
         if (settingsStore.themeMode === ThemeMode.CUSTOM) {
             applyCustomTheme()
         }
@@ -212,8 +204,8 @@ onMounted(async () => {
         return
     }
     if (deviceStore.daemonClient.safeMode) {
-        // Nothing is applied and nothing can be changed, so no device, setting or
-        // status stream is loaded: only which file is invalid and why.
+        // Nothing can be applied or changed, so only health is loaded: which file
+        // is invalid and why.
         await daemonState.refreshHealth()
         safeMode.value = true
         if (deviceStore.isQtApp()) {
@@ -234,8 +226,6 @@ onMounted(async () => {
         return
     }
     await settingsStore.initializeSettings(deviceStore.allDevices())
-    // Apply the persisted panel order (devices, channels, profiles, functions);
-    // the old tree menu did this on build, the shell applies it once at boot.
     deviceStore.reSortDevicesByMenuOrder()
     // Folders expand in place, so a filed profile keeps the position its folder
     // has: what the panel shows top to bottom is what every dropdown lists.
@@ -244,13 +234,10 @@ onMounted(async () => {
     // Prime the calibration cache before `loaded` flips below: the cooling
     // channel page reads `statusFor` on first paint.
     await calibrationStore.refreshAllStatuses()
-    // Re-attach to a calibration batch the daemon is still driving after a
-    // reload (the daemon owns the queue, so it survived the suspend/reload).
+    // The daemon owns the calibration queue, so a batch survives a UI reload.
     const calibrationBatchResumed = await calibrationStore.ensureBatchPolling()
-    // Honor the configured startup page, but only when the app opened at the
-    // root URL (startedAtRoot), not on a direct/deep link like /#/home. The
-    // `startup-page` route resolves this too, but it ran before settings had
-    // loaded, so it landed on the default; re-apply now that they are in.
+    // Not on a deep link like /#/home. The `startup-page` route ran before
+    // settings loaded and landed on the default, so re-apply now.
     if (startedAtRoot) {
         const target = startupRouteName(settingsStore.startupPage)
         if (target !== 'section-home') {
@@ -262,8 +249,7 @@ onMounted(async () => {
     await deviceStore.loadAllPlugins()
     loaded.value = true
     loading.close()
-    // Reopen the calibration wizard to show live progress once the layout
-    // has mounted.
+    // The wizard needs the layout mounted.
     if (calibrationBatchResumed) {
         await nextTick()
         openCalibrationWizard()
@@ -273,20 +259,18 @@ onMounted(async () => {
     if (settingsStore.showOnboarding) startTour()
     let signalLoadFinished = async (): Promise<void> => {
         if (deviceStore.isQtApp()) {
-            // Helps with Qt startup handling, i.e. startInTray
+            // Qt startup handling (startInTray) waits for this.
             // @ts-ignore
             const ipc = window.ipc
             await ipc.loadFinished()
             // Push the current alert state now the IPC bridge is confirmed ready.
             settingsStore.pushTrayAlertState()
-            // Qt renders its own dialogs and has no translations. Hand it the strings
-            // it needs in the active locale; it caches them, since a discarded
-            // renderer cannot be asked later.
-            // Optional: a Qt app that has not been restarted since the update has no
-            // such method, and a bare call there rejects this whole function, which
-            // would strand pushTrayPinnedSensors below.
+            // Qt has no translations for its own dialogs. It caches these, since a
+            // discarded renderer cannot be asked later.
+            // Optional: a Qt app not restarted since the update lacks the method, and
+            // a bare call would reject here and strand pushTrayPinnedSensors below.
             ipc.setTranslations?.(JSON.stringify(buildQtStrings(t)))
-            // Seed the tray's sensor list. The watch only fires on later changes.
+            // The watch only fires on later changes.
             settingsStore.pushTrayPinnedSensors()
         } else {
             notifyEmbedder('load-end')
@@ -294,7 +278,6 @@ onMounted(async () => {
     }
     // Fire-and-forget: SW manages its own SSE connection independently.
     deviceStore.initNotificationWorker()
-    // async functions that run for the lifetime of the application:
     await Promise.all([deviceStore.updateFromSSE(), signalLoadFinished()])
 })
 </script>
@@ -476,7 +459,6 @@ onMounted(async () => {
                     class="bg-bg-two drop-shadow-[0_4px_8px_rgba(0,0,0,0.5)] rounded-lg border-2 border-border-one"
                 >
                     <div class="px-4 py-5 sm:p-6">
-                        <!-- Welcome step: intro + start-tour choice -->
                         <template v-if="step.content?.kind === 'welcome'">
                             <div class="relative max-w-2xl">
                                 <button
@@ -559,7 +541,6 @@ onMounted(async () => {
                                 </div>
                             </div>
                         </template>
-                        <!-- Finish step: docs link + finish buttons -->
                         <template v-else-if="step.content?.kind === 'finish'">
                             <div class="relative max-w-xl">
                                 <button
@@ -598,7 +579,6 @@ onMounted(async () => {
                                 </div>
                             </div>
                         </template>
-                        <!-- Middle steps: title + description + Previous/Next -->
                         <template v-else>
                             <div class="sm:flex sm:justify-between">
                                 <div v-if="step.content">

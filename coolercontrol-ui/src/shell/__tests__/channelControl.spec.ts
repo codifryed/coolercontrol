@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The channel control state the channel page runs on. The real stores need a
-// component setup (they call useI18n/inject), so the composable is driven
-// against stand-ins with the same shapes.
+// The real stores need a component setup (they call useI18n/inject), so the
+// composable is driven against stand-ins with the same shapes.
 
 import 'reflect-metadata'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -129,7 +128,6 @@ describe('channel control', () => {
         await nextTick()
         expect(control.selectedProfileUID.value).toBe('profile-b')
 
-        // A reload that changed nothing must not discard an edit in progress.
         control.selectedProfileUID.value = 'profile-c'
         settings.reload([[CHANNEL, reading({ profile_uid: 'profile-b' })]])
         await nextTick()
@@ -157,12 +155,10 @@ describe('channel control', () => {
         control.manualDuty.value = 55
         expect(control.canApply.value).toBe(true)
 
-        // Curve mode with nothing assigned yet has nothing to write.
         control.controlMode.value = 'automatic'
         control.selectedProfileUID.value = undefined
         expect(control.canApply.value).toBe(false)
 
-        // An edit in the embedded editor is enough on its own.
         control.selectedProfileUID.value = 'profile-a'
         settings.reload([[CHANNEL, reading({ profile_uid: 'profile-a' })]])
         await nextTick()
@@ -253,7 +249,6 @@ describe('channel control', () => {
         expect(control.selectedProfileUID.value).toBeUndefined()
     })
 
-    // An edit in progress outranks the memory: the user picked that one.
     it('leaves a profile the user has already picked alone', async () => {
         const settings = useFakeSettingsStore()
         settings.profiles.push({ uid: 'profile-a', name: 'Quiet' })
@@ -300,8 +295,6 @@ describe('channel control', () => {
         expect(control.isDirty.value).toBe(false)
     })
 
-    // The embedded profile editor saves through the page's apply, and a save its
-    // own validation rejected must not be followed by an assignment.
     it('saves a dirty editor first and stops when the save was rejected', async () => {
         useFakeSettingsStore().reload([[CHANNEL, reading({ profile_uid: 'profile-a' })]])
         const control = useChannelControl(DEVICE, CHANNEL)

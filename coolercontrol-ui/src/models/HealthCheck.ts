@@ -13,7 +13,6 @@ export interface HealthCheck {
     }
 }
 
-/** Where the daemon's log level came from. */
 export type LogLevelSource = 'default' | 'env' | 'flag' | 'settings'
 
 export interface HealthDetails {
@@ -30,7 +29,6 @@ export interface HealthDetails {
     log_to_journal: boolean
     /** A config file that device control depends on is invalid. */
     safe_mode: boolean
-    /** The config files the daemon found invalid at startup. */
     config_problems: Array<ConfigProblem>
 }
 

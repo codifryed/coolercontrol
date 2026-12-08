@@ -1,11 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, megadjc and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Capability checks.
-//!
-//! Detects runtime environment capabilities to gracefully skip hardware probing
-//! when resources are unavailable.
-
 use std::ops::Not;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +16,6 @@ const _: () = assert!(CAP_SYS_RAWIO_BIT < u64::BITS);
 /// `/proc/self/uid_map` of the initial user namespace: every ID maps to itself.
 const INITIAL_USER_NAMESPACE_UID_MAP: [&str; 3] = ["0", "0", "4294967295"];
 
-/// Runtime environment capabilities.
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Environment {
@@ -35,7 +29,6 @@ pub struct Environment {
 }
 
 impl Environment {
-    /// Detect runtime environment capabilities.
     #[must_use]
     pub fn detect() -> Self {
         let is_container = Self::check_container();
@@ -60,14 +53,13 @@ impl Environment {
         }
     }
 
-    /// Check whether we can perform I/O port probing.
     #[must_use]
     pub fn can_probe(&self) -> bool {
         self.has_dev_port && !self.is_secure_boot
     }
 
-    /// Check whether we can load kernel modules. A container can only when it
-    /// was given access to the host's, see [`module_access_detected`].
+    /// A container can load modules only when it was given access to the host's,
+    /// see [`module_access_detected`].
     #[must_use]
     pub fn can_load_modules(&self) -> bool {
         if self.has_modprobe.not() {
@@ -105,7 +97,6 @@ impl Environment {
 #[must_use]
 pub fn container_detected(root: &Path) -> bool {
     assert!(root.is_absolute());
-    // Check common container indicator files
     if root.join(".dockerenv").exists() {
         debug!("Detected Docker container (/.dockerenv)");
         return true;
@@ -114,7 +105,6 @@ pub fn container_detected(root: &Path) -> bool {
         debug!("Detected container (/run/.containerenv)");
         return true;
     }
-    // Check cgroup for container hints
     if let Ok(cgroup) = std::fs::read_to_string(root.join("proc/1/cgroup")) {
         if cgroup.contains("docker")
             || cgroup.contains("containerd")
@@ -234,8 +224,6 @@ fn is_initial_user_namespace(uid_map: &str) -> bool {
     false
 }
 
-/// Parse the content of `/sys/kernel/security/lockdown` and return whether
-/// the kernel is locked down (integrity or confidentiality mode active).
 fn parse_lockdown_active(content: &str) -> bool {
     // Format: "[none] integrity confidentiality"
     // The active mode is enclosed in brackets.
@@ -288,8 +276,6 @@ mod tests {
         assert!(!env_secure_boot.can_probe());
     }
 
-    /// Goal: a host needs only modprobe, a container also needs module access.
-    /// Method: each combination of the three flags that decides the answer.
     #[test]
     fn test_can_load_modules() {
         let env = Environment {
@@ -335,8 +321,6 @@ mod tests {
     const UID_MAP_ROOTLESS: &str =
         "         0       1000          1\n         1     100000      65536\n";
 
-    /// A root tree holding the given `/proc` files and, when `with_module_tree`,
-    /// the module directory of `RELEASE`.
     fn root_tree(status: &str, uid_map: &str, with_module_tree: bool) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         let proc_self = root.path().join("proc/self");
@@ -352,9 +336,6 @@ mod tests {
         root
     }
 
-    /// Goal: module access needs the capability, the initial user namespace and
-    /// the module tree, all three. Method: a tree with all of them, then one
-    /// with each taken away in turn.
     #[test]
     fn module_access_needs_capability_namespace_and_tree() {
         let granted = root_tree(STATUS_ALL_CAPABILITIES, UID_MAP_INITIAL, true);
@@ -370,17 +351,12 @@ mod tests {
         assert!(module_access_detected(no_tree.path()).not());
     }
 
-    /// Goal: an unreadable `/proc` denies access instead of assuming it.
-    /// Method: an empty root.
     #[test]
     fn module_access_is_denied_without_proc() {
         let root = tempfile::tempdir().unwrap();
         assert!(module_access_detected(root.path()).not());
     }
 
-    /// Goal: raw I/O access needs `CAP_SYS_RAWIO` and the initial user
-    /// namespace, both. Method: a tree with both, one with each taken away, and
-    /// an empty root.
     #[test]
     fn raw_io_access_needs_capability_and_namespace() {
         let granted = root_tree(STATUS_ALL_CAPABILITIES, UID_MAP_INITIAL, false);
@@ -397,9 +373,6 @@ mod tests {
         assert!(raw_io_access_detected(no_proc.path()).not());
     }
 
-    /// Goal: the module tree is found only for a usable release with its
-    /// directory present. Method: a present tree, a missing one, and releases
-    /// that are empty or hold a path separator.
     #[test]
     fn module_tree_follows_the_running_release() {
         let present = root_tree(STATUS_ALL_CAPABILITIES, UID_MAP_INITIAL, true);
@@ -417,8 +390,6 @@ mod tests {
         assert_eq!(module_tree(present.path()), None);
     }
 
-    /// Goal: a capability counts only when its bit is set in the effective set.
-    /// Method: full and default masks, a permitted-only mask, and the lone bit.
     #[test]
     fn test_effective_capability_bit() {
         assert!(has_effective_capability(
@@ -426,7 +397,6 @@ mod tests {
             CAP_SYS_MODULE_BIT
         ));
         assert!(has_effective_capability(STATUS_DEFAULT_CAPABILITIES, CAP_SYS_MODULE_BIT).not());
-        // Only the effective set counts, not the permitted one.
         let permitted_only = "CapPrm:\t000001ffffffffff\nCapEff:\t0000000000000000\n";
         assert!(has_effective_capability(permitted_only, CAP_SYS_MODULE_BIT).not());
         assert!(has_effective_capability(
@@ -435,8 +405,6 @@ mod tests {
         ));
     }
 
-    /// Goal: a status without a readable `CapEff` grants nothing.
-    /// Method: empty text, a missing line, a non-hex mask and an empty one.
     #[test]
     fn test_effective_capability_malformed() {
         assert!(has_effective_capability("", CAP_SYS_MODULE_BIT).not());
@@ -445,16 +413,12 @@ mod tests {
         assert!(has_effective_capability("CapEff:\n", CAP_SYS_MODULE_BIT).not());
     }
 
-    /// Goal: only the full identity map, alone, is the initial user namespace.
-    /// Method: the initial map, then rootless, remapped, extended, short and
-    /// empty ones.
     #[test]
     fn test_initial_user_namespace() {
         assert!(is_initial_user_namespace(UID_MAP_INITIAL));
         assert!(is_initial_user_namespace(UID_MAP_ROOTLESS).not());
         // A rootful container with a remapped range.
         assert!(is_initial_user_namespace("0 100000 65536\n").not());
-        // The identity line followed by another is not the initial namespace's.
         assert!(is_initial_user_namespace("0 0 4294967295\n1 1 1\n").not());
         assert!(is_initial_user_namespace("0 0\n").not());
         assert!(is_initial_user_namespace("").not());

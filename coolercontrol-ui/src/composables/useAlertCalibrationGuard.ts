@@ -7,10 +7,9 @@ import { ChannelMetric, ChannelSource } from '@/models/ChannelSource.ts'
 import type { UID } from '@/models/Device.ts'
 
 /**
- * UI mirror of the daemon's calibration alert gate, for wizard and panel
- * hints. The daemon remains authoritative: it rejects a blocked start and
- * suppresses non-Temp alert sources on a channel only while its own sweep
- * runs. Callers should refresh alerts (loadAlertsAndLogs) on open so the
+ * UI mirror of the daemon's calibration alert gate. The daemon remains authoritative: it
+ * rejects a blocked start and suppresses non-Temp alert sources on a channel only while its
+ * own sweep runs. Callers should refresh alerts (loadAlertsAndLogs) on open so the
  * per-source states are current.
  */
 export function useAlertCalibrationGuard() {
@@ -44,9 +43,8 @@ export function useAlertCalibrationGuard() {
     }
 
     /**
-     * The name of an enabled, unsilenced alert currently Active on the
-     * channel via a non-Temp source, if any. Such a channel cannot be
-     * calibrated: the alert was not caused by a sweep.
+     * A channel with an alert Active via a non-Temp source cannot be calibrated: the alert
+     * was not caused by a sweep.
      */
     const blockingAlertName = (deviceUID: UID, channelName: string): string | undefined => {
         for (const alert of settingsStore.alerts) {
@@ -59,10 +57,7 @@ export function useAlertCalibrationGuard() {
         return undefined
     }
 
-    /**
-     * How many enabled alerts watch any of the given fans via a non-Temp
-     * source. These are paused while each fan's own sweep runs.
-     */
+    /** Alerts watching a fan via a non-Temp source are paused while its own sweep runs. */
     const watchingAlertCount = (fans: Array<{ deviceUID: UID; channelName: string }>): number => {
         let count = 0
         for (const alert of settingsStore.alerts) {

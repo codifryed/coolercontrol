@@ -43,8 +43,7 @@ describe('power profile refresh', () => {
         vi.restoreAllMocks()
     })
 
-    /// Goal: a visit to the Modes page must not put back an active profile or a mapping that
-    /// an event or a save made newer while the request was under way.
+    /// An event or a save can land while the request is under way.
     it('replaces only the offered profiles', async () => {
         const getPowerProfiles = vi.spyOn(DaemonClient.prototype, 'getPowerProfiles')
         const store = settingsStore()
@@ -62,8 +61,7 @@ describe('power profile refresh', () => {
         expect(store.powerProfileModes).toEqual({ balanced: 'mode-1' })
     })
 
-    /// Goal: when the load at startup failed, the mapping card must not show an empty mapping
-    /// over the one the daemon holds, since one edit would then save over the rest.
+    /// An empty mapping on screen would let one edit save over the one the daemon holds.
     it('loads the whole state when the first load failed', async () => {
         const getPowerProfiles = vi.spyOn(DaemonClient.prototype, 'getPowerProfiles')
         const store = settingsStore()
@@ -79,7 +77,6 @@ describe('power profile refresh', () => {
         expect(store.powerProfileActive).toBe('balanced')
         expect(store.powerProfileModes).toEqual({ balanced: 'mode-1' })
 
-        // From here on the refresh is back to the list alone.
         store.applySystemEvent({ kind: 'power_profile', value: 'power-saver', previous: null })
         getPowerProfiles.mockResolvedValueOnce(state(['balanced'], 'balanced', {}))
         await store.refreshAvailablePowerProfiles()
@@ -89,7 +86,6 @@ describe('power profile refresh', () => {
         expect(store.powerProfileModes).toEqual({ balanced: 'mode-1' })
     })
 
-    /// Goal: a failed request is not a system without profiles, so the list on screen stays.
     it('keeps the offered profiles on a failed fetch', async () => {
         const getPowerProfiles = vi.spyOn(DaemonClient.prototype, 'getPowerProfiles')
         const store = settingsStore()

@@ -24,7 +24,6 @@ use std::collections::HashMap;
 use std::ops::Not;
 use std::time::Duration;
 
-/// Get General `CoolerControl` settings
 pub async fn get_cc(
     State(AppState { setting_handle, .. }): State<AppState>,
 ) -> Result<Json<CoolerControlSettingsDto>, CCError> {
@@ -35,7 +34,6 @@ pub async fn get_cc(
         .map_err(handle_error)
 }
 
-/// Apply General `CoolerControl` settings
 pub async fn update_cc(
     State(AppState { setting_handle, .. }): State<AppState>,
     Json(cc_settings_request): Json<CoolerControlSettingsDto>,
@@ -46,7 +44,6 @@ pub async fn update_cc(
         .map_err(handle_error)
 }
 
-/// Get All `CoolerControl` settings that apply to a specific Device
 pub async fn get_all_cc_devices(
     State(AppState { setting_handle, .. }): State<AppState>,
 ) -> Result<Json<CoolerControlAllDeviceSettingsDto>, CCError> {
@@ -57,7 +54,6 @@ pub async fn get_all_cc_devices(
         .map_err(handle_error)
 }
 
-/// Get `CoolerControl` settings that apply to a specific Device
 pub async fn get_cc_device(
     Path(path): Path<DevicePath>,
     State(AppState { setting_handle, .. }): State<AppState>,
@@ -69,7 +65,6 @@ pub async fn get_cc_device(
         .map_err(handle_error)
 }
 
-/// Save `CoolerControl` settings that apply to a specific Device
 pub async fn update_cc_device(
     Path(path): Path<DevicePath>,
     State(AppState { setting_handle, .. }): State<AppState>,
@@ -81,7 +76,6 @@ pub async fn update_cc_device(
         .map_err(handle_error)
 }
 
-/// Returns the raw, sparse name-overrides document (`overrides.toml`).
 pub async fn get_overrides(
     State(AppState { setting_handle, .. }): State<AppState>,
 ) -> Result<Json<OverridesDocument>, CCError> {
@@ -92,7 +86,6 @@ pub async fn get_overrides(
         .map_err(handle_error)
 }
 
-/// Sets or removes the user-defined display name for a device.
 pub async fn update_device_overrides(
     Path(path): Path<DevicePath>,
     State(AppState { setting_handle, .. }): State<AppState>,
@@ -104,7 +97,6 @@ pub async fn update_device_overrides(
         .map_err(handle_error)
 }
 
-/// Sets or removes the user-defined display label for a channel.
 /// The channel does not have to be live; only the device must be known.
 pub async fn update_channel_overrides(
     Path(path): Path<ChannelOverridePath>,
@@ -117,14 +109,12 @@ pub async fn update_channel_overrides(
         .map_err(handle_error)
 }
 
-/// Retrieves the persisted UI Settings, if found.
 pub async fn get_ui(
     State(AppState { setting_handle, .. }): State<AppState>,
 ) -> Result<String, CCError> {
     setting_handle.get_ui().await.map_err(handle_error)
 }
 
-/// Persists the UI Settings, overriding anything previously saved
 pub async fn update_ui(
     State(AppState { setting_handle, .. }): State<AppState>,
     UiSettingsBody(ui_settings_request): UiSettingsBody,
@@ -264,7 +254,8 @@ impl CoolerControlSettingsDto {
                 .protocol_header
                 .as_deref()
                 .map_or(current.protocol_header, non_empty),
-            // config.toml only: the API neither shows nor changes it.
+            // config.toml only: it decides whose `X-Forwarded-For` names the client, which an
+            // access token must not choose.
             trusted_proxies: current.trusted_proxies,
             sensors_auto_detect: self
                 .sensors_auto_detect
@@ -285,7 +276,6 @@ fn clamped_startup_delay(delay_seconds: u16) -> Duration {
     Duration::from_secs(u64::from(delay_seconds.clamp(0, STARTUP_DELAY_SECONDS_MAX)))
 }
 
-/// Clamps and rounds to the nearest half-second.
 fn clamped_poll_rate(poll_rate: f64) -> f64 {
     (poll_rate.clamp(0.5, 5.0) * 2.).round() / 2.
 }
@@ -367,13 +357,11 @@ pub struct ChannelLabelOverrideRequest {
 mod tests {
     use super::*;
 
-    /// Builds a DTO with all fields set to None (partial update with no changes).
     fn empty_dto() -> CoolerControlSettingsDto {
         CoolerControlSettingsDto::all_none()
     }
 
     impl CoolerControlSettingsDto {
-        /// Returns a DTO with every field set to None.
         fn all_none() -> Self {
             Self {
                 apply_on_boot: None,
@@ -399,7 +387,6 @@ mod tests {
 
     #[test]
     fn merge_preserves_defaults_when_none() {
-        // When no fields are set in the DTO, merge must preserve all current values.
         let current = CoolerControlSettings {
             sensors_auto_detect: true,
             device_listener_enabled: true,
@@ -415,7 +402,6 @@ mod tests {
 
     #[test]
     fn merge_overrides_when_some() {
-        // When DTO fields are Some, merge must use the DTO values.
         let current = CoolerControlSettings {
             sensors_auto_detect: true,
             device_listener_enabled: true,
@@ -431,7 +417,6 @@ mod tests {
 
     #[test]
     fn merge_clamps_startup_delay_to_max() {
-        // The API boundary must accept the full documented range and clamp above it.
         let mut dto = empty_dto();
         dto.startup_delay = Some(STARTUP_DELAY_SECONDS_MAX);
         let merged = dto.merge(CoolerControlSettings::default());
@@ -448,9 +433,6 @@ mod tests {
         );
     }
 
-    /// Goal: a settings PATCH never touches trusted proxies, which live in config.toml only.
-    /// Method: a PATCH that sets other fields keeps the configured list, and the list is not
-    /// part of what the API reports.
     #[test]
     fn trusted_proxies_are_config_file_only() {
         let current = CoolerControlSettings {
@@ -464,10 +446,8 @@ mod tests {
         assert!(reported.get("trusted_proxies").is_none());
     }
 
-    /// Goal: a settings PATCH can neither read nor widen which origins reach the UI. Both
-    /// lists live in config.toml only, since this route also takes access tokens. Method:
-    /// a PATCH naming both keys parses, as any unknown key does, and changes neither, and
-    /// neither is part of what the API reports.
+    /// Both lists live in config.toml only, since this route also takes access tokens. A
+    /// PATCH naming them still parses, as any unknown key does.
     #[test]
     fn origins_and_frame_ancestors_are_config_file_only() {
         let current = CoolerControlSettings {
@@ -493,7 +473,6 @@ mod tests {
 
     #[test]
     fn from_settings_includes_all_fields() {
-        // The From conversion must include both new fields.
         let settings = CoolerControlSettings {
             sensors_auto_detect: true,
             device_listener_enabled: false,
@@ -504,8 +483,7 @@ mod tests {
         assert_eq!(dto.device_listener_enabled, Some(false));
     }
 
-    // Goal: a PATCH that omits debug_logging keeps the saved value in both states, and one
-    // that sets it replaces it, so saving an unrelated setting never flips debug logging.
+    // Saving an unrelated setting must never flip debug logging.
     #[test]
     fn merge_debug_logging_only_when_set() {
         for saved in [true, false] {
@@ -524,9 +502,6 @@ mod tests {
         }
     }
 
-    /// Goal: only a document a later Dashboard save can read is stored. Method: objects, with
-    /// or without a Dashboard list, pass; anything else, and a Dashboard list that is not a
-    /// list, is refused as the client's mistake.
     #[test]
     fn ui_settings_must_be_an_object_with_a_dashboard_list() {
         for accepted in ["{}", r#"{"theme":"dark"}"#, r#"{"dashboards":[]}"#] {

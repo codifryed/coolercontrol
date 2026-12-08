@@ -4,9 +4,8 @@
 -->
 
 <script setup lang="ts">
-// Explains why a channel cannot be driven, using only what the daemon measured
-// on this machine. Remedies live in the docs, never here, so this text can
-// never go stale against them or contradict the maintainers.
+// Only what the daemon measured on this machine. Remedies live in the docs,
+// never here, so this text cannot go stale against them or contradict them.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { UID } from '@/models/Device.ts'

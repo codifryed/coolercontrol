@@ -6,11 +6,8 @@ import type { ChannelInfo } from '@/models/ChannelInfo.ts'
 import { type Device, DeviceType, type UID } from '@/models/Device.ts'
 import { isFanChannel, type ChannelUnitOf } from '@/shell/channelUnit.ts'
 
-// Canonical page for a channel/sensor, entity-first: the same target no matter
-// which section links to it. Custom sensors edit under Devices; fan/pump
-// channels (speed_options) live on their Cooling page, which embeds the same
-// chart; everything else is a read-only sensor chart under Monitoring. That
-// includes a fan input in another unit, such as a flow meter.
+// Entity-first: one target per channel no matter which section links to it. Fan
+// channels go to Cooling, which embeds the same chart.
 export function channelRoute(
     devices: Iterable<Device>,
     deviceUID: UID,
@@ -30,12 +27,9 @@ export function channelRoute(
     return { name: 'monitoring-sensor', params: { deviceUID, channelName } }
 }
 
-// Target for a channel listed by the Monitoring section itself. Fans and custom
-// sensors stay on their full chart here instead of being thrown over to Cooling
-// or Devices, which keeps the section and its panel in step; DashboardView
-// carries the companion link to their control page. Everything else keeps the
-// canonical target. Shortcut surfaces (pinned rows, the Home panel) stay on
-// `channelRoute`.
+// For rows inside the Monitoring section: fans and custom sensors stay on their
+// chart so the section and its panel stay in step; DashboardView links to their
+// control page. Shortcut surfaces (pinned rows, the Home panel) use `channelRoute`.
 export function monitoringChannelRoute(
     devices: Iterable<Device>,
     deviceUID: UID,
@@ -55,10 +49,8 @@ export function monitoringChannelRoute(
     return channelRoute(devices, deviceUID, channelName, unitOf)
 }
 
-// Target for a controllable channel listed by its capability rather than by a
-// device lookup, as the Mode table lists them. Lighting and LCD channels are
-// controllable but have no sensor chart, so the canonical route would send them
-// to an empty Monitoring page; they get their own editor instead.
+// Lighting and LCD channels have no sensor chart, so the canonical route would
+// send them to an empty Monitoring page.
 export function controlChannelRoute(
     channelInfo: ChannelInfo,
     deviceUID: UID,

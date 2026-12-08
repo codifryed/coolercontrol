@@ -72,8 +72,7 @@ const onRowSelect = (alertUID: string) => {
     router.push({ name: 'monitoring-alert', params: { alertUID } })
 }
 
-// Card grid: alerts needing attention first, disabled last, then the
-// panel's menu order.
+// Stable sort: ties keep the panel's menu order.
 const sortedAlerts = computed(() => {
     const rank = (alert: Alert): number => {
         if (!alert.enabled) return 3
@@ -91,14 +90,13 @@ const sourceLabel = (source: ChannelSource): string =>
     sourceChannel(source)?.name ?? source.channel_name
 const sourceColor = (source: ChannelSource): string =>
     sourceChannel(source)?.color ?? 'rgb(var(--colors-text-color-secondary))'
-// Per-source state text color, parallel to channel_sources by index.
+// source_states is parallel to channel_sources by index.
 const sourceStateClass = (alert: Alert, index: number): string => {
     const state = alert.source_states[index]?.state
     if (state === AlertState.Active) return 'text-error'
     if (state === AlertState.Error) return 'text-warning'
     return ''
 }
-// An RPM source takes the unit its channel's label names.
 const valueSuffix = (source: ChannelSource): string => {
     switch (source.channel_metric) {
         case ChannelMetric.Duty:
@@ -127,8 +125,7 @@ const liveValue = (source: ChannelSource): string => {
             return values.temp ?? ''
     }
 }
-// Phrase the thresholds as the firing condition (the inverse of the OK
-// range); min is validated >= 0, so a 0 floor cannot fire and is omitted.
+// min is validated >= 0, so a 0 floor cannot fire and is omitted.
 const triggerText = (alert: Alert): string => {
     const unit = valueSuffix(alertSources(alert)[0])
     const max = groupDigits(alert.max)
@@ -144,7 +141,7 @@ const silencedUntilText = (alert: Alert): string =>
         hour: '2-digit',
         minute: '2-digit',
     })
-// Latest log entry per alert: the moment it entered its current state.
+// Logs record transitions: the latest is when the alert entered its current state.
 const lastLogTimes = computed(() => {
     const latest = new Map<string, string>()
     for (const log of settingsStore.alertLogs) {
@@ -266,8 +263,7 @@ const lastLogTimes = computed(() => {
                             <div
                                 class="mt-auto flex items-center gap-2 text-sm text-text-color-secondary"
                             >
-                                <!-- The latest state transition: when the alert entered its
-                                     current state. Meaningless while disabled (not evaluated). -->
+                                <!-- Disabled alerts are not evaluated, so their state time is stale. -->
                                 <span
                                     v-if="alert.enabled && lastLogTimes.get(alert.uid) != null"
                                     class="truncate"

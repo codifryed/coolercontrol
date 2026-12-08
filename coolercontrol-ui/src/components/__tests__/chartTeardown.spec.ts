@@ -1,20 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Guards against the TimeChart leak class: a component that constructs an observer or a
-// uPlot instance and never releases it. Observers are the retainer that matters. They keep
-// the observed element reachable, which keeps its listener closures, the chart instance and
-// the series arrays alive for the life of the page. TimeChart is remounted by chartKey on
-// every dashboard/device settings change, so each miss stranded ~6-12 MB permanently.
+// Observers keep the observed element reachable, which keeps its listener closures, the
+// chart instance and the series arrays alive for the life of the page. TimeChart is remounted
+// by chartKey on every dashboard/device settings change, so each miss stranded ~6-12 MB.
 //
-// Source-level rather than a mount test on purpose: TimeChart needs DeviceStore,
-// SettingsStore, ThemeColorsStore, i18n, an injected emitter and a real canvas, and those
-// stores cannot be constructed outside a component. A presence check costs nothing, has no
-// fixtures to rot, and does not depend on variable names surviving a refactor.
-//
-// Limits worth knowing: the rules below are per-file presence checks, so a file holding two
-// observers where only one is released still passes. They catch the gross case (constructed,
-// never released anywhere) rather than proving each instance is paired.
+// Source-level because TimeChart needs DeviceStore, SettingsStore, ThemeColorsStore, i18n, an
+// injected emitter and a real canvas, and those stores cannot be constructed outside a
+// component. The rules are per-file presence checks, so a file holding two observers where
+// only one is released still passes.
 
 import { describe, expect, it } from 'vitest'
 
@@ -29,8 +23,7 @@ interface Rule {
     releases: string
 }
 
-// No exceptions. Every offender found when this rule was written was fixed in the same
-// change, so a failure here is always a new leak, never pre-existing debt.
+// No exceptions: a failure here is always a new leak, never pre-existing debt.
 const RULES: Rule[] = [
     { constructs: 'new uPlot(', releases: '.destroy()' },
     { constructs: 'new IntersectionObserver(', releases: '.disconnect()' },
@@ -78,7 +71,6 @@ describe('chart and observer teardown', () => {
         expect(unmount, 'onUnmounted block not found').not.toBeNull()
         const body = unmount![1]
 
-        // Every retainer created in onMounted must be released here.
         for (const release of [
             'stopRaf()',
             'visibilityObserver?.disconnect()',
@@ -95,7 +87,7 @@ describe('chart and observer teardown', () => {
         )
         const source = entry![1]
         // A `const resizeObserver = new ResizeObserver(...)` inside onMounted is invisible
-        // to onUnmounted, which is exactly how the original leak happened.
+        // to onUnmounted: the original leak.
         expect(source).not.toMatch(/(const|let)\s+resizeObserver\s*=\s*new ResizeObserver/)
         expect(source).not.toMatch(
             /(const|let)\s+visibilityObserver\s*=\s*new IntersectionObserver/,

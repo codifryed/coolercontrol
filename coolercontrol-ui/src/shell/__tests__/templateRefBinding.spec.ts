@@ -1,11 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The channel pages hand their embedded profile editor back to
-// useChannelControl through a template ref, which is how Apply knows the editor
-// has unsaved changes. Binding that with `:ref="someRef"` silently does
-// nothing, and the failure is invisible: no error, no type error, just an Apply
-// button that never lights up. Both halves of that are pinned here.
+// Channel pages hand their profile editor to useChannelControl through a
+// template ref, which is how Apply sees unsaved edits. `:ref="someRef"` binds
+// nothing and fails without any error: Apply just never lights up.
 
 import { describe, expect, it } from 'vitest'
 import { parse, compileScript } from '@vue/compiler-sfc'
@@ -39,8 +37,7 @@ describe('template ref binding', () => {
         expect(compileTemplate(':ref="editorRef"')).toContain('ref: _unref(editorRef)')
     })
 
-    // The compiled form above is why: only a function survives the unwrap, so
-    // every dynamic binding in the app has to be one.
+    // Only a function survives the unwrap, so every dynamic binding has to be one.
     it('binds every dynamic template ref to a function', () => {
         const offences: string[] = []
         let found = 0

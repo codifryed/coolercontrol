@@ -85,8 +85,7 @@ const badgeColor = computed((): string => {
             return 'text-error'
     }
 })
-// Device health has no daemon-graded severity; it is presence-of-issues.
-// Mirror the card's warning-colored rows: green when clear, warning otherwise.
+// Device health has no daemon-graded severity, so the dot matches the card's warning rows.
 const healthDotColor = computed((): string =>
     healthRows.value.length === 0 ? 'text-success' : 'text-warning',
 )
@@ -111,7 +110,6 @@ const statusRows = computed((): Array<[string, string]> => [
     ],
 ])
 
-// Device health rows, ported from AppInfoView with new-shell route targets.
 interface HealthRow {
     key: string
     label: string
@@ -274,16 +272,9 @@ const capabilityDetail = (verdict: ChannelVerdict): string => {
     }
 }
 
-// The report is useful even when nothing is wrong, so its button is not gated
-// on there being findings.
-// Hoisted to shell level so the search palette can raise them from any page;
-// the buttons below set the same refs.
-
 const supportRows = computed((): Array<SupportRow> => {
     const rows: Array<SupportRow> = []
     for (const finding of actionableFindings(settingsStore.healthSystemFindings)) {
-        // Machine-scope, so there is no channel to route to. The docs page is
-        // the only useful destination.
         rows.push({
             key: `finding/${finding.kind}/${finding.chip_name ?? finding.driver ?? ''}`,
             label: finding.chip_name ?? finding.driver ?? t('views.appInfo.hardwareSupport'),
@@ -366,7 +357,6 @@ const shortcutClasses =
         </div>
 
         <div class="grid grid-cols-1 gap-4 pt-4 xl:grid-cols-2">
-            <!-- Daemon status -->
             <div :class="cardClasses">
                 <div class="flex flex-wrap items-center justify-between gap-2 pb-3">
                     <span class="text-lg font-medium text-text-color">
@@ -416,7 +406,6 @@ const shortcutClasses =
                 </div>
             </div>
 
-            <!-- Device health -->
             <div :class="cardClasses">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="flex items-center gap-2" :class="cardTitleClasses">
@@ -457,7 +446,6 @@ const shortcutClasses =
                 </div>
             </div>
 
-            <!-- Mode and alerts -->
             <div :class="cardClasses">
                 <span :class="cardTitleClasses">{{
                     t('layout.shell.homePage.modeAndAlerts')
@@ -484,8 +472,7 @@ const shortcutClasses =
                         :to="{ name: 'monitoring-alert', params: { alertUID: alert.uid } }"
                         :class="shortcutClasses"
                     >
-                        <!-- Shape encodes silenced, color keeps the live state: a
-                             ringing bell for firing, a red sleep bell for firing-but-muted. -->
+                        <!-- Shape encodes silenced; color keeps the live state. -->
                         <svg-icon
                             type="mdi"
                             :path="
@@ -506,7 +493,6 @@ const shortcutClasses =
                 </div>
             </div>
 
-            <!-- Shortcuts, grouped: tasks / learning / external resources -->
             <div :class="cardClasses">
                 <span :class="cardTitleClasses">{{ t('views.appInfo.helpfulLinks') }}</span>
                 <!-- auto-fit, not a viewport breakpoint: this card lives in a splitter
@@ -596,10 +582,7 @@ const shortcutClasses =
                 </div>
             </div>
 
-            <!-- Hardware support: permanent facts, deliberately its own card so a
-                 capability is never read as a fault waiting to clear. The rows
-                 are hidden when there is nothing to say, but the report stays
-                 reachable because it is what the mods will ask for. -->
+            <!-- The report stays reachable with no rows: it is what the mods will ask for. -->
             <div :class="cardClasses">
                 <div class="flex flex-wrap items-center justify-between gap-2 pb-3">
                     <span class="text-lg font-medium text-text-color">
@@ -645,7 +628,6 @@ const shortcutClasses =
                 </div>
             </div>
 
-            <!-- Stress tests -->
             <StressTestsCard />
         </div>
         <div class="pb-8" />

@@ -51,7 +51,6 @@ describe('thresholdAttributes', () => {
     })
 
     it('offers nothing in another unit', () => {
-        // A fan's rpm limits say nothing about its duty.
         expect(thresholdAttributes(fan, ChannelMetric.Duty)).toEqual([])
         expect(thresholdAttributes(fan, ChannelMetric.Temp)).toEqual([])
         expect(thresholdAttributes(temp, ChannelMetric.RPM)).toEqual([])

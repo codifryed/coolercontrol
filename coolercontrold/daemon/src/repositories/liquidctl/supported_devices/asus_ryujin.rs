@@ -11,7 +11,6 @@ use std::collections::HashMap;
 
 #[derive(Debug)]
 pub struct AsusRyujinSupport;
-// asus_ryujin.py
 
 #[deprecated(
     since = "2.2.1",
@@ -26,7 +25,6 @@ impl AsusRyujinSupport {
 
 impl DeviceSupport for AsusRyujinSupport {
     fn supported_driver(&self) -> BaseDriver {
-        // BaseDriver::AsusRyujin
         // This liquidctl driver currently doesn't support reading from the hwmon driver,
         // and so has problems when used in conjunction with that driver. The hwmon driver also
         // offers feature-parity, and the workarounds needed in CC for control are non-intuitive.

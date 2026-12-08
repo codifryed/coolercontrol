@@ -1,4 +1,3 @@
-# CoolerControl Makefile
 .DEFAULT_GOAL := build
 
 .PHONY: build dist dev dev-run offline test check ci-test clean install uninstall
@@ -12,7 +11,7 @@ build: dist
 dev:
 	@npm run dev
 
-# fast inner loop: vite build only, no type-check. The daemon's sync-app takes dist/
+# Skips type-check for a fast inner loop; the daemon's sync-app takes dist/
 dev-run:
 	@npm ci --prefer-offline
 	@npm run build-only
@@ -24,7 +23,7 @@ test: build
 	@npm run test:unit
 	@npm run check-browser-floor
 
-# one-shot type-check + unit tests, no build, used by the root pr-check gate
+# Used by the root pr-check gate.
 check:
 	@test -d node_modules || npm ci --prefer-offline
 	@npm run type-check
@@ -38,7 +37,5 @@ clean:
 	@-$(RM) -rf dist
 
 install:
-	#@$(MAKE) -C src-tauri $@
 
 uninstall:
-	#@$(MAKE) -C src-tauri $@

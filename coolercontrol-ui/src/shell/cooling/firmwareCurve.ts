@@ -6,8 +6,6 @@ import { type Profile, ProfileType } from '@/models/Profile.ts'
 import type { UID } from '@/models/Device.ts'
 
 /**
- * Whether the firmware could take over this channel for the given profile.
- *
  * The device can only run the curve itself when it is a plain Graph profile
  * reading a temp on that same device: a Mix profile, or one sourcing another
  * device's sensor, has to be computed by the daemon. AMD RDNA GPUs narrow it

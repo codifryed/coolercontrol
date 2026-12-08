@@ -13,7 +13,6 @@ const entities = [
 ]
 
 describe('libraryOptionGroups', () => {
-    // Someone with no folders must see exactly the flat list they saw before.
     it('is one unlabelled group without folders', () => {
         expect(libraryOptionGroups([], 'profiles', entities, [], 'New Folder')).toEqual([
             {
@@ -28,8 +27,8 @@ describe('libraryOptionGroups', () => {
         ])
     })
 
-    // The whole point: the picker reads top to bottom exactly like the panel,
-    // so a folder does not shunt the loose profiles above or below it.
+    // The picker reads top to bottom exactly like the panel, so a folder does
+    // not shunt the loose profiles above or below it.
     it('keeps the panel order, folders in place', () => {
         const menuOrder: MenuOrderIds[] = [
             { id: 'profiles', children: ['a', 'pf:1', 'c'] },

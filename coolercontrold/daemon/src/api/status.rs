@@ -15,8 +15,6 @@ use crate::api::{AppState, CCError};
 use crate::device::{DeviceType, StatusSnapshot, UID};
 use crate::Device;
 
-/// Returns the status of all devices with the selected filters from the request body
-/// This endpoint has the most options available.
 pub async fn retrieve(
     State(AppState { status_handle, .. }): State<AppState>,
     Json(status_request): Json<StatusRequest>,
@@ -131,7 +129,6 @@ pub struct DeviceChannelStatusDto {
     pub status_history: StatusSnapshot,
 }
 
-/// Serde deserialization decorator to map empty Strings to None,
 fn empty_string_as_none<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,

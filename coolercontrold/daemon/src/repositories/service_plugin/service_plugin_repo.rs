@@ -84,12 +84,10 @@ pub struct ServicePluginRepo {
     /// whose manifest gained a service since. `services` knows neither.
     runtime_plugins: Rc<RefCell<Vec<ServiceManifest>>>,
     devices: HashMap<DeviceUID, (DeviceLock, Rc<DeviceServiceConnection>)>,
-    /// Registry the channel verdicts are published to.
     hardware_support: Option<Rc<HardwareSupportController>>,
     preloaded_statuses: RefCell<HashMap<DeviceUID, PreloadData>>,
     failsafe_statuses: RefCell<HashMap<DeviceUID, FailsafeStatusData>>,
     disabled_channels: HashMap<DeviceUID, HashSet<String>>,
-    /// Cached per-device command delay in milliseconds. Loaded at startup from config.
     device_delays: HashMap<DeviceUID, u16>,
     /// Cancelled by `abort_pending`, so a call to a silent plugin cannot hold the main loop's
     /// scope open: no repository shuts down until that scope ends.
@@ -109,7 +107,6 @@ struct PreloadData {
 }
 
 impl PreloadData {
-    /// Writes every cached value into `writer`'s entry.
     fn write_to(&self, writer: &mut StatusWriter<'_>) {
         writer.write_all(&self.temps, &self.channels);
     }
@@ -127,7 +124,6 @@ fn record_write_time<T, E>(
     }
 }
 
-/// Replace-or-append a fresh channel reading into the upsert cache.
 fn upsert_channel(channels: &mut Vec<ChannelStatus>, fresh: ChannelStatus) {
     if let Some(entry) = channels.iter_mut().find(|c| c.name == fresh.name) {
         *entry = fresh;
@@ -136,7 +132,6 @@ fn upsert_channel(channels: &mut Vec<ChannelStatus>, fresh: ChannelStatus) {
     }
 }
 
-/// Mirror of `upsert_channel` for temps.
 fn upsert_temp(temps: &mut Vec<TempStatus>, fresh: TempStatus) {
     if let Some(entry) = temps.iter_mut().find(|t| t.name == fresh.name) {
         *entry = fresh;
@@ -145,9 +140,8 @@ fn upsert_temp(temps: &mut Vec<TempStatus>, fresh: TempStatus) {
     }
 }
 
-/// Emits the one-shot logs at the per-channel failsafe engage / recover edges.
-/// `device_name` is called only for a transition: formatting the name allocates, and most ticks
-/// have none.
+/// `device_name` is called only for a transition: formatting the name allocates, and most
+/// ticks have none.
 fn log_failsafe_transition(
     device_name: impl Fn() -> String,
     newly_failsafing: bool,
@@ -169,13 +163,11 @@ fn log_failsafe_transition(
     }
 }
 
-/// Builds the failsafe seed for a device from its full declared sensor set.
-///
 /// The Monitoring panel lists sensors from `info`, and a plugin may declare a
 /// sensor in `info` yet omit it from a status read, so seeding from the initial
-/// read alone (as this repo once did) leaves such sensors unprotected. Here the
-/// real initial readings win for field shape, and every remaining `info` temp
-/// and value channel is filled with a stub so all of them get a failsafe entry.
+/// read alone leaves such sensors unprotected. The real initial readings win for
+/// field shape, and every remaining `info` temp and value channel is filled with
+/// a stub so all of them get a failsafe entry.
 ///
 /// Lighting and LCD channels carry no readable metric and are excluded, matching
 /// what the panel monitors. A value channel's metric shape (rpm/duty/freq/watts)
@@ -240,8 +232,7 @@ impl ServicePluginRepo {
         })
     }
 
-    /// Attaches the hardware-support registry. `None` in tests, which simply
-    /// skips publishing.
+    /// `None` in tests, which simply skips publishing.
     #[must_use]
     pub fn with_hardware_support(
         mut self,
@@ -251,9 +242,8 @@ impl ServicePluginRepo {
         self
     }
 
-    /// Publishes whether each channel can be driven. This repository has no
-    /// sysfs-level evidence, so the verdict carries none: an unexplained
-    /// "not controllable" is honest, invented measurements are not.
+    /// This repository has no sysfs-level evidence, so the verdict carries none: an
+    /// unexplained "not controllable" is honest, invented measurements are not.
     fn publish_channel_drivability(&self) {
         let Some(hardware_support) = self.hardware_support.as_ref() else {
             return;
@@ -283,8 +273,7 @@ impl ServicePluginRepo {
         }
     }
 
-    /// Log form of a device name with the user override applied; the UID
-    /// stands in when the device is not (yet) registered.
+    /// The UID stands in when the device is not (yet) registered.
     fn log_device_name(&self, device_uid: &UID) -> String {
         let raw_name = self.devices.get(device_uid).map_or_else(
             || device_uid.clone(),
@@ -305,13 +294,9 @@ impl ServicePluginRepo {
         Self::find_service_manifests_in(paths::plugins_dir()).await
     }
 
-    /// Every manifest under `plugins_dir` that reads, parses and validates.
-    ///
-    /// A plugin that fails any of those is logged with its path and the reason, and then
-    /// skipped. One bad manifest must never keep the others from loading: plugins are
-    /// independent of each other, and the daemon's own fan control depends on none of
-    /// them. The directory is a parameter so this rule can be tested without touching the
-    /// real plugins directory.
+    /// A plugin whose manifest fails to read, parse or validate is logged and skipped. One
+    /// bad manifest must never keep the others from loading: plugins are independent of
+    /// each other, and the daemon's own fan control depends on none of them.
     pub async fn find_service_manifests_in(
         plugins_dir: &Path,
     ) -> HashMap<ServiceId, ServiceManifest> {
@@ -336,7 +321,6 @@ impl ServicePluginRepo {
             ));
             return (services, problems);
         };
-        // cycle through subdirectories looking for a manifest.toml file
         for entry in dir_entries {
             let Ok(dir_entry) = entry else {
                 continue;
@@ -368,8 +352,6 @@ impl ServicePluginRepo {
         (services, problems)
     }
 
-    /// The manifest in one plugin folder, or why it cannot be used.
-    ///
     /// Each error names the file and keeps its cause: a permission problem, a syntax error
     /// with its line and column, and a rejected value all need different fixes.
     pub async fn read_manifest(plugin_dir: &Path) -> Result<ServiceManifest> {
@@ -391,9 +373,6 @@ impl ServicePluginRepo {
         })
     }
 
-    /// The service definition for a plugin, or `None` when its manifest names no
-    /// executable and there is therefore nothing to manage.
-    ///
     /// Shared so that a plugin enabled while the daemon runs is installed exactly as one
     /// installed at startup. Building this in two places is how the two drift apart.
     pub fn service_definition(
@@ -468,7 +447,7 @@ impl ServicePluginRepo {
                 services
                     .borrow_mut()
                     .insert(service_id, (None, service_manifest));
-                return; // Integration service startup queued, no other action required
+                return;
             }
             ServiceType::Device => {
                 if service_manifest.is_managed() {
@@ -558,8 +537,8 @@ impl ServicePluginRepo {
         }
     }
 
-    /// Checks the service's health, then lists and registers its devices. None when the
-    /// service is unusable; the caller removes a managed one so it cannot outlive the daemon.
+    /// None when the service is unusable; the caller removes a managed one so it cannot outlive
+    /// the daemon.
     async fn register_device_service(
         service_id: &ServiceId,
         client: DeviceServiceClientHandle,
@@ -654,8 +633,7 @@ impl ServicePluginRepo {
         None
     }
 
-    /// Starts an integration service in a detached task.
-    /// This is used to start integration services after the daemon's API is up.
+    /// Detached, since integration services start only after the daemon's API is up.
     fn start_integration_service(
         service_id: &ServiceId,
         service_manager: &Manager,
@@ -665,8 +643,6 @@ impl ServicePluginRepo {
         let service_manager = service_manager.clone();
         crate::rt::spawn(async move {
             tokio::select! {
-                // The api_up_token will be canceld once the daemon's API is up, making sure
-                // that integration services connect at the proper time.
                 () = sleep(Duration::from_secs(TIMEOUT_API_UP_SECONDS)) => warn!("Timeout waiting for the daemon's API to come up. Will start integration services anyway."),
                 () = api_up_token.cancelled() => info!("API startup complete, starting integration service: {service_id}"),
             }
@@ -706,6 +682,8 @@ impl ServicePluginRepo {
         });
     }
 
+    // `devices` is local to initialization: the service scope that inserts into it has finished,
+    // and removals wait for `devices_to_remove`, so no `borrow_mut` can overlap this borrow.
     #[allow(clippy::await_holding_refcell_ref)]
     async fn init_devices_concurrently(
         &self,
@@ -715,7 +693,6 @@ impl ServicePluginRepo {
         failsafe_statuses: &Rc<RefCell<HashMap<DeviceUID, FailsafeStatusData>>>,
         poll_rate: f64,
     ) {
-        // This is ok for initialization:
         let devices_lock = devices.borrow();
         moro_local::async_scope!(|device_init_scope| {
             for (device_uid, (device, service)) in devices_lock.iter() {
@@ -750,7 +727,6 @@ impl ServicePluginRepo {
         .await;
     }
 
-    /// Used to concurrently initialize device data for a single device
     async fn init_single_device(
         device_uid: &DeviceUID,
         device: &DeviceLock,
@@ -787,7 +763,6 @@ impl ServicePluginRepo {
             && channel_statuses.is_empty()
             && temp_statuses.is_empty()
         {
-            // If no fan, temp, lighting, or lcd channels, then no need to bother connecting and polling
             debug!(
                 "Device {device_uid} from Service {} has no channels or temps. Skipping.",
                 service.id
@@ -811,9 +786,8 @@ impl ServicePluginRepo {
                 .retain(|name, _info| disabled_channels.contains(name).not());
         }
 
-        // Seed failsafes from the full declared sensor set (info), not just the
-        // sensors this initial read returned, so a plugin sensor missing from a
-        // later poll still resolves to a failsafe value instead of vanishing.
+        // Seeded from the full declared sensor set (info), so a plugin sensor missing from
+        // a later poll still resolves to a failsafe value instead of vanishing.
         let (seed_channels, seed_temps) =
             synthesize_failsafe_seed(&device.borrow().info, &channel_statuses, &temp_statuses);
         let (channel_failsafes, temp_failsafes) =
@@ -840,10 +814,9 @@ impl ServicePluginRepo {
             .initialize_status_history_with(status, poll_rate);
     }
 
-    /// Records a whole-device read failure: marks nothing fresh this tick and
-    /// advances the per-channel staleness path so every sensor moves toward its
-    /// failsafe. The preload cache is left intact, so last-known-good values are
-    /// served during the grace window before the threshold.
+    /// A whole-device read failure marks nothing fresh, so every sensor moves toward its
+    /// failsafe. The preload cache is left intact, so last-known-good values are served
+    /// during the grace window before the threshold.
     fn note_status_failure(&self, device_uid: &DeviceUID) {
         let mut failsafe_lock = self.failsafe_statuses.borrow_mut();
         let Some(fsd) = failsafe_lock.get_mut(device_uid) else {
@@ -930,10 +903,8 @@ impl ServicePluginRepo {
         apply_device_command_delay(delay).await;
     }
 
-    /// Folds a successful read into the upsert cache and advances per-channel
-    /// staleness: fresh sensors reset and refresh their cached value, sensors
-    /// missing from this read tick toward their failsafe. Holds no borrow
-    /// across an await.
+    /// Fresh sensors reset and refresh their cached value; sensors missing from this read
+    /// tick toward their failsafe.
     fn record_fresh_statuses(
         &self,
         device_uid: &DeviceUID,
@@ -991,7 +962,6 @@ impl ServicePluginRepo {
         self.service_manager.is_open_rc()
     }
 
-    /// Returns a clone of the service manager for use by the plugin controller.
     pub fn service_manager(&self) -> Manager {
         self.service_manager.clone()
     }
@@ -1000,7 +970,6 @@ impl ServicePluginRepo {
         Rc::clone(&self.runtime_plugins)
     }
 
-    /// Returns a copy of the plugins information, used by the plugin controller.
     pub fn get_plugins(&self) -> HashMap<ServiceId, ServiceManifest> {
         let mut plugins = HashMap::new();
         for (service_id, (_, service_manifest)) in &self.services {
@@ -1099,7 +1068,6 @@ impl Repository for ServicePluginRepo {
         self.failsafe_statuses = Rc::into_inner(failsafe_statuses)
             .expect("All failsafe_statuses references should be gone");
         if let Ok(cc_device_settings) = self.config.get_all_cc_devices_settings() {
-            // get_all_cc_device_settings only returns devices that have settings
             for (device_uid, cc_device_settings) in cc_device_settings {
                 self.disabled_channels.insert(
                     device_uid,
@@ -1646,9 +1614,8 @@ mod tests {
             (repo, device_uid, requests)
         }
 
-        // Goal: a status that never lands must not hold the main loop's scope. That scope ends
-        // before any repository shuts down, so a stuck preload costs the fans their reset, not
-        // only the plugin its notice. Method: leave a preload in flight, abort, poll it again.
+        // The main loop's scope ends before any repository shuts down, so a stuck preload
+        // costs the fans their reset, not only the plugin its notice.
         #[test]
         fn abort_pending_ends_a_preload_in_flight() {
             crate::rt::test_runtime(async {
@@ -1663,9 +1630,8 @@ mod tests {
             });
         }
 
-        // Goal: the same for the other plugin call the main loop's scope runs, the duty writes
-        // the engine spawns into it. A stop is no failure of the write, which would warn the
-        // user. Method: as above, and the write must end without an error.
+        // The engine spawns duty writes into the main loop's scope too. A stop is no failure
+        // of the write, which would warn the user.
         #[test]
         fn abort_pending_ends_a_duty_write_in_flight() {
             crate::rt::test_runtime(async {
@@ -1680,8 +1646,6 @@ mod tests {
             });
         }
 
-        // Goal: the negative space. Only the abort reads as nothing to report: an error from the
-        // plugin itself still reaches the engine. Method: answer the write with an error.
         #[test]
         fn a_plugin_error_on_a_duty_write_is_still_an_error() {
             crate::rt::test_runtime(async {
@@ -1706,8 +1670,6 @@ mod tests {
             device_lock.borrow().write_time.stats_ms().count
         }
 
-        // Goal: a duty write the plugin answered is timed, so a slow plugin or network shows
-        // in the stats. Method: answer the write with success and count the recorded writes.
         #[test]
         fn an_answered_duty_write_is_timed() {
             crate::rt::test_runtime(async {
@@ -1727,9 +1689,8 @@ mod tests {
             });
         }
 
-        // Goal: the negative space. The abort comes before the LCD shutdown images and the
-        // repository's shutdown, and neither may be cut off by it. Method: abort first, then
-        // start both and require their requests to reach the plugin.
+        // The abort comes before the LCD shutdown images and the repository's shutdown, and
+        // neither may be cut off by it.
         #[test]
         fn abort_pending_leaves_the_calls_of_the_stop_alone() {
             crate::rt::test_runtime(async {
@@ -1753,10 +1714,9 @@ mod tests {
             });
         }
 
-        // Goal: a silent plugin's shutdown image costs the stop the budget, not the full call
-        // deadline. Method: abort, shorten the deadline, then race the call against a timer on
-        // that same deadline, with the call polled first. Both are due when the task wakes, so
-        // this holds however late it wakes, and a call that outlives the deadline loses.
+        // The call races a timer on the same deadline, with the call polled first. Both are
+        // due when the task wakes, so this holds however late it wakes, and a call that
+        // outlives the deadline loses.
         #[test]
         fn an_lcd_call_after_the_abort_ends_at_the_deadline() {
             crate::rt::test_runtime(async {
@@ -1777,10 +1737,8 @@ mod tests {
             });
         }
 
-        // Goal: time the stop spends elsewhere, such as on another repository's images, is not
-        // charged to the plugins, while they still share one clock. Method: abort, let more than
-        // the budget pass, then require the first call to send its request and to set the
-        // deadline, and a second call to keep that deadline.
+        // Time the stop spends elsewhere, such as on another repository's images, is not
+        // charged to the plugins, while they still share one clock.
         #[test]
         fn the_first_lcd_call_after_the_abort_starts_the_budget() {
             crate::rt::test_runtime(async {
@@ -1803,9 +1761,7 @@ mod tests {
             });
         }
 
-        // Goal: the budget is shared. Once it is spent, further silent channels add nothing.
-        // Method: put the deadline in the past, then require the call to fail on its first poll
-        // without sending anything.
+        // The budget is shared: once it is spent, further silent channels add nothing.
         #[test]
         fn an_lcd_call_past_the_deadline_returns_at_once() {
             crate::rt::test_runtime(async {
@@ -1822,10 +1778,8 @@ mod tests {
             });
         }
 
-        // Goal: an LCD update the engine spawned into the main loop's scope cannot hold that
-        // scope past the budget, while before the abort it keeps waiting. A stop is no failure of
-        // the update, which would warn the user. Method: leave a call in flight, abort, shorten
-        // the deadline, race it as above, and the call must end without an error.
+        // Before the abort the call keeps waiting. A stop is no failure of the update, which
+        // would warn the user.
         #[test]
         fn an_lcd_call_in_flight_at_the_abort_ends_at_the_deadline() {
             crate::rt::test_runtime(async {
@@ -1849,9 +1803,6 @@ mod tests {
             });
         }
 
-        // Goal: the negative space. Only the budget reads as nothing to report: an error from
-        // the plugin itself still reaches the engine after the abort. Method: leave a call in
-        // flight, abort, and answer it with an error.
         #[test]
         fn a_plugin_error_on_an_lcd_call_in_flight_at_the_abort_is_still_an_error() {
             crate::rt::test_runtime(async {
@@ -1883,9 +1834,6 @@ mod tests {
         use std::cell::RefCell;
         use std::collections::HashMap;
 
-        // Goal: a healthy service whose device listing fails is not registered, so the caller
-        // removes it instead of leaving its process running unregistered. Method: answer health
-        // with Ok and the listing with an error.
         #[test]
         fn a_failed_device_listing_does_not_register_the_service() {
             crate::rt::test_runtime(async {
@@ -1923,10 +1871,7 @@ mod tests {
         }
     }
 
-    /// Goal: a tick with no failsafe transition never formats the device's name, since every
-    /// tick passes through here and the name allocates, while each transition still names it.
-    /// Method: with info logs enabled, report a tick with neither transition, then one with
-    /// each, through a name builder that counts its calls.
+    /// Info logs are enabled so both transition lines format the name.
     #[test]
     #[serial_test::serial]
     fn a_device_is_named_only_on_a_failsafe_transition() {
@@ -1952,9 +1897,7 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn writing_the_preloaded_status_allocates_nothing_once_warm() {
-        // Goal: the update pass writes the cached values into the history in place, stamped
-        // with the tick's timestamp. Method: one tick warms the stats, then count the
-        // allocations of the next.
+        // One tick warms the stats before the allocations of the next are counted.
         use crate::device::{Device, DeviceType};
         let data = super::PreloadData {
             channels: vec![fan("fan1", 1100, 45.0)],
@@ -2010,9 +1953,6 @@ mod tests {
         }
     }
 
-    // Goal: an info temp the initial read omitted must still get a seed entry so
-    // it is protected. Method: seed with a read that lacks "temp_missing" and
-    // assert the synthesized seed contains it while preserving the read temp.
     #[test]
     fn synthesize_seed_covers_info_temps_missing_from_read() {
         let info = device_info_with(vec![], vec!["temp_present", "temp_missing"]);
@@ -2021,15 +1961,13 @@ mod tests {
         let names: Vec<&str> = temps.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"temp_present"));
         assert!(names.contains(&"temp_missing"));
-        assert_eq!(temps.len(), 2); // the present temp is not duplicated
+        assert_eq!(temps.len(), 2);
         let present = temps.iter().find(|t| t.name == "temp_present").unwrap();
-        assert_eq!(present.temp, 42.0); // real reading preserved for shape
+        assert_eq!(present.temp, 42.0);
     }
 
-    // Goal: the end-to-end bug scenario. A plugin temp declared in info but never
-    // read once blanked Dashboards because it had no failsafe. Method: feed the
-    // synthesized seed into create_failsafe_data and assert the missing temp gets
-    // the critical failsafe value.
+    // A plugin temp declared in info but never read blanked Dashboards when it had no
+    // failsafe.
     #[test]
     fn info_only_temp_gets_critical_failsafe_value() {
         let info = device_info_with(vec![], vec!["temp_missing"]);
@@ -2042,10 +1980,6 @@ mod tests {
         assert_eq!(failsafe_value.temp, MISSING_TEMP_FAILSAFE);
     }
 
-    // Goal: value channels (Speed, InfoOnly) missing from the read seed a
-    // name-only stub, while Lighting/Lcd channels carry no metric and are
-    // excluded, matching what the panel monitors. Method: one channel of each
-    // kind, none present in the read.
     #[test]
     fn synthesize_seed_channels_by_kind() {
         let info = device_info_with(
@@ -2067,17 +2001,14 @@ mod tests {
         let names: Vec<&str> = channels.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"fan"));
         assert!(names.contains(&"power"));
-        assert!(names.contains(&"rgb").not()); // lighting excluded
-        assert!(names.contains(&"screen").not()); // lcd excluded
-                                                  // Stubs carry no metric shape; it is only known from a real read.
+        assert!(names.contains(&"rgb").not());
+        assert!(names.contains(&"screen").not());
+        // Stubs carry no metric shape; it is only known from a real read.
         let fan_stub = channels.iter().find(|c| c.name == "fan").unwrap();
         assert!(fan_stub.rpm.is_none());
         assert!(fan_stub.duty.is_none());
     }
 
-    // Goal: a real reading present in the initial read keeps its shape and is not
-    // shadowed or duplicated by an info stub. Method: read reports "fan" with
-    // rpm/duty; info also declares it as a Speed channel.
     #[test]
     fn synthesize_seed_prefers_real_reading_shape() {
         let info = device_info_with(
@@ -2086,13 +2017,11 @@ mod tests {
         );
         let read = vec![fan("fan", 1200, 55.0)];
         let (channels, _temps) = synthesize_failsafe_seed(&info, &read, &[]);
-        assert_eq!(channels.len(), 1); // not duplicated by the info stub
+        assert_eq!(channels.len(), 1);
         assert_eq!(channels[0].rpm, Some(1200));
         assert_eq!(channels[0].duty, Some(55.0));
     }
 
-    // Goal: the upsert cache replaces an existing sensor in place (last-known-good
-    // maintained) and appends a new one, never growing on a repeated name.
     #[test]
     fn upsert_replaces_then_appends() {
         let mut channels = vec![fan("fan", 1000, 40.0)];
@@ -2110,8 +2039,6 @@ mod tests {
         assert_eq!(temps.len(), 2);
     }
 
-    /// Writes a plugin directory holding `manifest`, or no manifest file at all when
-    /// `manifest` is `None`.
     fn write_plugin(plugins_dir: &Path, dir_name: &str, manifest: Option<&str>) {
         let dir = plugins_dir.join(dir_name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2120,10 +2047,7 @@ mod tests {
         }
     }
 
-    /// Goal: one unusable manifest must not cost the others. Plugins are independent, and
-    /// the daemon's fan control needs none of them, so the rule is to log the reason and
-    /// carry on to the next directory. Every kind of failure is represented here, because
-    /// each one takes a different branch: unreadable, bad TOML syntax, and each class of
+    /// Each kind of failure takes a different branch: bad TOML syntax, and each class of
     /// validation error.
     #[test]
     fn a_bad_manifest_does_not_stop_the_others_loading() {
@@ -2192,9 +2116,7 @@ mod tests {
         });
     }
 
-    /// Goal: a duplicate id is skipped rather than silently replacing the first plugin,
-    /// and it does not abort the scan either. Which of the two wins depends on directory
-    /// order, so only the count is asserted.
+    /// Which of the two wins depends on directory order, so only the count is asserted.
     #[test]
     fn a_duplicate_id_keeps_exactly_one_plugin() {
         crate::rt::test_runtime(async {
@@ -2213,7 +2135,6 @@ mod tests {
         });
     }
 
-    /// Goal: an empty plugins directory is normal, not an error, and yields nothing.
     #[test]
     fn an_empty_plugins_directory_yields_no_plugins() {
         crate::rt::test_runtime(async {

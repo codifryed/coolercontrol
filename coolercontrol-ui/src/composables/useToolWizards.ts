@@ -1,11 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Bridge for opening the calibration and generate (auto-create profiles)
-// wizards from new-shell code without a direct PrimeVue import there. These
-// replace the dangling 'calibrate-fans' / 'profile-generate' emitter events
-// whose listeners died with the old shell.
-
 import { defineAsyncComponent } from 'vue'
 import { useDialog } from '@/shell/dialog'
 import { useI18n } from 'vue-i18n'
@@ -44,8 +39,7 @@ export function useToolWizards() {
             data: { preselect },
         })
     }
-    // A single-channel preselect scopes the wizard to just that fan; omitted =
-    // all controllable fans (whole-system).
+    // Without a preselect the wizard covers every controllable fan.
     const openGenerateWizard = (preselect?: CalibrationPreselect): void => {
         dialog.open(generateWizard, {
             props: {

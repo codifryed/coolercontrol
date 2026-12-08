@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Calibration curve types and the pure RPM<->duty math. A `Calibration`
-//! holds two sample arrays (up + down), a kick window, derived scalars,
-//! and a `Smooth`/`Stepped` classification. Smooth maps; stepped returns
-//! `None` so the dispatcher passes through.
+//! Smooth curves map; stepped ones return `None` so the dispatcher passes
+//! through.
 
 use crate::device::{Duty, SpeedOptions, RPM};
 use chrono::{DateTime, Local};
@@ -184,14 +182,12 @@ pub struct MappedDuty {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DispatchPlan {
     pub mapped: MappedDuty,
-    /// How long an Off->Kicking write holds the kick duty.
     pub kick_duration_ms: u32,
     /// Whether that kick steps down to sustain or drops in one write.
     pub walk_after_kick: bool,
 }
 
 impl Calibration {
-    /// Maps true-duty to (kick, sustain). `None` for stepped channels.
     pub fn true_to_device(&self, true_duty: Duty) -> Option<MappedDuty> {
         if self.curve_kind == CurveKind::Stepped {
             return None;
@@ -199,8 +195,6 @@ impl Calibration {
         Some(self.true_to_device_smooth(true_duty))
     }
 
-    /// The forward map together with the resolved kick settings, for the
-    /// dispatcher. `None` for stepped channels.
     pub fn dispatch_plan(&self, true_duty: Duty) -> Option<DispatchPlan> {
         let mapped = self.true_to_device(true_duty)?;
         Some(DispatchPlan {
@@ -210,35 +204,23 @@ impl Calibration {
         })
     }
 
-    /// Resolved kick-boost decision. Honors `kick_boost_override` when
-    /// set; otherwise falls through to `needs_kick_boost`.
     pub fn kick_boost_active(&self) -> bool {
         self.kick_boost_override
             .unwrap_or_else(|| self.needs_kick_boost())
     }
 
-    /// Kick-write duration that the dispatcher should use. Honors
-    /// `kick_duration_override_ms` when set; otherwise falls through to
-    /// the calibrated `kick_duration_ms`.
     pub fn kick_duration_ms_effective(&self) -> u32 {
         self.kick_duration_override_ms
             .unwrap_or(self.kick_duration_ms)
     }
 
-    /// Resolved walk-down decision. `None` defaults to true so the walk
-    /// runs unless the user has explicitly opted out. Consumed by the
-    /// dispatcher to choose between `complete_kick_with_walk` and the
-    /// abrupt `complete_kick`.
     pub fn walk_after_kick_enabled(&self) -> bool {
         self.walk_after_kick_override.unwrap_or(true)
     }
 
-    /// Up-curve has non-monotonic RPM samples above `min_start_duty`
-    /// (cold-start oscillation in the low-duty zone). Healthy fans show
-    /// monotonic RPM growth from `min_start_duty` and don't need the
-    /// dispatcher to inflate the kick; firmware-oscillating fans drop
-    /// by more than jitter between adjacent samples and benefit from
-    /// the boost.
+    /// Healthy fans grow monotonically from `min_start_duty` and need no
+    /// inflated kick; firmware-oscillating fans drop by more than jitter
+    /// between adjacent up-curve samples and benefit from the boost.
     fn needs_kick_boost(&self) -> bool {
         let above = curve_above(&self.up_curve, self.min_start_duty);
         let jitter = jitter_threshold(self.rpm_max);
@@ -247,7 +229,6 @@ impl Calibration {
             .any(|pair| pair[1].rpm + jitter < pair[0].rpm)
     }
 
-    /// Maps measured RPM back to true-duty. `None` for stepped channels.
     pub fn rpm_to_true_duty(&self, rpm: RPM) -> Option<Duty> {
         if self.curve_kind == CurveKind::Stepped {
             return None;
@@ -255,12 +236,9 @@ impl Calibration {
         Some(self.rpm_to_true_duty_smooth(rpm))
     }
 
-    /// Whether the forward map of `true_duty` would land on `device_duty`.
-    /// The status augmenter calls this with the last-commanded true-duty
-    /// against the device's read-back duty: a true answer means the
-    /// hardware is still showing what we commanded, so the augmenter can
-    /// display the commanded value exactly instead of the midpoint
-    /// approximation. False for stepped channels (no forward map).
+    /// True means the hardware still shows what was commanded, so the status
+    /// augmenter can display the commanded value exactly instead of the
+    /// midpoint approximation.
     pub fn preimage_contains_true_duty(&self, device_duty: Duty, true_duty: Duty) -> bool {
         if self.curve_kind == CurveKind::Stepped {
             return false;
@@ -292,11 +270,10 @@ impl Calibration {
         target_rpm >= rpm_low && target_rpm < rpm_high
     }
 
-    /// Stable inverse: device-duty maps to the midpoint of its rpm preimage
-    /// on the down-curve, then back to true-duty via round-to-nearest.
-    /// Centering on the midpoint is slope-aware, so the round trip lands
-    /// on the commanded integer true-duty regardless of curve slope.
-    /// `None` for stepped channels.
+    /// Device-duty maps to the midpoint of its rpm preimage on the down-curve,
+    /// then back to true-duty via round-to-nearest. Centering on the midpoint
+    /// is slope-aware, so the round trip lands on the commanded integer
+    /// true-duty regardless of curve slope.
     pub fn device_to_true_duty(&self, device_duty: Duty) -> Option<Duty> {
         if self.curve_kind == CurveKind::Stepped {
             return None;
@@ -464,10 +441,6 @@ fn curve_above(curve: &[DutySample], floor: Duty) -> &[DutySample] {
     &curve[start..]
 }
 
-/// RPM >= target, then linear interpolation by RPM between that sample
-/// and the previous one. Returns the upper-bound duty when the target
-/// is above the entire curve, the lower-bound duty when below, and 0
-/// for an empty curve.
 fn duty_for_rpm(curve: &[DutySample], rpm: RPM) -> Duty {
     if curve.is_empty() {
         return 0;
@@ -552,7 +525,7 @@ fn jitter_threshold(rpm_max: RPM) -> RPM {
 
 /// First sample in `curve` (low duty to high) whose `rpm` clears
 /// `threshold` AND is not significantly above the minimum of all later
-/// samples. Returning the higher value would make it a firmware-kick
+/// samples. A sample well above that minimum is a firmware-kick
 /// transient that decays once the fan settles past the dense region.
 fn first_monotonic_above_threshold(
     curve: &[DutySample],
@@ -611,7 +584,6 @@ fn lowest_mean_floor_duty<'a>(
     best.map(|(s, _)| s)
 }
 
-/// Returns `None` when the up-curve never crosses the start threshold.
 pub fn derive_scalars(
     up_curve: &[DutySample],
     down_curve: &[DutySample],
@@ -651,8 +623,6 @@ pub fn derive_scalars(
     })
 }
 
-/// Linearly interpolates RPM at a duty in a variable-spaced curve.
-/// Clamps outside the recorded range, returns 0 for an empty curve.
 fn rpm_at_device_duty(curve: &[DutySample], device_duty: Duty) -> RPM {
     if curve.is_empty() {
         return 0;
@@ -679,14 +649,10 @@ fn rpm_at_device_duty(curve: &[DutySample], device_duty: Duty) -> RPM {
     lo.rpm + delta * frac / span
 }
 
-/// Reliability warnings. Mutates `curve_kind` to `Stepped` when the fan
-/// looks BIOS-controlled, or when the derived model is too broken to map
-/// with (either kills the mapping).
-///
 /// Three disqualifying checks run in order, and the first to fire is the
-/// only one reported. Order matters: the two flatness checks come first
-/// because the floor check reads `max_eff_duty`, which is meaningless
-/// until the curve is known to rise.
+/// only one reported. The two flatness checks come first because the
+/// floor check reads `max_eff_duty`, which is meaningless until the curve
+/// is known to rise.
 pub fn derive_warnings(
     up_curve: &[DutySample],
     scalars: DerivedScalars,
@@ -751,10 +717,9 @@ pub fn effective_speed_options(
     so
 }
 
-/// Scans the down-curve top-down for the contiguous run where each
-/// sample is stable AND above the start threshold. The run's bottom is
-/// the threshold (clamped to `min_sustain_duty`). Returns an
-/// oscillation band only in the fully-unstable case.
+/// Only the contiguous stable run down from the top counts: a lone stable
+/// sample inside an unstable region is a phase coincidence, and a stopped
+/// fan reads noise-stable near 0 RPM, hence the start threshold too.
 pub fn derive_min_stable_duty(
     down_curve: &[DutySample],
     down_stable: &[bool],
@@ -795,8 +760,6 @@ fn effective_rpm_span(up_curve: &[DutySample], scalars: DerivedScalars) -> RPM {
     scalars.rpm_max.saturating_sub(rpm_at_start)
 }
 
-/// Whether the derived floors leave any duty range worth mapping across.
-///
 /// Judged against the fan's OWN plateau first, not a fixed number: a
 /// server fan or pump that will not hold a steady speed below, say, 60%
 /// duty derives a floor there legitimately, and mapping true 0-100% onto
@@ -836,8 +799,7 @@ fn responsive_rpm_rise(up_curve: &[DutySample], min_start_duty: Duty) -> RPM {
     top.rpm.saturating_sub(bottom.rpm)
 }
 
-/// Scalars derived from the raw sweep curves. `max_eff_duty` is
-/// informational, not a cap on the mapping.
+/// `max_eff_duty` is informational, not a cap on the mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DerivedScalars {
     pub min_start_duty: Duty,
@@ -923,7 +885,6 @@ mod tests {
 
     #[test]
     fn classify_jittery_smooth_curve_stays_smooth() {
-        // Jitter tolerance must absorb alternating +/-30 RPM noise.
         let mut curve = smooth_curve(2000);
         for (i, sample) in curve.iter_mut().enumerate() {
             if i % 2 == 0 {
@@ -982,13 +943,9 @@ mod tests {
 
     #[test]
     fn classify_hardware_floor_pump_curve_is_smooth() {
-        // Goal: regression for the user-reported water-pump bug. The
-        // pump idles at the hardware floor for the first ~30% of duty
-        // (zero transitions there) and climbs smoothly above it.
-        // Classifying the responsive region (samples at/above
-        // `min_sustain_duty`) escapes the flat-band penalty and the
-        // curve correctly classifies as Smooth so the mapping stays
-        // active.
+        // The pump idles at its hardware floor for the first ~30% of duty.
+        // Classifying only the responsive region (at/above `min_sustain_duty`)
+        // escapes the flat-band penalty.
         let up = pump_hardware_floor_up_curve();
         let kind = classify_curve(&up, 2843, 20);
         assert_eq!(kind, CurveKind::Smooth);
@@ -996,21 +953,16 @@ mod tests {
 
     #[test]
     fn classify_hardware_floor_pump_smooth_at_real_min_sustain() {
-        // Goal: regression for the user-reported pump that classified as
-        // Stepped. Its real `min_sustain_duty` is 2% (the pump sustains at
-        // its floor almost immediately), so the flat floor band 2-30% stays
-        // in the responsive region and drags the growth ratio just below
-        // half (26 of 28 gaps). The sustained-ramp signal (the unbroken
-        // climb above the floor) rescues it, so the mapping stays active.
+        // The pump's real `min_sustain_duty` is 2%, so the flat floor band 2-30%
+        // stays in the responsive region and drags the growth ratio just below
+        // half (26 of 28 gaps). The sustained-ramp signal rescues it.
         let up = pump_hardware_floor_up_curve();
         let kind = classify_curve(&up, 2843, 2);
         assert_eq!(kind, CurveKind::Smooth);
     }
 
     fn pump_high_floor_up_curve() -> Vec<DutySample> {
-        // A pump whose hardware floor sits at ~50% duty: idles near 1500
-        // RPM through 0-50% (dense 2% sampling in the kick zone, sparse 5%
-        // after), then climbs to ~2825 at 100%. Confirms the fix is not
+        // A hardware floor at ~50% duty: the sustained-ramp signal must not be
         // tied to the ~30% floor of the first reported pump.
         const SAMPLES: &[(Duty, RPM)] = &[
             (0, 1470),
@@ -1052,10 +1004,6 @@ mod tests {
 
     #[test]
     fn classify_high_floor_pump_is_smooth() {
-        // Goal: a pump whose hardware floor sits near 50% duty (longer flat
-        // band, shorter ramp) still classifies Smooth. The growth ratio
-        // fails (most gaps sit on the floor), but the ramp above 50% is a
-        // long unbroken run, so the sustained-ramp signal keeps the mapping.
         let up = pump_high_floor_up_curve();
         let kind = classify_curve(&up, 2825, 2);
         assert_eq!(kind, CurveKind::Smooth);
@@ -1071,8 +1019,6 @@ mod tests {
 
     #[test]
     fn forward_map_hundred_writes_full_device_duty() {
-        // true=100 must reach the curve's top duty; `max_eff_duty` does
-        // not cap the mapping, since fans often keep gaining RPM past it.
         let cal = make_smooth_calibration();
         let mapped = cal.true_to_device(100).expect("smooth maps");
         assert_eq!(
@@ -1105,12 +1051,9 @@ mod tests {
     }
 
     fn momentum_threshold_calibration() -> Calibration {
-        // Synthetic fan with a 20% momentum / static-friction floor.
-        // RPM is 0 below duty 20, then a linear ramp from 500 at duty
-        // 20 to 2000 at duty 100. up_curve == down_curve and monotonic,
-        // so the heuristic would not auto-enable the boost; the override
-        // forces it on so the boost-math tests below isolate the boost
-        // behavior from the gate.
+        // 0 RPM below duty 20, then linear from 500 to 2000 at duty 100. The
+        // curves are monotonic, so the heuristic would not enable the boost;
+        // the override forces it on to isolate the boost math from the gate.
         let mut samples = vec![DutySample { duty: 0, rpm: 0 }];
         for d in (2..=18).step_by(2) {
             samples.push(DutySample { duty: d, rpm: 0 });
@@ -1141,14 +1084,9 @@ mod tests {
 
     #[test]
     fn forward_map_low_true_duty_kicks_above_sustain() {
-        // Goal: regression for the user-reported cold-start oscillation
-        // bug. A fan with min_stable_duty=20 used to produce kick ==
-        // sustain at low true_duty (both clamped to 20), so the
-        // dispatcher's Off->Kicking->On window had no actual kick
-        // effect. The fan tried to start from rest at the sustain
-        // floor and oscillated around its static-friction threshold.
-        // Kick must now sit strictly above sustain in this range so
-        // the cold-start write pushes the fan past that threshold.
+        // Regression: with min_stable_duty=20, kick == sustain at low true_duty
+        // (both clamped to 20), so the Off->Kicking->On window had no kick
+        // effect and the fan oscillated around its static-friction threshold.
         let cal = momentum_threshold_calibration();
         for t in 1..=5u8 {
             let mapped = cal.true_to_device(t).expect("smooth maps");
@@ -1163,11 +1101,8 @@ mod tests {
 
     #[test]
     fn forward_map_high_true_duty_boost_is_noop() {
-        // Goal: the cold-start boost must not affect mid/high true-duty
-        // values where the natural target_rpm is already above the
-        // kick_target_rpm. up_curve == down_curve on the fixture, so
-        // kick equal to sustain proves the boost did not shift the
-        // kick away from the natural lookup result.
+        // up_curve == down_curve on the fixture, so kick == sustain proves the
+        // boost did not shift the kick away from the natural lookup.
         let cal = momentum_threshold_calibration();
         for t in [50u8, 80, 95] {
             let mapped = cal.true_to_device(t).expect("smooth maps");
@@ -1232,18 +1167,12 @@ mod tests {
 
     #[test]
     fn kick_boost_heuristic_fires_on_up_curve_oscillation() {
-        // Goal: the heuristic must auto-enable the boost for fans whose
-        // up-curve shows non-monotonic samples above min_start_duty.
-        // Models the user's firmware-oscillating fan.
         let cal = oscillating_up_curve_calibration();
         assert!(cal.kick_boost_active(), "oscillating fan should auto-boost");
     }
 
     #[test]
     fn kick_boost_heuristic_silent_on_monotonic_up_curve() {
-        // Goal: healthy fans (monotonic up-curve from min_start_duty)
-        // must NOT auto-enable the boost. Avoids audible kicks on cold
-        // start for fans / controllers that don't need help.
         let mut cal = momentum_threshold_calibration();
         cal.kick_boost_override = None;
         assert!(
@@ -1254,9 +1183,6 @@ mod tests {
 
     #[test]
     fn kick_boost_override_some_true_forces_boost_on_monotonic_fan() {
-        // Goal: Some(true) override must enable the boost even when the
-        // heuristic would skip it. This is the user's escape hatch for
-        // fans the heuristic misclassifies as not needing a boost.
         let mut cal = momentum_threshold_calibration();
         cal.kick_boost_override = Some(true);
         assert!(cal.kick_boost_active());
@@ -1271,14 +1197,9 @@ mod tests {
 
     #[test]
     fn kick_boost_override_some_false_silences_boost_on_oscillating_fan() {
-        // Goal: Some(false) override must disable the boost even when
-        // the heuristic would enable it. Escape hatch for users who
-        // don't want the boost on a fan the heuristic flagged.
         let mut cal = oscillating_up_curve_calibration();
         cal.kick_boost_override = Some(false);
         assert!(cal.kick_boost_active().not());
-        // With boost disabled, kick falls back to the natural lookup
-        // result, which on this symmetric fixture matches sustain.
         let mapped = cal.true_to_device(1).expect("smooth maps");
         assert_eq!(
             mapped.kick, mapped.sustain,
@@ -1288,10 +1209,6 @@ mod tests {
 
     #[test]
     fn kick_duration_uses_calibrated_value_by_default() {
-        // Goal: when `kick_duration_override_ms` is None, the
-        // dispatcher uses the calibrated `kick_duration_ms`. The boost
-        // gate (kick_boost_override) does not affect duration; only the
-        // duration override does.
         let mut cal = momentum_threshold_calibration();
         cal.kick_duration_ms = 1425;
         cal.kick_duration_override_ms = None;
@@ -1304,10 +1221,6 @@ mod tests {
 
     #[test]
     fn kick_duration_override_forces_user_value() {
-        // Goal: when set, `kick_duration_override_ms` replaces the
-        // calibrated value regardless of the boost gate. User dial for
-        // fans whose measured time-to-spin does not match the time the
-        // fan needs to stabilize at the boosted kick duty.
         let mut cal = momentum_threshold_calibration();
         cal.kick_duration_ms = 1425;
         cal.kick_duration_override_ms = Some(5000);
@@ -1321,9 +1234,6 @@ mod tests {
 
     #[test]
     fn walk_after_kick_enabled_defaults_true() {
-        // Goal: an unset override must resolve to walk-enabled so
-        // existing calibrations keep the descent protection without the
-        // user touching anything.
         let mut cal = make_smooth_calibration();
         cal.walk_after_kick_override = None;
         assert!(cal.walk_after_kick_enabled());
@@ -1331,10 +1241,6 @@ mod tests {
 
     #[test]
     fn walk_after_kick_override_some_false_disables_walk() {
-        // Goal: Some(false) must opt the channel out of the walk so the
-        // dispatcher jumps from kick to sustain in one write. Used on
-        // hardware that tolerates the abrupt drop and finds the visible
-        // ramp confusing.
         let mut cal = make_smooth_calibration();
         cal.walk_after_kick_override = Some(false);
         assert!(cal.walk_after_kick_enabled().not());
@@ -1342,9 +1248,8 @@ mod tests {
 
     #[test]
     fn walk_after_kick_override_some_true_forces_walk() {
-        // Goal: Some(true) must keep the walk on. Same resolved value as
-        // None today, but expressed explicitly so the override state is
-        // persisted and the UI can render the user's choice.
+        // Same resolved value as None, but the explicit state is persisted so
+        // the UI can render the user's choice.
         let mut cal = make_smooth_calibration();
         cal.walk_after_kick_override = Some(true);
         assert!(cal.walk_after_kick_enabled());
@@ -1352,7 +1257,6 @@ mod tests {
 
     #[test]
     fn reverse_map_round_trips_within_tolerance() {
-        // Write the sustain duty, sample RPM as hardware would, recover true-duty.
         let cal = make_smooth_calibration();
         for t in (5..=95).step_by(5) {
             let mapped = cal.true_to_device(t).expect("smooth maps");
@@ -1424,10 +1328,9 @@ mod tests {
 
     #[test]
     fn device_to_true_duty_hundred_returns_full_when_max_lands_at_lower_duty() {
-        // The inverse of the forward `true_duty == 100 -> device 100`
-        // case. When rpm_max was seen on the up-curve, the down-curve's
-        // top sample sits below it, and the midpoint math would hand
-        // back less than 100 for a fan already commanded to full.
+        // When rpm_max was seen on the up-curve, the down-curve's top sample
+        // sits below it, and the midpoint math would hand back less than 100
+        // for a fan commanded to full.
         let mut cal = artifact_calibration();
         let len = cal.down_curve.len();
         cal.down_curve[len - 2] = DutySample {
@@ -1446,9 +1349,6 @@ mod tests {
 
     #[test]
     fn device_to_true_duty_under_the_floor_is_off_not_minimum() {
-        // A device duty below min_sustain_duty leaves the fan stalled,
-        // so its true-duty is off. The floor duty itself does sustain
-        // the fan and stays at 1, which is what separates the two.
         let cal = artifact_calibration();
         assert!(cal.min_sustain_duty > 1);
         assert_eq!(cal.device_to_true_duty(cal.min_sustain_duty - 1), Some(0));
@@ -1457,9 +1357,6 @@ mod tests {
 
     #[test]
     fn device_to_true_duty_round_trips_within_tolerance() {
-        // Stable-display path used by the status pipeline. With
-        // midpoint-of-preimage the round-trip on a clean linear curve
-        // is exact for every step of 5%.
         let cal = make_smooth_calibration();
         for t in (5..=95).step_by(5) {
             let mapped = cal.true_to_device(t).expect("smooth maps");
@@ -1490,7 +1387,6 @@ mod tests {
 
     #[test]
     fn derive_warnings_flags_not_controllable_when_span_within_jitter() {
-        // Near-constant RPM regardless of duty: NotControllable + force Stepped.
         let up: Vec<DutySample> = (0..TEST_SAMPLE_COUNT)
             .map(|i| {
                 let duty = u8::try_from(i).expect("fits in u8") * TEST_STEP;
@@ -1515,8 +1411,6 @@ mod tests {
 
     #[test]
     fn derive_warnings_flags_limited_range_when_span_too_small() {
-        // Responding but total RPM range under 500: LimitedRange fires
-        // regardless of curve_kind.
         let up: Vec<DutySample> = (0..TEST_SAMPLE_COUNT)
             .map(|i| {
                 let duty = u8::try_from(i).expect("fits in u8") * TEST_STEP;
@@ -1545,13 +1439,9 @@ mod tests {
 
     #[test]
     fn hysteretic_fan_low_true_duty_does_not_clamp_to_zero() {
-        // Goal: regression for the user-reported bug where a hysteretic
-        // real-world fan (down_curve[min_start_duty] < up_curve[min_start_duty])
-        // would display 0% true-duty across the entire 1-5% set range.
-        //
-        // The shape mirrors the user's fan1 in calibrations.json:
-        // min_start_duty=10, min_sustain_duty=6, rpm at down_curve[10]=713,
-        // rpm at down_curve[6]=648, rpm_max=3518.
+        // Regression: a hysteretic fan (down_curve[min_start_duty] <
+        // up_curve[min_start_duty]) displayed 0% true-duty across the whole
+        // 1-5% set range. The shape mirrors the user's fan1 in calibrations.json.
         let up = vec![
             DutySample { duty: 0, rpm: 0 },
             DutySample { duty: 2, rpm: 0 },
@@ -1611,8 +1501,6 @@ mod tests {
             walk_after_kick_override: None,
             timestamp: Local::now(),
         };
-        // For each low true-duty the round-trip device_to_true_duty
-        // must not collapse to 0.
         for t in 1..=5u8 {
             let mapped = cal.true_to_device(t).expect("smooth maps");
             assert!(
@@ -1633,26 +1521,18 @@ mod tests {
 
     #[test]
     fn device_to_true_duty_round_trips_via_midpoint_at_high_duty() {
-        // Goal: high true-duties (e.g. 98%) round-trip through
-        // device_to_true_duty cleanly. `duty_for_rpm` truncates the
-        // forward mapping (device-duty is integer; the exact target
-        // lands between samples), so the reverse picks the midpoint of
-        // the device-duty's rpm preimage and rounds to nearest to
-        // recover the commanded value. Regression for the "set 98%,
-        // display 97%" bug, originally fixed with ceiling-div on the
-        // lower-corner rpm.
+        // Regression for "set 98%, display 97%": `duty_for_rpm` truncates the
+        // forward mapping, so the reverse takes the midpoint of the device-duty's
+        // rpm preimage and rounds to nearest.
         //
-        // Build a synthetic curve whose down-curve at duty 90 sits
-        // below where the up-curve at the same duty would (a normal
-        // hysteretic fan). 98% true_duty -> ~1962 RPM target ->
-        // truncated to duty 93. Midpoint of d=93's preimage maps back
-        // to 98%.
+        // 98% true_duty -> ~1962 RPM target -> truncated to duty 93. The midpoint
+        // of duty 93's preimage maps back to 98%.
         let mut up = vec![DutySample { duty: 0, rpm: 0 }];
         for d in (5..=100).step_by(5) {
             let rpm = match d {
                 90 => 1880,
                 95 | 100 => 2000,
-                _ => 20 * u32::from(d), // linear ramp
+                _ => 20 * u32::from(d),
             };
             up.push(DutySample { duty: d, rpm });
         }
@@ -1675,8 +1555,6 @@ mod tests {
             walk_after_kick_override: None,
             timestamp: Local::now(),
         };
-        // 98% device-duty round-trip: write the sustain device-duty
-        // for 98%, then verify the reverse mapping comes back at 98%.
         let mapped = cal.true_to_device(98).expect("smooth maps");
         let recovered = cal
             .device_to_true_duty(mapped.sustain)
@@ -1689,12 +1567,9 @@ mod tests {
 
     #[test]
     fn same_true_duty_displays_consistently_across_curves() {
-        // The user's exact scenario: multiple fans on a shared Profile
-        // (commanded true_duty 13) with different calibration curves.
-        // Pre-midpoint the forward truncation in `duty_for_rpm` plus
-        // ceiling-compensation in the reverse landed off by 1 on
-        // steeper-slope curves; displayed duties drifted across fans.
-        // Midpoint-of-preimage rounds each curve back to 13.
+        // Fans on a shared Profile with different curves: forward truncation in
+        // `duty_for_rpm` plus ceiling compensation in the reverse landed off by 1
+        // on steeper slopes, so displayed duties drifted across fans.
         let make = |samples: Vec<DutySample>| -> Calibration {
             let down = samples.clone();
             let scalars = derive_scalars(&samples, &down).expect("derives");
@@ -1758,8 +1633,6 @@ mod tests {
         ]));
         let mapped_gentle = gentle.true_to_device(13).expect("smooth maps");
         let mapped_steep = steep.true_to_device(13).expect("smooth maps");
-        // Sanity: the curves DO produce different device duties
-        // (otherwise the cross-curve aspect is moot).
         assert_ne!(
             mapped_gentle.sustain, mapped_steep.sustain,
             "test setup: curves must produce different device duties"
@@ -1783,10 +1656,6 @@ mod tests {
 
     #[test]
     fn preimage_contains_true_duty_matches_forward_truncation() {
-        // Goal: preimage_contains agrees with the forward map.
-        // For every commanded t in 5..=95, forward(t) -> dut, then
-        // preimage_contains(dut, t) must be true. And shifting t by
-        // enough to escape the preimage must flip to false.
         let cal = make_smooth_calibration();
         for t in (5..=95).step_by(5) {
             let mapped = cal.true_to_device(t).expect("smooth maps");
@@ -1796,7 +1665,6 @@ mod tests {
                 mapped.sustain
             );
         }
-        // Boundary special cases: t=0 only maps to dut=0; t=100 only to dut=100.
         assert!(cal.preimage_contains_true_duty(0, 0));
         assert!(cal.preimage_contains_true_duty(100, 100));
         assert!(cal.preimage_contains_true_duty(0, 50).not());
@@ -1806,10 +1674,6 @@ mod tests {
 
     #[test]
     fn preimage_contains_returns_false_for_stepped() {
-        // Goal: stepped channels have no forward map, so preimage_contains
-        // must always return false. The augmenter relies on this to skip
-        // the cache path for stepped channels and fall through to the
-        // rpm-only derived value.
         let up = stepped_curve(2000);
         let down = stepped_curve(2000);
         let scalars = derive_scalars(&up, &down).expect("derives");
@@ -1836,12 +1700,6 @@ mod tests {
 
     #[test]
     fn rpm_at_device_duty_interpolates_across_variable_spacing() {
-        // Goal: a curve with mixed 2%/5% spacing must interpolate
-        // linearly at any in-between device-duty. Mirrors what the new
-        // sweep produces: dense around kick-in, sparse beyond. We
-        // verify that a duty between two samples comes back as the
-        // expected linearly-interpolated RPM regardless of whether
-        // the surrounding samples are 2 or 5 apart.
         let curve = vec![
             DutySample { duty: 0, rpm: 0 },
             DutySample { duty: 2, rpm: 40 },
@@ -1859,9 +1717,7 @@ mod tests {
         // Between 5% samples (at duty 11, between 9 and 14 at +2/5 of
         // the way): 180 + (280-180) * 2/5 = 220.
         assert_eq!(rpm_at_device_duty(&curve, 11), 220);
-        // At a sample duty: returns the sample RPM exactly.
         assert_eq!(rpm_at_device_duty(&curve, 14), 280);
-        // Above the highest sample: clamps to that sample's RPM.
         assert_eq!(rpm_at_device_duty(&curve, 100), 2000);
     }
 
@@ -1916,8 +1772,6 @@ mod tests {
 
         let scalars = derive_scalars(&up, &down).expect("derives");
         assert_eq!(scalars.min_start_duty, 16);
-        // The floor must land where the fan actually runs, not on the
-        // first duty the two sparse grids happen to share.
         assert!(
             scalars.min_sustain_duty < 20,
             "sustain floor pinned to the sparse grid: {}",
@@ -1927,8 +1781,6 @@ mod tests {
 
     #[test]
     fn derive_scalars_rejects_zero_curve() {
-        // Goal: a fan that never produces RPM must surface as None so the
-        // diagnoser fails with fan_unresponsive instead of saving garbage.
         let zero: Vec<DutySample> = (0..TEST_SAMPLE_COUNT)
             .map(|i| DutySample {
                 duty: u8::try_from(i).expect("fits in u8") * TEST_STEP,
@@ -1940,9 +1792,6 @@ mod tests {
 
     #[test]
     fn derive_scalars_finds_start_and_plateau() {
-        // Goal: on a synthetic smooth curve with linear ramp from 0 to 2000
-        // RPM, min_start_duty must be the first index above the noise floor
-        // and max_eff_duty must be at or near the plateau index.
         let up = smooth_curve(2000);
         let down = smooth_curve(2000);
         let scalars = derive_scalars(&up, &down).expect("derives");
@@ -1954,11 +1803,8 @@ mod tests {
 
     #[test]
     fn derive_scalars_rejects_kick_artifact_at_low_duty() {
-        // Firmware-kick fan: low-duty samples show transient kick spikes
-        // while the real sustain floor sits below. min_sustain_duty must
-        // land on the first post-artifact sample so the dispatcher's
-        // rpm_floor reflects the real floor and true_duty=1% maps near
-        // the bottom of the fan's RPM range.
+        // min_sustain_duty must land on the first post-artifact sample so the
+        // dispatcher's rpm_floor reflects the real floor.
         let up = vec![
             DutySample { duty: 0, rpm: 0 },
             DutySample { duty: 5, rpm: 1130 }, // kick spike
@@ -2142,9 +1988,6 @@ mod tests {
             );
             last_sustain = mapped.sustain;
         }
-        // sustains[0] is the floor end (low true_duty). It must escape
-        // the kick zone (> min_sustain_duty=6) AND stay near the
-        // floor (well below 100).
         assert!(
             sustains[0] > cal.min_sustain_duty,
             "true_duty=1 must map above the floor: got {}",
@@ -2155,7 +1998,6 @@ mod tests {
             "true_duty=1 must map near the floor, not mid-range: got {}",
             sustains[0]
         );
-        // sustains[last] at true_duty=100 must reach near saturation.
         assert!(
             *sustains.last().unwrap() >= 90,
             "true_duty=100 must reach near-100% device duty: got {sustains:?}"
@@ -2164,10 +2006,8 @@ mod tests {
 
     #[test]
     fn true_to_device_hundred_writes_full_device_duty_when_max_lands_at_lower_duty() {
-        // rpm_max captured at duty 95 (down sample 1985) while duty 100
-        // shows 1981. Without the special case, true_duty=100 would map
-        // to device 95 (where rpm_max is); with it, true_duty=100 always
-        // writes 100% so the fan reaches its actual hardware max.
+        // Without the special case, true_duty=100 would map to device 95, where
+        // rpm_max sits.
         let mut cal = artifact_calibration();
         // Modify down_curve to put rpm_max at duty 95, slight dip at 100.
         let len = cal.down_curve.len();
@@ -2186,32 +2026,19 @@ mod tests {
 
     #[test]
     fn rpm_to_true_duty_distinguishes_off_from_running_at_floor() {
-        // rpm=0 is fan-off; any non-zero rpm at or below the calibrated
-        // floor is "fan running at its minimum" and maps to 1 so the
-        // UI can tell a stopped fan from one ticking over.
         let cal = artifact_calibration();
         assert_eq!(cal.rpm_to_true_duty(0), Some(0));
         // The floor for this cal is down_curve at duty 6 = 311 rpm.
         assert_eq!(cal.rpm_to_true_duty(311), Some(1));
-        // Just below the floor: still considered "at floor" (1%).
         assert_eq!(cal.rpm_to_true_duty(280), Some(1));
     }
 
     #[test]
     fn device_to_true_duty_ignores_kick_artifacts_below_floor() {
-        // The down-sweep lookup must skip the kick-artifact samples
-        // below min_sustain_duty; otherwise device_to_true_duty at a
-        // mid-range device duty would interpolate over the spikes and
-        // return a nonsense true-duty.
         let cal = artifact_calibration();
-        // device_duty 0 is a true off and must always show 0%.
         assert_eq!(cal.device_to_true_duty(0), Some(0));
-        // At the floor duty the fan is running at minimum: display 1%
-        // (distinguishes spinning at floor from fully off).
         assert_eq!(cal.device_to_true_duty(6), Some(1));
-        // Mid-range: device_duty 50 has down_curve rpm 1250. With the
-        // filter the lookup gets the correct rpm, and the inverse map
-        // produces a reasonable mid-range true-duty (50-60%).
+        // device_duty 50 has down_curve rpm 1250.
         let mid = cal
             .device_to_true_duty(50)
             .expect("device_to_true_duty maps");
@@ -2223,9 +2050,6 @@ mod tests {
 
     #[test]
     fn derive_scalars_takes_rpm_max_from_both_curves() {
-        // Down-sweep often reads slightly higher near saturation when the
-        // RPM sensor lags, so rpm_max must reflect the union of both
-        // sweeps rather than just up.
         let up = smooth_curve(1900);
         let down: Vec<DutySample> = up
             .iter()
@@ -2240,25 +2064,20 @@ mod tests {
 
     #[test]
     fn jitter_threshold_uses_relative_when_large() {
-        // Goal: at high rpm_max (10000), the 3% relative threshold (300) must
-        // beat the absolute floor (50).
+        // 3% of 10000 is 300, above the absolute floor of 50.
         let t = jitter_threshold(10_000);
         assert_eq!(t, 300);
     }
 
     #[test]
     fn jitter_threshold_uses_absolute_when_small() {
-        // Goal: at low rpm_max (500), 3% relative (15) falls below the
-        // absolute floor (50), so the floor wins.
+        // 3% of 500 is 15, below the absolute floor of 50.
         let t = jitter_threshold(500);
         assert_eq!(t, RPM_JITTER_ABSOLUTE);
     }
 
     #[test]
     fn classify_does_not_panic_on_uniform_curve() {
-        // Goal: a constant non-zero curve (which would mean a stuck-on fan)
-        // must classify cleanly without arithmetic surprises. Uniform = no
-        // transitions = Stepped.
         let curve: Vec<DutySample> = (0..TEST_SAMPLE_COUNT)
             .map(|i| DutySample {
                 duty: u8::try_from(i).expect("fits in u8") * TEST_STEP,
@@ -2271,10 +2090,8 @@ mod tests {
 
     #[test]
     fn smooth_calibration_kick_is_at_or_above_sustain() {
-        // Goal: kick must never be lower than sustain. Synthetic curves
-        // have identical up and down samples so the two values are equal;
-        // real hysteretic hardware will have kick > sustain. The ordering
-        // invariant is what the dispatch state machine relies on.
+        // The dispatch state machine relies on kick >= sustain. The synthetic
+        // up and down curves are identical, so here the two are equal.
         let cal = make_smooth_calibration();
         for t in 1..=100 {
             let mapped = cal.true_to_device(t).expect("smooth maps");
@@ -2287,12 +2104,6 @@ mod tests {
         }
     }
 
-    // --- derive_min_stable_duty -------------------------------------
-
-    /// Build a synthetic down-curve at 5%-step spacing and a parallel
-    /// stable-flag vec. Helper for the `derive_min_stable_duty` tests so
-    /// each case can declare just "RPM per duty step" + which duties are
-    /// flagged unstable.
     fn down_curve_with_flags(
         per_duty_rpm: &[(Duty, RPM)],
         unstable_duties: &[Duty],
@@ -2310,10 +2121,6 @@ mod tests {
 
     #[test]
     fn derive_min_stable_duty_all_stable_collapses_to_min_sustain() {
-        // Goal: a healthy fan whose entire down-curve settles within
-        // tolerance must report `min_stable_duty == min_sustain_duty`
-        // and produce no oscillation band, so the dispatcher's clamp
-        // is a no-op and the UI dashed line does not render.
         let samples: Vec<(Duty, RPM)> = (0..=20)
             .map(|i| {
                 (
@@ -2330,12 +2137,6 @@ mod tests {
 
     #[test]
     fn derive_min_stable_duty_firmware_kick_lifts_floor_above_band() {
-        // Goal: the canonical firmware-kick scenario. The fan is stable
-        // from ~30%+ but oscillates between min_sustain_duty (5%) and
-        // ~25%. The threshold must land at the bottom of the contiguous
-        // stable run from the top of the down-curve. No band is
-        // surfaced because the threshold ITSELF is the user-facing
-        // signal (partial-unstable case).
         let mut samples: Vec<(Duty, RPM)> = Vec::new();
         for i in 0..=20 {
             samples.push((
@@ -2343,7 +2144,7 @@ mod tests {
                 100 * u32::try_from(i).unwrap(),
             ));
         }
-        let unstable: Vec<Duty> = vec![10, 15, 20, 25]; // oscillation band
+        let unstable: Vec<Duty> = vec![10, 15, 20, 25];
         let (down, stable) = down_curve_with_flags(&samples, &unstable);
         let (floor, band) = derive_min_stable_duty(&down, &stable, 2000, 5);
         assert_eq!(
@@ -2358,10 +2159,6 @@ mod tests {
 
     #[test]
     fn derive_min_stable_duty_fully_unstable_falls_back_and_warns() {
-        // Goal: when no contiguous-stable run exists from the top of
-        // the down-curve, the floor must fall back to min_sustain_duty
-        // (no clamp change) and the oscillation band must be surfaced
-        // so the popover can emit a CalibrationWarning::Oscillating.
         let mut samples: Vec<(Duty, RPM)> = Vec::new();
         for i in 0..=20 {
             samples.push((
@@ -2369,7 +2166,6 @@ mod tests {
                 100 * u32::try_from(i).unwrap(),
             ));
         }
-        // Every sample above min_sustain_duty is unstable.
         let unstable: Vec<Duty> = (5..=100).step_by(5).collect();
         let (down, stable) = down_curve_with_flags(&samples, &unstable);
         let (floor, band) = derive_min_stable_duty(&down, &stable, 2000, 5);
@@ -2384,10 +2180,8 @@ mod tests {
 
     #[test]
     fn derive_min_stable_duty_ignores_phase_coincidence_stable_island() {
-        // Goal: rule (B). Descend only while EVERY sample above is
-        // stable. A single phase-coincidence stable sample sitting
-        // inside an otherwise-unstable region must NOT be picked as
-        // the floor; the run is broken by the unstable samples above it.
+        // A stable sample inside an otherwise-unstable region is a phase
+        // coincidence, not a floor: the unstable samples above it break the run.
         let mut samples: Vec<(Duty, RPM)> = Vec::new();
         for i in 0..=20 {
             samples.push((
@@ -2409,10 +2203,8 @@ mod tests {
 
     #[test]
     fn derive_min_stable_duty_low_rpm_samples_block_floor() {
-        // Goal: a sample marked stable but whose RPM is below
-        // start_threshold(rpm_max) must NOT count as the floor. This
-        // guards against the "fan stopped at low duty so the reading
-        // is noise-stable around 0 RPM" failure mode.
+        // A stopped fan reads noise-stable around 0 RPM, so stability alone
+        // must not qualify a sample.
         let mut samples: Vec<(Duty, RPM)> = Vec::new();
         // Fan is below start threshold (50 RPM or 5% of 2000 = 100) for
         // duty 0-15, then climbs. All samples are tagged stable.
@@ -2429,28 +2221,17 @@ mod tests {
         );
     }
 
-    // --- dispatch clamp via true_to_device_smooth -------------------
-
     #[test]
     fn true_to_device_smooth_clamps_sustain_to_min_stable_duty() {
-        // Goal: a calibration whose min_stable_duty sits ABOVE the
-        // natural down-curve interpolation point for low true-duty
-        // values must surface min_stable_duty as the sustain. The
-        // post-kick fan lands above the oscillation zone instead of
-        // inside it.
         let mut cal = make_smooth_calibration();
-        // Force a firmware-kick-style threshold: clamp sustain at 40%.
         cal.min_stable_duty = 40;
-        // 1% true duty would otherwise produce a sustain near
-        // min_sustain_duty; the clamp must lift it to 40%.
         let mapped = cal.true_to_device(1).expect("smooth maps");
         assert!(
             mapped.sustain >= 40,
             "sustain must clamp at min_stable_duty; got {}",
             mapped.sustain
         );
-        // Kick also lifts at least to 40% so the post-kick landing
-        // isn't ABOVE the kick value (avoiding a transient downstep).
+        // Otherwise the post-kick landing would sit above the kick value.
         assert!(
             mapped.kick >= 40,
             "kick must lift to min_stable_duty too; got {}",
@@ -2460,9 +2241,6 @@ mod tests {
 
     #[test]
     fn true_to_device_smooth_zero_still_off_with_clamp() {
-        // Goal: the min_stable_duty clamp must not turn off-state into
-        // a forced minimum. true_duty == 0 always writes (0, 0) so the
-        // dispatcher can transition the fan to fully off.
         let mut cal = make_smooth_calibration();
         cal.min_stable_duty = 40;
         let mapped = cal.true_to_device(0).expect("smooth maps");
@@ -2472,12 +2250,6 @@ mod tests {
 
     #[test]
     fn true_to_device_smooth_no_clamp_when_threshold_at_sustain() {
-        // Goal: the healthy-fan path. min_stable_duty == min_sustain_duty
-        // means there's no oscillation zone; the clamp must be a no-op
-        // and behaviour must match the pre-feature mapping exactly.
-        // Snapshot the mapping with the threshold at min_sustain, then
-        // at 0 (the default for old persisted calibrations), and require
-        // both produce identical sustains for every true-duty.
         let cal = make_smooth_calibration();
         let baseline = cal.min_sustain_duty;
         let mut at_default = cal.clone();
@@ -2490,8 +2262,6 @@ mod tests {
             assert_eq!(a.sustain, b.sustain, "no-op clamp mismatch at true={t}");
             assert_eq!(a.kick, b.kick, "no-op clamp mismatch at true={t}");
         }
-        // Also verify the post-fix sustain at high duty is unchanged
-        // from what the natural interpolation would produce.
         let mapped = cal.true_to_device(80).expect("smooth maps");
         assert!(
             mapped.sustain >= baseline,
@@ -2500,8 +2270,6 @@ mod tests {
         let _ = at_default;
         let _ = mapped;
     }
-
-    // --- effective_speed_options -----------------------------------
 
     fn raw_speed_options(min_duty: Duty, max_duty: Duty) -> SpeedOptions {
         SpeedOptions {
@@ -2514,10 +2282,6 @@ mod tests {
 
     #[test]
     fn effective_speed_options_returns_raw_when_no_calibration() {
-        // Goal: an uncalibrated channel must keep its device-derived
-        // limits exactly (the dispatcher passthrough case) and
-        // any deviation here would silently change the manual-duty
-        // slider bounds for every channel that hasn't been calibrated.
         let raw = raw_speed_options(15, 80);
         let out = effective_speed_options(&raw, None);
         assert_eq!(out.min_duty, 15);
@@ -2528,12 +2292,9 @@ mod tests {
 
     #[test]
     fn effective_speed_options_widens_both_ends_on_smooth_calibration() {
-        // Goal: a Smooth calibration must widen the user-facing range
-        // to [0, 100] regardless of where the raw limits sit. Both
-        // ends matter: AMDGPU frequently exposes a non-zero min_duty
-        // (fan_curve_info.speed_range.start), and some configs cap
-        // max_duty below 100 as well. Confirms the helper does not
-        // simply zero out min while leaving a too-low max in place.
+        // Both ends matter: AMDGPU often exposes a non-zero min_duty
+        // (fan_curve_info.speed_range.start), and some configs cap max_duty
+        // below 100.
         let raw = raw_speed_options(15, 80);
         let cal = make_smooth_calibration();
         let out = effective_speed_options(&raw, Some(&cal));
@@ -2544,11 +2305,6 @@ mod tests {
 
     #[test]
     fn effective_speed_options_keeps_raw_on_stepped_calibration() {
-        // Goal: a Stepped calibration means the dispatcher passes
-        // device-duty through unchanged (`true_to_device` returns None
-        // on Stepped). The user-facing range therefore stays at the
-        // device limits. Widening to [0, 100] would falsely advertise
-        // a range the dispatcher cannot actually deliver.
         let raw = raw_speed_options(15, 100);
         let mut cal = make_smooth_calibration();
         cal.curve_kind = CurveKind::Stepped;
@@ -2559,11 +2315,8 @@ mod tests {
 
     #[test]
     fn effective_speed_options_preserves_fixed_enabled_and_extension() {
-        // Goal: the helper only widens the duty range; it must not
-        // touch the orthogonal fields (`fixed_enabled` / `extension`).
-        // A bug here would, for example, lose the AmdRdnaGpu extension
-        // marker on a calibrated AMDGPU channel and break HW fan-curve
-        // routing in the engine.
+        // Losing the AmdRdnaGpu extension on a calibrated AMDGPU channel would
+        // break HW fan-curve routing in the engine.
         let raw = SpeedOptions {
             min_duty: 15,
             max_duty: 100,
@@ -2579,11 +2332,6 @@ mod tests {
         );
     }
 
-    // --- plausibility gate ------------------------------------------
-
-    /// Run `derive_warnings` the way `build_smooth_calibration` does.
-    /// Returns the findings plus the curve kind they left behind, so each
-    /// case can assert both the message and whether mapping survived.
     fn warnings_for(
         up_curve: &[DutySample],
         scalars: DerivedScalars,
@@ -2594,9 +2342,6 @@ mod tests {
         (warnings, kind)
     }
 
-    /// Scalars for a plausibility case. Built straight from the up-curve
-    /// so each test declares only the samples plus the floors under
-    /// examination, without standing up a matching down-sweep.
     fn scalars_for(
         up_curve: &[DutySample],
         min_start_duty: Duty,
@@ -2617,14 +2362,11 @@ mod tests {
 
     #[test]
     fn implausible_when_stable_floor_pins_the_map_near_full_duty() {
-        // Goal: the reported field failure. Unreliable RPM reads make the
-        // settle window miss on nearly every down-sweep step, so
-        // `derive_min_stable_duty` stops walking three samples from the
-        // top and reports `min_stable_duty = 90` with no warning at all.
-        // `true_to_device_smooth` clamps both kick and sustain to that
-        // floor, so every true-duty writes ~full duty. Method: a textbook
-        // linear curve (nothing wrong with the RPM shape) paired with the
-        // high stable floor, to pin that the floor alone disqualifies it.
+        // The reported field failure: unreliable RPM reads make the settle
+        // window miss on nearly every down-sweep step, so
+        // `derive_min_stable_duty` stops three samples from the top and reports
+        // `min_stable_duty = 90` with no warning. The curve itself is textbook
+        // linear, to pin that the floor alone disqualifies it.
         let up = smooth_curve(2000);
         let scalars = scalars_for(&up, 5, 5);
         let (warnings, kind) = warnings_for(&up, scalars, 90);
@@ -2638,11 +2380,9 @@ mod tests {
 
     #[test]
     fn implausible_when_curve_is_inverted() {
-        // Goal: an inverted sweep (RPM falling as duty rises) must never
-        // be mapped. Method: a strictly decreasing curve. Its only sample
-        // that is not above every later one is the last, so
-        // `first_monotonic_above_threshold` derives `min_start_duty = 100`
-        // and the responsive region collapses to a single point.
+        // The only sample of a strictly decreasing curve that is not above every
+        // later one is the last, so `first_monotonic_above_threshold` derives
+        // `min_start_duty = 100` and the responsive region collapses to a point.
         let up: Vec<DutySample> = (0..=20)
             .map(|i| DutySample {
                 duty: u8::try_from(i).expect("fits in u8") * 5,
@@ -2661,12 +2401,8 @@ mod tests {
 
     #[test]
     fn implausible_when_flat_curve_carries_a_spurious_spike() {
-        // Goal: close the hole a single bad sample opens in the flat
-        // check. `effective_rpm_span` measures against `rpm_max`, the
-        // maximum over BOTH sweeps, so one spurious high read inflates the
-        // span and `NotControllable` never fires on a curve that is flat
-        // end to end. Method: a flat 900 RPM curve with one 4000 RPM
-        // spike; the span reads 3100, the region's own endpoints read 0.
+        // The 4000 RPM spike makes the span read 3100 while the region's own
+        // endpoints read 0.
         let mut up: Vec<DutySample> = (0..=20)
             .map(|i| DutySample {
                 duty: u8::try_from(i).expect("fits in u8") * 5,
@@ -2686,10 +2422,8 @@ mod tests {
 
     #[test]
     fn flat_curve_still_reads_as_not_controllable() {
-        // Goal: the gate must not swallow the more specific diagnosis. A
-        // BIOS-driven fan holds one RPM at every duty, which is flat by
-        // both measures, and the user needs to hear "BIOS" rather than
-        // "bad readings". Method: a constant curve with healthy floors.
+        // A BIOS-driven fan is flat by both measures, and the user needs to hear
+        // "BIOS" rather than "bad readings".
         let up: Vec<DutySample> = (0..=20)
             .map(|i| DutySample {
                 duty: u8::try_from(i).expect("fits in u8") * 5,
@@ -2704,7 +2438,6 @@ mod tests {
 
     #[test]
     fn plausible_for_a_healthy_smooth_curve() {
-        // Goal: negative space. The gate must not touch an ordinary fan.
         let up = smooth_curve(2000);
         let scalars = derive_scalars(&up, &up).expect("smooth curve derives");
         let (warnings, kind) = warnings_for(&up, scalars, scalars.min_sustain_duty);
@@ -2717,10 +2450,6 @@ mod tests {
 
     #[test]
     fn plausible_for_a_hardware_floor_pump() {
-        // Goal: negative space for the shape closest to the gate. This
-        // pump idles at ~1500 RPM through the first half of its duty range
-        // before climbing, which reads as a long flat band, but its floors
-        // stay low and the region does rise, so the mapping must survive.
         let up = pump_high_floor_up_curve();
         let scalars = derive_scalars(&up, &up).expect("pump curve derives");
         let (warnings, kind) = warnings_for(&up, scalars, scalars.min_sustain_duty);
@@ -2735,12 +2464,6 @@ mod tests {
 
     #[test]
     fn plausible_for_a_server_fan_that_only_holds_a_speed_high_up() {
-        // Goal: the case the threshold exists to protect. A server fan
-        // that will not sit at a steady speed below ~60% duty derives
-        // `min_stable_duty` there legitimately, and mapping true 0-100%
-        // onto device 60-100% is exactly what calibration is for. Method:
-        // walk the stable floor across the whole usable band; every one
-        // must stay mapped, right up to the saturation tail.
         let up = smooth_curve(12000);
         let scalars = scalars_for(&up, 5, 5);
         for floor in [40, 55, 60, 75, SATURATION_TAIL_DUTY - 1] {
@@ -2755,10 +2478,6 @@ mod tests {
 
     #[test]
     fn implausible_once_the_floor_reaches_the_saturation_tail() {
-        // Goal: the other side of that line. Inside the saturation tail
-        // every duty the map could still write is already max speed, so
-        // the map answers one speed for every request and passthrough
-        // beats it. Method: the first floor the fan cannot absorb.
         let up = smooth_curve(12000);
         let scalars = scalars_for(&up, 5, 5);
         let (warnings, kind) = warnings_for(&up, scalars, SATURATION_TAIL_DUTY);
@@ -2768,10 +2487,6 @@ mod tests {
 
     #[test]
     fn implausible_when_the_floor_reaches_an_early_plateau() {
-        // Goal: the limit follows the fan, not a fixed number. A fan that
-        // tops out at 70% duty has nothing left to map above 70 even
-        // though that is well under the saturation tail. Method: a curve
-        // that reaches `rpm_max` at duty 70, with a floor just past it.
         let up: Vec<DutySample> = (0..=20)
             .map(|i| {
                 let duty = u8::try_from(i).expect("fits in u8") * 5;
@@ -2794,9 +2509,6 @@ mod tests {
 
     #[test]
     fn plausible_for_a_genuine_multi_plateau_staircase() {
-        // Goal: negative space against the rise check. A stepped fan is a
-        // real, correctly-measured result: the sweep is trustworthy and
-        // the record should keep reporting it as Stepped, not as bad data.
         let up = stepped_curve(2000);
         let scalars = derive_scalars(&up, &up).expect("stepped curve derives");
         let (warnings, kind) = warnings_for(&up, scalars, scalars.min_sustain_duty);

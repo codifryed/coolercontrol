@@ -20,11 +20,8 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
-// controllable fans:
 const GLOB_PWM_PATH: &str = "/sys/class/hwmon/hwmon*/pwm*";
-// temps:
 const GLOB_TEMP_PATH: &str = "/sys/class/hwmon/hwmon*/temp*_input";
-// rpm-read-only fans:
 const GLOB_FAN_PATH: &str = "/sys/class/hwmon/hwmon*/fan*_input";
 // CentOS has an intermediate /device directory:
 const GLOB_PWM_PATH_CENTOS: &str = "/sys/class/hwmon/hwmon*/device/pwm*";
@@ -36,8 +33,7 @@ const AMD_NODE0_PCI_SLOT: u8 = 0x18;
 const AMD_MAX_NODES: u8 = 8;
 const PATTERN_PWN_PATH_NUMBER: &str = r".*/pwm\d+$";
 const PATTERN_HWMON_PATH_NUMBER: &str = r"/(?P<hwmon>hwmon)(?P<number>\d+)";
-// const NODE_PATH: &str = "/sys/devices/system/node"; // NOT USED until hwmon driver fixed
-// these are devices that are handled by other repos (liqiuidctl/gpu) and need not be duplicated
+// Devices another repository handles, so hwmon must not duplicate them.
 pub const HWMON_DEVICE_NAME_BLACKLIST: [&str; 1] = [
     "amdgpu", // GPU Repo handles this
 ];
@@ -62,7 +58,6 @@ const PCI_PART_SUBSYSTEMS: [&str; 3] = ["mdio_bus", "ieee80211", "nvme"];
 /// How far above such a device its PCI device can sit: a PHY is three levels down, in
 /// `<pci device>/mdio_bus/<bus>/<phy>`.
 const PCI_PART_ANCESTORS_MAX: usize = 4;
-/// The subsystem of a PCI device itself.
 const PCI_SUBSYSTEM: &str = "pci";
 
 struct GlobPaths {
@@ -87,14 +82,12 @@ impl Default for GlobPaths {
     }
 }
 
-/// Get distinct sorted hwmon paths that have either fan controls or temps.
-/// We additionally need to check for `CentOS` style paths.
 pub fn find_all_hwmon_device_paths() -> Vec<PathBuf> {
     find_all_hwmon_device_paths_inner(&GlobPaths::default())
 }
 
-/// Note: checking for both path types works because we are specifically looking for pwm and
-/// temp files. Just checking base paths would not work due to the same "device" directory.
+/// Checking for both path types works because we are specifically looking for pwm and temp
+/// files. Just checking base paths would not work due to the same "device" directory.
 fn find_all_hwmon_device_paths_inner(glob_paths: &GlobPaths) -> Vec<PathBuf> {
     let pwm_glob_results = glob(&glob_paths.pwm)
         .unwrap()
@@ -141,7 +134,6 @@ fn deduplicate_and_sort_paths(base_paths: Vec<PathBuf>) -> Vec<PathBuf> {
     sorted_path_list
 }
 
-/// Returns the found device "name" or if not found, the hwmon number
 pub async fn get_device_name(base_path: &Path, reader: &IdentityReader) -> Result<String, Stalled> {
     if let Some(contents) = reader.text(&base_path.join("name")).await? {
         Ok(contents.trim().to_string())
@@ -162,13 +154,11 @@ pub async fn get_device_name(base_path: &Path, reader: &IdentityReader) -> Resul
     }
 }
 
-/// Some drivers like thinkpad should have an automatic fallback for safety reasons.
+/// The EC must regain control on these laptops, or they can overheat once the daemon stops.
 pub fn device_needs_pwm_fallback(device_name: &str) -> bool {
     LAPTOP_DEVICE_NAMES.contains(&device_name)
 }
 
-/// Returns the device model name if it exists.
-/// This is common for some hardware, like hard drives, and helps differentiate similar devices.
 pub async fn get_device_model_name(
     base_path: &Path,
     reader: &IdentityReader,
@@ -177,34 +167,19 @@ pub async fn get_device_model_name(
     Ok(model.map(|model| model.trim().to_string()))
 }
 
-/// Gets the real device path under /sys. It contains additional sysfs files
-/// outside of hardware monitoring. All `HWMon` devices should have this path.
-///
 /// NOT stable across boots: SCSI/SAS/SATA disks embed probe-order `hostN` / `ataN`, and i2c
 /// clients embed the registration-order bus number `i2c-N`.
-/// Note: Some 'Virtual' `HWMon` drivers do not have `device` paths, but the `base_path`
+/// Some 'Virtual' `HWMon` drivers do not have `device` paths, but the `base_path`
 /// is the same as the `device` path of normal drivers (/hwmon/hwmon* not in it).
 pub fn get_static_device_path_str(base_path: &Path) -> Option<String> {
     get_canonical_path_str(&device_path(base_path)).or_else(|| {
-        // for Virtual HWMon drivers with no `device` path:
         get_canonical_path_str(base_path)
             .filter(|path| path.contains("devices") && path.contains("hwmon").not())
     })
 }
 
-/// Returns the sysfs device path for a given `base_path`.
-///
-/// If the `base_path` already ends with "device", it is assumed to be a `CentOS` style path
-/// and is returned as is. Otherwise, the "device" component is appended to the `base_path`.
-///
-/// # Examples
-///
-/// * For a `CentOS` style path, `device_path("/sys/class/hwmon/hwmon0/device")` would return
-///   `"/sys/class/hwmon/hwmon0/device"`.
-/// * For a standard Linux style path, `device_path("/sys/class/hwmon/hwmon0")` would return
-///   `"/sys/class/hwmon/hwmon0/device"`.
+/// A `CentOS` style `base_path` already ends with "device".
 pub fn device_path(base_path: &Path) -> PathBuf {
-    // CentOS style path:
     if base_path.ends_with("device") {
         base_path.to_path_buf()
     } else {
@@ -219,7 +194,6 @@ fn get_canonical_path_str(path: &Path) -> Option<String> {
         .and_then(|path| path.to_str().map(ToOwned::to_owned))
 }
 
-/// Creates a unique identifier for a device.
 /// The preferred order of identifiers is:
 ///
 /// 1. device serial number
@@ -313,7 +287,6 @@ pub async fn get_i2c_client_id(
     )))
 }
 
-/// Where an i2c client sits, from its canonical path alone.
 struct I2cClientLocation {
     adapter: PathBuf,
     controller: String,
@@ -350,7 +323,6 @@ fn i2c_client_location(base_path: &Path) -> Option<I2cClientLocation> {
     })
 }
 
-/// The bus number of an `i2c-N` adapter directory.
 fn i2c_bus_number(adapter: &Path) -> Option<&str> {
     let bus = adapter.file_name()?.to_str()?.strip_prefix("i2c-")?;
     if bus.is_empty() {
@@ -359,8 +331,8 @@ fn i2c_bus_number(adapter: &Path) -> Option<&str> {
     bus.bytes().all(|byte| byte.is_ascii_digit()).then_some(bus)
 }
 
-/// Gives every memory module's temperature sensor a display name. Runs after the UIDs are
-/// resolved, so the saved settings of a renamed device stay attached to it.
+/// Runs after the UIDs are resolved, so the saved settings of a renamed device stay attached to
+/// it.
 pub fn name_dimm_devices(hwmon_drivers: &mut [HwmonDriverInfo]) {
     for driver in hwmon_drivers {
         if let Some(name) = dimm_display_name(&driver.name, &driver.path) {
@@ -413,8 +385,7 @@ pub async fn get_scsi_vpd_serial(
     Ok(page.and_then(|page| parse_vpd_unit_serial(&page)))
 }
 
-/// Split out from the read so the byte handling is testable. The field is padded with spaces
-/// on some drives and NULs on others, so both are trimmed.
+/// The field is padded with spaces on some drives and NULs on others, so both are trimmed.
 fn parse_vpd_unit_serial(page: &[u8]) -> Option<String> {
     if page.len() < VPD_HEADER_LEN {
         return None;
@@ -447,7 +418,6 @@ fn normalize_sysfs_identifier(raw: &str) -> Option<String> {
     Some(identifier.to_owned())
 }
 
-/// Returns the device serial number if found.
 pub async fn get_device_serial_number(
     base_path: &Path,
     reader: &IdentityReader,
@@ -460,9 +430,6 @@ pub async fn get_device_serial_number(
     Ok(device_details.get("HID_UNIQ").map(ToString::to_string))
 }
 
-/// Checks if there are duplicate device names but different device paths,
-/// and adjust them as necessary. i.e. nvme drivers.
-///
 /// Runs once the devices are accepted, for their display names only, so a stalled read keeps a
 /// device's own name rather than skipping it.
 pub async fn handle_duplicate_device_names(
@@ -490,7 +457,6 @@ pub async fn handle_duplicate_device_names(
     }
 }
 
-/// Searches for the best alternative name to use in case of a duplicate device name
 async fn get_alternative_device_name(
     driver: &HwmonDriverInfo,
     reader: &IdentityReader,
@@ -508,7 +474,6 @@ async fn get_alternative_device_name(
     Ok(name)
 }
 
-/// Gets the device's **PCI and SUBSYSTEM PCI** vendor and model names
 pub async fn get_device_pci_names(
     base_path: &Path,
     reader: &IdentityReader,
@@ -520,9 +485,6 @@ pub async fn get_device_pci_names(
     Ok(lookup_pci_names(ids).await)
 }
 
-/// The **PCI and SUBSYSTEM PCI** names of the PCI device a device is a part of, for a device
-/// that is not a PCI device itself, such as the PHY of a network card.
-///
 /// Only the subsystems in `PCI_PART_SUBSYSTEMS` qualify. Most children of a PCI device are
 /// devices of their own, as a DIMM behind the `SMBus` controller or a drive behind the SATA
 /// controller, and the controller's name would be wrong for them.
@@ -562,13 +524,11 @@ async fn find_parent_pci_ids(
     Ok(None)
 }
 
-/// Whether the device's subsystem is one whose devices are a part of the PCI device above.
 fn is_part_of_pci_device(device: &Path) -> bool {
     subsystem_name(device).is_some_and(|name| PCI_PART_SUBSYSTEMS.contains(&name.as_str()))
 }
 
-/// Whether a directory above a part is a device that is neither a PCI device nor one of its
-/// parts, as a USB device is. A directory that is no device, as `mdio_bus/`, is not.
+/// A directory that is no device, as `mdio_bus/`, is not on another bus.
 fn is_on_another_bus(ancestor: &Path) -> bool {
     let Some(name) = subsystem_name(ancestor) else {
         return false;
@@ -579,13 +539,11 @@ fn is_on_another_bus(ancestor: &Path) -> bool {
     PCI_PART_SUBSYSTEMS.contains(&name.as_str()).not()
 }
 
-/// The bus or class a device belongs to, from its `subsystem` link.
 fn subsystem_name(device: &Path) -> Option<String> {
     let subsystem = cc_fs::read_link(device.join("subsystem")).ok()?;
     Some(subsystem.file_name()?.to_str()?.to_owned())
 }
 
-/// The PCI ID database's names for a vendor, device, subsystem vendor and subsystem device id.
 pub async fn lookup_pci_names(ids: PciIds) -> Option<PciDeviceNames> {
     // A streaming scan of a 1.3 MB file on disk, so it runs on the blocking pool.
     let lookup =
@@ -609,7 +567,6 @@ pub async fn lookup_pci_names(ids: PciIds) -> Option<PciDeviceNames> {
 /// The vendor, device, subsystem vendor and subsystem device ids of a PCI device.
 pub type PciIds = (u16, u16, u16, u16);
 
-/// The ids from a PCI device's `uevent`.
 fn pci_ids_for(uevents: &HashMap<String, String>) -> Option<PciIds> {
     let (vendor_id, model_id) = uevents.get("PCI_ID")?.split_once(':')?;
     let (subsys_vendor_id, subsys_model_id) = uevents.get("PCI_SUBSYS_ID")?.split_once(':')?;
@@ -689,7 +646,6 @@ fn parse_amd_node_id(device_path: &str) -> Option<u8> {
     let node_id = u8::from_str_radix(slot, 16)
         .ok()?
         .checked_sub(AMD_NODE0_PCI_SLOT)?;
-    // A PCI slot is five bits, so 0x18..=0x1f is the whole range a node can occupy.
     (node_id < AMD_MAX_NODES).then_some(node_id)
 }
 
@@ -727,17 +683,13 @@ pub async fn get_device_hid_phys(
     uevent_value(base_path, "HID_PHYS", reader).await
 }
 
-/// What a HID device reports of itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HidNames {
     /// Only a USB device has one apart from its product name.
     pub manufacturer: Option<String>,
-    /// Such as `OCTO`.
     pub product: Option<String>,
 }
 
-/// The names a HID device reports, or None for a device that is not one.
-///
 /// A USB device's HID name leads with its manufacturer string, which is long and often noisy, so
 /// the USB device's own `product` string is preferred. On the other buses, Bluetooth among them,
 /// the HID name is the product alone.
@@ -824,7 +776,6 @@ async fn get_device_uevent_details(
     }
     let mut uevent_content = reader.text(&device_path(base_path).join("uevent")).await?;
     if uevent_content.is_none() {
-        // If the `device_path` doesn't exist, try to read it from the `base_path`
         uevent_content = reader.text(&base_path.join("uevent")).await?;
     }
     let device_details = parse_uevent(uevent_content.as_deref().unwrap_or_default());
@@ -836,7 +787,6 @@ async fn get_device_uevent_details(
     Ok(device_details)
 }
 
-/// The `KEY=value` lines of a `uevent` file.
 fn parse_uevent(content: &str) -> HashMap<String, String> {
     let mut details = HashMap::new();
     for line in content.lines() {
@@ -846,40 +796,6 @@ fn parse_uevent(content: &str) -> HashMap<String, String> {
     }
     details
 }
-
-// NOT USED UNTIL ABOVE BUG IS FIXED IN HWMON DRIVER:
-// Returns the associated processor IDs.
-// NOTE: This is only for AMD CPUs.
-//
-// The standard location of base_path/device/local_cpulist does
-// not actually give the correct cpulist for multiple cpus. Seems like a kernel driver bug.
-// Due to that issue, we use the "node" device, which is the only place found as of yet that
-// actually gives the separate cpulist. There is currently no way to be 100% sure that the hwmon
-// device lines up with which cpulist. (best guess for now, index == node)
-// pub async fn get_processor_ids_from_node_cpulist(index: &usize) -> Result<Vec<u16>> {
-//     let mut processor_ids = Vec::new();
-//     let content = cc_fs::read_txt(
-//         PathBuf::from(NODE_PATH).join(format!("node{}", index)).join("cpulist")
-//     ).await?;
-//     for line in content.lines() {
-//         for id_range_raw in line.split(",") {
-//             let id_range = id_range_raw.trim();
-//             if id_range.contains("-") {
-//                 if let Some((start_str, end_incl_str)) = id_range.split_once("-") {
-//                     let start = start_str.parse()?;
-//                     let end_incl = end_incl_str.parse()?;
-//                     for id in start..=end_incl {
-//                         processor_ids.push(id);
-//                     }
-//                 }
-//             } else {
-//                 processor_ids.push(id_range.parse()?);
-//             }
-//         }
-//     }
-//     processor_ids.sort_unstable();
-//     Ok(processor_ids)
-// }
 
 #[allow(clippy::struct_field_names)]
 #[derive(Debug, Default, Clone)]
@@ -891,7 +807,6 @@ pub struct PciDeviceNames {
 }
 
 impl PciDeviceNames {
-    /// The names there are, as details, in a fixed order.
     pub fn details(&self) -> Vec<DeviceDetail> {
         let names = [
             (DeviceDetailKey::PciVendor, &self.vendor_name),
@@ -909,7 +824,6 @@ impl PciDeviceNames {
     }
 }
 
-/// Tests
 #[cfg(test)]
 mod tests {
     use serial_test::serial;
@@ -919,9 +833,6 @@ mod tests {
     use crate::device::{Device, DeviceType};
     use crate::repositories::hwmon::device_io::DeviceIo;
 
-    /// Goal: the k10temp node id must come from the PCI slot, since that is what the kernel
-    /// itself derives it from and it does not move with probe order. Method: the real device
-    /// paths from a two-socket EPYC report, plus the shapes that must be rejected.
     #[test]
     fn amd_node_id_is_read_from_the_pci_slot() {
         // The two k10temp devices of a dual-socket EPYC, same domain and bus, slots 0x18 / 0x19.
@@ -938,7 +849,6 @@ mod tests {
             parse_amd_node_id("/sys/devices/pci0000:60/0000:60:1a.3"),
             Some(2)
         );
-        // A platform device name must not parse as a PCI address.
         assert_eq!(parse_amd_node_id("/sys/devices/platform/coretemp.0"), None);
         assert_eq!(
             parse_amd_node_id("/sys/devices/platform/applesmc.768"),
@@ -964,10 +874,6 @@ mod tests {
         assert_eq!(parse_amd_node_id(""), None);
     }
 
-    /// Goal: a coretemp zone number must be read from the platform device path, since that is
-    /// the only stable tie between an hwmon device and a CPU package. Method: the real path
-    /// shapes seen on multi-socket and single-socket machines, plus the shapes that must be
-    /// rejected so a PCI function number is never mistaken for an instance id.
     #[test]
     fn platform_device_id_is_parsed_only_for_platform_devices() {
         assert_eq!(
@@ -997,7 +903,6 @@ mod tests {
             parse_platform_device_id("/sys/devices/platform/foo.0/bar.1"),
             None
         );
-        // No instance suffix at all.
         assert_eq!(
             parse_platform_device_id("/sys/devices/platform/coretemp"),
             None
@@ -1085,10 +990,8 @@ mod tests {
     fn find_device_empty() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // when:
             let hwmon_paths = find_all_hwmon_device_paths_inner(&ctx.glob_paths);
 
-            // then:
             assert!(hwmon_paths.is_empty());
         });
     }
@@ -1098,18 +1001,12 @@ mod tests {
     fn find_pwm_device() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // given:
-            cc_fs::write(
-                ctx.hwmon_path.join("pwm1"),
-                b"127".to_vec(), // duty
-            )
-            .await
-            .unwrap();
+            cc_fs::write(ctx.hwmon_path.join("pwm1"), b"127".to_vec())
+                .await
+                .unwrap();
 
-            // when:
             let hwmon_paths = find_all_hwmon_device_paths_inner(&ctx.glob_paths);
 
-            // then:
             assert!(!hwmon_paths.is_empty());
             assert_eq!(hwmon_paths.len(), 1);
         });
@@ -1120,18 +1017,12 @@ mod tests {
     fn find_pwm_device_centos() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // given:
-            cc_fs::write(
-                ctx.hwmon_path_centos.join("pwm1"),
-                b"127".to_vec(), // duty
-            )
-            .await
-            .unwrap();
+            cc_fs::write(ctx.hwmon_path_centos.join("pwm1"), b"127".to_vec())
+                .await
+                .unwrap();
 
-            // when:
             let hwmon_paths = find_all_hwmon_device_paths_inner(&ctx.glob_paths);
 
-            // then:
             assert!(!hwmon_paths.is_empty());
             assert_eq!(hwmon_paths.len(), 1);
         });
@@ -1142,18 +1033,12 @@ mod tests {
     fn find_temp_device() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // given:
-            cc_fs::write(
-                &ctx.hwmon_path.join("temp1_input"),
-                b"70000".to_vec(), // temp
-            )
-            .await
-            .unwrap();
+            cc_fs::write(&ctx.hwmon_path.join("temp1_input"), b"70000".to_vec())
+                .await
+                .unwrap();
 
-            // when:
             let hwmon_paths = find_all_hwmon_device_paths_inner(&ctx.glob_paths);
 
-            // then:
             assert!(!hwmon_paths.is_empty());
             assert_eq!(hwmon_paths.len(), 1);
         });
@@ -1164,18 +1049,12 @@ mod tests {
     fn find_temp_device_centos() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // given:
-            cc_fs::write(
-                ctx.hwmon_path_centos.join("temp1_input"),
-                b"70000".to_vec(), // temp
-            )
-            .await
-            .unwrap();
+            cc_fs::write(ctx.hwmon_path_centos.join("temp1_input"), b"70000".to_vec())
+                .await
+                .unwrap();
 
-            // when:
             let hwmon_paths = find_all_hwmon_device_paths_inner(&ctx.glob_paths);
 
-            // then:
             assert!(!hwmon_paths.is_empty());
             assert_eq!(hwmon_paths.len(), 1);
         });
@@ -1186,18 +1065,12 @@ mod tests {
     fn find_fan_device() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // given:
-            cc_fs::write(
-                &ctx.hwmon_path.join("fan1_input"),
-                b"1200".to_vec(), // temp
-            )
-            .await
-            .unwrap();
+            cc_fs::write(&ctx.hwmon_path.join("fan1_input"), b"1200".to_vec())
+                .await
+                .unwrap();
 
-            // when:
             let hwmon_paths = find_all_hwmon_device_paths_inner(&ctx.glob_paths);
 
-            // then:
             assert!(!hwmon_paths.is_empty());
             assert_eq!(hwmon_paths.len(), 1);
         });
@@ -1208,18 +1081,12 @@ mod tests {
     fn find_fan_device_centos() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // given:
-            cc_fs::write(
-                ctx.hwmon_path_centos.join("fan1_input"),
-                b"1200".to_vec(), // temp
-            )
-            .await
-            .unwrap();
+            cc_fs::write(ctx.hwmon_path_centos.join("fan1_input"), b"1200".to_vec())
+                .await
+                .unwrap();
 
-            // when:
             let hwmon_paths = find_all_hwmon_device_paths_inner(&ctx.glob_paths);
 
-            // then:
             assert!(!hwmon_paths.is_empty());
             assert_eq!(hwmon_paths.len(), 1);
         });
@@ -1230,24 +1097,15 @@ mod tests {
     fn find_pwm_centos_and_temp_device() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // given:
-            cc_fs::write(
-                ctx.hwmon_path_centos.join("pwm1"),
-                b"127".to_vec(), // duty
-            )
-            .await
-            .unwrap();
-            cc_fs::write(
-                ctx.hwmon_path.join("temp1_input"),
-                b"70000".to_vec(), // temp
-            )
-            .await
-            .unwrap();
+            cc_fs::write(ctx.hwmon_path_centos.join("pwm1"), b"127".to_vec())
+                .await
+                .unwrap();
+            cc_fs::write(ctx.hwmon_path.join("temp1_input"), b"70000".to_vec())
+                .await
+                .unwrap();
 
-            // when:
             let hwmon_paths = find_all_hwmon_device_paths_inner(&ctx.glob_paths);
 
-            // then:
             assert!(!hwmon_paths.is_empty());
             assert_eq!(hwmon_paths.len(), 2);
         });
@@ -1258,24 +1116,15 @@ mod tests {
     fn find_fan_centos_and_temp_device() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // given:
-            cc_fs::write(
-                ctx.hwmon_path_centos.join("fan1_input"),
-                b"1200".to_vec(), // duty
-            )
-            .await
-            .unwrap();
-            cc_fs::write(
-                ctx.hwmon_path.join("temp1_input"),
-                b"70000".to_vec(), // temp
-            )
-            .await
-            .unwrap();
+            cc_fs::write(ctx.hwmon_path_centos.join("fan1_input"), b"1200".to_vec())
+                .await
+                .unwrap();
+            cc_fs::write(ctx.hwmon_path.join("temp1_input"), b"70000".to_vec())
+                .await
+                .unwrap();
 
-            // when:
             let hwmon_paths = find_all_hwmon_device_paths_inner(&ctx.glob_paths);
 
-            // then:
             assert!(!hwmon_paths.is_empty());
             assert_eq!(hwmon_paths.len(), 2);
         });
@@ -1286,24 +1135,15 @@ mod tests {
     fn find_pwm_and_temp_centos_device() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // given:
-            cc_fs::write(
-                ctx.hwmon_path.join("pwm1"),
-                b"127".to_vec(), // duty
-            )
-            .await
-            .unwrap();
-            cc_fs::write(
-                ctx.hwmon_path_centos.join("temp1_input"),
-                b"70000".to_vec(), // temp
-            )
-            .await
-            .unwrap();
+            cc_fs::write(ctx.hwmon_path.join("pwm1"), b"127".to_vec())
+                .await
+                .unwrap();
+            cc_fs::write(ctx.hwmon_path_centos.join("temp1_input"), b"70000".to_vec())
+                .await
+                .unwrap();
 
-            // when:
             let hwmon_paths = find_all_hwmon_device_paths_inner(&ctx.glob_paths);
 
-            // then:
             assert!(!hwmon_paths.is_empty());
             assert_eq!(hwmon_paths.len(), 2);
         });
@@ -1314,25 +1154,16 @@ mod tests {
     fn find_pwm_device_norm_and_centos() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // given:
-            cc_fs::write(
-                ctx.hwmon_path.join("pwm1"),
-                b"127".to_vec(), // duty
-            )
-            .await
-            .unwrap();
+            cc_fs::write(ctx.hwmon_path.join("pwm1"), b"127".to_vec())
+                .await
+                .unwrap();
 
-            cc_fs::write(
-                ctx.hwmon_path_centos.join("pwm1"),
-                b"127".to_vec(), // duty
-            )
-            .await
-            .unwrap();
+            cc_fs::write(ctx.hwmon_path_centos.join("pwm1"), b"127".to_vec())
+                .await
+                .unwrap();
 
-            // when:
             let hwmon_paths = find_all_hwmon_device_paths_inner(&ctx.glob_paths);
 
-            // then:
             assert!(!hwmon_paths.is_empty());
             assert_eq!(hwmon_paths.len(), 2);
         });
@@ -1343,7 +1174,6 @@ mod tests {
     fn find_temp_device_norm_and_centos() {
         cc_fs::test_runtime(async {
             let ctx = setup().await;
-            // given:
             cc_fs::write(ctx.hwmon_path.join("temp1_input"), b"70000".to_vec())
                 .await
                 .unwrap();
@@ -1352,18 +1182,13 @@ mod tests {
                 .await
                 .unwrap();
 
-            // when:
             let hwmon_paths = find_all_hwmon_device_paths_inner(&ctx.glob_paths);
 
-            // then:
             assert!(!hwmon_paths.is_empty());
             assert_eq!(hwmon_paths.len(), 2);
         });
     }
 
-    // Goal: a SCSI disk's identity comes from `wwid`, so the UID no longer
-    // depends on the probe-order sysfs path. Method: write a realistic
-    // `naa.` wwid and assert it is returned verbatim after normalization.
     #[test]
     #[serial]
     fn scsi_wwid_is_preferred_identifier() {
@@ -1383,10 +1208,7 @@ mod tests {
         });
     }
 
-    // Goal: the kernel escapes a trailing NUL run in the VPD page as the
-    // literal text `\0`, and pads with spaces. Both must be stripped so the
-    // UID does not move if that escaping changes. Real sample taken from a
-    // JMicron USB SATA bridge.
+    // Real sample from a JMicron USB SATA bridge.
     #[test]
     #[serial]
     fn scsi_wwid_strips_escaped_nul_padding() {
@@ -1412,9 +1234,7 @@ mod tests {
         });
     }
 
-    // Goal: a wwid that normalizes to nothing must not be treated as an
-    // identity, otherwise every such device hashes to the same UID. Negative
-    // space for `scsi_wwid_is_preferred_identifier`.
+    // A blank wwid taken as an identity would hash every such device to the same UID.
     #[test]
     #[serial]
     fn scsi_wwid_blank_is_not_an_identifier() {
@@ -1434,9 +1254,6 @@ mod tests {
         });
     }
 
-    // Goal: devices with no `wwid` (everything that is not an sd disk) keep
-    // their existing identity chain untouched, so no other device class
-    // re-keys. Method: no wwid file at all.
     #[test]
     #[serial]
     fn non_scsi_device_has_no_wwid() {
@@ -1453,10 +1270,6 @@ mod tests {
         });
     }
 
-    // Goal: the whole point of the change. Two boots that renumber the SCSI
-    // host must yield the same UID. Method: derive the id from two different
-    // base paths carrying the same wwid, and assert equality; then assert a
-    // different wwid still separates them (negative space).
     #[test]
     #[serial]
     fn scsi_uid_is_stable_across_host_renumbering() {
@@ -1495,9 +1308,6 @@ mod tests {
         });
     }
 
-    // Goal: the ids handed to the blocking pci.ids scan come from `uevent` exactly, and a device
-    // missing either id is not looked up at all. Method: parse an RX 6700's ids, then the same
-    // with the subsystem id missing and with a field that is not hex.
     #[test]
     fn pci_ids_are_read_from_uevent_before_the_lookup() {
         let uevent = |subsys: Option<&str>| {
@@ -1516,10 +1326,8 @@ mod tests {
         assert_eq!(pci_ids_for(&uevent(Some("1DA2:XYZ1"))), None);
     }
 
-    // Goal: an identity read that gets no answer stalls the whole identity, never falling back
-    // to a lower rung: a UID built from the device's location while its serial exists would key
-    // its settings to a device that does not exist. Method: resolve the UID, model and name of a
-    // device through a worker that never answers, beside a serial on disk.
+    // A UID built from the device's location while its serial exists would key its settings to
+    // a device that does not exist.
     #[test]
     #[serial]
     fn a_stalled_identity_read_is_a_stall_and_not_a_fallback() {
@@ -1545,9 +1353,7 @@ mod tests {
         });
     }
 
-    // Goal: the driver name comes from the `driver` link, which auto curves rely on to skip
-    // disabled drivers, and a device with no link has none. Method: a tempdir hwmon entry whose
-    // `device/driver` links into a drivers directory, then one with no link.
+    // Auto curves rely on the driver name to skip disabled drivers.
     #[test]
     fn the_driver_name_resolves_from_the_driver_link() {
         let dir = tempfile::tempdir().unwrap();
@@ -1563,9 +1369,8 @@ mod tests {
         assert_eq!(get_device_driver_name(&unbound), None);
     }
 
-    // Goal: the real page 0x80 layout from a Seagate ST2000LX001, whose `serial` attribute is
-    // absent while the page holds the serial. Left-padded with spaces. This is the sample that
-    // motivated the whole fallback, so it is pinned byte for byte.
+    // The real page 0x80 of a Seagate ST2000LX001, whose `serial` attribute is absent while the
+    // page holds the serial.
     #[test]
     fn vpd_unit_serial_parses_a_real_space_padded_page() {
         let mut page = vec![0x00, 0x80, 0x00, 0x14];
@@ -1574,8 +1379,8 @@ mod tests {
         assert_eq!(parse_vpd_unit_serial(&page), Some("WCC34KL1".to_string()));
     }
 
-    // Goal: the other padding style seen in the wild. A JMicron USB bridge NUL-pads instead,
-    // and those are real NUL bytes here, unlike the escaped `\0` text the wwid attribute shows.
+    // A JMicron USB bridge NUL-pads with real NUL bytes, unlike the escaped `\0` text the wwid
+    // attribute shows.
     #[test]
     fn vpd_unit_serial_trims_nul_padding() {
         let mut page = vec![0x00, 0x80, 0x00, 0x10];
@@ -1587,30 +1392,22 @@ mod tests {
         );
     }
 
-    // Goal: negative space. Anything that is not a well-formed page 0x80 must yield None so the
-    // rung stays blank and `assign_unique` moves on, rather than inventing a serial from
-    // unrelated bytes. Also proves no panic on short or truncated input.
     #[test]
     fn vpd_unit_serial_rejects_malformed_pages() {
         // Wrong page code (0x83 is Device Identification, not Unit Serial).
         assert_eq!(parse_vpd_unit_serial(&[0x00, 0x83, 0x00, 0x08, b'x']), None);
-        // Shorter than the header.
         assert_eq!(parse_vpd_unit_serial(&[0x00, 0x80]), None);
         assert_eq!(parse_vpd_unit_serial(&[]), None);
         // Declares more payload than is present: clamp, do not panic.
         let mut truncated = vec![0x00, 0x80, 0xFF, 0xFF];
         truncated.extend_from_slice(b"AB");
         assert_eq!(parse_vpd_unit_serial(&truncated), Some("AB".to_string()));
-        // All padding, so nothing identifying is left.
         let mut blank = vec![0x00, 0x80, 0x00, 0x04];
         blank.extend_from_slice(b"    ");
         assert_eq!(parse_vpd_unit_serial(&blank), None);
     }
 
-    // Goal: the fallback must not disturb identity. A drive with no `serial` attribute but a
-    // readable page 0x80 still resolves to its wwid, and its legacy id is still the sysfs path,
-    // so the migration continues to fire. Guards the exact regression this design avoids:
-    // folding page 0x80 into the serial tier would silently skip the migration.
+    // Folding page 0x80 into the serial tier would silently skip the migration.
     #[test]
     #[serial]
     fn vpd_serial_does_not_affect_either_identity_chain() {
@@ -1648,9 +1445,6 @@ mod tests {
         });
     }
 
-    // Goal: a device that already resolves by serial has a stable UID and no bug, so the
-    // wwid must NOT displace it. This is what keeps the migration from re-keying users who
-    // were never affected. Method: supply both, assert the serial wins.
     #[test]
     #[serial]
     fn serial_outranks_scsi_wwid() {
@@ -1677,9 +1471,6 @@ mod tests {
         });
     }
 
-    // Goal: the migration must be a no-op for the unaffected cohort. A device with a serial
-    // resolves identically under the old and new chains, so no settings are ever moved for
-    // it. Guards the ordering above against a future edit that silently re-keys everyone.
     #[test]
     #[serial]
     fn device_with_a_serial_is_never_migrated() {
@@ -1706,9 +1497,8 @@ mod tests {
         });
     }
 
-    // Goal: negative space for the above. The affected cohort, a drive with no serial, DOES
-    // change identifier, since that is the whole fix. Without this the previous test could
-    // be satisfied by a chain that never consults the wwid at all.
+    // Without this, `device_with_a_serial_is_never_migrated` could pass on a chain that never
+    // consults the wwid at all.
     #[test]
     #[serial]
     fn device_without_a_serial_moves_onto_its_wwid() {
@@ -1734,15 +1524,12 @@ mod tests {
         });
     }
 
-    /// Builds an i2c client under `test_dir`: an adapter directory `i2c-<bus>` holding a `name`
-    /// file and a `<bus>-<address>` client, with the hwmon device link pointed at the client.
     async fn setup_i2c_client(ctx: &HwmonDeviceContext, bus: &str, address: &str, name: &str) {
         let adapter = format!("i2c-{bus}");
         link_i2c_device(ctx, &adapter, &format!("{bus}-{address}"), name).await;
     }
 
-    /// As `setup_i2c_client`, with the adapter path and client directory given verbatim, for
-    /// the shapes that are not a plain `<bus>-<address>` client on a top-level adapter.
+    /// For the shapes that are not a plain `<bus>-<address>` client on a top-level adapter.
     async fn link_i2c_device(ctx: &HwmonDeviceContext, adapter: &str, client: &str, name: &str) {
         let controller = Path::new(&ctx.test_dir).join("devices/pci0000:00/0000:00:14.0");
         let adapter = controller.join(adapter);
@@ -1756,8 +1543,6 @@ mod tests {
         std::os::unix::fs::symlink(&client, &link).unwrap();
     }
 
-    // Goal: a memory module's sensor is named for its i2c address, whichever bus number the
-    // kernel handed out. Method: a DDR5 hub and a DDR4 sensor, each on a differently numbered bus.
     #[test]
     #[serial]
     fn a_dimm_sensor_is_named_for_its_address() {
@@ -1778,9 +1563,6 @@ mod tests {
         });
     }
 
-    // Goal: negative space for the above. Nothing but a memory module with a readable address is
-    // renamed. Method: another driver at a DIMM's address, a firmware-named client, an address
-    // past the 7-bit range, and a device that is no i2c client at all.
     #[test]
     #[serial]
     fn only_an_addressed_dimm_sensor_is_renamed() {
@@ -1803,8 +1585,6 @@ mod tests {
         });
     }
 
-    // Goal: the rename is applied per device and leaves every other device's name alone.
-    // Method: one DIMM and one unrelated driver through `name_dimm_devices`.
     #[test]
     #[serial]
     fn naming_dimm_devices_leaves_other_devices_alone() {
@@ -1832,9 +1612,6 @@ mod tests {
         });
     }
 
-    // Goal: a DDR5 SPD sensor keeps one identity when the kernel hands its bus a different
-    // number, which is the whole defect. Method: build the same client twice, once on i2c-15
-    // and once on i2c-16, and assert the identity is the same while the legacy chain differs.
     #[test]
     #[serial]
     fn i2c_client_id_survives_a_bus_renumber() {
@@ -1882,8 +1659,6 @@ mod tests {
         });
     }
 
-    // Goal: two ports of one controller can each carry a client at the same address, so the
-    // adapter name must be in the identity. Method: build both and assert they differ.
     #[test]
     #[serial]
     fn i2c_clients_on_two_ports_do_not_collide() {
@@ -1910,8 +1685,6 @@ mod tests {
         });
     }
 
-    // Goal: every device that is not an i2c client must keep the identity it has today, so no
-    // unaffected user is re-keyed. Method: a plain platform device resolves by its path.
     #[test]
     #[serial]
     fn a_non_i2c_device_keeps_its_path_identity() {
@@ -1937,8 +1710,6 @@ mod tests {
         });
     }
 
-    // Goal: a firmware-enumerated client is named for its ACPI node, not its bus, yet its path
-    // still carries the adapter's number. Method: the same node under i2c-0 and under i2c-3.
     #[test]
     #[serial]
     fn firmware_named_i2c_client_survives_a_bus_renumber() {
@@ -1969,9 +1740,6 @@ mod tests {
         });
     }
 
-    // Goal: a client behind a mux keeps its path identity. The mux adapter's parent path and
-    // its name both carry the outer bus number, so the adapter identity would be no steadier.
-    // Method: nest the client's adapter under another adapter and compare both identities.
     #[test]
     #[serial]
     fn muxed_i2c_client_keeps_its_path_identity() {
@@ -1995,8 +1763,7 @@ mod tests {
         });
     }
 
-    // Goal: an adapter with no readable name gives nothing to tell two ports apart, so its
-    // client keeps the path identity. Method: a blank `name` file.
+    // An adapter with no readable name gives nothing to tell two ports apart.
     #[test]
     #[serial]
     fn i2c_client_without_an_adapter_name_keeps_its_path_identity() {
@@ -2021,9 +1788,8 @@ mod tests {
         });
     }
 
-    // Goal: pin the identity to the UID that daemons already running this rung hold, so a
-    // change of format cannot orphan their settings unnoticed. Method: DIMM 0x51 on the AMD
-    // SMBus, whose UID was read from two real machines.
+    // Pins the UID that running daemons already hold, read from two real machines, so a change
+    // of format cannot orphan their settings unnoticed.
     #[test]
     #[serial]
     fn i2c_client_id_matches_the_uid_running_daemons_hold() {
@@ -2046,9 +1812,8 @@ mod tests {
         });
     }
 
-    /// Builds a network card with a PHY under it, as the kernel lays out `r8169`, and points the
-    /// hwmon device link at the PHY. The PHY's subsystem link names `subsystem`. The MII bus and
-    /// the card carry the subsystem links they have on real hardware.
+    /// The layout the kernel gives `r8169`: a PHY under an MII bus under the card. The PHY's
+    /// subsystem link names `subsystem`.
     async fn setup_pci_child(ctx: &HwmonDeviceContext, subsystem: &str) {
         let pci_device = Path::new(&ctx.test_dir).join("devices/pci0000:00/0000:0a:00.0");
         let mii_bus = pci_device.join("mdio_bus/r8169-0-a00");
@@ -2073,13 +1838,11 @@ mod tests {
         std::os::unix::fs::symlink(&phy, ctx.hwmon_path.join("device")).unwrap();
     }
 
-    /// The canonical device path, resolved as detection resolves it.
     fn canonical_device(ctx: &HwmonDeviceContext) -> PathBuf {
         PathBuf::from(get_static_device_path_str(&ctx.hwmon_path).unwrap())
     }
 
-    // Goal: a network card's PHY takes its ids from the card, three levels above it and past a
-    // directory that is no device. Method: the real layout and ids of an RTL8126.
+    // The real layout and ids of an RTL8126.
     #[test]
     #[serial]
     fn a_phy_takes_the_pci_ids_of_its_network_card() {
@@ -2095,8 +1858,6 @@ mod tests {
         });
     }
 
-    // Goal: an NVMe drive takes the ids of its PCI device, which is the drive itself.
-    // Method: the same layout under the nvme subsystem.
     #[test]
     #[serial]
     fn an_nvme_drive_takes_the_pci_ids_of_its_device() {
@@ -2112,9 +1873,6 @@ mod tests {
         });
     }
 
-    // Goal: negative space. A device that is merely attached to a PCI controller must not take
-    // the controller's ids. Method: the same layout under the i2c subsystem, as a DIMM behind
-    // the SMBus controller is, and then with no subsystem link at all.
     #[test]
     #[serial]
     fn an_attached_device_takes_no_pci_ids_from_its_controller() {
@@ -2136,10 +1894,8 @@ mod tests {
         });
     }
 
-    // Goal: the radio of a USB wireless adapter does not take the ids of the PCI USB
-    // controller its adapter is plugged into, though that controller is within reach of the
-    // climb. Method: a radio directly under a USB device on a root-hub port, as drivers that
-    // register the radio on the USB device lay it out.
+    // The layout of drivers that register the radio on the USB device: the PCI USB controller
+    // is within reach of the climb.
     #[test]
     #[serial]
     fn a_usb_radio_takes_no_pci_ids_from_its_usb_controller() {
@@ -2171,8 +1927,7 @@ mod tests {
         });
     }
 
-    /// Builds a HID device two levels under a `usb_device` directory, as the kernel lays out a
-    /// USB HID device, and points the hwmon device link at it. Returns the `usb_device` directory.
+    /// The kernel lays out a USB HID device two levels under its `usb_device` directory.
     async fn setup_hid_device(ctx: &HwmonDeviceContext, hid_id: &str, hid_name: &str) -> PathBuf {
         let usb_device = Path::new(&ctx.test_dir).join("devices/usb6/6-7");
         let hid_device = usb_device.join("6-7:1.1/0003:0C70:F011.0008");
@@ -2192,9 +1947,7 @@ mod tests {
             .unwrap()
     }
 
-    // Goal: a USB HID device is named by its product alone, without the manufacturer the HID
-    // name leads with, and the manufacturer is kept apart. Method: the Octo's real strings, in
-    // the files two levels up.
+    // The Octo's real strings.
     #[test]
     #[serial]
     fn usb_hid_names_come_from_the_usb_device() {
@@ -2220,8 +1973,6 @@ mod tests {
         });
     }
 
-    // Goal: a USB device without a usable product string still gets a name. Method: a missing
-    // and then a blank `product` file, each of which must fall back to the HID name.
     #[test]
     #[serial]
     fn usb_hid_product_falls_back_to_the_hid_name() {
@@ -2243,9 +1994,6 @@ mod tests {
         });
     }
 
-    // Goal: negative space. Only a USB device's ancestor is read, and only a HID device has
-    // names. Method: a Bluetooth HID id above USB string files that must be ignored, then a
-    // device whose uevent has no HID name at all.
     #[test]
     #[serial]
     fn hid_names_read_no_usb_string_off_other_buses() {
@@ -2272,9 +2020,7 @@ mod tests {
         });
     }
 
-    // Goal: a drive's firmware revision is read from whichever attribute its bus uses, and a
-    // device with neither has none. Method: an NVMe attribute, a SCSI one, then a PCI device's
-    // `revision`, which is no firmware revision.
+    // A PCI device's `revision` is no firmware revision.
     #[test]
     #[serial]
     fn firmware_version_is_read_from_the_drive() {

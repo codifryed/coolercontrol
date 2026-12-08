@@ -1,14 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// A device that stops answering and a channel serving failsafe values are different conditions,
-// and the UI has to keep them apart. Failsafe means the device is alive with stale readings and
-// safe values substituted; unreachable means nothing can be read from or written to it. Showing
-// the second as the first would tell a user their fans are on a safe curve when in fact no curve
-// can be applied.
-//
-// The daemon reports both at once for a wedged device, because its channels also failsafe once
-// their readings go stale. These tests pin the precedence that resolves that overlap.
+// Failsafe means the device is alive with safe values substituted; unreachable means nothing can
+// be read from or written to it. Showing the second as the first would tell a user their fans are
+// on a safe curve when no curve can be applied. The daemon reports both at once for a wedged
+// device, because its channels also failsafe once their readings go stale.
 
 import 'reflect-metadata'
 import { plainToInstance } from 'class-transformer'
@@ -55,7 +51,7 @@ describe('device unreachable health state', () => {
         const appInfo = (en as any).views.appInfo
         expect(appInfo.deviceUnreachable).toBeTruthy()
         expect(appInfo.deviceUnreachableDetail).toBeTruthy()
-        // The explanation has to say why a setting has no effect, not merely that something is off.
+        // The detail must say why settings have no effect; this only catches a copy of the label.
         expect(appInfo.deviceUnreachableDetail).not.toBe(appInfo.deviceUnreachable)
     })
 
@@ -100,9 +96,7 @@ describe('device unreachable health state', () => {
             unreachableText: api.unreachableText(),
         }))
 
-        // The wedged device says "not responding", not "failsafe values in use".
         expect(tips.wedged).toBe(tips.unreachableText)
-        // A healthy device's failsafe is still its own story.
         expect(tips.healthy).toContain(en.views.appInfo.failsafeActive)
         expect(tips.healthy).not.toBe(tips.unreachableText)
     })

@@ -4,11 +4,9 @@
 -->
 
 <script setup lang="ts">
-// Always present, because nothing can detect a device that never appeared:
-// there is no finding to gate this on, only a user who expected more than they
-// see. Kept to one secondary-coloured line so it costs nothing to the majority
-// whose hardware works, the same bargain ChannelVerdictNotice makes with its
-// unconditional "Found something that works?" link.
+// Always present, because nothing can detect a device that never appeared: there is
+// no finding to gate this on. Kept to one secondary-coloured line so it costs nothing
+// to the majority whose hardware works.
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { HARDWARE_SUPPORT_DOCS } from '@/models/DeviceHealth.ts'

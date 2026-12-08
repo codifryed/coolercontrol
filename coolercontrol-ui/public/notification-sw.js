@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Service Worker for background desktop notifications via SSE.
-// Maintains its own SSE connection via fetch() + ReadableStream so
-// notifications arrive even when the browser tab is suspended.
+// Owns its SSE connection via fetch() + ReadableStream so notifications
+// arrive even when the browser tab is suspended.
 
 const ICON_MAP = {
     triggered: '/icons/alert-triggered.png',
@@ -90,7 +89,6 @@ async function startSSE(url) {
                 processSSEMessage(message)
             }
         }
-        // Stream closed by server; reconnect.
         scheduleReconnect(url)
     } catch (err) {
         if (signal.aborted) {

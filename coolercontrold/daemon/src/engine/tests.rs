@@ -1,10 +1,6 @@
 // SPDX-FileCopyrightText: 2025 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// ! These are somewhat "integration" tests for the control engine of CoolerControl.
-// ! The setup and tests are meant to cover the main control functions as well as the
-// ! interaction of the various processors and functions together.
-
 #[cfg(test)]
 mod engine_tests {
     use crate::api::CCError;
@@ -20,7 +16,7 @@ mod engine_tests {
     };
     use crate::setting::{
         Function, FunctionKind, FunctionUID, LcdModeKind, LcdSettings, LightingSettings, Profile,
-        ProfileKind, ProfileUID, Setting, SettingKind, TempSource,
+        ProfileKind, ProfileMixFunctionType, ProfileUID, Setting, SettingKind, TempSource,
     };
     use anyhow::{anyhow, Result};
     use async_trait::async_trait;
@@ -31,14 +27,12 @@ mod engine_tests {
     use std::rc::Rc;
     use uuid::Uuid;
 
-    // Mock repository for testing
     struct MockRepository {
         device_type: DeviceType,
         set_speeds: Rc<RefCell<Vec<u8>>>,
         applied_profiles: Rc<RefCell<Vec<Vec<(Temp, Duty)>>>>,
         should_fail: Rc<Cell<bool>>,
         reset_should_fail: Rc<Cell<bool>>,
-        /// What the driver reports for any channel.
         attributes: Vec<ChannelAttribute>,
     }
 
@@ -148,8 +142,6 @@ mod engine_tests {
         async fn reinitialize_devices(&self) {}
     }
 
-    /// One hwmon mock device with an Engine over it, plus every handle
-    /// the tests assert on. The setup wrappers below pick what they need.
     struct MockHarness {
         device: DeviceLock,
         engine: Engine,
@@ -170,7 +162,6 @@ mod engine_tests {
         let should_fail = Rc::new(Cell::new(false));
         let reset_should_fail = Rc::new(Cell::new(false));
 
-        // Create mock repository
         let mock_repo = Rc::new(MockRepository {
             device_type: DeviceType::Hwmon,
             set_speeds: Rc::clone(&set_speeds),
@@ -200,7 +191,7 @@ mod engine_tests {
         config.create_device_list(&all_devices);
         // Empty store + empty state map means every channel is uncalibrated,
         // so calibration::dispatch passes the duty straight through to the
-        // mock repository. Existing engine assertions stay intact.
+        // mock repository.
         let calibration_store = Rc::new(crate::calibration::CalibrationStore::empty());
         let fan_state_map = Rc::new(crate::calibration::FanStateMap::new());
         let engine = Engine::new(
@@ -369,8 +360,6 @@ mod engine_tests {
         function_uid
     }
 
-    /// Rewrites an existing Standard Function with a new response delay, the way a
-    /// user edit does, so the engine has to pick the change up on a live Profile.
     fn update_standard_function_response_delay(
         config: &Config,
         function_uid: &FunctionUID,
@@ -527,7 +516,6 @@ mod engine_tests {
         .build()
     }
 
-    /// A config holding two RPM sensors of `fan1`: "pressure" scaling by 0.001, and "mix".
     fn pressure_sensor_config(hwmon_uid: &DeviceUID) -> Rc<Config> {
         use crate::setting::{
             CustomSensor, CustomSensorKind, CustomSensorMetric, CustomSensorMixFunctionType, Scale,
@@ -563,8 +551,6 @@ mod engine_tests {
         config
     }
 
-    /// An engine over a hwmon device with `fan1` and the custom sensors device beside it.
-    /// Returns the engine, the custom sensors device uid and the hwmon device uid.
     fn pressure_sensor_engine() -> (Engine, DeviceUID, DeviceUID) {
         let info_with = |channels: &[&str]| DeviceInfo {
             channels: channels
@@ -602,9 +588,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn status_history_zeroing_goes_through_each_repository() {
-        // Goal: the engine zeroes histories through each repository's override, so a
-        // repository deriving state from history age (Custom Sensors windows) resets it too.
-        // Method: two stub repositories counting their zeroings, then one engine zeroing.
+        // Zeroing goes through each repository's override so that a repository deriving
+        // state from history age (Custom Sensors windows) resets it too.
         cc_fs::test_runtime(async {
             let hwmon = Rc::new(StubRepo::new(DeviceType::Hwmon));
             let custom_sensors = Rc::new(StubRepo::new(DeviceType::CustomSensors));
@@ -637,9 +622,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn restoring_after_sleep_reaches_each_repository() {
-        // Goal: a wake lets every repository restore its devices, which is what switches a
-        // DDR5 temperature sensor back on.
-        // Method: two stub repositories counting their restores, then one engine restore.
+        // The per-repository restore is what switches a DDR5 temperature sensor back on
+        // after a wake.
         cc_fs::test_runtime(async {
             let hwmon = Rc::new(StubRepo::new(DeviceType::Hwmon));
             let custom_sensors = Rc::new(StubRepo::new(DeviceType::CustomSensors));
@@ -672,10 +656,6 @@ mod engine_tests {
     #[test]
     #[serial]
     fn custom_sensor_attributes_forward_the_source_limits() {
-        // Goal: a Scale & Offset Custom Sensor answers the attributes request with its
-        // source's driver limits in its own unit, and a Mix sensor with none. Method: a
-        // hwmon mock reporting fan limits in microbar, a sensor scaling by 0.001, and the
-        // custom sensors device beside it.
         cc_fs::test_runtime(async {
             let (engine, cs_uid, hwmon_uid) = pressure_sensor_engine();
 
@@ -699,9 +679,6 @@ mod engine_tests {
     #[test]
     #[serial]
     fn channel_attributes_not_found_for_unknown_device_or_channel() {
-        // Goal: a bad device or channel in the path is a NotFound (404), not a server fault,
-        // while a known channel reaches its repository. Method: one device with a temp, the
-        // mock repository's default (empty) attribute list, then an unknown uid and channel.
         cc_fs::test_runtime(async {
             let h = setup_harness();
             let device_uid = h.device.borrow().uid.clone();
@@ -738,9 +715,7 @@ mod engine_tests {
     #[test]
     #[serial]
     fn custom_sensor_users_names_the_profile_reading_it() {
-        // Goal: the delete guard learns which Profile reads a Custom Sensor, so the refusal
-        // can name it. Method: ask before and after a Profile takes the sensor as its temp
-        // source.
+        // The delete guard names the Profile in its refusal.
         cc_fs::test_runtime(async {
             let h = setup_harness();
 
@@ -768,9 +743,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn custom_sensor_users_skips_a_same_named_temp_of_another_device() {
-        // Goal: a Profile on another device's temp must not block deleting a Custom Sensor
-        // of the same name. Liquidctl temps are named `sensor1` like older sensor ids.
-        // Method: one Profile reading `sensor1` of the mock device, none reading the sensor.
+        // A Profile on another device's temp must not block deleting a Custom Sensor of the
+        // same name. Liquidctl temps are named `sensor1` like older sensor ids.
         cc_fs::test_runtime(async {
             let h = setup_harness();
             let liquidctl_uid = h.device.borrow().uid.clone();
@@ -809,9 +783,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn custom_sensor_users_names_the_lcd_of_another_device() {
-        // Goal: an LCD setting lives under the device that has the screen, never under the
-        // Custom Sensors device, and must still block the delete. Method: the mock device's
-        // LCD shows first a temp of its own with the sensor's name, then the sensor.
+        // An LCD setting lives under the device that has the screen, never under the Custom
+        // Sensors device, and must still block the delete.
         cc_fs::test_runtime(async {
             let h = setup_harness();
             let lcd_device_uid = h.device.borrow().uid.clone();
@@ -844,10 +817,8 @@ mod engine_tests {
     #[serial]
     fn test_no_application_without_settings() {
         cc_fs::test_runtime(async {
-            // Given
             let (_device, engine, _config, set_speeds, _should_fail) = setup_single_device();
 
-            // When
             let scope_result = moro_local::async_scope!(|scope| {
                 for _ in 0..3 {
                     engine.process_scheduled_speeds(scope);
@@ -856,9 +827,7 @@ mod engine_tests {
             })
             .await;
 
-            // Then
             assert!(scope_result.is_ok());
-            // Note: Haven't set any profiles, so none set
             assert_eq!(set_speeds.borrow().len(), 0);
         });
     }
@@ -867,15 +836,12 @@ mod engine_tests {
     #[serial]
     fn test_simple_profile_speeds() {
         cc_fs::test_runtime(async {
-            // Given
             let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
 
-            // Create a test device with temperature sensor & fan
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
             let device_uid = device.borrow().uid.clone();
 
-            // Set up a profile
             let profile_uid = create_graph_profile_with_temp_source(
                 &config,
                 vec![(30.0, 50), (50.0, 75), (70.0, 100)],
@@ -885,16 +851,13 @@ mod engine_tests {
                 },
             );
 
-            // Schedule the profile
             engine
                 .set_profile(&device_uid, &fan_channel_name, &profile_uid)
                 .await
                 .unwrap();
 
-            // When
             let scope_result = moro_local::async_scope!(|scope| {
                 let mut temp = 30.;
-                // Process speeds multiple times
                 for _ in 0..3 {
                     set_temp_status(&device, &temp_channel_name, temp);
                     engine.process_scheduled_speeds(scope);
@@ -904,9 +867,7 @@ mod engine_tests {
             })
             .await;
 
-            // Then
             assert!(scope_result.is_ok());
-            // speeds from profile & default function
             assert_eq!(set_speeds.borrow().clone(), vec![50, 75, 100]);
         });
     }
@@ -915,15 +876,12 @@ mod engine_tests {
     #[serial]
     fn test_initial_application() {
         cc_fs::test_runtime(async {
-            // Given
             let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
 
-            // Create a test device with temperature sensor & fan
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
             let device_uid = device.borrow().uid.clone();
 
-            // Set up a profile
             let profile_uid = create_graph_profile_with_temp_source(
                 &config,
                 vec![(30.0, 50), (50.0, 75), (70.0, 100)],
@@ -933,13 +891,11 @@ mod engine_tests {
                 },
             );
 
-            // Schedule the profile
             engine
                 .set_profile(&device_uid, &fan_channel_name, &profile_uid)
                 .await
                 .unwrap();
 
-            // When
             let scope_result = moro_local::async_scope!(|scope| {
                 set_temp_status(&device, &temp_channel_name, 50.);
                 engine.process_scheduled_speeds(scope);
@@ -947,9 +903,7 @@ mod engine_tests {
             })
             .await;
 
-            // Then
             assert!(scope_result.is_ok());
-            // Should have a speed applied immediately
             assert_eq!(set_speeds.borrow().clone(), vec![75]);
         });
     }
@@ -958,15 +912,12 @@ mod engine_tests {
     #[serial]
     fn test_safety_latch_fires() {
         cc_fs::test_runtime(async {
-            // Given
             let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
 
-            // Create a test device with temperature sensor & fan
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
             let device_uid = device.borrow().uid.clone();
 
-            // Set up a profile
             let profile_uid = create_graph_profile_with_temp_source(
                 &config,
                 vec![(30.0, 50), (50.0, 75), (70.0, 100)],
@@ -976,15 +927,12 @@ mod engine_tests {
                 },
             );
 
-            // Schedule the profile
             engine
                 .set_profile(&device_uid, &fan_channel_name, &profile_uid)
                 .await
                 .unwrap();
 
-            // When
             let scope_result = moro_local::async_scope!(|scope| {
-                // Process speeds many times
                 for _ in 0..32 {
                     // Safety Latch fires after 30 secs (incl. poll-rate) have passed with no duty
                     set_temp_status(&device, &temp_channel_name, 50.);
@@ -994,7 +942,6 @@ mod engine_tests {
             })
             .await;
 
-            // Then
             assert!(scope_result.is_ok());
             // Only fires twice, once at start and once from safety latch
             assert_eq!(set_speeds.borrow().clone(), vec![75, 75]);
@@ -1005,18 +952,14 @@ mod engine_tests {
     #[serial]
     fn test_duty_thresholds() {
         cc_fs::test_runtime(async {
-            // Given
             let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
 
-            // Create a test device with temperature sensor & fan
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
             let device_uid = device.borrow().uid.clone();
 
-            // Setup Function with duty thresholds
             let function_uid = create_identity_function(&config, 5, 10);
 
-            // Set up a profile
             let profile_uid = create_graph_profile_with_temp_source_and_function(
                 &config,
                 vec![(30.0, 50), (50.0, 75), (100.0, 100)],
@@ -1027,15 +970,12 @@ mod engine_tests {
                 &function_uid,
             );
 
-            // Schedule the profile
             engine
                 .set_profile(&device_uid, &fan_channel_name, &profile_uid)
                 .await
                 .unwrap();
 
-            // When
             let scope_result = moro_local::async_scope!(|scope| {
-                // temp change to test the minimum duty threshold
                 let mut temp = 30.;
                 // takes 5 iterations to hit 35 degrees,
                 // which then breaks the minimum duty threshold of 5%.
@@ -1044,7 +984,6 @@ mod engine_tests {
                     engine.process_scheduled_speeds(scope);
                     temp += 1.;
                 }
-                // temp change to test the maximum duty threshold
                 temp = 50.;
                 // it takes 4 iterations using the maximum duty threshold of 10%,
                 // to hit the target duty of 95%. The rest of the iterations are just to confirm
@@ -1060,9 +999,7 @@ mod engine_tests {
             })
             .await;
 
-            // Then
             assert!(scope_result.is_ok());
-            // Only fires twice, once at start and once from safety latch
             assert_eq!(set_speeds.borrow().clone(), vec![50, 55, 65, 75, 85, 95]);
         });
     }
@@ -1070,22 +1007,17 @@ mod engine_tests {
     #[test]
     #[serial]
     fn test_safety_latch_fires_despite_duty_thresholds() {
-        // This tests that when the safety latch fires, that it applies whatever duty should be set.
-        // This also helps to make sure the target duty is hit, even if it's 1% away from the
-        // currently applied duty.
+        // The safety latch applies whatever duty is due, so the target duty is hit even if
+        // it's 1% away from the currently applied duty.
         cc_fs::test_runtime(async {
-            // Given
             let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
 
-            // Create a test device with temperature sensor & fan
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
             let device_uid = device.borrow().uid.clone();
 
-            // Setup Function with duty thresholds
             let function_uid = create_identity_function(&config, 5, 10);
 
-            // Set up a profile
             let profile_uid = create_graph_profile_with_temp_source_and_function(
                 &config,
                 vec![(30.0, 50), (50.0, 75), (100.0, 100)],
@@ -1096,13 +1028,11 @@ mod engine_tests {
                 &function_uid,
             );
 
-            // Schedule the profile
             engine
                 .set_profile(&device_uid, &fan_channel_name, &profile_uid)
                 .await
                 .unwrap();
 
-            // When
             let scope_result = moro_local::async_scope!(|scope| {
                 let mut temp = 30.;
                 // A small temp change brings the duty to just under the 5% min threshold.
@@ -1118,7 +1048,6 @@ mod engine_tests {
             })
             .await;
 
-            // Then
             assert!(scope_result.is_ok());
             // Only fires twice, once at start and once from safety latch
             assert_eq!(set_speeds.borrow().clone(), vec![50, 53]);
@@ -1129,17 +1058,14 @@ mod engine_tests {
     #[serial]
     fn test_multiple_channel_profiles() {
         cc_fs::test_runtime(async {
-            // Given
             let (device, engine, config, set_speeds, _) = setup_single_device();
 
-            // Create a test device with multiple temperature sensors & fans
             let fan1_channel = create_controllable_fan(&device, "fan1");
             let fan2_channel = create_controllable_fan(&device, "fan2");
 
             let (temp1_channel, temp2_channel) = create_two_temps(&device, "temp1", "temp2");
             let device_uid = device.borrow().uid.clone();
 
-            // Set up two different profiles
             let profile1_uid = create_graph_profile_with_temp_source(
                 &config,
                 vec![(30.0, 50), (50.0, 75), (70.0, 100)],
@@ -1158,7 +1084,6 @@ mod engine_tests {
                 },
             );
 
-            // Schedule both profiles
             engine
                 .set_profile(&device_uid, &fan1_channel, &profile1_uid)
                 .await
@@ -1168,7 +1093,6 @@ mod engine_tests {
                 .await
                 .unwrap();
 
-            // When
             let scope_result = moro_local::async_scope!(|scope| {
                 set_two_temp_status(&device, &temp1_channel, 50., &temp2_channel, 60.);
                 engine.process_scheduled_speeds(scope);
@@ -1176,10 +1100,8 @@ mod engine_tests {
             })
             .await;
 
-            // Then
             assert!(scope_result.is_ok());
-            // Both fans should have speeds applied based on their respective profiles
-            // Note: due to hashmap usage, fan order is non-deterministic
+            // Due to hashmap usage, fan order is non-deterministic.
             assert!(
                 set_speeds.borrow().clone() == vec![80, 75]
                     || set_speeds.borrow().clone() == vec![75, 80]
@@ -1187,19 +1109,119 @@ mod engine_tests {
         });
     }
 
+    /// Flat curve, so the written duty does not depend on the temp.
+    fn flat_graph_profile(
+        config: &Config,
+        device_uid: &DeviceUID,
+        temp: &str,
+        duty: Duty,
+    ) -> ProfileUID {
+        create_graph_profile_with_temp_source(
+            config,
+            vec![(0.0, duty), (100.0, duty)],
+            TempSource {
+                device_uid: device_uid.clone(),
+                temp_name: temp.to_string(),
+            },
+        )
+    }
+
+    async fn set_flat_curve(config: &Config, profile_uid: &ProfileUID, duty: Duty) {
+        let mut profile = config
+            .get_profiles()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| &p.uid == profile_uid)
+            .unwrap();
+        let ProfileKind::Graph { speed_profile, .. } = &mut profile.kind else {
+            panic!("expected a Graph profile");
+        };
+        *speed_profile = Some(vec![(0.0, duty), (100.0, duty)]);
+        config.update_profile(profile).unwrap();
+    }
+
+    /// Runs one engine tick and returns the duties written in it.
+    async fn tick(engine: &Engine, set_speeds: &RefCell<Vec<u8>>) -> Vec<u8> {
+        set_speeds.borrow_mut().clear();
+        let scope_result: Result<()> = moro_local::async_scope!(|scope| {
+            engine.process_scheduled_speeds(scope);
+            Ok(())
+        })
+        .await;
+        assert!(scope_result.is_ok());
+        set_speeds.borrow().clone()
+    }
+
+    /// A channel set to `parent_kind` over member `graph` picks up an edit to the member.
+    async fn assert_member_edit_reaches_channel(parent_kind: impl Fn(ProfileUID) -> ProfileKind) {
+        let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
+        let fan = create_controllable_fan(&device, "fan1");
+        let temp = create_temp(&device, "temp1");
+        let device_uid = device.borrow().uid.clone();
+        let graph = flat_graph_profile(&config, &device_uid, &temp, 50);
+        let parent = Profile {
+            uid: Uuid::new_v4().to_string(),
+            name: "Parent".to_string(),
+            kind: parent_kind(graph.clone()),
+            ..Default::default()
+        };
+        config.set_profile(parent.clone()).unwrap();
+        engine
+            .set_profile(&device_uid, &fan, &parent.uid)
+            .await
+            .unwrap();
+        config.set_device_setting(
+            &device_uid,
+            &Setting {
+                channel_name: fan.clone(),
+                kind: SettingKind::Profile {
+                    profile_uid: parent.uid.clone(),
+                },
+            },
+        );
+        set_temp_status(&device, &temp, 40.0);
+        assert_eq!(tick(&engine, &set_speeds).await, vec![50]);
+
+        set_flat_curve(&config, &graph, 80).await;
+        engine.profile_updated(&graph).await;
+        set_temp_status(&device, &temp, 40.0);
+
+        assert_eq!(tick(&engine, &set_speeds).await, vec![80]);
+    }
+
+    #[test]
+    #[serial]
+    fn member_edit_reaches_a_channel_on_its_mix() {
+        cc_fs::test_runtime(assert_member_edit_reaches_channel(|graph| {
+            ProfileKind::Mix {
+                member_profile_uids: vec![graph],
+                mix_function_type: Some(ProfileMixFunctionType::Max),
+            }
+        }));
+    }
+
+    #[test]
+    #[serial]
+    fn member_edit_reaches_a_channel_on_its_overlay() {
+        cc_fs::test_runtime(assert_member_edit_reaches_channel(|graph| {
+            ProfileKind::Overlay {
+                member_profile_uids: vec![graph],
+                offset_profile: Some(vec![(0, 0), (100, 0)]),
+            }
+        }));
+    }
+
     #[test]
     #[serial]
     fn test_profile_switching() {
         cc_fs::test_runtime(async {
-            // Given
             let (device, engine, config, set_speeds, _) = setup_single_device();
 
-            // Create a test device with temperature sensor & fan
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
             let device_uid = device.borrow().uid.clone();
 
-            // Set up two profiles
             let profile1_uid = create_graph_profile_with_temp_source(
                 &config,
                 vec![(30.0, 50), (50.0, 75), (70.0, 100)],
@@ -1217,17 +1239,14 @@ mod engine_tests {
                 },
             );
 
-            // When
             let scope_result = moro_local::async_scope!(|scope| {
                 set_temp_status(&device, &temp_channel_name, 50.);
-                // Start with profile 1
                 engine
                     .set_profile(&device_uid, &fan_channel_name, &profile1_uid)
                     .await
                     .unwrap();
                 engine.process_scheduled_speeds(scope);
 
-                // Switch to profile 2
                 engine
                     .set_profile(&device_uid, &fan_channel_name, &profile2_uid)
                     .await
@@ -1237,9 +1256,7 @@ mod engine_tests {
             })
             .await;
 
-            // Then
             assert!(scope_result.is_ok());
-            // Should see speeds from both profiles
             assert_eq!(set_speeds.borrow().clone(), vec![75, 50]);
         });
     }
@@ -1248,14 +1265,11 @@ mod engine_tests {
     #[serial]
     fn test_invalid_profile_handling() {
         cc_fs::test_runtime(async {
-            // Given
             let (device, engine, _config, set_speeds, _) = setup_single_device();
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let device_uid = device.borrow().uid.clone();
 
-            // When
             let scope_result = moro_local::async_scope!(|scope| {
-                // Try to set a non-existent profile
                 let result = engine
                     .set_profile(&device_uid, &fan_channel_name, &"nonexistent".to_string())
                     .await;
@@ -1264,7 +1278,6 @@ mod engine_tests {
             })
             .await;
 
-            // Then
             assert!(scope_result.is_err());
             assert_eq!(set_speeds.borrow().len(), 0);
         });
@@ -1274,15 +1287,12 @@ mod engine_tests {
     #[serial]
     fn test_device_failure_handling() {
         cc_fs::test_runtime(async {
-            // Given
             let (device, engine, config, set_speeds, should_fail) = setup_single_device();
 
-            // Create a test device with temperature sensor & fan
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
             let device_uid = device.borrow().uid.clone();
 
-            // Set up a profile
             let profile_uid = create_graph_profile_with_temp_source(
                 &config,
                 vec![(30.0, 50), (50.0, 75), (70.0, 100)],
@@ -1292,33 +1302,27 @@ mod engine_tests {
                 },
             );
 
-            // Schedule the profile
             engine
                 .set_profile(&device_uid, &fan_channel_name, &profile_uid)
                 .await
                 .unwrap();
 
-            // When
             let scope_result = moro_local::async_scope!(|scope| {
                 set_temp_status(&device, &temp_channel_name, 50.);
-                // First run - should succeed
                 engine.process_scheduled_speeds(scope);
 
-                // Simulate device failure & a new duty to set
                 set_temp_status(&device, &temp_channel_name, 30.);
                 should_fail.set(true);
                 engine.process_scheduled_speeds(scope);
 
-                // Reset failure state & engine should retry to apply
+                // The engine retries the failed apply.
                 should_fail.set(false);
                 engine.process_scheduled_speeds(scope);
                 Ok(())
             })
             .await;
 
-            // Then
             assert!(scope_result.is_ok());
-            // Should see speeds from successful attempts only
             assert_eq!(set_speeds.borrow().clone(), vec![75, 50]);
         });
     }
@@ -1327,8 +1331,6 @@ mod engine_tests {
     #[serial]
     fn test_standard_function_zero_delay_response() {
         cc_fs::test_runtime(async {
-            // Goal: verify that response_delay=0 applies speed on the very first cycle
-            // after a temp change, with no extra cycle delay.
             let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
@@ -1350,7 +1352,6 @@ mod engine_tests {
                 .await
                 .unwrap();
 
-            // When: set temp and process once
             let scope_result = moro_local::async_scope!(|scope| {
                 set_temp_status(&device, &temp_channel_name, 40.);
                 engine.process_scheduled_speeds(scope);
@@ -1358,7 +1359,6 @@ mod engine_tests {
             })
             .await;
 
-            // Then: speed applied on first cycle
             assert!(scope_result.is_ok());
             assert_eq!(
                 set_speeds.borrow().clone(),
@@ -1372,8 +1372,6 @@ mod engine_tests {
     #[serial]
     fn test_standard_function_delay_respected() {
         cc_fs::test_runtime(async {
-            // Goal: verify that response_delay=3 causes the speed to change only after
-            // 3 processing cycles, not before.
             let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
@@ -1395,13 +1393,11 @@ mod engine_tests {
                 .await
                 .unwrap();
 
-            // When: set initial temp, then change and wait for delay
             let scope_result = moro_local::async_scope!(|scope| {
-                // First cycle: applies initial temp right away (first-run path)
+                // The first cycle applies right away (first-run path).
                 set_temp_status(&device, &temp_channel_name, 20.);
                 engine.process_scheduled_speeds(scope);
 
-                // Change temp - should not apply immediately due to delay
                 set_temp_status(&device, &temp_channel_name, 60.);
                 engine.process_scheduled_speeds(scope);
                 engine.process_scheduled_speeds(scope);
@@ -1412,7 +1408,6 @@ mod engine_tests {
             })
             .await;
 
-            // Then: initial speed applied, then delayed speed after 3 cycles
             assert!(scope_result.is_ok());
             let speeds = set_speeds.borrow().clone();
             assert_eq!(
@@ -1428,10 +1423,8 @@ mod engine_tests {
         });
     }
 
-    /// Shared setup for the response delay edit tests: one Graph Profile driven by a
-    /// Standard Function, applied to two fan channels on the same device. Two channels
-    /// is the case that keeps the Profile scheduled while a single channel is being
-    /// re-applied, so the processor metadata survives the edit.
+    /// Two channels is the case that keeps the Profile scheduled while a single channel is
+    /// being re-applied, so the processor metadata survives the edit.
     async fn setup_two_channel_delay_test(
         response_delay: u8,
     ) -> (
@@ -1487,21 +1480,15 @@ mod engine_tests {
     #[serial]
     fn test_raised_response_delay_applies_to_multi_channel_profile() {
         cc_fs::test_runtime(async {
-            // Goal: verify that raising a Function's response delay takes effect for a
-            // Profile applied to more than one channel. Method: settle at the baseline
-            // with a 2 cycle delay, raise it to 10 cycles, then jump the temp and assert
-            // that no new duty is applied before the new delay has elapsed. The
-            // hysteresis stack is keyed by Profile and outlives the edit here, so a
+            // The hysteresis stack is keyed by Profile and outlives the edit here, so a
             // stale stack size would keep the old, shorter delay in force.
             let (device, engine, config, set_speeds, temp_name, function_uid) =
                 setup_two_channel_delay_test(2).await;
             process_cycles(&engine, &device, &temp_name, 20., 4).await;
 
-            // When: the response delay is raised while both channels stay scheduled.
             update_standard_function_response_delay(&config, &function_uid, 10);
             engine.function_updated(&function_uid).await;
 
-            // Then: a temp jump must not reach the fans within the old, shorter delay.
             process_cycles(&engine, &device, &temp_name, 60., 5).await;
             let speeds_within_old_delay = set_speeds.borrow().clone();
             assert!(
@@ -1510,7 +1497,6 @@ mod engine_tests {
                  {speeds_within_old_delay:?}"
             );
 
-            // And: the new duty lands once the new delay has elapsed.
             process_cycles(&engine, &device, &temp_name, 60., 8).await;
             let speeds_after_new_delay = set_speeds.borrow().clone();
             assert_eq!(
@@ -1525,20 +1511,15 @@ mod engine_tests {
     #[serial]
     fn test_lowered_response_delay_applies_to_multi_channel_profile() {
         cc_fs::test_runtime(async {
-            // Goal: the negative space of the test above. Lowering the delay has to
-            // shorten an already filled stack, otherwise the old, longer delay keeps
-            // holding the duty back. Method: settle at the baseline with a 10 cycle
-            // delay, lower it to 2 cycles, then jump the temp and assert the duty lands
-            // well inside the old delay.
+            // Lowering the delay has to shorten an already filled stack, otherwise the
+            // old, longer delay keeps holding the duty back.
             let (device, engine, config, set_speeds, temp_name, function_uid) =
                 setup_two_channel_delay_test(10).await;
             process_cycles(&engine, &device, &temp_name, 20., 12).await;
 
-            // When: the response delay is lowered while both channels stay scheduled.
             update_standard_function_response_delay(&config, &function_uid, 2);
             engine.function_updated(&function_uid).await;
 
-            // Then: the temp jump reaches the fans within the new, shorter delay.
             process_cycles(&engine, &device, &temp_name, 60., 4).await;
             let speeds_within_old_delay = set_speeds.borrow().clone();
             assert_eq!(
@@ -1554,8 +1535,6 @@ mod engine_tests {
     #[serial]
     fn test_standard_function_spike_normalization() {
         cc_fs::test_runtime(async {
-            // Goal: verify that a transient spike (outside tolerance) followed by a return
-            // to baseline is normalized and does not cause a speed change.
             let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
@@ -1577,7 +1556,6 @@ mod engine_tests {
                 .await
                 .unwrap();
 
-            // When: establish baseline, spike, return to baseline
             let scope_result = moro_local::async_scope!(|scope| {
                 // First run applies initial temp (20C from create_temp)
                 set_temp_status(&device, &temp_channel_name, 40.);
@@ -1599,7 +1577,6 @@ mod engine_tests {
                 engine.process_scheduled_speeds(scope);
 
                 let speeds_after_spike = set_speeds.borrow().len();
-                // Speed should not have changed because the spike was normalized
                 assert_eq!(
                     speeds_before_spike, speeds_after_spike,
                     "spike normalization should prevent speed change"
@@ -1616,10 +1593,9 @@ mod engine_tests {
     #[serial]
     fn test_only_downward_continues_climbing_with_small_steps() {
         cc_fs::test_runtime(async {
-            // Goal: verify that with only_downward=true and a small step_size_max,
-            // the fan continues stepping up toward the target even when the temp
-            // dips slightly below its peak. The duty-based comparison should keep
-            // bypassing hysteresis as long as the curve demands a higher duty.
+            // With only_downward the duty-based comparison keeps bypassing hysteresis as
+            // long as the curve demands a higher duty, even when the temp dips slightly
+            // below its peak.
             let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
@@ -1643,8 +1619,7 @@ mod engine_tests {
                 .await
                 .unwrap();
 
-            // Process cycles with separate scopes so spawned speed tasks complete.
-            // Jump to 60C, then dip to 58C. The fan should keep climbing.
+            // Separate scopes per cycle so spawned speed tasks complete.
             set_temp_status(&device, &temp_channel_name, 60.);
             moro_local::async_scope!(|scope| {
                 engine.process_scheduled_speeds(scope);
@@ -1679,10 +1654,8 @@ mod engine_tests {
     #[serial]
     fn test_only_downward_delays_decrease() {
         cc_fs::test_runtime(async {
-            // Goal: verify that when temp drops with only_downward=true,
-            // hysteresis delay IS respected and fan duty does NOT drop
-            // immediately. The duty-based bypass should NOT fire because
-            // the target duty is lower than the current duty.
+            // The duty-based bypass must not fire on a drop: the target duty is lower
+            // than the current duty, so the hysteresis delay is respected.
             let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
@@ -1725,9 +1698,8 @@ mod engine_tests {
             let warmup_duty = *warmup_speeds.last().unwrap();
             let warmup_speed_count = warmup_speeds.len();
 
-            // Drop temp to 50C. Run 3 cycles (fewer than response_delay=5).
-            // The hysteresis stack still has 80C entries at the front,
-            // so duty should NOT change yet.
+            // 3 cycles is fewer than response_delay=5: the hysteresis stack still has
+            // 80C entries at the front, so duty should NOT change yet.
             for _ in 0..3 {
                 set_temp_status(&device, &temp_channel_name, 50.);
                 moro_local::async_scope!(|scope| {
@@ -1739,7 +1711,6 @@ mod engine_tests {
             }
 
             let after_partial_drop = set_speeds.borrow().clone();
-            // No new speeds should have been applied during the partial drop.
             assert_eq!(
                 after_partial_drop.len(),
                 warmup_speed_count,
@@ -1751,8 +1722,8 @@ mod engine_tests {
                 "duty should NOT have dropped yet (hysteresis delay not elapsed)"
             );
 
-            // Run 2 more cycles at 50C (total 5 since drop).
-            // Now the stack is fully flushed with 50C and duty should change.
+            // 2 more cycles make 5 since the drop: the stack is fully flushed with 50C
+            // and duty should change.
             for _ in 0..2 {
                 set_temp_status(&device, &temp_channel_name, 50.);
                 moro_local::async_scope!(|scope| {
@@ -1781,10 +1752,8 @@ mod engine_tests {
     #[serial]
     fn test_only_downward_no_oscillation_with_temp_noise() {
         cc_fs::test_runtime(async {
-            // Goal: verify that after a downward duty step, small temperature
-            // fluctuations do NOT cause the fan to oscillate up and down.
-            // The bypass requires target_duty >= last_duty + step_min, so
-            // noise that creates duty diffs below step_min is filtered out.
+            // The bypass requires target_duty >= last_duty + step_min, so noise that
+            // creates duty diffs below step_min is filtered out.
             // Profile slope at 50C: (100-50)/(90-50) = 1.25 duty/degree.
             // Noise of ±2C = ~2.5% duty change, below step_min=5.
             let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
@@ -1792,8 +1761,6 @@ mod engine_tests {
             let temp_channel_name = create_temp(&device, "temp1");
             let device_uid = device.borrow().uid.clone();
 
-            // step_size_min=5 so bypass needs >= 5% duty diff to fire.
-            // ±2C noise creates ~2.5% duty diff, well below threshold.
             let function_uid = create_standard_function_with_steps(&config, 3, 2.0, true, 5, 100);
             let profile_uid = create_graph_profile_with_temp_source_and_function(
                 &config,
@@ -1810,7 +1777,6 @@ mod engine_tests {
                 .await
                 .unwrap();
 
-            // Warm up at 80C.
             for _ in 0..5 {
                 set_temp_status(&device, &temp_channel_name, 80.);
                 moro_local::async_scope!(|scope| {
@@ -1821,7 +1787,6 @@ mod engine_tests {
                 .unwrap();
             }
 
-            // Wait for delay to elapse at 50C so duty drops.
             for _ in 0..5 {
                 set_temp_status(&device, &temp_channel_name, 50.);
                 moro_local::async_scope!(|scope| {
@@ -1835,10 +1800,7 @@ mod engine_tests {
             let duty_after_drop = *set_speeds.borrow().last().unwrap();
             let count_after_drop = set_speeds.borrow().len();
 
-            // Simulate 10 cycles of small temp noise around 50C (±2C).
-            // With deviance=2.0, these are within tolerance. The bypass
-            // threshold (step_min=5) prevents bypass for the ~2.5% duty
-            // differences this noise creates.
+            // ±2C around 50C is within deviance=2.0.
             let noise_temps = [51., 49., 52., 48., 50., 51., 49., 50., 52., 50.];
             for &temp in &noise_temps {
                 set_temp_status(&device, &temp_channel_name, temp);
@@ -1851,7 +1813,6 @@ mod engine_tests {
             }
 
             let final_count = set_speeds.borrow().len();
-            // No new speeds should have been applied during noise period.
             assert_eq!(
                 final_count, count_after_drop,
                 "temp noise should not cause any duty changes"
@@ -1868,10 +1829,6 @@ mod engine_tests {
     #[serial]
     fn test_bypass_min_at_extremes_reaches_100_below_min_diff() {
         cc_fs::test_runtime(async {
-            // Goal: end-to-end verification that bypass_min_at_extremes lets
-            // the fan reach exactly 100% even when the final jump is below
-            // step_size_min. With bypass disabled the fan would stay at the
-            // last applied duty under 100.
             let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
             let fan_channel_name = create_controllable_fan(&device, "fan1");
             let temp_channel_name = create_temp(&device, "temp1");
@@ -1881,7 +1838,6 @@ mod engine_tests {
             let function_uid = create_identity_function_with_bypass(&config, 20, 100, true);
             let profile_uid = create_graph_profile_with_temp_source_and_function(
                 &config,
-                // Steep slope at the top: 80C -> 95%, 90C -> 100%.
                 vec![(20.0, 0), (80.0, 95), (90.0, 100)],
                 TempSource {
                     device_uid: device_uid.clone(),
@@ -1926,9 +1882,8 @@ mod engine_tests {
         });
     }
 
-    /// Runs `cycle_count` processing cycles with the temp source held at
-    /// `temp_celsius`. Each cycle gets its own scope so spawned speed tasks
-    /// complete before the next one starts.
+    /// Each cycle gets its own scope so spawned speed tasks complete before the next
+    /// one starts.
     async fn process_cycles(
         engine: &Engine,
         device: &DeviceLock,
@@ -1947,15 +1902,12 @@ mod engine_tests {
         }
     }
 
-    /// The curve shared by the ramp continuation tests. 45C interpolates to
-    /// 34% and 75C to 65%, giving a 31% span for a 1% step to work through.
+    /// 45C interpolates to 34% and 75C to 65%, giving a 31% span for a 1% step to
+    /// work through.
     fn ramp_test_curve() -> Vec<(Temp, Duty)> {
         vec![(40.0, 30), (60.0, 45), (75.0, 65), (85.0, 100)]
     }
 
-    /// Shared setup for the ramp continuation tests: one controllable fan and
-    /// one temp channel on a single device, running a graph profile over
-    /// `ramp_test_curve` with the function `create_function` builds.
     async fn setup_ramp_test(
         create_function: impl FnOnce(&Config) -> FunctionUID,
     ) -> (DeviceLock, Engine, TempName, Rc<RefCell<Vec<Duty>>>) {
@@ -1986,14 +1938,11 @@ mod engine_tests {
     #[serial]
     fn test_standard_function_continues_stepping_down_with_small_steps() {
         cc_fs::test_runtime(async {
-            // Goal: reproduce issue #602. With a max decreasing step of 1 the
-            // limiter needs many cycles to reach the target, but the hysteresis
-            // gate stops feeding the chain once the temp goes flat, so only the
-            // 30 cycle safety latch advances the fan. Verify the limiter steps
-            // once per cycle instead.
-            // Method: settle at 75C, drop to 45C, hold it flat for 20 cycles
-            // (well under the latch) and inspect only the duties applied after
-            // the settle.
+            // Issue #602: with a max decreasing step of 1 the limiter needs many cycles
+            // to reach the target, but the hysteresis gate stops feeding the chain once
+            // the temp goes flat, so only the 30 cycle safety latch advances the fan.
+            // The limiter must step once per cycle instead. The 20 flat cycles stay
+            // well under the latch.
             // The reporter's function: 1% max step down, 3s delay, 2C deviance.
             let (device, engine, temp_channel_name, set_speeds) = setup_ramp_test(|config| {
                 create_standard_function_with_asymmetric_steps(config, 3, 2.0, false, 1, 100, 1, 1)
@@ -2027,10 +1976,8 @@ mod engine_tests {
     #[serial]
     fn test_standard_function_continues_stepping_up_with_small_steps() {
         cc_fs::test_runtime(async {
-            // Goal: the same continuation must work while ramping up. With
-            // only_downward=false the existing upward bypass never runs, so
-            // without the fix an upward ramp stalls on the latch too.
-            // Method: settle at 45C, raise to 75C, hold flat for 20 cycles.
+            // With only_downward=false the upward bypass never runs, so an upward ramp
+            // would stall on the latch too.
             let (device, engine, temp_channel_name, set_speeds) = setup_ramp_test(|config| {
                 create_standard_function_with_asymmetric_steps(config, 3, 2.0, false, 1, 1, 1, 1)
             })
@@ -2065,9 +2012,7 @@ mod engine_tests {
     #[serial]
     fn test_standard_function_stops_stepping_at_target() {
         cc_fs::test_runtime(async {
-            // Goal: the continuation must terminate. Once the ramp reaches the
-            // curve target it must not overshoot, oscillate, or keep writing.
-            // Method: give the 31 step ramp 80 cycles, far more than it needs.
+            // The 31 step ramp gets 80 cycles, far more than it needs.
             let (device, engine, temp_channel_name, set_speeds) = setup_ramp_test(|config| {
                 create_standard_function_with_asymmetric_steps(config, 3, 2.0, false, 1, 100, 1, 1)
             })
@@ -2100,12 +2045,10 @@ mod engine_tests {
     #[serial]
     fn test_standard_function_holds_within_deadband_when_not_clamped() {
         cc_fs::test_runtime(async {
-            // Goal: regression guard. The continuation must not turn the
-            // hysteresis gate into a no-op. Without a max clamp the limiter
-            // reaches the target in a single write, so a later temp drift
-            // inside the deviance band must apply nothing at all.
-            // Method: settle at 60C, drift 1C (inside the 2C band), hold for
-            // 20 cycles, which stays under the safety latch.
+            // The continuation must not turn the hysteresis gate into a no-op. Without
+            // a max clamp the limiter reaches the target in a single write, so a later
+            // temp drift inside the deviance band must apply nothing at all.
+            // The 20 held cycles stay under the safety latch.
             let (device, engine, temp_channel_name, set_speeds) = setup_ramp_test(|config| {
                 create_standard_function_with_steps(config, 3, 2.0, false, 1, 100)
             })
@@ -2130,14 +2073,8 @@ mod engine_tests {
         });
     }
 
-    /// Setup variant that returns an `Rc` handle to the engine's
-    /// `CalibrationStore` so the test can inject calibration data
-    /// after construction and observe the effect on the engine.
     #[test]
     fn log_device_channel_resolves_names() {
-        // Goal: the engine's log form applies user overrides to both parts
-        // (`Device (raw) | Channel (raw)`), keeps raw parts without an
-        // override, and falls back to the UID for unknown devices.
         crate::rt::test_runtime(async {
             let device = Rc::new(RefCell::new(Device::new(
                 "nct6798".to_string(),
@@ -2193,8 +2130,8 @@ mod engine_tests {
                 engine.log_device_channel(&device_uid, "fan2"),
                 "Motherboard (nct6798) | fan2"
             );
-            // Negative space: no layer names the device, so the pair still reads as a device
-            // and a channel rather than leaking a bare UID.
+            // No layer names the device: the pair must still read as a device and a channel
+            // rather than leak a bare UID.
             let unknown_uid = "unknown-uid".to_string();
             assert_eq!(
                 engine.log_device_channel(&unknown_uid, "fan1"),
@@ -2216,10 +2153,6 @@ mod engine_tests {
         (h.device, h.engine, h.calibration_store)
     }
 
-    /// Build an Engine over one hwmon mock device, returning the config
-    /// and the repo's recorded fixed-speed writes. Mirrors
-    /// `setup_calibrated_device` but exposes the `config` and
-    /// `set_speeds` handles a snapshot/restore test needs to assert on.
     fn setup_engine_with_speed_recorder() -> (Engine, Rc<Config>, DeviceUID, Rc<RefCell<Vec<u8>>>) {
         let h = setup_harness();
         let device_uid = h.device.borrow().uid.clone();
@@ -2260,9 +2193,8 @@ mod engine_tests {
         rpm: Option<u32>,
         duty_device: f64,
     ) {
-        // Append a fresh Status with one ChannelStatus carrying the
-        // given device-duty (the value a repo would have observed from
-        // hardware before the mapping pass runs).
+        // `duty_device` is the value a repo would have observed from hardware
+        // before the mapping pass runs.
         use crate::device::ChannelStatus;
         let mut status = Status::default();
         status.channels.push(ChannelStatus {
@@ -2277,20 +2209,15 @@ mod engine_tests {
     #[test]
     #[serial]
     fn unmanaged_channel_restores_to_auto_not_manual() {
-        // Goal: the sweep now sets pwm_enable=1, so the post-sweep
-        // restore-to-auto is load-bearing. A channel that starts
-        // Unmanaged, whether via the Default profile "0" or with no
-        // stored setting, must come back Unmanaged: snapshot must
-        // classify it as a reset-bound kind, restore must take the
-        // reset path (write no manual duty to the repo), and the
-        // stored setting must be left untouched. Verifies both the
-        // snapshot classification and the restore routing.
+        // The sweep sets pwm_enable=1, so the post-sweep restore-to-auto is
+        // load-bearing. A channel that starts Unmanaged, whether via the Default
+        // profile "0" or with no stored setting, must come back Unmanaged and
+        // keep its stored setting untouched.
         use crate::calibration::{DiagnosisHost, SnapshotKind};
         use crate::setting::{Setting, SettingKind, DEFAULT_PROFILE_UID};
         cc_fs::test_runtime(async {
             let (engine, config, device_uid, set_speeds) = setup_engine_with_speed_recorder();
 
-            // Case 1: explicitly Unmanaged via the Default profile "0".
             let chan_default = "fan1".to_string();
             config.set_device_setting(
                 &device_uid,
@@ -2327,7 +2254,6 @@ mod engine_tests {
                 "calibration must leave the stored Unmanaged setting untouched"
             );
 
-            // Case 2: Unmanaged by absence of any stored setting.
             let chan_unset = "fan2".to_string();
             let snapshot_unset = engine.snapshot_setting(&device_uid, &chan_unset);
             assert!(
@@ -2349,12 +2275,9 @@ mod engine_tests {
     #[test]
     #[serial]
     fn apply_true_duty_rewrites_calibrated_smooth_channel() {
-        // Goal: a calibrated smooth channel's latest device-duty value
-        // gets replaced with its true-duty equivalent based on the
-        // measured RPM. The rewrite runs inside Device::set_status's
-        // existing Arc::make_mut via the engine-installed augmenter, so
-        // the calibration is inserted into the store first and then
-        // the status push triggers the mapping.
+        // The rewrite runs inside Device::set_status via the engine-installed
+        // augmenter, so the calibration must be in the store before the status
+        // push.
         cc_fs::test_runtime(async {
             let (device, _engine, calibration_store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -2385,10 +2308,6 @@ mod engine_tests {
     #[test]
     #[serial]
     fn apply_true_duty_leaves_uncalibrated_channel_alone() {
-        // Goal: a channel with no calibration in the store keeps its
-        // original device-duty value verbatim. This is the path most
-        // users start on. The installed augmenter is a no-op when the
-        // store has no entry for the channel.
         cc_fs::test_runtime(async {
             let (device, _engine, _calibration_store) = setup_calibrated_device();
             let channel = "fan1".to_string();
@@ -2410,12 +2329,9 @@ mod engine_tests {
     #[test]
     #[serial]
     fn apply_true_duty_uses_device_duty_when_rpm_missing() {
-        // Goal: a calibrated channel with no RPM reading on the latest
-        // sample still gets its duty replaced with the device-duty-
-        // derived true-duty. Without an RPM cross-check the displayed
-        // value is whatever the calibration's down-curve maps the
-        // device-duty to (about 47% for a synthetic 0..=2000 linear
-        // curve at device-duty 50%).
+        // Without an RPM reading the value is whatever the calibration's
+        // down-curve maps the device-duty to: about 47% for a synthetic
+        // 0..=2000 linear curve at device-duty 50%.
         cc_fs::test_runtime(async {
             let (device, _engine, calibration_store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -2444,12 +2360,10 @@ mod engine_tests {
     #[test]
     #[serial]
     fn apply_true_duty_keeps_device_value_when_rpm_diverges() {
-        // The earlier cross-check used to switch to the RPM-derived
-        // value when device-derived and rpm-derived disagreed by more
-        // than the sanity threshold. That tripped false-positively on
-        // firmware-kick fans, so we now always prefer device-derived
-        // when present: the displayed value reflects what the daemon
-        // wrote, not transient RPM dips.
+        // Switching to the RPM-derived value on disagreement tripped
+        // false-positively on firmware-kick fans, so the device-derived value
+        // always wins when present: the display reflects what the daemon wrote,
+        // not transient RPM dips.
         cc_fs::test_runtime(async {
             let (device, _engine, calibration_store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -2459,9 +2373,8 @@ mod engine_tests {
                 .initialize_status_history_with(Status::default(), 1.0);
             calibration_store
                 .insert_unsaved((device_uid, channel.clone()), sample_smooth_calibration());
-            // Daemon wrote device-duty 50% (would imply ~47% true), and
-            // the fan reports 0 RPM. The display must stay at the
-            // device-derived value rather than dropping to 0%.
+            // Device-duty 50% implies ~47% true while the fan reports 0 RPM: the
+            // display must not drop to 0%.
             push_channel_status(&device, channel.clone(), Some(0), 50.0);
 
             let observed = device.borrow().latest_status().unwrap();
@@ -2481,8 +2394,6 @@ mod engine_tests {
     #[test]
     #[serial]
     fn diagnosis_host_current_rpm_reads_status_history() {
-        // Goal: the Engine's DiagnosisHost::current_rpm trait method
-        // returns the latest RPM from the device's status_history.
         cc_fs::test_runtime(async {
             use crate::calibration::DiagnosisHost as _;
             let (device, engine, _calibration_store) = setup_calibrated_device();
@@ -2501,8 +2412,7 @@ mod engine_tests {
     #[test]
     #[serial]
     fn diagnosis_host_current_rpm_none_for_unknown_channel() {
-        // Goal: querying a channel not present in the latest status
-        // yields None so the diagnoser records a zero sample.
+        // None makes the diagnoser record a zero sample.
         cc_fs::test_runtime(async {
             use crate::calibration::DiagnosisHost as _;
             let (device, engine, _calibration_store) = setup_calibrated_device();
@@ -2520,11 +2430,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn diagnosis_host_max_temp_finds_hottest_value() {
-        // Goal: hottest_temp walks every device's latest status and
-        // returns the highest temp with the identity of the sensor it
-        // came from, plus how many sensors are at or above the limit, so
-        // a temp gate names the offending reading and reports breadth
-        // rather than a bare number.
+        // The sensor identity and the over-limit count let a temp gate name the
+        // offending reading and report breadth rather than a bare number.
         cc_fs::test_runtime(async {
             use crate::calibration::DiagnosisHost as _;
             let (device, engine, _calibration_store) = setup_calibrated_device();
@@ -2561,7 +2468,6 @@ mod engine_tests {
                 "sensor label must not name the cooler reading (t1), got {}",
                 hottest.sensor
             );
-            // t2 (72.5) and t3 (80.0) are >= 70.0; t1 (45.0) is not.
             assert_eq!(hottest.over_limit_count, 2);
         });
     }
@@ -2569,8 +2475,7 @@ mod engine_tests {
     #[test]
     #[serial]
     fn diagnosis_host_snapshot_returns_none_for_unset_channel() {
-        // Goal: a channel with no persisted setting snapshots as
-        // SnapshotKind::None so the restore step is a no-op reset.
+        // SnapshotKind::None makes the restore step a no-op reset.
         cc_fs::test_runtime(async {
             use crate::calibration::{DiagnosisHost as _, SnapshotKind};
             let (device, engine, _calibration_store) = setup_calibrated_device();
@@ -2585,15 +2490,11 @@ mod engine_tests {
     #[test]
     #[serial]
     fn start_calibration_diagnosis_preflight_rejects_hot_system() {
-        // Goal: end-to-end engine entry point. When the most recent
-        // status shows a hot temp, the diagnoser short-circuits in
-        // pre-flight, no calibration is persisted, and the registry
-        // entry is cleared so subsequent attempts can run.
+        // The registry entry must be cleared so subsequent attempts can run.
         cc_fs::test_runtime(async {
             use crate::calibration::DiagnosisFailure;
             let (device, engine, calibration_store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
-            // Seed a hot ambient temperature so preflight refuses.
             let mut status = Status::default();
             status.temps.push(TempStatus {
                 name: "cpu".to_string(),
@@ -2616,9 +2517,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn start_calibration_diagnosis_blocked_by_active_alert() {
-        // Goal: an alert already Active on the channel aborts the sweep in
-        // preflight: the alert was not caused by calibration, so the fan
-        // itself is suspect. Nothing is persisted or registered.
+        // An alert already Active on the channel was not caused by calibration, so
+        // the fan itself is suspect and the sweep aborts in preflight.
         cc_fs::test_runtime(async {
             use crate::calibration::{CalibrationAlertGate, DiagnosisFailure};
             struct StubGate;
@@ -2648,9 +2548,6 @@ mod engine_tests {
     #[test]
     #[serial]
     fn calibration_batch_begin_rejects_active_alert() {
-        // Goal: a batch listing a channel with an Active alert is rejected
-        // upfront, naming the offending alert, and no batch is installed; a
-        // batch on an unblocked channel still begins.
         cc_fs::test_runtime(async {
             use crate::calibration::CalibrationAlertGate;
             struct StubGate;
@@ -2680,10 +2577,9 @@ mod engine_tests {
     #[test]
     #[serial]
     fn calibration_batch_drives_each_channel_to_terminal() {
-        // Goal: begin + drive a batch end to end. With a hot system every
-        // sweep short-circuits in preflight, so the driver marks each
-        // entry Failed and the batch finishes inactive, proving the queue
-        // advances through every channel and ends.
+        // With a hot system every sweep short-circuits in preflight, so each entry
+        // ends Failed, which still proves the queue advances through every channel
+        // and ends.
         cc_fs::test_runtime(async {
             let (device, engine, _store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -2716,10 +2612,9 @@ mod engine_tests {
     #[test]
     #[serial]
     fn calibration_batch_drives_a_concurrent_group() {
-        // Goal: with concurrency 2 the driver runs both channels in one
-        // group (the moro_local scope), and both still reach a terminal
-        // phase and the batch ends inactive. Hot system => both fail
-        // preflight, proving the concurrent path drives and joins.
+        // With concurrency 2 the driver runs both channels in one group (the
+        // moro_local scope). A hot system fails both in preflight, which still
+        // proves the concurrent path drives and joins.
         cc_fs::test_runtime(async {
             let (device, engine, _store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -2752,9 +2647,6 @@ mod engine_tests {
     #[test]
     #[serial]
     fn calibration_batch_refuses_unknown_channels() {
-        // Goal: a batch naming a device or channel that is not there is the client's mistake,
-        // refused before anything is installed. Method: begin with an unknown channel, then
-        // with an unknown device, then begin a valid batch.
         cc_fs::test_runtime(async {
             let (device, engine, _store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -2782,8 +2674,7 @@ mod engine_tests {
     #[test]
     #[serial]
     fn calibration_batch_refuses_empty_and_oversized_as_user_errors() {
-        // Goal: an empty or oversized batch is the client's mistake, a 400, not the busy 409.
-        // Method: begin with no channels, then with one more than the cap.
+        // An empty or oversized batch is the client's mistake: a 400, not the busy 409.
         cc_fs::test_runtime(async {
             let (device, engine, _store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -2804,8 +2695,6 @@ mod engine_tests {
     #[test]
     #[serial]
     fn calibration_batch_rejects_second_while_active() {
-        // Goal: the engine refuses a second batch while one is active and
-        // allows a fresh one once the first has gone inactive.
         cc_fs::test_runtime(async {
             let (device, engine, _store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -2835,8 +2724,7 @@ mod engine_tests {
     #[test]
     #[serial]
     fn cancel_calibration_returns_false_when_not_running() {
-        // Goal: the engine's cancel entry point returns false when
-        // nothing is in flight; the REST layer maps this to a 404.
+        // The REST layer maps false to a 404.
         cc_fs::test_runtime(async {
             let (device, engine, _calibration_store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -2848,11 +2736,9 @@ mod engine_tests {
     #[test]
     #[serial]
     fn set_calibration_overrides_returns_none_for_missing_calibration() {
-        // Goal: the engine method returns Ok(None) when no calibration
-        // is stored, so the REST handler maps to 404. The persistence
-        // branch is exercised end-to-end (it writes to the configured
-        // calibration file, which the unit test environment cannot
-        // create).
+        // The REST handler maps Ok(None) to a 404. The persistence branch is
+        // exercised end-to-end: it writes to the configured calibration file,
+        // which the unit test environment cannot create.
         cc_fs::test_runtime(async {
             let (device, engine, _calibration_store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -2868,10 +2754,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn apply_true_duty_skips_stepped_calibration() {
-        // Goal: a calibrated channel whose curve was classified as
-        // Stepped keeps its device-duty value (mapping disabled). The
-        // user sees the raw device value, matching how the dispatch
-        // layer also leaves stepped channels in passthrough mode.
+        // A Stepped channel shows the raw device value, matching how the dispatch
+        // layer leaves stepped channels in passthrough mode.
         cc_fs::test_runtime(async {
             use crate::calibration::CurveKind;
             let (device, _engine, calibration_store) = setup_calibrated_device();
@@ -2895,11 +2779,9 @@ mod engine_tests {
         });
     }
 
-    /// Seed `status_history` with copies of the given (rpm, duty) values
-    /// for one channel. Drives the backfill / clear tests: they need
-    /// every history entry to share the same shape, which
-    /// `initialize_status_history_with` provides via its zero-fill of
-    /// fields whose presence matches the first status.
+    /// The backfill / clear tests need every history entry to share the same
+    /// shape, which `initialize_status_history_with` provides via its zero-fill
+    /// of fields whose presence matches the first status.
     fn seed_history_with_channel(
         device: &DeviceLock,
         channel: ChannelName,
@@ -2922,10 +2804,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn backfill_history_fills_none_entries_on_smooth_calibration() {
-        // Goal: on a previously RPM-only channel, the backfill walks
-        // every entry whose `duty` is None and fills it via
-        // `rpm_to_true_duty`. The function reports `true` so the caller
-        // can flip `was_rpm_only` and prompt the UI to reload.
+        // The `true` result lets the caller flip `was_rpm_only` and prompt the UI
+        // to reload.
         cc_fs::test_runtime(async {
             let (device, engine, calibration_store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -2960,9 +2840,7 @@ mod engine_tests {
     #[test]
     #[serial]
     fn backfill_history_returns_false_for_stepped_calibration() {
-        // Goal: a stepped calibration has no duty mapping, so the
-        // backfill is a no-op and reports `false`. The caller leaves
-        // `was_rpm_only` at its default and does not prompt the UI.
+        // A stepped calibration has no duty mapping, so the backfill is a no-op.
         cc_fs::test_runtime(async {
             use crate::calibration::CurveKind;
             let (device, engine, _calibration_store) = setup_calibrated_device();
@@ -2993,10 +2871,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn backfill_history_returns_false_when_no_none_entries() {
-        // Goal: a normal (non-RPM-only) channel already has duty
-        // values throughout history. Backfill must not overwrite them
-        // and must report `false` so the caller does not set
-        // `was_rpm_only`.
+        // Existing duties must not be overwritten, and `false` keeps the caller
+        // from setting `was_rpm_only`.
         cc_fs::test_runtime(async {
             let (device, engine, _calibration_store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -3018,9 +2894,6 @@ mod engine_tests {
     #[test]
     #[serial]
     fn backfill_history_skips_channels_without_rpm() {
-        // Goal: an entry whose `rpm` is None cannot be mapped, so the
-        // backfill leaves it alone. The overall return value reflects
-        // whether any other entry was successfully filled; here, none.
         cc_fs::test_runtime(async {
             let (device, engine, _calibration_store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -3051,9 +2924,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn backfill_history_returns_false_for_missing_device() {
-        // Goal: an unknown device uid must not panic; the caller (the
-        // diagnoser completion path) might race with device removal, so
-        // the helper returns false cleanly.
+        // The diagnoser completion path might race with device removal, so an
+        // unknown device uid must not panic.
         cc_fs::test_runtime(async {
             let (_device, engine, _calibration_store) = setup_calibrated_device();
             let calibration = sample_smooth_calibration();
@@ -3068,10 +2940,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn clear_history_resets_duty_for_channel() {
-        // Goal: clear walks every entry and resets `duty` to None for
-        // the named channel. Drives the calibration-delete path on an
-        // RPM-only channel so the chart reverts to its pre-calibration
-        // state once the UI reloads.
+        // Drives the calibration-delete path on an RPM-only channel so the chart
+        // reverts to its pre-calibration state once the UI reloads.
         cc_fs::test_runtime(async {
             let (device, engine, _calibration_store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
@@ -3096,14 +2966,10 @@ mod engine_tests {
     #[test]
     #[serial]
     fn clear_history_leaves_other_channels_untouched() {
-        // Goal: clear is per-channel. Other channels in the same device
-        // must keep their duty values so deleting one channel's
-        // calibration does not collateral-damage adjacent fans.
         cc_fs::test_runtime(async {
             use crate::device::ChannelStatus;
             let (device, engine, _calibration_store) = setup_calibrated_device();
             let device_uid = device.borrow().uid.clone();
-            // Build a status with two channels and seed history from it.
             let mut initial = Status::default();
             initial.channels.push(ChannelStatus {
                 name: "fan1".to_string(),
@@ -3144,8 +3010,7 @@ mod engine_tests {
         });
     }
 
-    /// A fan whose channel supports a firmware-internal curve, the
-    /// prerequisite for the `set_graph_profile` hardware branch.
+    /// AutoHWCurve is the prerequisite for the `set_graph_profile` hardware branch.
     fn create_firmware_curve_fan(device: &DeviceLock, fan_name: &str) -> ChannelName {
         let fan_channel_name = fan_name.to_string();
         device.borrow_mut().info.channels.insert(
@@ -3162,7 +3027,6 @@ mod engine_tests {
         fan_channel_name
     }
 
-    /// Turn on the user-facing firmware-controlled profile toggle.
     fn enable_hw_curve(config: &Config, device_uid: &UID, channel_name: &str) {
         use crate::setting::{CCChannelSettings, CCDeviceSettings, ChannelExtensions};
         let mut cc_settings = CCDeviceSettings::default();
@@ -3178,8 +3042,6 @@ mod engine_tests {
         config.set_cc_settings_for_device(device_uid, &cc_settings);
     }
 
-    /// Apply a Graph profile to a firmware-curve channel and return the
-    /// points the repo received.
     async fn apply_firmware_curve_profile(
         h: &MockHarness,
         points: Vec<(Temp, Duty)>,
@@ -3208,7 +3070,7 @@ mod engine_tests {
     #[test]
     #[serial]
     fn firmware_curve_maps_points_through_calibration() {
-        // Goal: a calibrated channel draws its curve in true-duty, which
+        // A calibrated channel draws its curve in true-duty, which
         // the firmware cannot interpret. The hardware branch must write
         // device-duty instead, or the firmware runs the fan below its
         // calibrated floor. Expected values follow from the fixture's
@@ -3240,9 +3102,6 @@ mod engine_tests {
     #[test]
     #[serial]
     fn firmware_curve_passes_through_when_uncalibrated() {
-        // Goal: without a calibration the curve must reach the repo
-        // byte-identical to what the user drew. This is the regression
-        // lock for every existing firmware-curve user.
         cc_fs::test_runtime(async {
             let h = setup_harness();
             let points = vec![(30.0, 20), (50.0, 40), (70.0, 100)];
@@ -3256,7 +3115,7 @@ mod engine_tests {
     #[test]
     #[serial]
     fn firmware_curve_passes_through_for_stepped_calibration() {
-        // Goal: a stepped channel has no forward map (duties pass
+        // A stepped channel has no forward map (duties pass
         // through in software mode too), so the firmware curve must not
         // be rewritten.
         cc_fs::test_runtime(async {
@@ -3277,7 +3136,7 @@ mod engine_tests {
     #[test]
     #[serial]
     fn firmware_curve_forgets_stale_dispatcher_state() {
-        // Goal: the dispatcher's kick/sustain state describes writes the
+        // The dispatcher's kick/sustain state describes writes the
         // daemon makes itself. Once the firmware owns the channel it is
         // stale, and the status augmenter's cache tier would otherwise
         // keep displaying the last commanded true-duty.
@@ -3308,7 +3167,7 @@ mod engine_tests {
     #[test]
     #[serial]
     fn reset_forgets_kick_in_flight() {
-        // Goal: resetting a channel mid-kick must drop the dispatcher
+        // Resetting a channel mid-kick must drop the dispatcher
         // state, so the deferred walk-down and sustain writes abort
         // instead of spinning the fan up again after the reset.
         use crate::calibration::{ChannelEntry, FanState};
@@ -3340,11 +3199,9 @@ mod engine_tests {
     #[test]
     #[serial]
     fn failed_reset_forgets_kick_and_writes_no_duty() {
-        // Goal: a reset can fail after its effect landed, with the
+        // A reset can fail after its effect landed, with the
         // firmware already owning the fan, so a failed reset must not
         // write a duty that pulls the channel back into manual.
-        // Method: fail the reset on a kicking channel and check the
-        // error, the absence of writes and the dropped kick state.
         use crate::calibration::{ChannelEntry, FanState};
         cc_fs::test_runtime(async {
             let h = setup_harness();
@@ -3373,8 +3230,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn device_refusals_are_external_errors() {
-        // Goal: a write the device or its driver refuses answers 502, not 500, and keeps the
-        // driver's message. Method: fail a fixed speed and a reset in the repository.
+        // A write the device or its driver refuses answers 502, not 500, and keeps the
+        // driver's message.
         cc_fs::test_runtime(async {
             let h = setup_harness();
             let device_uid = h.device.borrow().uid.clone();
@@ -3400,10 +3257,8 @@ mod engine_tests {
     #[test]
     #[serial]
     fn reset_keeps_a_sweep_under_diagnosis() {
-        // Goal: a reset arriving mid-sweep must not clear the sweep's
+        // A reset arriving mid-sweep must not clear the sweep's
         // flag, or later applies would write over its raw duties.
-        // Method: mark the channel as a sweep does, reset it, and check
-        // the flag.
         cc_fs::test_runtime(async {
             let h = setup_harness();
             let device_uid = h.device.borrow().uid.clone();
@@ -3427,12 +3282,10 @@ mod engine_tests {
     #[test]
     #[serial]
     fn duty_floor_comes_from_channel_info_and_repository() {
-        // Goal: the sweep's floor is the stricter of what the channel
+        // The sweep's floor is the stricter of what the channel
         // reports (a liquidctl pump header's min_duty, say) and what the
         // repository clamps behind the daemon's back (an RDNA3 card's
-        // PMFW speed range). Channels that report no minimum and sit on
-        // a repository without a clamp keep a floor of 0, which is the
-        // pre-floor duty sequence.
+        // PMFW speed range).
         use crate::calibration::DiagnosisHost;
         cc_fs::test_runtime(async {
             let h = setup_harness();
@@ -3452,7 +3305,6 @@ mod engine_tests {
 
             assert_eq!(h.engine.duty_floor(&device_uid, "fan1"), 0);
             assert_eq!(h.engine.duty_floor(&device_uid, "pump"), 20);
-            // Unknown channel and unknown device both degrade to no floor.
             assert_eq!(h.engine.duty_floor(&device_uid, "nope"), 0);
             assert_eq!(
                 h.engine.duty_floor(&"no-such-device".to_string(), "fan1"),
@@ -3485,8 +3337,6 @@ mod lcd_shutdown_tests {
 
     const LCD_CHANNEL: &str = "lcd";
 
-    /// Records what actually reached the screen, so a test can tell the stock
-    /// shutdown image apart from a user's own.
     struct LcdRecorder {
         applied: Rc<RefCell<Vec<LcdSettings>>>,
     }
@@ -3618,8 +3468,7 @@ mod lcd_shutdown_tests {
         }
     }
 
-    /// Goal: a live Temp screen with no shutdown setting gets the stock image, which is
-    /// the baseline the bug report expects to hold after a removal.
+    /// The stock image here is the baseline the bug report expects to hold after a removal.
     #[test]
     #[serial]
     fn temp_mode_without_a_shutdown_setting_gets_the_stock_image() {
@@ -3636,8 +3485,8 @@ mod lcd_shutdown_tests {
         });
     }
 
-    /// Goal: two screens must not share one image file. A single shared name let the second
-    /// upload overwrite the first screen's picture, and both settings then named that file.
+    /// A single shared name let the second upload overwrite the first screen's picture,
+    /// and both settings then named that file.
     #[test]
     #[serial]
     fn each_channel_gets_its_own_live_image_file() {
@@ -3673,8 +3522,8 @@ mod lcd_shutdown_tests {
         });
     }
 
-    /// Goal: a gif keeps its extension, since the retrieved content type is read back off the
-    /// path. The old check matched one fixed filename, which a per-channel path never is.
+    /// The retrieved content type is read back off the path. The old check matched one
+    /// fixed filename, which a per-channel path never is.
     #[test]
     #[serial]
     fn a_gif_keeps_its_extension_on_a_per_channel_path() {
@@ -3689,9 +3538,8 @@ mod lcd_shutdown_tests {
         });
     }
 
-    /// Goal: in safe mode no shutdown image is written to a screen and no setting is
-    /// dropped. Method: the screen shows a daemon-drawn mode, which otherwise gets the
-    /// stock image at shutdown; mark a control file invalid and check nothing is applied.
+    /// The screen shows a daemon-drawn mode, which otherwise gets the stock image at
+    /// shutdown.
     #[test]
     #[serial]
     fn safe_mode_applies_no_lcd_shutdown_image() {
@@ -3716,8 +3564,6 @@ mod lcd_shutdown_tests {
         });
     }
 
-    /// Goal: someone deletes the shutdown image by hand. The stored setting then describes a
-    /// file that is not there, so it must be dropped and the stock image used instead.
     #[test]
     #[serial]
     fn a_hand_removed_shutdown_image_drops_its_setting_and_uses_the_stock_image() {
@@ -3757,8 +3603,8 @@ mod lcd_shutdown_tests {
         });
     }
 
-    /// Goal: negative space. A shutdown image that is still on disk must be applied and its
-    /// setting kept, or the pruning would eat working configurations.
+    /// A shutdown image that is still on disk must keep its setting, or the pruning would
+    /// eat working configurations.
     #[test]
     #[serial]
     fn a_present_shutdown_image_is_applied_and_kept() {
@@ -3803,8 +3649,8 @@ mod lcd_shutdown_tests {
         });
     }
 
-    /// Goal: negative space. A user's own picture that is still on disk is theirs to keep,
-    /// so widening the fallback must not paint the stock image over a working screen.
+    /// A user's own picture that is still on disk is theirs to keep, so widening the
+    /// fallback must not paint the stock image over a working screen.
     #[test]
     #[serial]
     fn a_present_user_image_is_left_alone() {
@@ -3833,8 +3679,8 @@ mod lcd_shutdown_tests {
         });
     }
 
-    /// Goal: negative space. None and Liquid mean the device drives its own screen, so the
-    /// engine must keep its hands off regardless of the Image widening.
+    /// None and Liquid mean the device drives its own screen, so the engine must keep its
+    /// hands off regardless of the Image widening.
     #[test]
     #[serial]
     fn device_driven_modes_are_left_alone() {
@@ -3853,7 +3699,7 @@ mod lcd_shutdown_tests {
         });
     }
 
-    /// Goal: the reported bug. An externally driven screen (coolerdash and friends) has its
+    /// The reported bug: an externally driven screen (coolerdash and friends) has its
     /// current setting rewritten to the shutdown image when that image is applied. After the
     /// user removes the shutdown image, the stock embedded image must still take over.
     #[test]
@@ -3868,7 +3714,6 @@ mod lcd_shutdown_tests {
                     image_file_processed: Some("/run/coolerdash/live.png".to_string()),
                 }),
             );
-            // The user sets their own shutdown image.
             let user_image = paths::config_dir().join("lcd_shutdown/user.png");
             cc_fs::create_dir_all(&paths::config_dir().join("lcd_shutdown"))
                 .await
@@ -3895,12 +3740,10 @@ mod lcd_shutdown_tests {
                 "the user's image must be applied"
             );
 
-            // The user removes the shutdown image: the file goes and the setting goes.
             cc_fs::remove_file(&user_image).await.unwrap();
             config.remove_lcd_shutdown_setting(&device_uid, LCD_CHANNEL);
             applied.borrow_mut().clear();
 
-            // Second shutdown: nothing is configured, so the stock image must be used.
             engine.apply_lcd_shutdown_images().await;
 
             assert_eq!(

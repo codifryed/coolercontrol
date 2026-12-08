@@ -56,14 +56,14 @@ const deviceStore = useDeviceStore()
 const settingsStore = useSettingsStore()
 const { currentDeviceStatus } = storeToRefs(deviceStore)
 
-// Mutable copy so rows are drag-sortable; rebuilt when devices change.
+// Mutable copy so rows are drag-sortable.
 const groups = ref<CoolingDeviceGroup[]>([])
 watchEffect(() => {
     groups.value = coolingChannels(deviceStore.allDevices(), settingsStore.channelUnit)
 })
 
-// All channel ids of a device in current order (fans are a subset of the
-// device's shared order list, which also orders temps for Monitoring).
+// Temps included: fans are a subset of the device's order list, which also
+// orders temps for Monitoring.
 const allChannelIds = (deviceUID: UID): string[] => {
     const device = [...deviceStore.allDevices()].find((dev) => dev.uid === deviceUID)
     if (device?.info == null) return []
@@ -99,8 +99,7 @@ const setDeviceColor = (deviceUID: UID, newColor: Color): void => {
 // portalled content, which would otherwise hide the trigger under it.
 const openColorDevice = ref<UID | undefined>(undefined)
 
-// The header names a device, so it goes where the device does, and carries the
-// same two actions its row in the Devices panel has.
+// The header names a device, so it links where the device does.
 const deviceTarget = (deviceUID: UID): RouteLocationRaw => ({
     name: 'devices-device',
     params: { deviceUID },
@@ -126,7 +125,6 @@ const channelColor = (deviceUID: UID, channelName: string): string =>
 const liveFor = (deviceUID: UID, channelName: string): ChannelValues | undefined =>
     currentDeviceStatus.value.get(deviceUID)?.get(channelName)
 
-// Fail-alert convenience, same as the Monitoring panel's fan rows.
 const hasRpm = (channel: CoolingChannel): boolean =>
     liveFor(channel.deviceUID, channel.channelName)?.rpm != null
 const liveSpeedText = (channel: CoolingChannel): string => {
@@ -181,7 +179,6 @@ const setChannelColor = (channel: CoolingChannel, newColor: Color): void => {
 const channelDefaultColor = (deviceUID: UID, channelName: string): Color | undefined =>
     settingsStore.allUIDeviceSettings.get(deviceUID)?.sensorsAndChannels.get(channelName)
         ?.defaultColor
-// Reset clears the user override so the non-user-defined color applies again.
 const resetChannelColor = (channel: CoolingChannel): void => {
     const setting = settingsStore.allUIDeviceSettings
         .get(channel.deviceUID)
@@ -204,7 +201,6 @@ const sortFunctions = (): void =>
     sortEntitiesByTree(settingsStore.menuOrder, 'functions', settingsStore.functions, (f) => f.uid)
 const { openProfileWizard, openFunctionWizard } = useLibraryWizards()
 
-// A profile is unhealthy when the daemon reports a missing or stale temp source for it.
 const profileTooltip = (profileUID: string): string =>
     settingsStore.healthMissing.some(
         (ref) => ref.entity_type === HealthEntityType.Profile && ref.entity_uid === profileUID,
@@ -220,7 +216,6 @@ const isProfileUnhealthy = (profileUID: string): boolean =>
         (ref) => ref.entity_type === HealthEntityType.Profile && ref.entity_uid === profileUID,
     )
 
-// The row wrapper needs the same target its link uses, so both read it here.
 const channelTarget = (channel: { deviceUID: UID; channelName: string }): RouteLocationRaw => ({
     name: 'cooling-channel',
     params: { deviceUID: channel.deviceUID, channelName: channel.channelName },

@@ -29,14 +29,9 @@ const SESSION_USER_ID: &str = "CCAdmin";
 const SESSION_PERMISSIONS: &str = "permissions";
 const INVALID_MESSAGE: &str = "Invalid username or password.";
 
-/// Maximum length of a decoded `Authorization: Basic` value.
-/// Base64-decoded "user:password" should never exceed this.
+/// Also bounds a new password: `set_passwd` reads it from this same header.
 const MAX_BASIC_AUTH_DECODED_BYTES: usize = 1024;
 
-/// Credentials extracted from an `Authorization: Basic` header.
-///
-/// Replaces the `headers` crate's `Authorization<Basic>` extractor.
-/// Format: `Authorization: Basic base64(username:password)`
 #[derive(Debug, Clone)]
 pub struct BasicAuth {
     username: String,
@@ -52,8 +47,6 @@ impl BasicAuth {
         &self.password
     }
 
-    /// Parse a raw header value into `BasicAuth` credentials.
-    ///
     /// Every rejection here is an operating error, not a programmer error: `/login`
     /// carries no auth layer, so this runs on wholly unauthenticated input and must
     /// never assert against it.
@@ -120,7 +113,6 @@ impl<S: Send + Sync> FromRequestParts<S> for BasicAuth {
     }
 }
 
-/// The bearer token a request presents, if it presents one at all.
 fn bearer_token(request: &Request) -> Option<String> {
     let value = request
         .headers()
@@ -162,9 +154,8 @@ fn mark_unsettled(response: Response, outcome: CredentialOutcome, recorded: Reco
     }
 }
 
-/// Runs the free digest pass, then, only if it misses, the legacy argon2 pass charged to
-/// `peer` on arrival. A request dropped mid-hash keeps its charge; `Busy` and an internal
-/// error refund it. `Err` means the peer is in backoff, or the pass failed.
+/// Only the legacy argon2 pass is charged to `peer`, on arrival: a request dropped mid-hash
+/// keeps its charge; `Busy` and an internal error refund it.
 async fn validate_bearer(
     token_handle: &TokenHandle,
     raw_token: String,
@@ -220,9 +211,6 @@ fn promote_if_authenticated(validation: &TokenValidation, request: &Request) {
     }
 }
 
-/// Read-access middleware. Validates Bearer tokens (any valid token) or
-/// session cookies. Used for read-only routes.
-///
 /// Every bearer outcome is recorded for `auth_throttle`, which counts only credentials
 /// actually adjudicated here. A dispatch failure is left unmarked: it says nothing about
 /// the token.
@@ -259,8 +247,6 @@ pub async fn auth_middleware(
     check_session_permission(session, request, next).await
 }
 
-/// Write-access middleware. Validates Bearer tokens (requires write access)
-/// or session cookies. Used for write/mutating routes.
 /// An under-scoped token is recorded `Accepted`: it authenticated, and only the
 /// authorization check refused it. Counting it would throttle a client holding a
 /// perfectly valid credential.
@@ -305,9 +291,6 @@ pub async fn auth_write_middleware(
     check_session_permission(session, request, next).await
 }
 
-/// Session-only authentication middleware. Used for session-sensitive routes
-/// like token management, password changes, and logout.
-/// Bearer tokens are not accepted on these routes.
 pub async fn session_auth_middleware(
     session: Session,
     request: Request,
@@ -337,8 +320,6 @@ async fn check_session_permission(
     }
 }
 
-/// Grants an admin session the way a successful `/login` does, for tests of the layers
-/// that sit behind the session check.
 #[cfg(test)]
 pub async fn grant_admin_session(session: &Session) {
     session
@@ -347,8 +328,8 @@ pub async fn grant_admin_session(session: &Session) {
         .unwrap();
 }
 
-/// Builds a Basic `Authorization` header value. Tests encode at runtime so that the source
-/// holds no encoded credentials for secret scanners to flag.
+/// Tests encode at runtime so that the source holds no encoded credentials for secret
+/// scanners to flag.
 #[cfg(test)]
 pub fn encode_basic(username: &str, password: &str) -> String {
     format!("Basic {}", BASE64.encode(format!("{username}:{password}")))
@@ -378,10 +359,6 @@ pub async fn login(
     }
 }
 
-/// This endpoint is used to verify if the login session is still valid
-///
-/// The default-password check goes through the auth actor, which runs one argon2 verify at a
-/// time and remembers its verdict for the stored hash.
 pub async fn verify_session(
     State(AppState { auth_handle, .. }): State<AppState>,
 ) -> Result<(), CCError> {
@@ -423,9 +400,7 @@ pub async fn set_passwd(
         .save_passwd(auth_header.password().to_string())
         .await?;
 
-    // Delete current session — flows through CachingSessionStore::delete() which
-    // calls both MemorySessionStore::delete() (clear all) and
-    // FileSessionStore::delete() (delete all files).
+    // CachingSessionStore::delete() clears every session, in memory and on disk.
     let _ = session.delete().await;
     Ok(())
 }
@@ -445,8 +420,7 @@ mod tests {
     use super::*;
     use std::str::FromStr;
 
-    /// Goal: the printed and parsed forms of a Permission must stay the same
-    /// string, since Display and EnumString are derived independently.
+    /// Display and EnumString are derived independently, so the two forms could drift.
     #[test]
     fn permission_display_round_trips_through_parsing() {
         for permission in [Permission::Admin, Permission::Guest] {
@@ -458,8 +432,6 @@ mod tests {
         assert_eq!(Permission::Guest.to_string(), "Guest");
     }
 
-    /// Goal: a busy legacy pass answers 429 with no verdict, so the token throttle charges
-    /// nothing for a token it never checked.
     #[test]
     fn busy_token_check_is_an_unmarked_429() {
         let response = token_check_busy().into_response();
@@ -467,7 +439,6 @@ mod tests {
         assert!(response.extensions().get::<CredentialOutcome>().is_none());
     }
 
-    /// Both bearer layers wired as the router wires them, inside the token throttle.
     fn token_app(token_handle: TokenHandle) -> axum::Router {
         use crate::api::session_store::MemorySessionStore;
         use axum::middleware::from_fn;
@@ -511,8 +482,6 @@ mod tests {
             .unwrap()
     }
 
-    /// Sends `request` on a remote connection that has not authenticated yet, and returns
-    /// its status and whether the call promoted the connection.
     async fn promotes(app: &axum::Router, mut request: Request) -> (axum::http::StatusCode, bool) {
         let connection = connection::AdmittedConnection::remote_for_test();
         request.extensions_mut().insert(connection.clone());
@@ -546,10 +515,9 @@ mod tests {
         crate::auth::token::generate_token()
     }
 
-    /// Goal: a legacy check dropped mid-hash, as by a client reset, stays charged, so a
-    /// peer that keeps resetting them backs off instead of holding the shared pass free.
-    /// Method: each request is polled once, far enough to be charged and start its pass,
-    /// then dropped.
+    /// A peer that keeps resetting checks must back off instead of holding the shared pass
+    /// free. Each request is polled once, far enough to be charged and start its pass, then
+    /// dropped.
     #[tokio::test]
     #[cfg(feature = "gated-tests")]
     async fn dropped_legacy_checks_stay_charged() {
@@ -567,9 +535,7 @@ mod tests {
         assert_eq!(response.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
     }
 
-    /// Goal: a burst of valid digest tokens from one peer, past the failure allowance, is
-    /// never refused or charged, even with legacy tokens stored. Method: a concurrent
-    /// join_all of three times the allowance, with a legacy token stored beside the digest one.
+    /// Holds even with a legacy token stored.
     #[tokio::test]
     async fn valid_digest_burst_is_never_charged() {
         let peer = test_peer(41);
@@ -588,9 +554,8 @@ mod tests {
         assert_eq!(auth_throttle::token_failures(peer.ip()), None);
     }
 
-    /// Goal: a legacy check refused because the pass is full gives its charge back, since
-    /// the token was never checked. Method: one rejection first, so a kept charge would
-    /// show as a second failure; the pass is then filled by requests outside the throttle.
+    /// One rejection first, so a kept charge would show as a second failure; the pass is then
+    /// filled by requests outside the throttle.
     #[tokio::test]
     async fn busy_legacy_check_refunds_its_charge() {
         let peer = test_peer(42);
@@ -605,9 +570,7 @@ mod tests {
         parked.iter().for_each(tokio::task::JoinHandle::abort);
     }
 
-    /// Goal: a legacy token that matches clears the peer's streak through its settled
-    /// charge, and its response is left unmarked, so the throttle records it only once.
-    /// Method: three rejections, then a match, checking the match carries no mark.
+    /// The response is left unmarked, so the throttle records the match only once.
     #[tokio::test]
     async fn legacy_match_clears_the_streak_once() {
         let peer = test_peer(43);
@@ -623,9 +586,6 @@ mod tests {
         assert_eq!(auth_throttle::token_failures(peer.ip()), None);
     }
 
-    /// Goal: an invalid token on the legacy path is charged exactly once, on arrival, and
-    /// not again by the throttle reading a mark. Method: one call through `/write`,
-    /// asserting its response carries no mark and the count is one.
     #[tokio::test]
     async fn invalid_legacy_token_is_charged_once() {
         let peer = test_peer(44);
@@ -636,10 +596,8 @@ mod tests {
         assert_eq!(auth_throttle::token_failures(peer.ip()), Some(1));
     }
 
-    /// Goal: a valid legacy token's first concurrent burst loses at most the arrivals past
-    /// the threshold, and only once: the first match clears the streak and persists the
-    /// digest, so later requests take the free path. Method: join_all of the threshold plus
-    /// two calls, then one more, which must come back marked, as only the digest path marks.
+    /// The first match clears the streak and persists the digest, so later requests take the
+    /// free path. The final call must come back marked, as only the digest path marks.
     #[tokio::test]
     async fn legacy_token_burst_is_a_one_time_cost() {
         use axum::http::StatusCode;
@@ -672,9 +630,6 @@ mod tests {
         assert_eq!(auth_throttle::token_failures(peer.ip()), None);
     }
 
-    /// Goal: a token that authenticates moves its connection out of the pre-auth pool, even
-    /// when its scope is refused, and one that does not leaves it there. Method: a valid
-    /// token on `/read`, a read-only one on `/write`, then an unknown one.
     #[tokio::test]
     async fn authenticated_tokens_promote_their_connection() {
         use axum::http::StatusCode;
@@ -703,14 +658,11 @@ mod tests {
         );
     }
 
-    /// Stands in for a successful `/login` earlier on the session.
     async fn admin_session(session: Session, request: Request, next: Next) -> Response {
         grant_admin_session(&session).await;
         next.run(request).await
     }
 
-    /// Goal: an admin session moves its connection out of the pre-auth pool, and a guest
-    /// one does not. Method: one route behind a granted session, one without.
     #[tokio::test]
     async fn admin_session_promotes_its_connection() {
         use crate::api::session_store::MemorySessionStore;
@@ -742,7 +694,6 @@ mod tests {
 
     #[test]
     fn parse_valid_basic_auth() {
-        // Goal: verify standard Basic auth header is parsed correctly.
         let header = encode_basic("CCAdmin", "mypassword");
         let auth = BasicAuth::parse_header_value(&header).unwrap();
         assert_eq!(auth.username(), "CCAdmin");
@@ -751,7 +702,7 @@ mod tests {
 
     #[test]
     fn parse_empty_password() {
-        // Goal: verify that an empty password is accepted (valid per RFC 7617).
+        // An empty password is valid per RFC 7617.
         let header = encode_basic("CCAdmin", "");
         let auth = BasicAuth::parse_header_value(&header).unwrap();
         assert_eq!(auth.username(), "CCAdmin");
@@ -760,8 +711,6 @@ mod tests {
 
     #[test]
     fn parse_password_with_colon() {
-        // Goal: verify passwords containing ':' are not split incorrectly.
-        // Only the first ':' separates username from password.
         let header = encode_basic("CCAdmin", "pass:with:colons");
         let auth = BasicAuth::parse_header_value(&header).unwrap();
         assert_eq!(auth.username(), "CCAdmin");
@@ -770,7 +719,6 @@ mod tests {
 
     #[test]
     fn parse_unicode_password() {
-        // Goal: verify UTF-8 passwords are handled correctly.
         let header = encode_basic("CCAdmin", "pässwörd🔒");
         let auth = BasicAuth::parse_header_value(&header).unwrap();
         assert_eq!(auth.username(), "CCAdmin");
@@ -779,7 +727,6 @@ mod tests {
 
     #[test]
     fn reject_non_basic_scheme() {
-        // Goal: verify non-Basic schemes are rejected.
         let header = "Bearer some_token";
         let err = BasicAuth::parse_header_value(header).unwrap_err();
         assert!(
@@ -790,7 +737,6 @@ mod tests {
 
     #[test]
     fn reject_invalid_base64() {
-        // Goal: verify corrupted base64 is rejected.
         let header = "Basic !!!not-valid-base64!!!";
         let err = BasicAuth::parse_header_value(header).unwrap_err();
         assert!(matches!(err, CCError::InvalidCredentials { .. }));
@@ -798,7 +744,6 @@ mod tests {
 
     #[test]
     fn reject_missing_colon_separator() {
-        // Goal: verify that a decoded value without ':' is rejected.
         let header = format!("Basic {}", BASE64.encode("nocolon"));
         let err = BasicAuth::parse_header_value(&header).unwrap_err();
         assert!(matches!(err, CCError::InvalidCredentials { .. }));
@@ -806,7 +751,6 @@ mod tests {
 
     #[test]
     fn reject_empty_username() {
-        // Goal: an empty username is rejected as bad credentials, not by panicking.
         // `/login` is unauthenticated, so anyone who can reach the port reaches this.
         let header = encode_basic("", "password");
         let err = BasicAuth::parse_header_value(&header).unwrap_err();
@@ -815,15 +759,13 @@ mod tests {
 
     #[test]
     fn reject_empty_base64_payload() {
-        // Goal: "Basic " with nothing after it is rejected rather than panicking.
         let err = BasicAuth::parse_header_value("Basic ").unwrap_err();
         assert!(matches!(err, CCError::InvalidCredentials { .. }));
     }
 
     #[test]
     fn reject_oversized_credentials() {
-        // Goal: an over-long Basic payload is rejected rather than panicking. The
-        // boundary is exercised from both sides so the comparison cannot drift.
+        // Both sides of the boundary, so the comparison cannot drift.
         let at_limit = "a".repeat(MAX_BASIC_AUTH_DECODED_BYTES - "user:".len());
         let header = encode_basic("user", &at_limit);
         assert!(BasicAuth::parse_header_value(&header).is_ok());
@@ -836,8 +778,6 @@ mod tests {
 
     #[test]
     fn parse_header_value_never_panics_on_arbitrary_input() {
-        // Goal: no input reaching this unauthenticated boundary may unwind. Covers the
-        // shapes that used to assert, plus adjacent malformed ones.
         let inputs = [
             "",
             "Basic",
@@ -857,7 +797,6 @@ mod tests {
 
     #[test]
     fn reject_bearer_scheme() {
-        // Goal: verify "Bearer" prefix is not confused with "Basic".
         let header = "Bearer eyJhbGciOiJIUzI1NiJ9";
         let err = BasicAuth::parse_header_value(header).unwrap_err();
         assert!(matches!(err, CCError::InvalidCredentials { .. }));
@@ -865,7 +804,6 @@ mod tests {
 
     #[test]
     fn reject_no_scheme() {
-        // Goal: verify a raw value without any scheme prefix is rejected.
         let header = "dXNlcjpwYXNz"; // base64("user:pass") without "Basic " prefix
         let err = BasicAuth::parse_header_value(header).unwrap_err();
         assert!(matches!(err, CCError::InvalidCredentials { .. }));
@@ -873,14 +811,12 @@ mod tests {
 
     #[test]
     fn accessors_return_correct_values() {
-        // Goal: verify username() and password() accessors match parsed values.
         let header = encode_basic("admin", "secret");
         let auth = BasicAuth::parse_header_value(&header).unwrap();
         assert_eq!(auth.username(), "admin");
         assert_eq!(auth.password(), "secret");
     }
 
-    /// Properties of the Basic header parser, which runs on wholly unauthenticated input.
     // Random inputs differ per run, so these run in CI only, not in distro builds.
     #[cfg(feature = "gated-tests")]
     mod properties {
@@ -905,8 +841,6 @@ mod tests {
         proptest! {
             #![proptest_config(crate::property::config())]
 
-            /// Goal: any header value is answered, never panicked on, and anything but the
-            /// Basic scheme is refused.
             #[test]
             fn any_header_value_is_refused_or_parsed(value in any::<String>()) {
                 let result = BasicAuth::parse_header_value(&value);
@@ -916,8 +850,6 @@ mod tests {
                 }
             }
 
-            /// Goal: for any payload, the parser accepts exactly what the oracle above
-            /// accepts, and returns the same username and password.
             #[test]
             fn any_payload_parses_as_the_oracle_says(
                 decoded in prop::collection::vec(any::<u8>(), 0..1100),
@@ -931,7 +863,6 @@ mod tests {
                 prop_assert_eq!(parsed, expected(&decoded));
             }
 
-            /// Goal: real credentials round trip, the password keeping any colon it holds.
             #[test]
             fn credentials_round_trip(username in "[^:]{1,40}", password in ".{0,80}") {
                 let auth = BasicAuth::parse_header_value(&encode_basic(&username, &password))

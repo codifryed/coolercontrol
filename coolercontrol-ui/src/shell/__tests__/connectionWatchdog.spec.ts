@@ -84,9 +84,9 @@ describe('formatDisconnectedFor', () => {
     })
 })
 
-// Source-level, in the style of chartTeardown.spec.ts: DeviceStore needs the real
-// SSE stream, i18n and several stores to exercise, and nothing else would catch a
-// watchdog that is never fed. Unfed, it pins the overlay on permanently.
+// Source-level: DeviceStore needs the real SSE stream, i18n and several stores
+// to exercise, and nothing else would catch a watchdog that is never fed.
+// Unfed, it pins the overlay on permanently.
 describe('watchdog wiring', () => {
     it('feeds the watchdog from the SSE status handler', () => {
         const sources = Object.values(deviceStoreSource)

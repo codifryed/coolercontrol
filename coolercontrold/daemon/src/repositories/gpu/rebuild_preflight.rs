@@ -35,7 +35,7 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreflightProblem {
-    /// A package manager holds its lock. `stale_lock` names a lock file left by a crash.
+    /// `stale_lock` names a lock file left by a crash.
     PackageManagerBusy {
         lock: String,
         stale_lock: Option<String>,
@@ -112,7 +112,6 @@ fn package_manager_problem(root: &Path) -> Option<PreflightProblem> {
     None
 }
 
-/// Asks whether another process holds a lock on the file. A missing file is not locked.
 fn fcntl_lock_held(path: &Path) -> bool {
     use nix::fcntl::{fcntl, FcntlArg};
     let Ok(file) = cc_fs::open_options().read(true).open(path) else {
@@ -135,7 +134,6 @@ fn whole_file_write_lock() -> nix::libc::flock {
     let mut lock: libc::flock = unsafe { std::mem::zeroed() };
     lock.l_type = libc::F_WRLCK as libc::c_short;
     lock.l_whence = libc::SEEK_SET as libc::c_short;
-    // Pair assertion: the lock answers for the whole file.
     assert_eq!(lock.l_start, 0);
     assert_eq!(lock.l_len, 0);
     lock
@@ -184,8 +182,8 @@ fn space_problem(
     })
 }
 
-/// The largest boot image under `dir`, staying on the filesystem `device` so another
-/// partition's images are not counted against this one's space.
+/// Stays on the filesystem `device` so another partition's images are not counted against this
+/// one's space.
 fn largest_image_bytes(dir: &Path, device: u64, depth: usize) -> u64 {
     assert!(depth <= SCAN_DEPTH_MAX);
     let Ok(entries) = cc_fs::read_dir(dir) else {
@@ -244,8 +242,6 @@ mod tests {
     use super::*;
     use std::ops::Not;
 
-    // Verify a pacman lock file counts as busy and names itself as possibly stale, and that a
-    // clean root has no problem.
     #[test]
     fn a_pacman_lock_blocks_the_rebuild() {
         let root = tempfile::tempdir().unwrap();
@@ -256,8 +252,7 @@ mod tests {
         assert!(problem.message().contains("/var/lib/pacman/db.lck"));
     }
 
-    // Verify the zypp pid file blocks only while its process exists, and an empty one, as
-    // libzypp leaves it, does not.
+    // libzypp leaves an empty pid file behind.
     #[test]
     fn the_zypp_lock_needs_a_live_pid() {
         let root = tempfile::tempdir().unwrap();
@@ -270,8 +265,7 @@ mod tests {
         assert!(zypp_lock_held(root.path()));
     }
 
-    // Verify a lock file nobody holds, as dpkg leaves between runs, and a missing one, do not
-    // count as busy.
+    // dpkg leaves its lock file in place, unheld, between runs.
     #[test]
     fn an_unheld_lock_file_is_not_busy() {
         let root = tempfile::tempdir().unwrap();
@@ -281,9 +275,9 @@ mod tests {
         assert!(fcntl_lock_held(&path).not());
     }
 
-    // Verify a write lock held through another open file is seen. An open file description
-    // lock conflicts within one process, unlike a plain fcntl lock, which stands in for a
-    // package manager here. Takes a real lock on the host filesystem, so it is gated.
+    // An open file description lock conflicts within one process, unlike a plain fcntl lock, so
+    // it can stand in for a package manager. Takes a real lock on the host filesystem, so it is
+    // gated.
     #[cfg(feature = "gated-tests")]
     #[test]
     fn a_held_lock_is_busy() {
@@ -296,7 +290,6 @@ mod tests {
         assert!(fcntl_lock_held(&path));
     }
 
-    // Verify the space check asks for twice the largest image, and passes at exactly that.
     #[test]
     fn space_for_twice_the_largest_image_is_enough() {
         let dir = PathBuf::from("/boot");
@@ -312,8 +305,6 @@ mod tests {
         );
     }
 
-    // Verify the scan finds the largest initramfs, initrd or UKI at depth, and ignores kernels
-    // and other files however large.
     #[test]
     fn the_largest_boot_image_is_found() {
         let root = tempfile::tempdir().unwrap();

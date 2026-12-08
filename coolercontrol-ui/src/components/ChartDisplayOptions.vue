@@ -19,7 +19,6 @@ interface Props {
     dashboard: Dashboard
     // An individual channel chart: its options differ from a dashboard's.
     sensorMode?: boolean
-    // Whether the channel reports any limit worth drawing.
     hasLimitLines?: boolean
 }
 

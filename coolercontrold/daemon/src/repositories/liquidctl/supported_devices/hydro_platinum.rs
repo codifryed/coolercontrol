@@ -16,7 +16,6 @@ use crate::repositories::liquidctl::supported_devices::device_support::{ColorMod
 pub struct HydroPlatinumSupport {
     led_count: Cell<u8>,
 }
-// hydro_platinum.py
 
 impl HydroPlatinumSupport {
     pub fn new() -> Self {
@@ -49,7 +48,6 @@ impl DeviceSupport for HydroPlatinumSupport {
             },
         );
         for channel_name in &device_response.properties.speed_channels {
-            // fan channels
             channels.insert(
                 channel_name.to_owned(),
                 ChannelInfo {

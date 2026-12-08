@@ -34,15 +34,12 @@ use tokio_util::sync::CancellationToken;
 
 const LOG_BUFFER_SIZE: usize = 1000;
 
-/// Upper bound on sources per alert; enforced at the API boundary.
+/// Enforced at the API boundary.
 pub const MAX_ALERT_SOURCES: usize = 32;
 
 /// Floor for a non-zero repeat interval so a typo cannot notify every tick.
 pub const MIN_REPEAT_INTERVAL_SECONDS: f64 = 60.0;
 
-/// Minimum interval between consecutive alert-log disk flushes to avoid
-/// excessive I/O when alerts are firing rapidly. The very first state change
-/// after a quiet period is always flushed immediately.
 const LOG_FLUSH_COOLDOWN: Duration = Duration::from_secs(5);
 const COMMAND_SHUTDOWN: &str =
     "shutdown +1 \"Critical CoolerControl Alert! System will shutdown in 1 minute.\"";
@@ -181,13 +178,11 @@ impl Alert {
         assert_eq!(self.source_states.len(), self.channel_sources.len());
     }
 
-    /// `true` while a user-set silence timestamp lies in the future.
     pub fn is_silenced(&self) -> bool {
         self.silenced_until
             .is_some_and(|until| Local::now() < until)
     }
 
-    /// The worst wire-visible state across all sources: Error > Active > Inactive.
     fn worst_of_visible(&self) -> AlertState {
         let mut worst = AlertState::Inactive;
         for state in &self.source_states {
@@ -220,7 +215,6 @@ impl Alert {
         }
     }
 
-    /// Advances a single source state machine for one tick.
     /// Warmup gates the firing edge; cooldown mirrors it on the clear edge.
     fn transition_source(
         state: AlertState,
@@ -261,7 +255,8 @@ impl Alert {
                         AlertState::WarmUp(since)
                     }
                 }
-                // Error with a fresh value means the error resolved; warm up as usual.
+                // Error with a fresh value means the error resolved; warm up as usual. Even a zero
+                // warmup passes through WarmUp for one tick, a delay accepted as invisible.
                 AlertState::Inactive | AlertState::Error => AlertState::WarmUp(Local::now()),
             }
         }
@@ -414,7 +409,6 @@ impl Default for AlertLog {
     }
 }
 
-/// Per-source transition messages collected during one evaluation tick.
 #[derive(Default)]
 struct SourceOutcomes {
     fired: Vec<AlertLogMessage>,
@@ -467,8 +461,6 @@ impl From<AlertEventKind> for AlertLogKind {
     }
 }
 
-/// One coalesced, fully-decided outcome for an alert on one tick.
-/// Built by the evaluation pass; executed verbatim by `send_notifications`.
 // Each bool is a separate decision the evaluation pass already made, which
 // `send_notifications` then executes verbatim; collapsing them would re-introduce the
 // branching this type exists to remove.
@@ -519,8 +511,7 @@ pub struct AlertController {
 }
 
 impl AlertController {
-    /// A controller for managing and handling Alerts. A save is backed up first by
-    /// `backups`, when a backup is due.
+    /// A save is backed up first by `backups`, when a backup is due.
     pub async fn init(
         all_devices: AllDevices,
         overrides: Rc<OverridesController>,
@@ -571,8 +562,8 @@ impl AlertController {
         Ok(alert_controller)
     }
 
-    /// Watches for shutdown and saves the alert logs. The alert configuration is saved whenever
-    /// an alert changes, so rewriting it here only risked the file on a stop that did not finish.
+    /// Saves only the logs: the alert configuration is saved whenever an alert changes, so
+    /// rewriting it here would only risk the file on a stop that did not finish.
     pub fn watch_for_shutdown<'s>(
         controller: &Rc<AlertController>,
         cancellation_token: CancellationToken,
@@ -586,20 +577,14 @@ impl AlertController {
         });
     }
 
-    /// Sets the `AlertHandle` for the `AlertController`.
-    ///
-    /// The `AlertHandle` is used to broadcast notifications when an `Alert` state changes.
     pub fn set_alert_handle(&self, alert_handle: AlertHandle) {
         self.alert_handle.replace(Some(alert_handle));
     }
 
-    /// Sets the `NotificationHandle` for broadcasting desktop notification
-    /// events to connected SSE clients.
     pub fn set_notification_handle(&self, handle: NotificationHandle) {
         self.notification_handle.replace(Some(handle));
     }
 
-    /// Reads the Alert configuration file and fills the alert map and log buffer.
     async fn load_data_from_alert_config_file(&self) -> Result<()> {
         let config_dir = paths::config_dir();
         if !config_dir.exists() {
@@ -637,8 +622,8 @@ impl AlertController {
         logs_lock.extend(logs);
     }
 
-    /// Loads alert logs from the data-dir file, migrating from the legacy combined
-    /// config file on the first run after upgrade if the data-dir file does not yet exist.
+    /// `legacy_logs` come from the combined config file older versions wrote; they are migrated
+    /// when the data-dir file does not exist yet.
     async fn load_logs_from_data_dir(legacy_logs: Vec<AlertLog>) -> Vec<AlertLog> {
         let path = paths::alert_logs_file();
         if path.exists() {
@@ -675,9 +660,7 @@ impl AlertController {
         legacy_logs
     }
 
-    /// Resets all runtime state of an alert to Inactive.
-    /// We want to re-evaluate the state of all Alerts on startup, so we reset the saved state.
-    /// Note that we are still serializing the states properly for the Alert Logs.
+    /// Every Alert is re-evaluated on startup, so the saved state is reset.
     fn reset_saved_alert_state(alert: &mut Alert) {
         alert.state = AlertState::Inactive;
         alert.normalize_sources();
@@ -688,8 +671,7 @@ impl AlertController {
         alert.shutdown_scheduled = false;
     }
 
-    /// Saves alert configuration (thresholds, settings) to `/etc/coolercontrol/alerts.json`.
-    /// Logs are intentionally excluded; use `save_alert_logs` for those.
+    /// Logs are excluded: they live in the data dir, see `save_alert_logs`.
     async fn save_alert_data_to_config(&self) -> Result<()> {
         self.config_file.ensure_usable()?;
         let alert_config = AlertConfigFile {
@@ -700,7 +682,6 @@ impl AlertController {
         self.config_file.write(alert_config_json).await
     }
 
-    /// Saves the in-memory alert log buffer to `/var/lib/coolercontrol/alert-logs.json`.
     async fn save_alert_logs(&self) -> Result<()> {
         let logs: Vec<AlertLog> = self.logs.borrow().iter().cloned().collect();
         let json = serde_json::to_string(&AlertLogsFile { logs })?;
@@ -709,7 +690,6 @@ impl AlertController {
             .map_err(|err| anyhow!("Writing Alert Logs File - {err}"))
     }
 
-    /// Returns a tuple of all available Alerts and logs: (alerts, logs)
     pub fn get_all(&self) -> (Vec<Alert>, Vec<AlertLog>) {
         let alerts = self.alerts.borrow().values().cloned().collect();
         let logs = self.logs.borrow().iter().cloned().collect();
@@ -733,7 +713,6 @@ impl AlertController {
             .collect()
     }
 
-    /// Creates a new Alert
     pub async fn create(&self, mut alert: Alert) -> Result<()> {
         self.config_file.ensure_usable()?;
         alert.normalize_sources();
@@ -781,8 +760,6 @@ impl AlertController {
         self.save_alert_data_to_config().await
     }
 
-    /// An edit that crossed an edge, using a tick's machines and gates.
-    /// A disabled alert stays silent, as it always has.
     /// Which machine the edit moved, so the text names the sensor that left.
     fn edit_message(kind: AlertEventKind) -> &'static str {
         match kind {
@@ -792,6 +769,7 @@ impl AlertController {
     }
 
     fn build_edit_event(alert: &mut Alert, before: MachineState) -> Option<AlertEvent> {
+        // Silent by design: the UI derives badges from `enabled` itself, not from events.
         if alert.enabled.not() {
             return None;
         }
@@ -868,9 +846,6 @@ impl AlertController {
         );
     }
 
-    /// True when a pending shutdown is no longer wanted, because the alert was
-    /// disabled, silenced, or had its shutdown behaviour turned off while the
-    /// countdown was running.
     fn shutdown_pending_unwanted(alert: &Alert) -> bool {
         if alert.shutdown_scheduled.not() {
             return false;
@@ -897,7 +872,6 @@ impl AlertController {
         info!("Alert quieted: {} - pending shutdown cancelled", alert.name);
     }
 
-    /// Deletes an existing Alert
     pub async fn delete(&self, alert_uid: UID) -> Result<()> {
         self.config_file.ensure_usable()?;
         let Some(alert) = self.alerts.borrow_mut().shift_remove(&alert_uid) else {
@@ -910,9 +884,8 @@ impl AlertController {
         self.save_alert_data_to_config().await
     }
 
-    /// A deleted Alert can no longer resolve its own pending shutdown, so removing it
-    /// has to cancel one. Deleting an Alert to stop an imminent shutdown is the obvious
-    /// reading of the action, and without this the machine halts anyway.
+    /// A deleted Alert can no longer resolve its own pending shutdown; without this the machine
+    /// halts anyway.
     fn cancel_shutdown_on_delete(alert: &Alert) {
         if alert.shutdown_scheduled.not() {
             return;
@@ -921,8 +894,6 @@ impl AlertController {
         info!("Alert deleted: {} - pending shutdown cancelled", alert.name);
     }
 
-    /// Processes all Alerts, firing off messages if an alert state has changed.
-    /// This function should be called in the main loop.
     pub fn process_alerts(&self) {
         if self.devices_absent {
             return;
@@ -934,9 +905,8 @@ impl AlertController {
         self.flush_logs_if_needed();
     }
 
-    /// Flushes alert logs to disk. The first state change after a quiet period
-    /// is flushed immediately so a crash-causing event is always persisted.
-    /// Subsequent rapid changes are rate-limited by `LOG_FLUSH_COOLDOWN`.
+    /// The first state change after a quiet period is flushed immediately, so a crash-causing
+    /// event is always persisted. Rapid changes after it are rate-limited to bound disk I/O.
     fn flush_logs_if_needed(&self) {
         if !self.logs_dirty.get() {
             return;
@@ -964,11 +934,9 @@ impl AlertController {
         });
     }
 
-    /// Collects one fully-decided event per alert that needs firing this tick.
     fn process_and_collect_alerts_to_fire(&self) -> Vec<AlertEvent> {
         let mut alerts = self.alerts.borrow_mut();
-        // Runs every tick and at most one event per alert is produced, so the exact
-        // capacity is known up front.
+        // At most one event per alert, so the exact capacity is known up front.
         let mut events = Vec::with_capacity(alerts.len());
         for alert in alerts.values_mut() {
             if alert.enabled.not() {
@@ -1003,8 +971,6 @@ impl AlertController {
         Self::build_quiet_event(alert, outcomes)
     }
 
-    /// Advances every source state machine one tick and collects the
-    /// per-source transition messages.
     fn evaluate_sources(&self, alert: &mut Alert) -> SourceOutcomes {
         debug_assert_eq!(alert.channel_sources.len(), alert.source_states.len());
         let mut outcomes = SourceOutcomes::default();
@@ -1068,7 +1034,6 @@ impl AlertController {
         outcomes
     }
 
-    /// Files the message for one source's tick outcome into the right bucket.
     // Every argument is a distinct part of one tick's outcome. Grouping them into a
     // struct would only move the same fields behind another name for a single call site.
     #[allow(clippy::too_many_arguments)]
@@ -1107,7 +1072,6 @@ impl AlertController {
         }
     }
 
-    /// `true` while the source's channel is being swept by a calibration.
     /// Temp sources stay live; the calibration preflight already guards temps.
     fn source_calibrating(&self, source: &ChannelSource) -> bool {
         if source.channel_metric == ChannelMetric::Temp {
@@ -1117,7 +1081,6 @@ impl AlertController {
             .is_in_flight_parts(&source.device_uid, &source.channel_name)
     }
 
-    /// The user-facing label for an alert source: override > detected > raw.
     fn source_label(&self, source: &ChannelSource) -> String {
         debug_assert!(source.channel_name.is_empty().not());
         let label =
@@ -1127,7 +1090,6 @@ impl AlertController {
         label
     }
 
-    /// Reads the source's current metric value from the device status.
     fn resolve_source_value(&self, source: &ChannelSource) -> Result<f64, &'static str> {
         let Some(device) = self.all_devices.get(&source.device_uid) else {
             return Err("Device not found");
@@ -1148,6 +1110,7 @@ impl AlertController {
             ChannelMetric::Duty => channel_status
                 .duty
                 .ok_or("Device Channel Duty Metric not found"),
+            // Load channels report their percentage in `duty`; there is no load field.
             ChannelMetric::Load => channel_status
                 .duty
                 .ok_or("Device Channel Load Metric not found"),
@@ -1183,8 +1146,7 @@ impl AlertController {
         kind
     }
 
-    /// One edge's announcement bookkeeping, shared by a tick and an edit. Returns
-    /// whether to notify the desktop; a quiet or silenced edge announces nothing.
+    /// Shared by a tick and an edit. Returns whether to notify the desktop.
     fn apply_edge(alert: &mut Alert, kind: AlertEventKind, silenced: bool, quiet: bool) -> bool {
         debug_assert!(matches!(
             kind,
@@ -1246,8 +1208,6 @@ impl AlertController {
         kind
     }
 
-    /// Folds this tick's per-source transitions into one event, updating the
-    /// aggregate state and all notification bookkeeping.
     fn build_transition_event(
         alert: &mut Alert,
         outcomes: &SourceOutcomes,
@@ -1298,10 +1258,8 @@ impl AlertController {
         })
     }
 
-    /// Handles a tick whose only change was a calibration-suppression reset:
-    /// updates the aggregate bookkeeping and cancels a pending shutdown when no
-    /// other source holds the alert active. Never logs or notifies; the reset
-    /// itself stays silent by design.
+    /// For a tick whose only change was a calibration-suppression reset. Never logs or
+    /// notifies; the reset itself stays silent by design.
     fn build_suppression_event(alert: &mut Alert, outcomes: &SourceOutcomes) -> Option<AlertEvent> {
         if outcomes.suppressed.not() {
             return None;
@@ -1471,8 +1429,6 @@ impl AlertController {
         }
     }
 
-    /// Logs an alert state change to the internal buffer, as well as returning the newly
-    /// created log entry.
     fn log_alert_state_change(&self, event: &AlertEvent) -> AlertLog {
         let log = AlertLog {
             uid: event.alert.uid.clone(),
@@ -1495,10 +1451,8 @@ impl AlertController {
         log
     }
 
-    /// Executes an event's decided side effects: shutdown commands, then the
-    /// desktop notification. All decisions were made when the event was built.
-    /// A fired shutdown always delivers the shutdown warning, whatever the
-    /// event kind that carried it.
+    /// All decisions were made when the event was built. A fired shutdown always delivers the
+    /// shutdown warning, whatever the event kind that carried it.
     fn send_notifications(&self, event: &AlertEvent) {
         let alert = &event.alert;
         if event.kind == AlertEventKind::SourceError {
@@ -1521,8 +1475,6 @@ impl AlertController {
         self.notify_of_event(event);
     }
 
-    /// Commences the shutdown and warns every session, whatever the event kind
-    /// that carried it.
     fn warn_of_shutdown(&self, event: &AlertEvent) {
         debug_assert!(event.fire_shutdown);
         let alert = &event.alert;
@@ -1546,7 +1498,6 @@ impl AlertController {
         );
     }
 
-    /// The desktop notification for an event the evaluation pass decided to announce.
     fn notify_of_event(&self, event: &AlertEvent) {
         debug_assert!(event.notify_desktop);
         debug_assert!(event.fire_shutdown.not());
@@ -1697,8 +1648,6 @@ struct AlertLogsFile {
     logs: Vec<AlertLog>,
 }
 
-/// Returns the contents of the alerts config file, writing the default file when there is none.
-///
 /// An empty file holds no alerts to lose, and is what an interrupted write used to leave behind,
 /// so it counts as missing. Any other contents are returned as they are, for the parse to judge.
 /// An unreadable file fails the load and is left as it is.
@@ -1710,7 +1659,6 @@ async fn read_or_init_alert_config(path: &Path) -> Result<String> {
     crate::config_health::read_or_init(path, default_json.as_bytes()).await
 }
 
-/// Validates that `contents` parse as an alerts config file.
 pub fn validate(contents: &str) -> anyhow::Result<()> {
     use anyhow::Context;
     serde_json::from_str::<AlertConfigFile>(contents)
@@ -1723,7 +1671,6 @@ mod tests {
     use super::*;
     use chrono::Duration;
 
-    /// Helper to create a minimal test alert with given uid, min, max, and state.
     fn make_alert(uid: &str, min: f64, max: f64, state: AlertState) -> Alert {
         assert!(min <= max, "min must be <= max for a valid alert range.");
         let channel_source = ChannelSource {
@@ -1756,7 +1703,6 @@ mod tests {
         }
     }
 
-    /// Helper for a second, distinct channel source.
     fn make_source(channel_name: &str, channel_metric: ChannelMetric) -> ChannelSource {
         ChannelSource {
             device_uid: "dev1".to_string(),
@@ -1765,12 +1711,9 @@ mod tests {
         }
     }
 
-    // -- IndexMap order-preservation tests --
-
     #[test]
     fn indexmap_preserves_insertion_order() {
-        // Goal: verify that IndexMap iterates values in insertion order,
-        // which is the invariant we rely on after replacing LinkedHashMap.
+        // Alerts rely on IndexMap iterating in insertion order.
         let mut map: IndexMap<String, Alert> = IndexMap::new();
         let a1 = make_alert("uid-1", 10.0, 90.0, AlertState::Inactive);
         let a2 = make_alert("uid-2", 20.0, 80.0, AlertState::Inactive);
@@ -1785,8 +1728,7 @@ mod tests {
 
     #[test]
     fn indexmap_shift_remove_preserves_remaining_order() {
-        // Goal: verify that shift_remove keeps the relative order of
-        // remaining entries intact (unlike swap_remove).
+        // shift_remove, unlike swap_remove, keeps the order of the remaining entries.
         let mut map: IndexMap<String, Alert> = IndexMap::new();
         let a1 = make_alert("uid-1", 10.0, 90.0, AlertState::Inactive);
         let a2 = make_alert("uid-2", 20.0, 80.0, AlertState::Inactive);
@@ -1806,8 +1748,6 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)]
     fn indexmap_insert_existing_key_replaces_in_place() {
-        // Goal: verify that insert() on an existing key updates the value
-        // without changing its position in iteration order.
         let mut map: IndexMap<String, Alert> = IndexMap::new();
         let a1 = make_alert("uid-1", 10.0, 90.0, AlertState::Inactive);
         let a2 = make_alert("uid-2", 20.0, 80.0, AlertState::Inactive);
@@ -1816,31 +1756,24 @@ mod tests {
         map.insert(a2.uid.clone(), a2);
         map.insert(a3.uid.clone(), a3);
 
-        // Update uid-2 with a different min/max.
         let updated = make_alert("uid-2", 25.0, 75.0, AlertState::Active);
         map.insert(updated.uid.clone(), updated);
 
-        // Order must be preserved.
         let uids: Vec<&str> = map.values().map(|a| a.uid.as_str()).collect();
         assert_eq!(uids, vec!["uid-1", "uid-2", "uid-3"]);
-        // Value must be updated.
         assert_eq!(map["uid-2"].min, 25.0);
         assert_eq!(map["uid-2"].max, 75.0);
         assert_eq!(map["uid-2"].state, AlertState::Active);
     }
 
-    // -- Alert::transition_source tests (core state machine) --
-
     #[test]
     fn transition_in_range_stays_inactive() {
-        // Goal: verify an in-range tick keeps an Inactive source Inactive.
         let new_state = Alert::transition_source(AlertState::Inactive, true, 0.0, 0.0);
         assert_eq!(new_state, AlertState::Inactive);
     }
 
     #[test]
     fn transition_out_of_range_inactive_to_warmup() {
-        // Goal: verify an out-of-range tick moves Inactive into WarmUp.
         let new_state = Alert::transition_source(AlertState::Inactive, false, 5.0, 0.0);
         assert!(matches!(new_state, AlertState::WarmUp(_)));
     }
@@ -1848,7 +1781,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn transition_warmup_to_active_after_duration() {
-        // Goal: verify WarmUp becomes Active once the warmup duration elapsed.
         let past = Local::now() - Duration::seconds(2);
         let new_state = Alert::transition_source(AlertState::WarmUp(past), false, 1.0, 0.0);
         assert_eq!(new_state, AlertState::Active);
@@ -1857,7 +1789,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn transition_warmup_stays_warmup_before_duration() {
-        // Goal: verify WarmUp does NOT become Active before the duration elapses.
         let now = Local::now();
         let new_state = Alert::transition_source(AlertState::WarmUp(now), false, 9999.0, 0.0);
         assert!(matches!(new_state, AlertState::WarmUp(_)));
@@ -1865,7 +1796,6 @@ mod tests {
 
     #[test]
     fn transition_warmup_returns_to_inactive_when_in_range() {
-        // Goal: verify WarmUp silently returns to Inactive when back in range.
         let past = Local::now() - Duration::seconds(1);
         let new_state = Alert::transition_source(AlertState::WarmUp(past), true, 1.0, 0.0);
         assert_eq!(new_state, AlertState::Inactive);
@@ -1873,23 +1803,18 @@ mod tests {
 
     #[test]
     fn transition_active_stays_active_out_of_range() {
-        // Goal: verify Active stays Active while the value remains out of range.
         let new_state = Alert::transition_source(AlertState::Active, false, 0.0, 0.0);
         assert_eq!(new_state, AlertState::Active);
     }
 
     #[test]
     fn transition_active_clears_immediately_without_cooldown() {
-        // Goal: verify cooldown_duration=0 preserves the previous
-        // instant-recovery behavior.
         let new_state = Alert::transition_source(AlertState::Active, true, 0.0, 0.0);
         assert_eq!(new_state, AlertState::Inactive);
     }
 
     #[test]
     fn transition_active_enters_cooldown_when_configured() {
-        // Goal: verify an Active source with a cooldown holds in Cooldown
-        // instead of clearing on the first in-range tick.
         let new_state = Alert::transition_source(AlertState::Active, true, 0.0, 5.0);
         assert!(matches!(new_state, AlertState::Cooldown(_)));
     }
@@ -1897,8 +1822,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn transition_cooldown_clears_after_duration() {
-        // Goal: verify Cooldown becomes Inactive once the value stayed
-        // in range for the full cooldown duration.
         let past = Local::now() - Duration::seconds(2);
         let new_state = Alert::transition_source(AlertState::Cooldown(past), true, 0.0, 1.0);
         assert_eq!(new_state, AlertState::Inactive);
@@ -1907,7 +1830,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn transition_cooldown_holds_before_duration() {
-        // Goal: verify Cooldown does NOT clear before the duration elapses.
         let now = Local::now();
         let new_state = Alert::transition_source(AlertState::Cooldown(now), true, 0.0, 9999.0);
         assert!(matches!(new_state, AlertState::Cooldown(_)));
@@ -1915,8 +1837,6 @@ mod tests {
 
     #[test]
     fn transition_cooldown_returns_to_active_when_out_of_range() {
-        // Goal: verify a value flapping back out of range during Cooldown
-        // returns the source to Active immediately (it never stopped firing).
         let now = Local::now();
         let new_state = Alert::transition_source(AlertState::Cooldown(now), false, 9999.0, 5.0);
         assert_eq!(new_state, AlertState::Active);
@@ -1924,16 +1844,12 @@ mod tests {
 
     #[test]
     fn transition_error_to_warmup_when_out_of_range() {
-        // Goal: verify Error -> WarmUp when a value arrives but is out of range.
-        // Error means the channel was missing; receiving a value means the error
-        // resolved but the alert still needs to warm up.
         let new_state = Alert::transition_source(AlertState::Error, false, 5.0, 0.0);
         assert!(matches!(new_state, AlertState::WarmUp(_)));
     }
 
     #[test]
     fn transition_error_to_inactive_when_in_range() {
-        // Goal: verify Error -> Inactive when the value is in range.
         let new_state = Alert::transition_source(AlertState::Error, true, 5.0, 0.0);
         assert_eq!(new_state, AlertState::Inactive);
     }
@@ -1941,20 +1857,14 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn transition_zero_warmup_two_tick_activation() {
-        // Goal: verify warmup_duration=0 still takes two consecutive
-        // out-of-range ticks: Inactive -> WarmUp -> Active.
         let first = Alert::transition_source(AlertState::Inactive, false, 0.0, 0.0);
         assert!(matches!(first, AlertState::WarmUp(_)));
         let second = Alert::transition_source(first, false, 0.0, 0.0);
         assert_eq!(second, AlertState::Active);
     }
 
-    // -- transition_kind (message visibility) tests --
-
     #[test]
     fn transition_kind_timer_hops_are_silent() {
-        // Goal: verify no message is produced for internal timer-state hops:
-        // into WarmUp, WarmUp back down, and Active<->Cooldown.
         let now = Local::now();
         let silent_pairs = [
             (AlertState::Inactive, AlertState::WarmUp(now)),
@@ -1974,7 +1884,6 @@ mod tests {
 
     #[test]
     fn transition_kind_fired_and_resolved() {
-        // Goal: verify the message-producing transitions map to the right kind.
         let now = Local::now();
         assert!(matches!(
             AlertController::transition_kind(AlertState::WarmUp(now), AlertState::Active),
@@ -1994,13 +1903,8 @@ mod tests {
         ));
     }
 
-    // -- aggregation and silence helpers --
-
     #[test]
     fn worst_of_visible_priorities() {
-        // Goal: verify the aggregate state is the worst of the visible
-        // per-source states: Error > Active > Inactive, with timer states
-        // collapsing to their visible equivalents.
         let now = Local::now();
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Inactive);
         alert.source_states = vec![AlertState::WarmUp(now), AlertState::Inactive];
@@ -2014,8 +1918,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn is_silenced_only_while_timestamp_in_future() {
-        // Goal: verify the silence window: future timestamp silences,
-        // past timestamp and None do not.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Inactive);
         assert!(!alert.is_silenced());
         alert.silenced_until = Some(Local::now() + Duration::seconds(60));
@@ -2026,8 +1928,6 @@ mod tests {
 
     #[test]
     fn normalize_sources_seeds_from_legacy_field() {
-        // Goal: verify a pre-4.4.0 alert (empty channel_sources) is seeded
-        // from the legacy channel_source, with parallel runtime states.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Inactive);
         alert.channel_sources.clear();
         alert.source_states.clear();
@@ -2039,8 +1939,6 @@ mod tests {
 
     #[test]
     fn normalize_sources_mirrors_first_into_legacy_field() {
-        // Goal: verify the legacy channel_source is kept written as
-        // channel_sources[0] (the DOWNGRADE-COMPAT invariant).
         let mut alert = make_alert("a", 0.0, 1000.0, AlertState::Inactive);
         alert.channel_sources = vec![
             make_source("fan1", ChannelMetric::RPM),
@@ -2053,10 +1951,6 @@ mod tests {
 
     #[test]
     fn normalize_sources_trims_beyond_the_source_maximum() {
-        // Goal: the cap has to hold on the load path, not only at the API. A hand-edited
-        // alerts.json never passes the API's check, and every tick walks these sources.
-        // Method: hand an alert twice the maximum and assert it is trimmed rather than
-        // rejected, since one malformed alert must not stop the rest of the file loading.
         let mut alert = make_alert("a", 0.0, 1000.0, AlertState::Inactive);
         alert.channel_sources = (0..MAX_ALERT_SOURCES * 2)
             .map(|i| make_source(&format!("fan{i}"), ChannelMetric::RPM))
@@ -2072,16 +1966,12 @@ mod tests {
         );
     }
 
-    /// The machine snapshot a tick would have taken before these transitions.
     fn machines(active: bool, error: bool) -> MachineState {
         MachineState { active, error }
     }
 
-    // -- build_transition_event tests --
-
     #[test]
     fn build_transition_event_none_without_transitions() {
-        // Goal: verify a tick with no per-source transitions produces no event.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Inactive);
         let outcomes = SourceOutcomes::default();
         assert!(AlertController::build_transition_event(
@@ -2094,8 +1984,6 @@ mod tests {
 
     #[test]
     fn build_transition_event_coalesces_multiple_sources() {
-        // Goal: verify two sources firing in the same tick produce ONE event
-        // whose message names both sensors.
         let mut alert = make_alert("a", 0.0, 1000.0, AlertState::Inactive);
         alert.channel_sources = vec![
             make_source("fan1", ChannelMetric::RPM),
@@ -2121,8 +2009,6 @@ mod tests {
 
     #[test]
     fn build_transition_event_second_source_firing_stays_quiet() {
-        // Goal: a second sensor firing crosses no alert-level edge, so it is
-        // logged but never announced.
         let mut alert = make_alert("a", 0.0, 1000.0, AlertState::Active);
         alert.channel_sources = vec![
             make_source("fan1", ChannelMetric::RPM),
@@ -2148,8 +2034,6 @@ mod tests {
 
     #[test]
     fn build_transition_event_partial_recovery_keeps_active() {
-        // Goal: verify one source recovering while another stays Active
-        // produces a Resolved event but the aggregate remains Active.
         let mut alert = make_alert("a", 0.0, 1000.0, AlertState::Active);
         alert.channel_sources = vec![
             make_source("fan1", ChannelMetric::RPM),
@@ -2177,11 +2061,8 @@ mod tests {
 
     #[test]
     fn build_transition_event_shutdown_fires_with_warning_on_resolved_kind() {
-        // Goal: verify the silence-expiry edge: the silence lapses on the tick
-        // one of two Active sources recovers. The shutdown fires even though
-        // the event kind is Resolved, and the episode counts as announced
-        // because send_notifications delivers the shutdown warning for any
-        // event kind.
+        // The silence lapses on the tick one of two Active sources recovers: the shutdown
+        // fires though the event kind is Resolved.
         let mut alert = make_alert("a", 0.0, 1000.0, AlertState::Active);
         alert.shutdown_on_activation = true;
         alert.channel_sources = vec![
@@ -2205,8 +2086,6 @@ mod tests {
 
     #[test]
     fn build_transition_event_full_recovery_clears_episode() {
-        // Goal: verify full recovery notifies (episode was announced) and
-        // resets the notified flag for the next episode.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Active);
         alert.source_states = vec![AlertState::Inactive];
         alert.notified = true;
@@ -2224,8 +2103,6 @@ mod tests {
 
     #[test]
     fn build_transition_event_recovery_without_fired_notification_stays_quiet() {
-        // Goal: verify recovery-only-if-fired: an episode the user was never
-        // informed about produces no recovery desktop notification.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Active);
         alert.source_states = vec![AlertState::Inactive];
         alert.notified = false;
@@ -2243,8 +2120,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn build_transition_event_silenced_suppresses_notification_and_shutdown() {
-        // Goal: verify a silenced fire is logged (flagged silenced) but sends
-        // no desktop notification and does not schedule a shutdown.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Inactive);
         alert.shutdown_on_activation = true;
         alert.silenced_until = Some(Local::now() + Duration::seconds(600));
@@ -2269,8 +2144,6 @@ mod tests {
 
     #[test]
     fn build_transition_event_fires_shutdown_once() {
-        // Goal: verify the shutdown command fires when a source activates and
-        // is not re-fired for subsequent activations of the same episode.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Inactive);
         alert.shutdown_on_activation = true;
         alert.source_states = vec![AlertState::Active];
@@ -2295,7 +2168,6 @@ mod tests {
 
     #[test]
     fn build_transition_event_cancels_shutdown_on_full_recovery() {
-        // Goal: verify a pending shutdown is cancelled when all sources clear.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Active);
         alert.shutdown_on_activation = true;
         alert.shutdown_scheduled = true;
@@ -2313,8 +2185,6 @@ mod tests {
 
     #[test]
     fn build_transition_event_source_error_state() {
-        // Goal: verify an unreadable source produces a SourceError event and
-        // the aggregate reports Error.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Inactive);
         alert.source_states = vec![AlertState::Error];
         let outcomes = SourceOutcomes {
@@ -2330,26 +2200,21 @@ mod tests {
 
     #[test]
     fn process_alert_clears_error_state_over_silent_transitions() {
-        // Goal: an alert whose source recovers through the silent timer hops must not
-        // strand its aggregate state at Error. `transition_kind` classifies both
-        // Error -> WarmUp and WarmUp -> Inactive as silent, so neither tick produces an
-        // event; the aggregate has to follow the source states regardless. Method: drive
-        // the source through the three states with empty outcomes and assert the
-        // aggregate tracks each one.
+        // `transition_kind` classifies both Error -> WarmUp and WarmUp -> Inactive as silent,
+        // so neither tick produces an event; the aggregate has to follow the source states
+        // regardless.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Error);
         alert.source_states = vec![AlertState::Error];
         // Already announced, as it would be on the tick it became unreadable.
         alert.error_notified = true;
         let quiet = SourceOutcomes::default();
 
-        // The unreadable tick: aggregate reports Error, as the source does.
         assert!(
             AlertController::process_alert(&mut alert, &quiet, machines(false, true)).is_none()
         );
         assert_eq!(alert.state, AlertState::Error);
 
-        // Reading resumes out of range: the source starts its warm-up, which is
-        // wire-visible as Inactive. Silent hop, no event.
+        // A warm-up is wire-visible as Inactive.
         alert.source_states = vec![AlertState::WarmUp(Local::now())];
         assert!(
             AlertController::process_alert(&mut alert, &quiet, machines(false, true)).is_none()
@@ -2360,7 +2225,6 @@ mod tests {
             "aggregate stranded at Error across a silent hop"
         );
 
-        // Back in range for good.
         alert.source_states = vec![AlertState::Inactive];
         assert!(
             AlertController::process_alert(&mut alert, &quiet, machines(false, false)).is_none()
@@ -2368,9 +2232,6 @@ mod tests {
         assert_eq!(alert.state, AlertState::Inactive);
     }
 
-    // -- two-machine edge tests --
-
-    /// A two-source alert with both sources in the given states.
     fn make_edge_alert(first: AlertState, second: AlertState) -> Alert {
         let mut alert = make_alert("a", 0.0, 1000.0, AlertState::Inactive);
         alert.channel_sources = vec![
@@ -2384,7 +2245,6 @@ mod tests {
 
     #[test]
     fn edge_kind_ranks_simultaneous_edges_worst_news_first() {
-        // Goal: one event per tick, so simultaneous edges rank Error first.
         let quiet_before = machines(false, false);
         assert!(matches!(
             AlertController::edge_kind(quiet_before, machines(true, true)),
@@ -2410,8 +2270,6 @@ mod tests {
 
     #[test]
     fn an_error_beside_a_firing_source_does_not_disturb_the_active_machine() {
-        // Goal: the machines are independent, so an Error beside a firing source
-        // produces no spurious trigger or recovery.
         let mut alert = make_edge_alert(AlertState::Active, AlertState::Error);
         alert.notified = true;
         let outcomes = SourceOutcomes {
@@ -2431,8 +2289,6 @@ mod tests {
 
     #[test]
     fn sensors_becoming_readable_announces_while_still_active() {
-        // Goal: the Error machine has its own clearing edge, announced even
-        // while the alert is still firing.
         let mut alert = make_edge_alert(AlertState::Active, AlertState::Inactive);
         alert.notified = true;
         alert.error_notified = true;
@@ -2452,7 +2308,6 @@ mod tests {
 
     #[test]
     fn an_error_body_states_the_resulting_alert_state_and_countdown() {
-        // Goal: the Error body carries the resulting state and the countdown.
         let mut alert = make_edge_alert(AlertState::Active, AlertState::Error);
         alert.shutdown_scheduled = true;
         let body = AlertController::with_resulting_state(&alert, "fan2: Device not found");
@@ -2469,7 +2324,6 @@ mod tests {
 
     #[test]
     fn a_pending_shutdown_survives_every_source_going_unreadable() {
-        // Goal: deliberate safety behaviour, the countdown stands.
         let mut alert = make_edge_alert(AlertState::Error, AlertState::Error);
         alert.shutdown_on_activation = true;
         alert.shutdown_scheduled = true;
@@ -2490,8 +2344,6 @@ mod tests {
 
     #[test]
     fn the_error_catch_up_fires_after_silence_but_never_repeats() {
-        // Goal: the catch-up announces once and never repeats, because an
-        // Error can be permanent.
         let mut alert = make_edge_alert(AlertState::Error, AlertState::Inactive);
         alert.repeat_interval = 60.0;
         alert.last_notified = Some(Local::now() - Duration::seconds(600));
@@ -2511,14 +2363,11 @@ mod tests {
         );
     }
 
-    // -- build_quiet_event tests (silence expiry, shutdown re-arm, repeat) --
-
     /// Drains the recorded commands, so each test starts from a known state.
     fn take_fired_commands() -> Vec<String> {
         FIRED_COMMANDS.with_borrow_mut(std::mem::take)
     }
 
-    /// Builds an alert mid-countdown: shutdown armed and already issued.
     fn make_alert_with_pending_shutdown() -> Alert {
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Active);
         alert.shutdown_on_activation = true;
@@ -2528,10 +2377,8 @@ mod tests {
 
     #[test]
     fn cancel_shutdown_if_unwanted_cancels_when_shutdown_behaviour_turned_off() {
-        // Goal: unchecking shutdown_on_activation mid-countdown must cancel. The
-        // update path carries shutdown_scheduled forward when the source set is
-        // unchanged, so without this the machine halts after the user turned the
-        // behaviour off.
+        // The update path carries shutdown_scheduled forward when the source set is
+        // unchanged, so without this the machine halts after the user turned the behaviour off.
         let _ = take_fired_commands();
         let mut alert = make_alert_with_pending_shutdown();
         alert.shutdown_on_activation = false;
@@ -2546,8 +2393,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn cancel_shutdown_if_unwanted_cancels_on_disable_and_on_silence() {
-        // Goal: the two originally-handled quieting actions still cancel, so
-        // broadening the condition did not drop the behaviour it replaced.
         let _ = take_fired_commands();
         let mut disabled = make_alert_with_pending_shutdown();
         disabled.enabled = false;
@@ -2564,9 +2409,6 @@ mod tests {
 
     #[test]
     fn cancel_shutdown_if_unwanted_leaves_a_wanted_shutdown_alone() {
-        // Goal: negative space. An edit that changes nothing about the alert's
-        // quieting must not fire a spurious cancel, and a second pass over an
-        // already-cancelled alert must stay silent.
         let _ = take_fired_commands();
         let mut alert = make_alert_with_pending_shutdown();
         AlertController::cancel_shutdown_if_unwanted(&mut alert);
@@ -2584,8 +2426,6 @@ mod tests {
 
     #[test]
     fn cancel_shutdown_on_delete_cancels_a_pending_shutdown() {
-        // Goal: deleting an alert mid-countdown must cancel, since nothing is
-        // left to resolve it. An alert with no pending shutdown stays silent.
         let _ = take_fired_commands();
         AlertController::cancel_shutdown_on_delete(&make_alert_with_pending_shutdown());
         assert_eq!(
@@ -2599,9 +2439,7 @@ mod tests {
         assert!(take_fired_commands().is_empty());
     }
 
-    // -- Source-set edit tests --
-
-    /// Builds a two-source alert held Active by `temp1` while `fan1` sits clear.
+    /// Held Active by `temp1` while `fan1` sits clear.
     fn make_two_source_alert() -> Alert {
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Active);
         alert
@@ -2614,9 +2452,6 @@ mod tests {
 
     #[test]
     fn dropping_the_only_firing_source_clears_the_alert() {
-        // Goal: the reported bug, over update()'s real sequence. Removing the source
-        // holding the alert Active clears it, and the alert's own state changed, so
-        // it still notifies even though that source's recovery path is gone.
         let existing_alert = make_two_source_alert();
         let before = existing_alert.machine_state();
         let mut alert = make_two_source_alert();
@@ -2644,9 +2479,6 @@ mod tests {
 
     #[test]
     fn dropping_a_clear_source_keeps_the_alert_active() {
-        // Goal: the negative space of the case above. Removing a source that was
-        // not firing must leave the still-firing survivor untouched, so the alarm
-        // is neither dropped nor forced through warmup again.
         let existing_alert = make_two_source_alert();
         let mut alert = make_two_source_alert();
         alert.channel_sources.remove(1);
@@ -2661,8 +2493,6 @@ mod tests {
 
     #[test]
     fn an_added_source_starts_inactive_and_survivors_keep_their_state() {
-        // Goal: adding a source must not disturb the sources already being
-        // watched, and the new one must warm up on its own terms.
         let existing_alert = make_two_source_alert();
         let mut alert = make_two_source_alert();
         alert
@@ -2685,8 +2515,6 @@ mod tests {
 
     #[test]
     fn reordering_sources_carries_state_by_identity_not_position() {
-        // Goal: the carry-over matches on the source itself, so moving a source
-        // in the list cannot hand its state to a different channel.
         let existing_alert = make_two_source_alert();
         let mut alert = make_two_source_alert();
         alert.channel_sources.swap(0, 1);
@@ -2703,8 +2531,8 @@ mod tests {
 
     #[test]
     fn a_warming_survivor_keeps_its_pending_timer() {
-        // Goal: a source part-way through warmup must not restart the clock, or
-        // an edit would postpone every alarm by the full warmup duration.
+        // Restarting the clock would let an edit postpone every alarm by the full warmup
+        // duration.
         let started = Local::now() - Duration::seconds(30);
         let mut existing_alert = make_two_source_alert();
         existing_alert.source_states = vec![AlertState::WarmUp(started), AlertState::Inactive];
@@ -2725,8 +2553,6 @@ mod tests {
 
     #[test]
     fn an_edit_announces_only_when_it_crosses_an_edge() {
-        // Goal: the edit path uses a tick's machines, so only dropping the
-        // firing source announces.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Inactive);
         alert.source_states = vec![AlertState::Inactive];
         assert!(
@@ -2755,8 +2581,6 @@ mod tests {
 
     #[test]
     fn carry_runtime_state_preserves_the_whole_episode() {
-        // Goal: guards the unchanged-sources path, where a min/max edit must keep
-        // every runtime field so the next tick announces the transition itself.
         let mut existing_alert = make_two_source_alert();
         existing_alert.shutdown_scheduled = true;
         existing_alert.last_notified = Some(Local::now());
@@ -2777,8 +2601,6 @@ mod tests {
 
     #[test]
     fn carry_runtime_state_preserves_an_announced_error() {
-        // Goal: an unrelated edit while a sensor is unreadable must not re-arm the
-        // Error catch-up, which has no repeat by design, nor lose the recovery.
         let mut existing_alert = make_edge_alert(AlertState::Error, AlertState::Inactive);
         existing_alert.error_notified = true;
         let mut alert = make_edge_alert(AlertState::Error, AlertState::Inactive);
@@ -2814,9 +2636,6 @@ mod tests {
 
     #[test]
     fn a_source_edit_cancels_a_pending_shutdown() {
-        // Goal: the countdown was armed for a source set the user has just
-        // changed, so it is cancelled here; the tick loop re-arms a fresh one
-        // while a surviving source still holds the alert active.
         let _ = take_fired_commands();
         let existing_alert = make_alert_with_pending_shutdown();
         let alert = make_alert("a", 20.0, 80.0, AlertState::Active);
@@ -2838,8 +2657,6 @@ mod tests {
 
     #[test]
     fn build_quiet_event_announces_after_silence_lapses() {
-        // Goal: verify the notify-on-expiry catch-up: an episode that fired
-        // silently is announced on the first unsilenced tick.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Active);
         alert.source_states = vec![AlertState::Active];
         alert.notified = false;
@@ -2856,8 +2673,6 @@ mod tests {
 
     #[test]
     fn build_quiet_event_rearms_shutdown_after_silence() {
-        // Goal: verify a shutdown cancelled by silencing is re-armed once the
-        // silence lapses and the alert is still strictly active.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Active);
         alert.shutdown_on_activation = true;
         alert.shutdown_scheduled = false;
@@ -2876,7 +2691,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn build_quiet_event_none_while_silenced() {
-        // Goal: verify no catch-up or repeat happens while still silenced.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Active);
         alert.silenced_until = Some(Local::now() + Duration::seconds(600));
         alert.source_states = vec![AlertState::Active];
@@ -2887,8 +2701,6 @@ mod tests {
 
     #[test]
     fn build_quiet_event_none_when_not_strictly_active() {
-        // Goal: verify Cooldown (value back in range) and Inactive sources
-        // produce no quiet-tick events.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Active);
         alert.notified = false;
         alert.source_states = vec![AlertState::Cooldown(Local::now())];
@@ -2901,8 +2713,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn build_quiet_event_repeat_after_interval() {
-        // Goal: verify the repeat notification fires once the interval elapsed
-        // and is desktop-only (no log entry), then re-arms the timer.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Active);
         alert.repeat_interval = 60.0;
         alert.notified = true;
@@ -2923,7 +2733,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn build_quiet_event_no_repeat_before_interval_or_without_desktop() {
-        // Goal: verify repeat obeys the interval and requires desktop_notify.
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Active);
         alert.repeat_interval = 60.0;
         alert.notified = true;
@@ -2940,95 +2749,75 @@ mod tests {
         assert!(AlertController::build_quiet_event(&mut alert, &outcomes).is_none());
     }
 
-    // -- AlertState serialization/deserialization tests --
-
     #[test]
     fn alert_state_serialize_active() {
-        // Goal: verify Active serializes to the string "Active".
         let json = serde_json::to_string(&AlertState::Active).unwrap();
         assert_eq!(json, "\"Active\"");
     }
 
     #[test]
     fn alert_state_serialize_inactive() {
-        // Goal: verify Inactive serializes to the string "Inactive".
         let json = serde_json::to_string(&AlertState::Inactive).unwrap();
         assert_eq!(json, "\"Inactive\"");
     }
 
     #[test]
     fn alert_state_serialize_error() {
-        // Goal: verify Error serializes to the string "Error".
         let json = serde_json::to_string(&AlertState::Error).unwrap();
         assert_eq!(json, "\"Error\"");
     }
 
     #[test]
     fn alert_state_serialize_warmup_as_inactive() {
-        // Goal: verify WarmUp serializes as "Inactive" — WarmUp is an
-        // internal state that should not be exposed in persisted data.
         let json = serde_json::to_string(&AlertState::WarmUp(Local::now())).unwrap();
         assert_eq!(json, "\"Inactive\"");
     }
 
     #[test]
     fn alert_state_serialize_cooldown_as_active() {
-        // Goal: verify Cooldown serializes as "Active": the source never
-        // stopped firing from the outside, and the wire keeps 3 states.
         let json = serde_json::to_string(&AlertState::Cooldown(Local::now())).unwrap();
         assert_eq!(json, "\"Active\"");
     }
 
     #[test]
     fn alert_state_deserialize_cooldown_maps_to_active() {
-        // Goal: verify a defensive mapping for "Cooldown" in JSON, which is
-        // never written but must not brick a config file if it appears.
         let state: AlertState = serde_json::from_str("\"Cooldown\"").unwrap();
         assert_eq!(state, AlertState::Active);
     }
 
     #[test]
     fn alert_state_deserialize_active() {
-        // Goal: verify "Active" deserializes to Active.
         let state: AlertState = serde_json::from_str("\"Active\"").unwrap();
         assert_eq!(state, AlertState::Active);
     }
 
     #[test]
     fn alert_state_deserialize_inactive() {
-        // Goal: verify "Inactive" deserializes to Inactive.
         let state: AlertState = serde_json::from_str("\"Inactive\"").unwrap();
         assert_eq!(state, AlertState::Inactive);
     }
 
     #[test]
     fn alert_state_deserialize_error() {
-        // Goal: verify "Error" deserializes to Error.
         let state: AlertState = serde_json::from_str("\"Error\"").unwrap();
         assert_eq!(state, AlertState::Error);
     }
 
     #[test]
     fn alert_state_deserialize_warmup_maps_to_inactive() {
-        // Goal: verify "WarmUp" in JSON deserializes as Inactive,
-        // since WarmUp requires a timestamp that isn't persisted.
+        // WarmUp needs a timestamp, which is not persisted.
         let state: AlertState = serde_json::from_str("\"WarmUp\"").unwrap();
         assert_eq!(state, AlertState::Inactive);
     }
 
     #[test]
     fn alert_state_deserialize_unknown_variant_fails() {
-        // Goal: verify unknown state strings are rejected.
         let result = serde_json::from_str::<AlertState>("\"Unknown\"");
         assert!(result.is_err());
     }
 
-    // -- AlertConfigFile and AlertLogsFile serde tests --
-
     #[test]
     fn alert_config_file_serializes_without_logs() {
-        // Goal: verify that AlertConfigFile never writes the `logs` field now
-        // that logs live in the separate data-dir file.
         let config = AlertConfigFile {
             alerts: vec![
                 make_alert("uid-1", 10.0, 90.0, AlertState::Inactive),
@@ -3048,9 +2837,6 @@ mod tests {
         assert_eq!(parsed.alerts[1].state, AlertState::Active);
     }
 
-    /// Goal: an empty alerts.json, which holds nothing to lose, must not stop the daemon.
-    /// Method: load a 0-byte and a whitespace-only file and check each is replaced by a default
-    /// that parses to no alerts.
     #[test]
     fn empty_alert_config_is_replaced_with_the_default() {
         for empty in ["", " \n"] {
@@ -3064,8 +2850,6 @@ mod tests {
         }
     }
 
-    /// Goal: a missing alerts.json is created with the default. Method: load a path that does
-    /// not exist and check the file now holds a config that validates.
     #[test]
     fn missing_alert_config_is_created() {
         let dir = tempfile::tempdir().unwrap();
@@ -3075,9 +2859,6 @@ mod tests {
         assert!(path.exists());
     }
 
-    /// Goal: only an empty file is forgiven; other invalid contents still fail the load and are
-    /// never overwritten. Method: load a file holding `{}` and check it comes back unchanged,
-    /// stays on disk, and fails validation.
     #[test]
     fn invalid_alert_config_is_kept_and_still_fails() {
         let dir = tempfile::tempdir().unwrap();
@@ -3089,8 +2870,7 @@ mod tests {
         assert!(validate(&contents).is_err());
     }
 
-    /// Goal: an alerts.json that cannot be read is never replaced by the default. Method: load
-    /// a file holding invalid UTF-8 and check the load fails and the bytes are unchanged.
+    /// The bytes are invalid UTF-8, so the read itself fails.
     #[test]
     fn unreadable_alert_config_fails_and_is_kept() {
         let dir = tempfile::tempdir().unwrap();
@@ -3100,10 +2880,6 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe, b'{']);
     }
 
-    /// Goal: a daemon without devices, on an invalid config.toml, leaves its alerts alone:
-    /// none goes to `Error` for a source that only safe mode took away. Method: start with
-    /// a junk config.toml and no devices, add an enabled alert and process. Its state and
-    /// the log must not move, while the same evaluation without the gate ends in `Error`.
     #[test]
     fn alerts_are_not_processed_without_devices() {
         cc_fs::test_runtime(async {
@@ -3143,10 +2919,6 @@ mod tests {
         });
     }
 
-    /// Goal: an invalid alerts.json does not stop the controller from starting, switches
-    /// alerts off, and is never overwritten. Method: start on a junk file with the health
-    /// that the startup check reports for it, attempt every edit and a save, and compare
-    /// the file bytes.
     #[test]
     fn invalid_alert_config_starts_read_only_and_is_kept() {
         cc_fs::test_runtime(async {
@@ -3189,9 +2961,6 @@ mod tests {
 
     #[test]
     fn alert_config_file_legacy_deserializes_logs_for_migration() {
-        // Goal: verify that an old-format alerts.json containing a `logs` array
-        // can be deserialized into AlertConfigFile.logs, enabling one-time
-        // migration to the data-dir location without data loss.
         let legacy_json = r#"{
             "alerts": [],
             "logs": [
@@ -3208,8 +2977,6 @@ mod tests {
 
     #[test]
     fn alert_logs_file_serde_roundtrip() {
-        // Goal: verify that AlertLogsFile survives a JSON round-trip, which is
-        // the persistence format for the new data-dir logs file.
         let logs = vec![AlertLog {
             uid: "uid-1".to_string(),
             name: "Alert-uid-1".to_string(),
@@ -3230,13 +2997,9 @@ mod tests {
         assert_eq!(parsed.logs[0].message, "Over threshold");
     }
 
-    // -- Alert serde defaults test --
-
     #[test]
     #[allow(clippy::float_cmp)]
     fn alert_deserialize_with_missing_optional_fields() {
-        // Goal: verify that missing optional fields get their serde defaults,
-        // which is important for backwards compatibility with older configs.
         let json = r#"{
             "uid": "test-uid",
             "name": "Test Alert",
@@ -3267,9 +3030,6 @@ mod tests {
 
     #[test]
     fn alert_serializes_both_source_fields() {
-        // Goal: verify a normalized alert writes BOTH the legacy
-        // channel_source and the channel_sources list, so a 4.3.x daemon
-        // can still load alerts.json after a downgrade (DOWNGRADE-COMPAT).
         let mut alert = make_alert("uid-1", 0.0, 1000.0, AlertState::Inactive);
         alert.channel_sources = vec![
             make_source("fan1", ChannelMetric::RPM),
@@ -3284,20 +3044,14 @@ mod tests {
         assert_eq!(parsed.channel_sources.len(), 2);
     }
 
-    // -- AlertLog serde compatibility --
-
     #[test]
     fn alert_log_deserializes_without_silenced_field() {
-        // Goal: verify old log entries (no silenced field) still load,
-        // defaulting to not-silenced.
         let json = r#"{"uid":"uid-1","name":"A","state":"Active","message":"m",
             "timestamp":"2025-01-01T00:00:00+00:00"}"#;
         let log: AlertLog = serde_json::from_str(json).unwrap();
         assert!(!log.silenced);
         assert!(!log.resolved);
     }
-
-    // -- calibration suppression tests (controller-level) --
 
     use crate::device::{ChannelStatus, Device, DeviceInfo, DeviceType, Status, TempStatus};
     use std::collections::HashMap;
@@ -3337,8 +3091,7 @@ mod tests {
         device
     }
 
-    /// A controller with one device and an externally-held diagnosis registry;
-    /// bypasses init() so no config files are touched.
+    /// Bypasses init() so no config files are touched.
     fn make_test_controller(device: Device, registry: &Rc<DiagnosisRegistry>) -> AlertController {
         let mut devices = HashMap::new();
         devices.insert(device.uid.clone(), Rc::new(RefCell::new(device)));
@@ -3378,7 +3131,6 @@ mod tests {
         }
     }
 
-    /// An RPM alert over the given fan channels with warmup 0 (two-tick fire).
     fn rpm_alert(device_uid: &str, channels: &[&str], min: f64, max: f64) -> Alert {
         let mut alert = make_alert("rpm-alert", min, max, AlertState::Inactive);
         alert.channel_sources = channels
@@ -3395,10 +3147,6 @@ mod tests {
 
     #[test]
     fn alerts_watching_names_every_alert_on_the_channel() {
-        // Goal: the Custom Sensor delete guard asks which alerts still watch a channel. A
-        // disabled alert and one watching it as a second source both count; a same-named
-        // channel of another device and another channel of the same device do not.
-        // Method: five alerts in the list, then ask for one device's channel.
         let registry = Rc::new(DiagnosisRegistry::new());
         let controller = make_test_controller(make_test_device(&[], 30.0), &registry);
         let source = |device_uid: &str, channel_name: &str| ChannelSource {
@@ -3443,8 +3191,8 @@ mod tests {
 
     #[test]
     fn dropping_the_firing_source_logs_a_recovery() {
-        // Goal: the reported bug, end to end. No later tick can announce this,
-        // so update() must, or clients keep showing a cleared alert.
+        // No later tick can announce this, so update() must, or clients keep showing a cleared
+        // alert.
         crate::rt::test_runtime(async {
             let registry = Rc::new(DiagnosisRegistry::new());
             let device = make_test_device(&[("fan1", 0), ("fan2", 1200)], 30.0);
@@ -3474,9 +3222,6 @@ mod tests {
 
     #[test]
     fn suppression_blocks_rpm_alert_during_sweep() {
-        // Goal: verify an RPM source on a channel under calibration is never
-        // evaluated: rpm 0 during the sweep produces no warmup, no event, no
-        // shutdown, and no log entries.
         let registry = Rc::new(DiagnosisRegistry::new());
         let device = make_test_device(&[("fan1", 0)], 30.0);
         let device_uid = device.uid.clone();
@@ -3503,9 +3248,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn suppression_leaves_temp_sources_live() {
-        // Goal: verify Temp sources are exempt from calibration suppression even
-        // when a sweep is registered under the same channel name; the temp alert
-        // still warms up and fires.
         let registry = Rc::new(DiagnosisRegistry::new());
         let device = make_test_device(&[("fan1", 1000)], 90.0);
         let device_uid = device.uid.clone();
@@ -3525,7 +3267,6 @@ mod tests {
 
         // Tick 1: Inactive -> WarmUp, silent.
         assert!(controller.process_and_collect_alerts_to_fire().is_empty());
-        // Tick 2: WarmUp -> Active fires despite the registered sweep.
         let events = controller.process_and_collect_alerts_to_fire();
         assert_eq!(events.len(), 1);
         assert!(matches!(events[0].kind, AlertEventKind::Triggered));
@@ -3534,10 +3275,8 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn suppression_only_hits_the_swept_channel() {
-        // Goal: verify that with two RPM sources and only one under calibration,
-        // the other still fires and the event names only the live channel. This
-        // also covers queued-but-not-running batch entries, which are absent
-        // from the registry.
+        // Also covers queued-but-not-running batch entries, which are absent from the
+        // registry.
         let registry = Rc::new(DiagnosisRegistry::new());
         let device = make_test_device(&[("fan1", 0), ("fan2", 0)], 30.0);
         let device_uid = device.uid.clone();
@@ -3568,9 +3307,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn sweep_start_cancels_pending_shutdown_silently() {
-        // Goal: verify a calibration starting on the channel of an already-Active
-        // shutdown alert resets the source, cancels the pending shutdown via a
-        // non-logging event, and stays quiet on further suppressed ticks.
         let registry = Rc::new(DiagnosisRegistry::new());
         let device = make_test_device(&[("fan1", 0)], 30.0);
         let device_uid = device.uid.clone();
@@ -3602,18 +3338,11 @@ mod tests {
             assert!(!alert.shutdown_scheduled);
             assert!(!alert.notified);
         }
-        // Further suppressed ticks stay completely quiet.
         assert!(controller.process_and_collect_alerts_to_fire().is_empty());
     }
 
-    // -- calibration preflight gate (active_alert_for_channel) tests --
-
     #[test]
     fn gate_reports_active_alert_on_channel() {
-        // Goal: verify an enabled, unsilenced alert with a visibly Active
-        // non-Temp source on the channel blocks calibration (returns its name),
-        // including a Cooldown source (the episode is not over), and only for
-        // the matching channel.
         let registry = Rc::new(DiagnosisRegistry::new());
         let device = make_test_device(&[("fan1", 0)], 30.0);
         let device_uid = device.uid.clone();
@@ -3646,8 +3375,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn gate_ignores_quiet_and_irrelevant_alerts() {
-        // Goal: verify disabled, silenced, not-yet-Active, and Temp-source
-        // alerts do not block calibration.
         let registry = Rc::new(DiagnosisRegistry::new());
         let device = make_test_device(&[("fan1", 0)], 30.0);
         let device_uid = device.uid.clone();
@@ -3703,8 +3430,6 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn post_sweep_rearm_goes_through_warmup() {
-        // Goal: verify that after the sweep ends, a still-failing source re-arms
-        // through the normal WarmUp path and fires fresh, with a new shutdown.
         let registry = Rc::new(DiagnosisRegistry::new());
         let device = make_test_device(&[("fan1", 0)], 30.0);
         let device_uid = device.uid.clone();
@@ -3722,11 +3447,8 @@ mod tests {
         let _token = registry.register((device_uid.clone(), "fan1".to_string()));
         assert_eq!(controller.process_and_collect_alerts_to_fire().len(), 1);
 
-        // Sweep ends; the fan is still failing.
         registry.clear(&(device_uid, "fan1".to_string()));
-        // Tick 1 after the sweep: Inactive -> WarmUp, silent.
         assert!(controller.process_and_collect_alerts_to_fire().is_empty());
-        // Tick 2: WarmUp -> Active, a fresh Triggered with a new shutdown.
         let events = controller.process_and_collect_alerts_to_fire();
         assert_eq!(events.len(), 1);
         assert!(matches!(events[0].kind, AlertEventKind::Triggered));
@@ -3734,8 +3456,6 @@ mod tests {
         assert!(events[0].notify_desktop);
     }
 
-    /// Goal: the documented alert state is what the API sends and takes. Every state, the timer
-    /// states included, serializes to a listed value, and each listed value reads back.
     #[test]
     fn alert_state_schema_lists_the_wire_values() {
         let schema = schemars::SchemaGenerator::default().into_root_schema_for::<AlertState>();

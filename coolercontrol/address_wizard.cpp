@@ -19,8 +19,7 @@
 
 namespace {
 
-/// Hidden until there is something to say, and selectable so a user can paste it into
-/// a bug report.
+/// Selectable so a user can paste it into a bug report.
 QLabel* newErrorLabel() {
   auto* label = new QLabel;
   label->setWordWrap(true);
@@ -76,9 +75,8 @@ IntroPage::IntroPage(QWidget* parent) : QWizardPage(parent) {
   m_label->setOpenExternalLinks(true);
   m_label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
 
-  // "Could not connect" on its own leaves the user guessing between a stopped
-  // service, a wrong port, and a refused certificate. Those need different fixes, so
-  // the transport's own reason is worth the one line it costs.
+  // The transport's own reason tells a stopped service, a wrong port, and a refused
+  // certificate apart; each needs a different fix.
   m_errorLabel = newErrorLabel();
 
   auto* layout = new QVBoxLayout;
@@ -203,8 +201,7 @@ AddressPage::AddressPage(QWidget* parent) : QWizardPage(parent) {
       uiString("wizard.defaultsTooltip", tr("Reset the daemon address to default values")));
   connect(m_defaultButton, &QPushButton::clicked, [this]() { resetAddressInputValues(); });
 
-  // Certificates for remote daemons are trusted on first use and then remembered. This
-  // is the only way to take that back without hand-editing the config file.
+  // The only way to revoke trust-on-first-use pins without hand-editing the config file.
   m_forgetCertsButton =
       new QPushButton(uiString("wizard.forgetCerts", tr("Forget Trusted Certificates")));
   m_forgetCertsButton->setToolTip(
@@ -259,7 +256,6 @@ connections::Connection AddressPage::editedConnection() const {
 connections::Connection AddressPage::commit() const {
   auto list = connections::all();
   const auto edited = editedConnection();
-  // Past the end of the saved rows means the "New connection" row was selected.
   if (const auto index = m_savedCombo->currentIndex(); index >= 0 && index < list.size()) {
     list[index] = edited;
   } else {
@@ -270,8 +266,8 @@ connections::Connection AddressPage::commit() const {
 }
 
 void AddressPage::refreshRemoveButton() const {
-  // Only a saved row can go, never the last one, and never the daemon in use: removing
-  // that would leave the app connected to something no longer on the list.
+  // Never the daemon in use: removing it would leave the app connected to something no
+  // longer on the list.
   const auto index = m_savedCombo->currentIndex();
   const auto saved = connections::all().size();
   m_removeButton->setEnabled(saved > 1 && index >= 0 && index < saved &&
@@ -286,7 +282,6 @@ void AddressPage::reload() const {
   for (const auto& connection : list) {
     m_savedCombo->addItem(connections::displayName(connection));
   }
-  // Selecting this blanks the fields; Apply is what actually saves it.
   m_savedCombo->addItem(uiString("wizard.newConnection", tr("New connection…")));
   // Falls back to the first row when the live daemon is not saved, which only happens
   // if the file was hand-edited.
@@ -314,7 +309,6 @@ void AddressPage::setError(const QString& detail) const { applyErrorLabel(m_erro
 
 void AddressPage::refreshForgetCertsButton() const {
   const auto pins = tls_trust::allPins();
-  // Nothing to forget on a purely local setup, which is most installs.
   m_forgetCertsButton->setEnabled(!pins.isEmpty());
 }
 

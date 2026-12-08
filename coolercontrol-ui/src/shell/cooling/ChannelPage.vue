@@ -56,7 +56,6 @@ import { groupDigits } from '@/shell/digitGroups.ts'
 import UiSlider from '@/shell/ui/UiSlider.vue'
 import UiToggleGroup from '@/shell/ui/UiToggleGroup.vue'
 
-// The original, fully featured profile editor, embedded with a fixed height.
 const ProfileEditor = defineAsyncComponent(() => import('@/views/ProfileView.vue'))
 
 const props = defineProps<{ deviceUID: UID; channelName: string }>()
@@ -104,7 +103,6 @@ const profileGroups = toProfileGroups(() =>
     settingsStore.profiles.filter((profile) => profile.uid !== '0'),
 )
 
-// ----- chain strip -----
 const chainPills = computed<ChainPill[]>(() => {
     if (controlMode.value === 'manual') {
         return [
@@ -158,8 +156,6 @@ const chainPills = computed<ChainPill[]>(() => {
     return pills
 })
 
-// Full influence tree behind the compact chain, revealed on demand for
-// composite (Mix/Overlay) profiles whose members carry their own inputs.
 const customSensorsByID = ref<Map<string, CustomSensor>>(new Map())
 const customSensorsDeviceUID = computed<string | undefined>(() => {
     for (const device of deviceStore.allDevices()) {
@@ -205,7 +201,6 @@ const flowTree = computed<FlowNode | null>(() => {
 const flowRows = computed(() => (flowTree.value != null ? flattenFlow(flowTree.value) : []))
 const flowExpandable = computed(() => flowTree.value != null && isFlowExpandable(flowTree.value))
 
-// ----- fork -----
 const confirmAction = async (
     header: string,
     message: string,
@@ -223,7 +218,6 @@ const confirmAction = async (
         })
     })
 
-// Clones the shared profile so edits below only affect this fan.
 const forkProfile = async (): Promise<void> => {
     const source = selectedProfile.value
     if (source == null || applying.value) return
@@ -246,7 +240,6 @@ const forkProfile = async (): Promise<void> => {
     }
 }
 
-// ----- calibration conversion -----
 const conversion = useCalibrationConversion(
     props.deviceUID,
     props.channelName,
@@ -329,7 +322,6 @@ const onPageWheelCapture = (event: WheelEvent): void => {
     if (!event.ctrlKey) event.stopPropagation()
 }
 
-// ----- live chart -----
 const createChannelDashboard = (): Dashboard => {
     const dash = new Dashboard(channelLabel.value)
     dash.timeRangeSeconds = 300
@@ -345,12 +337,11 @@ if (channelDashboard.value.dataTypes.length > 0) {
 }
 // A chart binds its lines to its series at mount, so a changed line set needs a new chart.
 const chartKey = ref<string>(uuidV4())
-// The channel's page under Monitoring, linked from the chart.
 const fullChartRoute: RouteLocationRaw = {
     name: 'monitoring-sensor',
     params: { deviceUID: props.deviceUID, channelName: props.channelName },
 }
-// It also reads the line's name and unit at mount, and both follow the label.
+// A chart also reads the line's name and unit at mount, and both follow the label.
 watch(channelLabel, () => (chartKey.value = uuidV4()))
 </script>
 
@@ -442,7 +433,6 @@ watch(channelLabel, () => (chartKey.value = uuidV4()))
                 </UiButton>
             </div>
 
-            <!-- Manual -->
             <div
                 v-if="controlMode === 'manual'"
                 class="flex flex-col gap-3 rounded-lg border border-border-one p-3"
@@ -484,7 +474,6 @@ watch(channelLabel, () => (chartKey.value = uuidV4()))
                 />
             </div>
 
-            <!-- Unmanaged -->
             <div
                 v-else-if="controlMode === 'unmanaged'"
                 class="flex flex-col gap-3 rounded-lg border border-border-one p-3"
@@ -500,7 +489,6 @@ watch(channelLabel, () => (chartKey.value = uuidV4()))
                 />
             </div>
 
-            <!-- Profile -->
             <div v-else class="flex flex-col gap-4">
                 <div
                     class="flex flex-wrap items-end gap-x-4 gap-y-3 rounded-lg border border-border-one p-3"

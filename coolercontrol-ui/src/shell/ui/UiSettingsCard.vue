@@ -4,8 +4,6 @@
 -->
 
 <script setup lang="ts">
-// Card of UiSettingRow entries; the row group style shared by the settings
-// pages and entity editors.
 withDefaults(defineProps<{ title?: string }>(), { title: '' })
 </script>
 
