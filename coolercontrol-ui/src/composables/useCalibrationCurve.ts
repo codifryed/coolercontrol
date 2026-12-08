@@ -15,9 +15,9 @@ import type { UID } from '@/models/Device.ts'
  *
  * A completed calibration does not imply calibrated output: a `Stepped` curve
  * is explicit passthrough, and `no_tachometer` arrives as Stepped with a
- * warning. So `mapped` is the narrow case where the dispatcher really applies
- * the RPM mapping, and `degraded` covers a sweep that ran without taking
- * effect. Callers render those two differently.
+ * warning. The dispatcher maps every `Smooth` curve, warnings included, so
+ * `mapped` follows `curve_kind` alone and `degraded` covers a sweep that ran
+ * without taking effect. Callers render those two differently.
  */
 export function useCalibrationCurve(deviceUID: UID, channelName: string) {
     const { t } = useI18n()
@@ -35,10 +35,7 @@ export function useCalibrationCurve(deviceUID: UID, channelName: string) {
     })
 
     const mapped = computed(
-        () =>
-            calibration.value != null &&
-            calibration.value.curve_kind === 'Smooth' &&
-            (calibration.value.warnings?.length ?? 0) === 0,
+        () => calibration.value != null && calibration.value.curve_kind === 'Smooth',
     )
     const degraded = computed(() => calibration.value != null && !mapped.value)
     const statusText = computed(() =>

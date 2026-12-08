@@ -7,11 +7,12 @@
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon'
 import { mdiContentCopy } from '@mdi/js'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, toRaw, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { copyText } from '@/shell/clipboard'
 import { useI18n } from 'vue-i18n'
 import { useDeviceStore } from '@/stores/DeviceStore.ts'
+import type { LogLine } from '@/stores/logLines.ts'
 import { DaemonStatus, useDaemonState } from '@/stores/DaemonState.ts'
 import { useToast } from '@/shell/toast'
 import {
@@ -100,11 +101,28 @@ watch(
 )
 
 const downloadLogFileName = 'coolercontrold-current.log'
-const downloadLogHref = computed((): string => {
-    const raw = deviceStore.logLines.map((line) => line.raw).join('\n')
-    const blob = new Blob([raw], { type: 'text/plain' })
-    return URL.createObjectURL(blob)
-})
+// Built when the link is pressed: an href bound to the live log would pin a new Blob on every
+// log chunk. Pointerdown and contextmenu cover middle click and "Save link as", which never click.
+// One press fires several of these, so the Blob is rebuilt only when logLines is a new array,
+// which appendLogChunk returns for every chunk.
+let downloadLogUrl: string | undefined
+let downloadLogSource: LogLine[] | undefined
+const releaseDownloadLogUrl = (): void => {
+    if (downloadLogUrl != null) URL.revokeObjectURL(downloadLogUrl)
+    downloadLogUrl = undefined
+    downloadLogSource = undefined
+}
+const prepareLogDownload = (event: MouseEvent): void => {
+    const source = toRaw(deviceStore.logLines)
+    if (downloadLogUrl == null || source !== downloadLogSource) {
+        releaseDownloadLogUrl()
+        const raw = source.map((line) => line.raw).join('\n')
+        downloadLogUrl = URL.createObjectURL(new Blob([raw], { type: 'text/plain' }))
+        downloadLogSource = source
+    }
+    ;(event.currentTarget as HTMLAnchorElement).href = downloadLogUrl
+}
+onUnmounted(releaseDownloadLogUrl)
 
 onMounted(() => {
     scrollToBottom()
@@ -126,7 +144,13 @@ onMounted(() => {
                 >
                     {{ t('views.appInfo.acknowledgeIssues') }}
                 </UiButton>
-                <a :href="downloadLogHref" :download="downloadLogFileName">
+                <a
+                    href="#"
+                    :download="downloadLogFileName"
+                    @pointerdown="prepareLogDownload"
+                    @contextmenu="prepareLogDownload"
+                    @click="prepareLogDownload"
+                >
                     <UiButton variant="outline">
                         {{ t('views.appInfo.downloadCurrentLog') }}
                     </UiButton>

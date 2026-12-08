@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The per-thread frequency toggle saves and restarts the daemon. A refused save must put the
+// The device setting actions save and restart the daemon. A refused save must put the
 // stored setting back, or the next save from any surface would persist it silently.
 
 import 'reflect-metadata'
@@ -119,6 +119,20 @@ describe('setPerThreadFreq', () => {
 
         expect(state.saved).toEqual([])
         expect(storedSetting().extensions.per_thread_freq).toBe(false)
+        expect(onReject).toHaveBeenCalledOnce()
+    })
+})
+
+describe('switchToHwmon', () => {
+    it('re-enables the device when the daemon refuses the save', async () => {
+        state.saveResult = new ErrorResponse('refused')
+        const onReject = vi.fn()
+
+        deviceActions().switchToHwmon(UID, onReject)
+        await settle()
+
+        expect(storedSetting().disable).toBe(false)
+        expect(state.shutdowns).toBe(0)
         expect(onReject).toHaveBeenCalledOnce()
     })
 })

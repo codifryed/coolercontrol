@@ -32,6 +32,7 @@ import { LineChart } from 'echarts/charts'
 import { UniversalTransition } from 'echarts/features'
 import { CanvasRenderer } from 'echarts/renderers'
 import VChart from 'vue-echarts'
+import { wizardGraphHeight } from '@/components/wizards/fan-control/graphHeight.ts'
 import type { GraphicComponentLooseOption } from 'echarts/types/dist/shared.d.ts'
 import { useThemeColorsStore } from '@/stores/ThemeColorsStore.ts'
 import { computed, onMounted, onUnmounted, ref, Ref, watch, type WatchStopHandle } from 'vue'
@@ -416,6 +417,8 @@ const controlPointMotionForOffsetY = (posY: number, selectedPointIndex: number):
 
 //----------------------------------------------------------------------------------------------------------------------
 const controlGraph = ref<InstanceType<typeof VChart> | null>(null)
+const wizardPanel = ref<HTMLElement | null>(null)
+const profileDisplay = ref<HTMLElement | null>(null)
 
 const setDutyAndOffsetValues = (dataIndex: number): void => {
     selectedDuty.value = deviceStore.round(data[dataIndex].value[0])
@@ -999,16 +1002,12 @@ const offsetScrolled = (event: WheelEvent): void => {
     }
 }
 const updateResponsiveGraphHeight = (): void => {
-    const graphEl = document.getElementById('control-graph-wiz')
-    const controlPanel = document.getElementById('control-panel')
-    if (graphEl != null && controlPanel != null) {
-        const panelHeight = controlPanel.getBoundingClientRect().height
-        if (panelHeight > 56) {
-            graphEl.style.height = `max(calc(80vh - (${panelHeight}px + 4.5rem)), 20rem)`
-        } else {
-            // 4rem panel height + 4rem for duty/temp bar
-            graphEl.style.height = 'max(calc(80vh - 10rem), 20rem)'
-        }
+    const graphEl = controlGraph.value?.$el as HTMLElement | undefined
+    if (graphEl != null && wizardPanel.value != null && profileDisplay.value != null) {
+        graphEl.style.height = wizardGraphHeight(
+            wizardPanel.value.getBoundingClientRect().height,
+            profileDisplay.value.getBoundingClientRect().height,
+        )
         controlGraph.value?.setOption({
             series: [
                 {
@@ -1136,10 +1135,9 @@ const nextStep = () => {
 </script>
 
 <template>
-    <div id="control-panel" class="flex flex-col w-[87vw]">
-        <div id="profile-display" class="bg-bg-one rounded-lg relative">
+    <div ref="wizardPanel" class="flex flex-col w-[87vw]">
+        <div ref="profileDisplay" class="bg-bg-one rounded-lg relative">
             <v-chart
-                id="control-graph-wiz"
                 class="p-3"
                 ref="controlGraph"
                 :option="option"
@@ -1370,12 +1368,6 @@ const nextStep = () => {
 </template>
 
 <style scoped lang="scss">
-#control-graph-wiz #control-panel {
-    overflow: hidden;
-    // This is adjusted dynamically on resize with js above
-    height: max(calc(80vh - 6rem), 20rem);
-}
-
 // Points table inputs: no native number spinners.
 .table-input::-webkit-outer-spin-button,
 .table-input::-webkit-inner-spin-button {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Not;
 use std::rc::Rc;
 
@@ -508,6 +508,22 @@ impl ModeController {
                     msg: "Mode order list length doesn't match the number of modes".to_string(),
                 }
                 .into());
+            }
+            let modes_lock = self.modes.borrow();
+            let mut seen = HashSet::with_capacity(mode_uids.len());
+            for mode_uid in &mode_uids {
+                if modes_lock.contains_key(mode_uid).not() {
+                    return Err(CCError::UserError {
+                        msg: format!("Mode order holds an unknown Mode UID: {mode_uid}"),
+                    }
+                    .into());
+                }
+                if seen.insert(mode_uid).not() {
+                    return Err(CCError::UserError {
+                        msg: format!("Mode order holds a Mode UID twice: {mode_uid}"),
+                    }
+                    .into());
+                }
             }
             mode_order_lock.clear();
             mode_order_lock.extend(mode_uids);
@@ -1115,6 +1131,46 @@ mod tests {
             controller.delete_mode(&unmapped).await.unwrap();
 
             assert_eq!(config.get_power_profile_modes(), mapping);
+        });
+    }
+
+    /// Goal: a Mode order that is not a permutation of the Modes is refused, since a saved order
+    /// hides every Mode it leaves out. Method: three Modes, then an order with a duplicate and
+    /// one with an unknown UID, both of the right length.
+    #[test]
+    #[serial(modes_file)]
+    fn update_mode_order_rejects_duplicates_and_unknown_uids() {
+        cc_fs::test_runtime(async {
+            let (all_devices, _) = devices_offering("fan1");
+            let config = Rc::new(Config::init_default_config().unwrap());
+            let controller = mode_controller(&all_devices, &config);
+            for mode_uid in ["a", "b", "c"] {
+                controller.modes.borrow_mut().insert(
+                    mode_uid.to_string(),
+                    Mode {
+                        uid: mode_uid.to_string(),
+                        name: mode_uid.to_string(),
+                        all_device_settings: HashMap::new(),
+                    },
+                );
+                controller
+                    .mode_order
+                    .borrow_mut()
+                    .push(mode_uid.to_string());
+            }
+            let order = |uids: [&str; 3]| uids.map(str::to_string).to_vec();
+
+            let duplicate = controller.update_mode_order(order(["a", "a", "b"])).await;
+            let unknown = controller.update_mode_order(order(["a", "b", "d"])).await;
+
+            assert!(duplicate.is_err());
+            assert!(unknown.is_err());
+            assert_eq!(*controller.mode_order.borrow(), order(["a", "b", "c"]));
+            controller
+                .update_mode_order(order(["c", "a", "b"]))
+                .await
+                .unwrap();
+            assert_eq!(*controller.mode_order.borrow(), order(["c", "a", "b"]));
         });
     }
 

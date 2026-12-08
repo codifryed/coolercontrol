@@ -74,10 +74,10 @@ export function useDeviceActions() {
         })
     }
 
-    // A rejected save has to put the store back, as switchToHwmon already does. The
-    // caller compares its control against this value to decide what is pending, so
-    // leaving the refused value in place both strands the control in its new position
-    // and lets the next successful save from any surface persist the change silently.
+    // A rejected save has to put the store back. The caller compares its control against
+    // this value to decide what is pending, so leaving the refused value in place both
+    // strands the control in its new position and lets the next successful save from any
+    // surface persist the change silently.
     const setDirectAccess = (deviceUID: UID, value: boolean, onReject: () => void): void => {
         confirmRestart(async () => {
             const ccSetting = settingsStore.ccDeviceSettings.get(deviceUID)!
@@ -125,9 +125,12 @@ export function useDeviceActions() {
             rejectLabel: t('common.no'),
             accept: async () => {
                 const ccSetting = settingsStore.ccDeviceSettings.get(deviceUID)!
+                const previous = ccSetting.disable
                 ccSetting.disable = true
-                const success = await saveAndRestart(ccSetting)
-                if (!success) onReject()
+                if (!(await saveAndRestart(ccSetting))) {
+                    ccSetting.disable = previous
+                    onReject()
+                }
             },
             reject: onReject,
         })

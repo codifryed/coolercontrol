@@ -12,9 +12,19 @@ use log::debug;
 use crate::chip_db::ChipEntry;
 use crate::port_io::{PortIo, PortIoError};
 
+/// The registers holding a logical device's I/O base address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseRegisters {
+    /// MSB at 0x60, LSB at 0x61.
+    Standard,
+    /// MSB at 0x67, LSB at 0x66, as `sensors-detect` and kernel `sch56xx-common` define them.
+    Sch56xx,
+}
+
 /// A chip with custom detection logic.
 pub struct CustomChip {
     pub entry: ChipEntry,
+    pub base_registers: BaseRegisters,
     /// Custom detection function. Returns `true` if this chip is detected.
     /// Called after the standard config mode entry for the family.
     pub detect: fn(&mut dyn PortIo, u16, u16) -> Result<bool, PortIoError>,
@@ -43,6 +53,7 @@ pub fn custom_smsc_chips() -> Vec<CustomChip> {
                 logdev: 0x0C,
                 features: vec!["voltage".into(), "fan".into(), "temp".into()],
             },
+            base_registers: BaseRegisters::Sch56xx,
             detect: smsc_sch5627_detect,
         },
         // SCH5636 uses registers 0x66/0x67 for base address instead of 0x60/0x61
@@ -55,6 +66,7 @@ pub fn custom_smsc_chips() -> Vec<CustomChip> {
                 logdev: 0x0C,
                 features: vec!["voltage".into(), "fan".into(), "temp".into()],
             },
+            base_registers: BaseRegisters::Sch56xx,
             detect: smsc_sch5636_detect,
         },
     ]
@@ -104,6 +116,7 @@ pub fn custom_natsemi_chips() -> Vec<CustomChip> {
                 logdev: 0x08,
                 features: vec!["voltage".into(), "fan".into(), "temp".into()],
             },
+            base_registers: BaseRegisters::Standard,
             detect: pc8374l_detect,
         },
     ]
