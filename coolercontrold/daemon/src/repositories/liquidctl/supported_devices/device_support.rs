@@ -264,7 +264,7 @@ pub trait DeviceSupport: Debug {
 
     fn add_temp_sensors(&self, status_map: &StatusMap, refill: &mut StatusRefill<'_>) {
         static TEMP_SENSOR_PATTERN: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"sensor \d+").unwrap());
+            LazyLock::new(|| Regex::new(r"^sensor \d+$").unwrap());
         static NUMBER_PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap());
         for (sensor_name, value) in status_map {
             if TEMP_SENSOR_PATTERN.is_match(sensor_name) {
@@ -659,6 +659,7 @@ pub trait DeviceSupport: Debug {
 #[cfg(test)]
 mod tests {
     use crate::repositories::hwmon::fans;
+    use crate::repositories::liquidctl::supported_devices::aquacomputer::AquaComputerSupport;
     use crate::repositories::liquidctl::supported_devices::kraken_x3::KrakenX3Support;
 
     use super::*;
@@ -1445,6 +1446,38 @@ mod tests {
         ];
         let (_, result_temps) =
             refilled(|refill| device_support.add_software_temp_sensors(&given, refill));
+        assert!(
+            expected.iter().all(|ts| result_temps.contains(ts)),
+            "result missing expected entries: {result_temps:?}"
+        );
+    }
+
+    #[test]
+    fn add_temp_sensors_ignores_soft_sensor_keys() {
+        // Confirms an Aquacomputer soft sensor is reported only as "soft-sensorN" and never as a
+        // second physical "sensorN", by refilling the temps of a status holding both kinds.
+        let device_support = AquaComputerSupport::new();
+        let given = HashMap::from([
+            ("sensor 1".to_string(), "30.0".to_string()),
+            ("soft. sensor 1".to_string(), "45.0".to_string()),
+            ("soft. sensor 5".to_string(), "50.0".to_string()),
+        ]);
+        let expected = [
+            TempStatus {
+                name: "sensor1".to_string(),
+                temp: 30.0,
+            },
+            TempStatus {
+                name: "soft-sensor1".to_string(),
+                temp: 45.0,
+            },
+            TempStatus {
+                name: "soft-sensor5".to_string(),
+                temp: 50.0,
+            },
+        ];
+        let result_temps = device_support.get_temperatures(&given);
+        assert_eq!(result_temps.len(), expected.len(), "got: {result_temps:?}");
         assert!(
             expected.iter().all(|ts| result_temps.contains(ts)),
             "result missing expected entries: {result_temps:?}"

@@ -1633,8 +1633,11 @@ impl AlertController {
             if let ShellCommandResult::Error(err) =
                 ShellCommand::new(&cmd, Duration::from_secs(20)).run().await
             {
-                if log::log_enabled!(log::Level::Debug) {
-                    warn!("Failed to execute notification command: '{cmd}' - {err}");
+                if cmd == COMMAND_SHUTDOWN {
+                    log::error!("Failed to schedule the alert shutdown: '{cmd}' - {err}");
+                } else {
+                    // Cancelling fails harmlessly when no shutdown is pending.
+                    log::debug!("Failed to execute notification command: '{cmd}' - {err}");
                 }
             }
         });
