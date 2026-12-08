@@ -2270,6 +2270,15 @@ mod tests {
     where
         S: tower::Service<Request, Response = Response, Error = std::convert::Infallible> + Clone,
     {
+        let (response, promoted) = login_response(app, password).await;
+        (response.status(), promoted)
+    }
+
+    #[cfg(feature = "gated-tests")]
+    async fn login_response<S>(app: &S, password: &str) -> (Response, bool)
+    where
+        S: tower::Service<Request, Response = Response, Error = std::convert::Infallible> + Clone,
+    {
         use axum::extract::ConnectInfo;
         // A TEST-NET peer, allotted beside the throttle statics in `auth_throttle`.
         let peer = std::net::SocketAddr::from(([198, 51, 100, 21], 40000));
@@ -2284,7 +2293,8 @@ mod tests {
         request.extensions_mut().insert(ConnectInfo(peer));
         request.extensions_mut().insert(connection.clone());
         let response = app.clone().oneshot(request).await.unwrap();
-        (response.status(), connection.is_authenticated())
+        let promoted = connection.is_authenticated();
+        (response, promoted)
     }
 
     /// Goal: the real `/login` promotes its connection out of the pre-auth pool, and only
@@ -2307,6 +2317,47 @@ mod tests {
                 let (status, promoted) = login(&app, crate::auth::admin::DEFAULT_PASS).await;
                 assert_eq!(status, StatusCode::OK);
                 assert!(promoted);
+                // Stops the actors so the scope can finish.
+                cancel_token.cancel();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    /// Goal: with an unreadable password file the login screen gets a reason it can show,
+    /// naming the file and the reset, instead of a wrong-password answer. Method: plant
+    /// invalid UTF-8 as the sandboxed password file and log in with the default.
+    #[test]
+    #[serial_test::serial(modes_file)]
+    #[cfg(feature = "gated-tests")]
+    fn real_login_names_an_unreadable_passwd_file() {
+        struct RemoveOnDrop(&'static std::path::Path);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0);
+            }
+        }
+        use http_body_util::BodyExt;
+        crate::rt::test_runtime(async {
+            let passwd_path = crate::paths::passwd_file();
+            std::fs::write(passwd_path, [0xff, 0xfe]).unwrap();
+            let _planted = RemoveOnDrop(passwd_path);
+            let cancel_token = tokio_util::sync::CancellationToken::new();
+            moro_local::async_scope!(|main_scope| -> anyhow::Result<()> {
+                let state = crate::api::empty_app_state(&cancel_token, main_scope).await;
+                let routes = axum::Router::from(auth_routes().with_state(state))
+                    .layer(SessionManagerLayer::new(MemorySessionStore::new(4)));
+                let app = crate::api::with_client_addr(routes, std::sync::Arc::default());
+                let (response, promoted) =
+                    login_response(&app, crate::auth::admin::DEFAULT_PASS).await;
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert!(promoted.not());
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                let body = String::from_utf8(body.to_vec()).unwrap();
+                assert!(body.contains(&passwd_path.display().to_string()), "{body}");
+                assert!(body.contains("coolercontrold --reset-password"), "{body}");
                 // Stops the actors so the scope can finish.
                 cancel_token.cancel();
                 Ok(())

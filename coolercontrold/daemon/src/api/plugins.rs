@@ -12,7 +12,8 @@ use axum::extract::{Path, Request, State};
 use axum::http::header::CACHE_CONTROL;
 use axum::http::HeaderValue;
 use axum::response::Response;
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use hyper::body::Bytes;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use schemars::JsonSchema;
@@ -324,13 +325,7 @@ pub async fn proxy_plugin_data(
         .headers()
         .get(axum::http::header::AUTHORIZATION)
         .cloned();
-    let body_bytes = request
-        .into_body()
-        .collect()
-        .await
-        .map_err(|e| CCError::InternalError { msg: e.to_string() })?
-        .to_bytes();
-    check_proxy_body_size(ProxyBody::Request, body_bytes.len())?;
+    let body_bytes = collect_proxy_body(ProxyBody::Request, request.into_body()).await?;
 
     // The upstream connection and response are wrapped in a timeout.
     tokio::time::timeout(
@@ -349,7 +344,7 @@ async fn proxy_upstream(
     upstream_path: &str,
     method: axum::http::Method,
     auth_header: Option<axum::http::HeaderValue>,
-    body_bytes: hyper::body::Bytes,
+    body_bytes: Bytes,
 ) -> Result<Response, CCError> {
     let stream = TcpStream::connect(format!("127.0.0.1:{port}"))
         .await
@@ -390,15 +385,7 @@ async fn proxy_upstream(
 
     let status = upstream_resp.status();
     let headers = upstream_resp.headers().clone();
-    let resp_bytes = upstream_resp
-        .into_body()
-        .collect()
-        .await
-        .map_err(|e| CCError::ExternalError {
-            msg: format!("Plugin proxy response failed: {e}"),
-        })?
-        .to_bytes();
-    check_proxy_body_size(ProxyBody::Response, resp_bytes.len())?;
+    let resp_bytes = collect_proxy_body(ProxyBody::Response, upstream_resp.into_body()).await?;
 
     let mut response = Response::builder()
         .status(status)
@@ -419,10 +406,15 @@ enum ProxyBody {
     Response,
 }
 
-/// An oversized request is the client's mistake (400); an oversized response is the plugin's
-/// (502).
-fn check_proxy_body_size(body: ProxyBody, len: usize) -> Result<(), CCError> {
-    let (label, max, to_error): (_, _, fn(String) -> CCError) = match body {
+/// Collects `body`, failing as soon as it passes the limit, so a sender cannot make the
+/// daemon buffer more. An oversized request is the client's mistake (400); an oversized
+/// response is the plugin's (502).
+async fn collect_proxy_body<B>(kind: ProxyBody, body: B) -> Result<Bytes, CCError>
+where
+    B: hyper::body::Body,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let (label, max, to_error): (_, _, fn(String) -> CCError) = match kind {
         ProxyBody::Request => ("request", PROXY_MAX_REQUEST_BYTES, |msg| {
             CCError::UserError { msg }
         }),
@@ -430,12 +422,24 @@ fn check_proxy_body_size(body: ProxyBody, len: usize) -> Result<(), CCError> {
             CCError::ExternalError { msg }
         }),
     };
-    if len <= max {
-        return Ok(());
+    match Limited::new(body, max).collect().await {
+        Ok(collected) => {
+            let bytes = collected.to_bytes();
+            assert!(bytes.len() <= max);
+            Ok(bytes)
+        }
+        Err(err) if err.is::<LengthLimitError>() => Err(to_error(format!(
+            "Plugin proxy {label} too large (max {max} bytes)"
+        ))),
+        Err(err) => Err(match kind {
+            ProxyBody::Request => CCError::InternalError {
+                msg: err.to_string(),
+            },
+            ProxyBody::Response => CCError::ExternalError {
+                msg: format!("Plugin proxy response failed: {err}"),
+            },
+        }),
     }
-    Err(to_error(format!(
-        "Plugin proxy {label} too large: {len} bytes (max {max})"
-    )))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -679,33 +683,79 @@ mod tests {
         assert!(sanitize_file_path(".gitignore").is_err());
     }
 
-    #[test]
-    fn test_proxy_body_size_under_limit() {
+    fn body_of_len(len: usize) -> Full<Bytes> {
+        Full::new(Bytes::from(vec![b'x'; len]))
+    }
+
+    #[tokio::test]
+    async fn test_proxy_body_size_under_limit() {
         // Body within limit should succeed.
-        assert!(check_proxy_body_size(ProxyBody::Response, 1024).is_ok());
+        let bytes = collect_proxy_body(ProxyBody::Response, body_of_len(1024)).await;
+        assert_eq!(bytes.unwrap().len(), 1024);
     }
 
-    #[test]
-    fn test_proxy_body_size_at_limit() {
+    #[tokio::test]
+    async fn test_proxy_body_size_at_limit() {
         // Body exactly at limit should succeed.
-        assert!(check_proxy_body_size(ProxyBody::Response, PROXY_MAX_RESPONSE_BYTES).is_ok());
+        let body = body_of_len(PROXY_MAX_RESPONSE_BYTES);
+        let bytes = collect_proxy_body(ProxyBody::Response, body).await;
+        assert_eq!(bytes.unwrap().len(), PROXY_MAX_RESPONSE_BYTES);
     }
 
-    #[test]
-    fn test_proxy_body_size_over_limit() {
+    #[tokio::test]
+    async fn test_proxy_body_size_over_limit() {
         // A response past the limit is the plugin's failure: 502.
-        let result = check_proxy_body_size(ProxyBody::Response, PROXY_MAX_RESPONSE_BYTES + 1);
+        let body = body_of_len(PROXY_MAX_RESPONSE_BYTES + 1);
+        let result = collect_proxy_body(ProxyBody::Response, body).await;
         assert!(matches!(result, Err(CCError::ExternalError { .. })));
     }
 
-    #[test]
-    fn test_proxy_request_body_size_limit() {
+    #[tokio::test]
+    async fn test_proxy_request_body_size_limit() {
         // A request past the tighter request limit is the client's mistake: 400.
+        let body = body_of_len(PROXY_MAX_REQUEST_BYTES + 1);
         assert!(matches!(
-            check_proxy_body_size(ProxyBody::Request, PROXY_MAX_REQUEST_BYTES + 1),
+            collect_proxy_body(ProxyBody::Request, body).await,
             Err(CCError::UserError { .. })
         ));
-        assert!(check_proxy_body_size(ProxyBody::Request, PROXY_MAX_REQUEST_BYTES).is_ok());
+        let body = body_of_len(PROXY_MAX_REQUEST_BYTES);
+        let bytes = collect_proxy_body(ProxyBody::Request, body).await;
+        assert_eq!(bytes.unwrap().len(), PROXY_MAX_REQUEST_BYTES);
+    }
+
+    /// Goal: a plugin streaming past the response cap is cut off as it streams, not buffered
+    /// until it stops. Method: a loopback upstream sends a chunked body past the cap, then
+    /// stalls without ending it; the proxy must answer 502 well inside the guard.
+    #[cfg(feature = "gated-tests")]
+    #[tokio::test]
+    async fn proxy_rejects_a_streaming_response_over_the_cap() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let upstream = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let head = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+            stream.write_all(head).await.unwrap();
+            let chunk = [b'x'; 64 * 1024];
+            let chunk_head = format!("{:x}\r\n", chunk.len());
+            for _ in 0..=PROXY_MAX_RESPONSE_BYTES / chunk.len() {
+                // The proxy hangs up once past the cap, which fails the remaining writes.
+                let _ = stream.write_all(chunk_head.as_bytes()).await;
+                let _ = stream.write_all(&chunk).await;
+                let _ = stream.write_all(b"\r\n").await;
+            }
+            std::future::pending::<()>().await;
+        });
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            proxy_upstream(port, "/", axum::http::Method::GET, None, Bytes::new()),
+        )
+        .await
+        .expect("the proxy stops reading at the cap");
+        upstream.abort();
+        assert!(matches!(result, Err(CCError::ExternalError { .. })));
     }
 
     #[test]

@@ -9,14 +9,11 @@ use log::info;
 use rcgen::{CertificateParams, CertifiedKey, DistinguishedName, DnType, KeyPair};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const DEFAULT_CERT_FILE: &str = "coolercontrol.crt";
 const DEFAULT_KEY_FILE: &str = "coolercontrol.key";
-const DEFAULT_PERMISSIONS: u32 = 0o600;
 
 pub fn default_cert_path() -> PathBuf {
     paths::config_dir().join(DEFAULT_CERT_FILE)
@@ -82,17 +79,9 @@ pub async fn ensure_certificates(
     cc_fs::write_string(&cert_path, cert.pem())
         .await
         .with_context(|| format!("Writing TLS certificate to {}", cert_path.display()))?;
-    cc_fs::write_string(&key_path, signing_key.serialize_pem())
+    cc_fs::write_private_atomic(&key_path, signing_key.serialize_pem().into_bytes())
         .await
         .with_context(|| format!("Writing TLS private key to {}", key_path.display()))?;
-    cc_fs::set_permissions(&key_path, Permissions::from_mode(DEFAULT_PERMISSIONS))
-        .await
-        .with_context(|| {
-            format!(
-                "Setting permissions on TLS private key {}",
-                key_path.display()
-            )
-        })?;
 
     info!(
         "Generated self-signed TLS certificate: {}",
@@ -132,6 +121,7 @@ fn generate_self_signed_cert() -> Result<CertifiedKey<KeyPair>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     use tempfile::tempdir;
 
     #[test]
@@ -158,7 +148,33 @@ mod tests {
             assert!(key_content.contains("BEGIN PRIVATE KEY"));
 
             let key_permissions = std::fs::metadata(&result_key).unwrap().permissions();
-            assert_eq!(key_permissions.mode() & 0o777, DEFAULT_PERMISSIONS);
+            assert_eq!(key_permissions.mode() & 0o777, cc_fs::PRIVATE_MODE);
+        });
+    }
+
+    /// Goal: the private key never sits in a file created in place, which is readable at the
+    /// umask mode until its chmod. Method: watch the directory while certificates are
+    /// generated; the key must only be renamed in.
+    #[cfg(feature = "gated-tests")]
+    #[test]
+    fn generated_key_is_renamed_into_place() {
+        use std::ops::Not;
+        crate::rt::test_runtime(async {
+            let temp_dir = tempdir().unwrap();
+            let cert_path = temp_dir.path().join("test.crt");
+            let key_path = temp_dir.path().join("test.key");
+            let watch = crate::cc_fs::CreateWatch::new(temp_dir.path());
+
+            ensure_certificates(
+                Some(cert_path.to_str().unwrap().to_string()),
+                Some(key_path.to_str().unwrap().to_string()),
+            )
+            .await
+            .unwrap();
+
+            let created_names = watch.created_names();
+            assert!(created_names.iter().any(|name| name == "test.crt"));
+            assert!(created_names.iter().any(|name| name == "test.key").not());
         });
     }
 

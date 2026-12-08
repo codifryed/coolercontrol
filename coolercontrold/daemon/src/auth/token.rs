@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::cc_fs;
 use crate::cc_fs::sidecar_fs;
 use crate::hashutil;
 use anyhow::{anyhow, Result};
@@ -12,11 +13,11 @@ use sha2::{Digest, Sha256};
 use std::fs::Permissions;
 use std::ops::Not;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::paths;
-const DEFAULT_PERMISSIONS: u32 = 0o600;
 
 /// Length of a hex-encoded SHA-256 digest.
 const DIGEST_HEX_LEN: usize = 64;
@@ -116,7 +117,7 @@ pub async fn load_tokens() -> Result<Vec<StoredToken>> {
             return Ok(Vec::new());
         }
         let tokens: Vec<StoredToken> = serde_json::from_str(trimmed)?;
-        sidecar_fs::set_permissions(tokens_path, Permissions::from_mode(DEFAULT_PERMISSIONS))
+        sidecar_fs::set_permissions(tokens_path, Permissions::from_mode(cc_fs::PRIVATE_MODE))
             .await?;
         Ok(tokens)
     } else {
@@ -125,12 +126,12 @@ pub async fn load_tokens() -> Result<Vec<StoredToken>> {
 }
 
 pub async fn save_tokens(tokens: &[StoredToken]) -> Result<()> {
-    let tokens_path = paths::tokens_file();
+    save_tokens_at(paths::tokens_file(), tokens).await
+}
+
+async fn save_tokens_at(tokens_path: &Path, tokens: &[StoredToken]) -> Result<()> {
     let json = serde_json::to_string_pretty(tokens)?;
-    let _ = sidecar_fs::remove_file(tokens_path).await;
-    sidecar_fs::write_string(tokens_path, json).await?;
-    sidecar_fs::set_permissions(tokens_path, Permissions::from_mode(DEFAULT_PERMISSIONS)).await?;
-    Ok(())
+    sidecar_fs::write_private_atomic(tokens_path, json.into_bytes()).await
 }
 
 /// A token that matched, and whether it still needs its digest persisted.
@@ -456,6 +457,36 @@ mod tests {
             assert!(loaded[0].write_access);
             assert_eq!(loaded[0].digest, Some(digest_token(&raw)));
             assert!(verify_token(&raw, &loaded[0].hash));
+        });
+    }
+
+    /// Goal: the token store never sits in a file created in place, which is readable at the
+    /// umask mode until its chmod. Method: watch the directory while a save replaces a
+    /// readable store; the file must only be renamed in, private, with the saved tokens.
+    #[cfg(feature = "gated-tests")]
+    #[test]
+    fn save_tokens_renames_a_private_file_into_place() {
+        sidecar_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let tokens_path = dir.path().join(".tokens");
+            std::fs::write(&tokens_path, "[]").unwrap();
+            std::fs::set_permissions(&tokens_path, Permissions::from_mode(0o644)).unwrap();
+            let watch = crate::cc_fs::CreateWatch::new(dir.path());
+
+            let tokens = [stored_token(&generate_token(), true)];
+            save_tokens_at(&tokens_path, &tokens).await.unwrap();
+
+            let created_names = watch.created_names();
+            assert!(created_names.iter().any(|name| name == ".tokens").not());
+            let mode = std::fs::metadata(&tokens_path)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, cc_fs::PRIVATE_MODE);
+            let contents = std::fs::read_to_string(&tokens_path).unwrap();
+            let loaded: Vec<StoredToken> = serde_json::from_str(&contents).unwrap();
+            assert_eq!(loaded.len(), 1);
+            assert_eq!(loaded[0].id, tokens[0].id);
         });
     }
 
