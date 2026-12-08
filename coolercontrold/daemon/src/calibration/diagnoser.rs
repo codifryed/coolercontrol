@@ -287,48 +287,13 @@ pub async fn run_diagnosis<H: DiagnosisHost + ?Sized>(
     let _ = host.write_raw_duty(&device_uid, &channel_name, 0).await;
     host.sleep_millis(settings.kick_duration_default_ms).await;
 
-    // Resolved once: the floor is a property of the driver, not of the
-    // sweep's position in the range.
-    let duty_floor = host.duty_floor(&device_uid, &channel_name).min(100);
-    let sweep_data = match perform_sweep(
-        host,
-        settings,
-        &device_uid,
-        &channel_name,
-        &cancellation,
-        duty_floor,
-    )
-    .await
-    {
-        Ok(curves) => curves,
+    let measured =
+        sweep_and_measure_kick(host, settings, &device_uid, &channel_name, &cancellation).await;
+    let (sweep_data, scalars, kick_duration_ms) = match measured {
+        Ok(measured) => measured,
         Err(failure) => {
-            emit_phase(
-                host,
-                &device_uid,
-                &channel_name,
-                DiagnosisPhase::Finalizing,
-                100,
-            );
-            state.set_under_diagnosis(key, false);
-            let _ = host.restore_setting(&snapshot).await;
-            return Err(failure);
+            return abort_diagnosis(host, state, key, &snapshot, failure).await;
         }
-    };
-    let scalars = derive_scalars(&sweep_data.0, &sweep_data.1);
-    let kick_duration_ms = if let Some(s) = scalars {
-        measure_settled_kick_duration(
-            host,
-            settings,
-            &device_uid,
-            &channel_name,
-            &cancellation,
-            &sweep_data,
-            s,
-        )
-        .await
-        .unwrap_or(settings.kick_duration_default_ms)
-    } else {
-        settings.kick_duration_default_ms
     };
 
     finalize_diagnosis(
@@ -363,6 +328,77 @@ fn emit_phase<H: DiagnosisHost + ?Sized>(
     });
 }
 
+/// Up-sweep curve, down-sweep curve, and the down-sweep stability flags.
+type SweepData = (Vec<DutySample>, Vec<DutySample>, Vec<bool>);
+
+/// A cancel or write failure during the kick measurement aborts the whole run: writes worked
+/// for the entire sweep, so a failure there is a real fault, not a reason to fall back.
+async fn sweep_and_measure_kick<H: DiagnosisHost + ?Sized>(
+    host: &H,
+    settings: &DiagnosisSettings,
+    device_uid: &UID,
+    channel_name: &str,
+    cancellation: &CancellationToken,
+) -> Result<(SweepData, Option<DerivedScalars>, u32), DiagnosisFailure> {
+    // Resolved once: the floor is a property of the driver, not of the
+    // sweep's position in the range.
+    let duty_floor = host.duty_floor(device_uid, channel_name).min(100);
+    let sweep_data = perform_sweep(
+        host,
+        settings,
+        device_uid,
+        channel_name,
+        cancellation,
+        duty_floor,
+    )
+    .await?;
+    debug_assert!(sweep_data.0.is_empty().not());
+    debug_assert_eq!(sweep_data.1.len(), sweep_data.2.len());
+    let scalars = derive_scalars(&sweep_data.0, &sweep_data.1);
+    let Some(measured_scalars) = scalars else {
+        debug_assert!(settings.kick_duration_default_ms > 0);
+        return Ok((sweep_data, scalars, settings.kick_duration_default_ms));
+    };
+    let kick_duration_ms = measure_settled_kick_duration(
+        host,
+        settings,
+        device_uid,
+        channel_name,
+        cancellation,
+        &sweep_data,
+        measured_scalars,
+    )
+    .await?;
+    debug_assert!(kick_duration_ms > 0);
+    Ok((sweep_data, scalars, kick_duration_ms))
+}
+
+async fn abort_diagnosis<H: DiagnosisHost + ?Sized>(
+    host: &H,
+    state: &FanStateMap,
+    key: ChannelKey,
+    snapshot: &SettingsSnapshot,
+    failure: DiagnosisFailure,
+) -> Result<Calibration, DiagnosisFailure> {
+    debug_assert!(matches!(
+        failure,
+        DiagnosisFailure::Cancelled
+            | DiagnosisFailure::WriteFailed(_)
+            | DiagnosisFailure::TempAbortedAt { .. }
+    ));
+    let (device_uid, channel_name) = &key;
+    emit_phase(
+        host,
+        device_uid,
+        channel_name,
+        DiagnosisPhase::Finalizing,
+        100,
+    );
+    state.set_under_diagnosis(key, false);
+    let _ = host.restore_setting(snapshot).await;
+    Err(failure)
+}
+
 async fn run_preflight<H: DiagnosisHost + ?Sized>(
     host: &H,
     settings: &DiagnosisSettings,
@@ -394,7 +430,7 @@ async fn finalize_diagnosis<H: DiagnosisHost + ?Sized>(
     snapshot: &SettingsSnapshot,
     device_uid: &DeviceUID,
     channel_name: &ChannelName,
-    sweep_data: (Vec<DutySample>, Vec<DutySample>, Vec<bool>),
+    sweep_data: SweepData,
     scalars: Option<DerivedScalars>,
     kick_duration_ms: u32,
 ) -> Result<Calibration, DiagnosisFailure> {
@@ -546,7 +582,7 @@ async fn measure_settled_kick_duration<H>(
     device_uid: &UID,
     channel_name: &str,
     cancellation: &CancellationToken,
-    sweep_data: &(Vec<DutySample>, Vec<DutySample>, Vec<bool>),
+    sweep_data: &SweepData,
     scalars: DerivedScalars,
 ) -> Result<u32, DiagnosisFailure>
 where
@@ -636,7 +672,7 @@ async fn perform_sweep<H>(
     channel_name: &str,
     cancellation: &CancellationToken,
     duty_floor: Duty,
-) -> Result<(Vec<DutySample>, Vec<DutySample>, Vec<bool>), DiagnosisFailure>
+) -> Result<SweepData, DiagnosisFailure>
 where
     H: DiagnosisHost + ?Sized,
 {
@@ -1130,6 +1166,9 @@ mod tests {
         unstable_below_duty: Cell<Duty>,
         unstable_swing_rpm: Cell<RPM>,
         read_counter: Cell<usize>,
+        // Cancels the token when the write at this step lands, so a test
+        // can cancel during a chosen phase.
+        cancel_at_step: RefCell<Option<(usize, CancellationToken)>>,
     }
 
     impl MockHost {
@@ -1160,6 +1199,7 @@ mod tests {
                 unstable_below_duty: Cell::new(0),
                 unstable_swing_rpm: Cell::new(0),
                 read_counter: Cell::new(0),
+                cancel_at_step: RefCell::new(None),
             }
         }
 
@@ -1289,6 +1329,11 @@ mod tests {
         ) -> Result<()> {
             let step = self.step_counter.get();
             self.step_counter.set(step + 1);
+            if let Some((cancel_at, token)) = self.cancel_at_step.borrow().as_ref() {
+                if step == *cancel_at {
+                    token.cancel();
+                }
+            }
             if let Some(fail_at) = self.fail_write_at_step.get() {
                 if step == fail_at {
                     return Err(anyhow!("simulated write failure at step {step}"));
@@ -1788,6 +1833,95 @@ mod tests {
             assert_eq!(err, DiagnosisFailure::Cancelled);
             assert_eq!(host.restores_applied.borrow().len(), 1);
             assert!(state.is_under_diagnosis(&key("dev-a", "fan1")).not());
+        });
+    }
+
+    /// Step index of the kick duty write: the last write of a clean run.
+    async fn kick_write_step(settings: &DiagnosisSettings) -> usize {
+        let clean_host = MockHost::new().with_smooth_fan();
+        run_diagnosis(
+            &FanStateMap::new(),
+            &CalibrationStore::empty(),
+            &clean_host,
+            settings,
+            "dev-a".to_string(),
+            "fan1".to_string(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("smooth fan diagnoses successfully");
+        clean_host.step_counter.get() - 1
+    }
+
+    fn assert_aborted_cleanly(state: &FanStateMap, store: &CalibrationStore, host: &MockHost) {
+        assert!(store.has(&key("dev-a", "fan1")).not());
+        assert_eq!(host.restores_applied.borrow().len(), 1);
+        assert!(state.is_under_diagnosis(&key("dev-a", "fan1")).not());
+    }
+
+    #[test]
+    fn cancel_during_kick_measurement_is_not_persisted() {
+        crate::rt::test_runtime(async {
+            // Goal: a cancel that lands after the sweep, during the kick
+            // measurement, aborts the run like a mid-sweep cancel. A clean
+            // run first counts the writes; the kick duty is the last one,
+            // so the second run cancels on that write.
+            let settings = DiagnosisSettings::default();
+            let kick_write_step = kick_write_step(&settings).await;
+
+            let state = FanStateMap::new();
+            let store = CalibrationStore::empty();
+            let host = MockHost::new().with_smooth_fan();
+            let cancellation = CancellationToken::new();
+            *host.cancel_at_step.borrow_mut() = Some((kick_write_step, cancellation.clone()));
+
+            let err = run_diagnosis(
+                &state,
+                &store,
+                &host,
+                &settings,
+                "dev-a".to_string(),
+                "fan1".to_string(),
+                cancellation,
+            )
+            .await
+            .expect_err("cancellation propagates");
+
+            assert_eq!(err, DiagnosisFailure::Cancelled);
+            assert_eq!(host.step_counter.get(), kick_write_step + 1);
+            assert_aborted_cleanly(&state, &store, &host);
+        });
+    }
+
+    #[test]
+    fn write_failure_during_kick_measurement_is_not_persisted() {
+        crate::rt::test_runtime(async {
+            // Goal: writes worked for the whole sweep, so a write failure on
+            // the kick duty is a real fault and aborts the run. A clean run
+            // first counts the writes; the kick duty is the last one.
+            let settings = DiagnosisSettings::default();
+            let kick_write_step = kick_write_step(&settings).await;
+
+            let state = FanStateMap::new();
+            let store = CalibrationStore::empty();
+            let host = MockHost::new().with_smooth_fan();
+            host.fail_write_at_step.set(Some(kick_write_step));
+
+            let err = run_diagnosis(
+                &state,
+                &store,
+                &host,
+                &settings,
+                "dev-a".to_string(),
+                "fan1".to_string(),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("kick write failure surfaces");
+
+            assert!(matches!(err, DiagnosisFailure::WriteFailed(_)));
+            assert_eq!(host.step_counter.get(), kick_write_step + 1);
+            assert_aborted_cleanly(&state, &store, &host);
         });
     }
 
