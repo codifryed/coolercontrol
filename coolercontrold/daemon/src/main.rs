@@ -370,8 +370,10 @@ fn main() -> Result<()> {
         }
         paths::ensure_data_dir().await?;
         // admin uses `sidecar_fs`, which the auth subsystem awaits on the sidecar, so run it
-        // there. The hash is unused here: loading it resets a stored file's permissions to 0600.
-        sidecar::handle().run(auth::admin::load_passwd).await??;
+        // there.
+        sidecar::handle()
+            .run(auth::admin::check_passwd_on_startup)
+            .await?;
 
         // The startup pause below is covered by TimeoutStartSec: systemd does
         // not start the watchdog until READY.

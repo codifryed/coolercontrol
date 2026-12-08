@@ -57,7 +57,7 @@ impl ApiActor<AuthMessage> for AuthActor {
                 let _ = respond_to.send(admin::save_passwd(&passwd).await);
             }
             AuthMessage::AdminMatchPasswd { passwd, respond_to } => {
-                let _ = respond_to.send(Ok(admin::match_passwd(&passwd).await));
+                let _ = respond_to.send(admin::match_passwd(&passwd).await);
             }
             AuthMessage::PasswdIsDefault { respond_to } => {
                 let is_default = self.default_check.is_default(paths::passwd_file()).await;

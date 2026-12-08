@@ -443,6 +443,12 @@ onMounted(async () => {
         <p>
             {{ t('views.error.accessDeniedMessage') }}
         </p>
+        <p
+            v-if="deviceStore.accessDeniedReason"
+            class="mt-2 text-sm text-text-color-secondary break-words"
+        >
+            {{ deviceStore.accessDeniedReason }}
+        </p>
         <div class="mt-4 flex justify-end">
             <UiButton
                 class="gap-1"

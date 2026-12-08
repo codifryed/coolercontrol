@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use crate::api::CCError;
 use crate::cc_fs;
 use crate::cc_fs::sidecar_fs;
 use anyhow::{anyhow, Result};
@@ -19,29 +20,27 @@ use tower_sessions::cookie::Key;
 
 use crate::paths;
 pub const DEFAULT_PASS: &str = "coolAdmin";
-const DEFAULT_PERMISSIONS: u32 = 0o600;
 
-pub async fn match_passwd(passwd: &str) -> bool {
-    let stored_hash = match load_passwd().await {
-        Ok(Some(stored_hash)) => stored_hash,
+pub async fn match_passwd(passwd: &str) -> Result<bool> {
+    match_passwd_at(paths::passwd_file(), passwd).await
+}
+
+async fn match_passwd_at(passwd_path: &Path, passwd: &str) -> Result<bool> {
+    let Some(stored_hash) = read_stored_hash(passwd_path).await? else {
         // Nothing stored, so only the default matches. It is public, so comparing against it
         // needs no argon2.
-        Ok(None) => return passwd.as_bytes().ct_eq(DEFAULT_PASS.as_bytes()).into(),
-        Err(err) => {
-            error!("Error loading password: {err}");
-            return false;
-        }
+        return Ok(passwd.as_bytes().ct_eq(DEFAULT_PASS.as_bytes()).into());
     };
     let is_legacy = is_legacy_hash(&stored_hash);
     let is_match = verify_stored_hash(passwd, stored_hash).await;
     if is_legacy {
         if is_match {
-            if let Err(err) = migrate_to_argon2(passwd).await {
+            if let Err(err) = migrate_to_argon2(passwd_path, passwd).await {
                 error!("Failed to migrate password hash to Argon2id: {err}");
             }
         }
     }
-    is_match
+    Ok(is_match)
 }
 
 /// Whether `passwd` matches `stored_hash`, a legacy SHA-512 hash or an argon2 one.
@@ -86,8 +85,9 @@ impl DefaultPasswdCheck {
             Ok(Some(stored_hash)) => stored_hash,
             // Nothing stored, so the default applies.
             Ok(None) => return true,
+            // Startup logs it, and each login answers with it.
             Err(err) => {
-                error!("Error loading password: {err}");
+                debug!("{err}");
                 return false;
             }
         };
@@ -107,39 +107,58 @@ impl DefaultPasswdCheck {
     }
 }
 
-/// The stored hash, or `None` when there is none to read and the default password applies.
-pub async fn load_passwd() -> Result<Option<String>> {
-    read_stored_hash(paths::passwd_file()).await
+/// Reading a stored file resets its permissions to 0600. A bad file fails only logins, so
+/// it must not stop fan control.
+pub async fn check_passwd_on_startup() {
+    check_passwd_on_startup_at(paths::passwd_file()).await;
 }
 
-async fn read_stored_hash(passwd_path: &Path) -> Result<Option<String>> {
-    if passwd_path.exists() {
-        if let Ok(contents) = sidecar_fs::read_txt(passwd_path).await {
-            sidecar_fs::set_permissions(passwd_path, Permissions::from_mode(DEFAULT_PERMISSIONS))
-                .await?;
-            return Ok(Some(contents.trim().to_owned()));
-        }
+async fn check_passwd_on_startup_at(passwd_path: &Path) {
+    if let Err(err) = read_stored_hash(passwd_path).await {
+        error!("{err:#}");
     }
-    Ok(None)
+}
+
+/// Only an absent file means the default. Any other read error refuses logins, with a
+/// `ConfigFileInvalid` the login screen shows, and keeps the file for a reset to replace.
+async fn read_stored_hash(passwd_path: &Path) -> Result<Option<String>> {
+    let contents = match sidecar_fs::read_txt(passwd_path).await {
+        Ok(contents) => contents,
+        Err(err) if crate::config_health::is_not_found(&err) => return Ok(None),
+        Err(err) => {
+            return Err(CCError::ConfigFileInvalid {
+                msg: format!(
+                    "{} cannot be read, so logins are refused. The file was left untouched: \
+                    {err:#}. Reset the password with `coolercontrold --reset-password`.",
+                    passwd_path.display()
+                ),
+            }
+            .into());
+        }
+    };
+    sidecar_fs::set_permissions(passwd_path, Permissions::from_mode(cc_fs::PRIVATE_MODE)).await?;
+    Ok(Some(contents.trim().to_owned()))
 }
 
 pub async fn save_passwd(password: &str) -> Result<()> {
-    let passwd_path = paths::passwd_file();
-    let passwd = hash_password(password).await?;
-    let _ = sidecar_fs::remove_file(passwd_path).await;
-    sidecar_fs::write_string(passwd_path, passwd).await?;
-    sidecar_fs::set_permissions(passwd_path, Permissions::from_mode(DEFAULT_PERMISSIONS)).await?;
-    Ok(())
+    save_passwd_at(paths::passwd_file(), password).await
+}
+
+/// Only `reset_passwd` replaces a file that cannot be read.
+async fn save_passwd_at(passwd_path: &Path, password: &str) -> Result<()> {
+    read_stored_hash(passwd_path).await?;
+    write_passwd(passwd_path, password).await
 }
 
 pub async fn reset_passwd() -> Result<()> {
-    let passwd_path = paths::passwd_file();
-    let passwd = hash_password(DEFAULT_PASS).await?;
-    let _ = sidecar_fs::remove_file(passwd_path).await;
-    sidecar_fs::write_string(passwd_path, passwd).await?;
-    sidecar_fs::set_permissions(passwd_path, Permissions::from_mode(DEFAULT_PERMISSIONS)).await?;
+    write_passwd(paths::passwd_file(), DEFAULT_PASS).await?;
     clear_sessions().await;
     Ok(())
+}
+
+async fn write_passwd(passwd_path: &Path, password: &str) -> Result<()> {
+    let passwd = hash_password(password).await?;
+    sidecar_fs::write_private_atomic(passwd_path, passwd.into_bytes()).await
 }
 
 /// Clears all persisted session files so that old sessions authenticated with
@@ -242,9 +261,9 @@ fn hash_passwd_sha512(passwd: &[u8]) -> String {
     crate::hashutil::to_lower_hex(&hasher.finalize())
 }
 
-async fn migrate_to_argon2(passwd: &str) -> Result<()> {
+async fn migrate_to_argon2(passwd_path: &Path, passwd: &str) -> Result<()> {
     info!("Migrating password hash from SHA-512 to Argon2id");
-    save_passwd(passwd).await
+    write_passwd(passwd_path, passwd).await
 }
 
 #[cfg(test)]
@@ -383,6 +402,102 @@ mod tests {
 
     #[test]
     #[serial]
+    fn read_stored_hash_fails_closed_on_unreadable_file() {
+        // Goal: only an absent file means the default password; a file that cannot be read
+        // is an error, so login and the default check fail closed. Method: read an absent
+        // path, then a file of invalid UTF-8, which every user, root included, fails to read.
+        sidecar_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let passwd_path = dir.path().join(".passwd");
+            assert!(read_stored_hash(&passwd_path).await.unwrap().is_none());
+
+            std::fs::write(&passwd_path, [0xff, 0xfe]).unwrap();
+            assert!(read_stored_hash(&passwd_path).await.is_err());
+            let mut check = DefaultPasswdCheck::default();
+            assert!(check.is_default(&passwd_path).await.not());
+            assert!(check.verdict.is_none());
+        });
+    }
+
+    /// Goal: an unreadable file refuses logins with an error naming the file and the reset,
+    /// and only a reset replaces it. Method: plant invalid UTF-8, try a login and a save,
+    /// then write the default as a reset does and log in with it.
+    #[test]
+    fn unreadable_file_refuses_logins_and_is_kept_until_reset() {
+        sidecar_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let passwd_path = dir.path().join(".passwd");
+            let unreadable = [0xff, 0xfe];
+            std::fs::write(&passwd_path, unreadable).unwrap();
+
+            let err = match_passwd_at(&passwd_path, DEFAULT_PASS)
+                .await
+                .expect_err("an unreadable file refuses the login");
+            let Some(CCError::ConfigFileInvalid { msg }) = err.downcast_ref::<CCError>() else {
+                panic!("{err:#}");
+            };
+            assert!(msg.contains(&passwd_path.display().to_string()), "{msg}");
+            assert!(msg.contains("coolercontrold --reset-password"), "{msg}");
+
+            let err = save_passwd_at(&passwd_path, "custom")
+                .await
+                .expect_err("a save keeps an unreadable file");
+            assert!(matches!(
+                err.downcast_ref::<CCError>(),
+                Some(CCError::ConfigFileInvalid { .. })
+            ));
+            assert_eq!(std::fs::read(&passwd_path).unwrap(), unreadable);
+
+            write_passwd(&passwd_path, DEFAULT_PASS).await.unwrap();
+            assert!(match_passwd_at(&passwd_path, DEFAULT_PASS).await.unwrap());
+        });
+    }
+
+    /// Goal: an unreadable file does not stop startup and is kept for a reset.
+    /// Method: plant invalid UTF-8 and run the startup check.
+    #[test]
+    fn startup_check_survives_an_unreadable_file() {
+        sidecar_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let passwd_path = dir.path().join(".passwd");
+            let unreadable = [0xff, 0xfe];
+            std::fs::write(&passwd_path, unreadable).unwrap();
+
+            check_passwd_on_startup_at(&passwd_path).await;
+
+            assert_eq!(std::fs::read(&passwd_path).unwrap(), unreadable);
+        });
+    }
+
+    /// Goal: a hash never sits in a file created in place, which is readable at the umask
+    /// mode until its chmod. Method: watch the directory while a hash replaces a readable
+    /// file; the file must only be renamed in, private, with the new hash.
+    #[cfg(feature = "gated-tests")]
+    #[test]
+    fn write_passwd_renames_a_private_file_into_place() {
+        sidecar_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let passwd_path = dir.path().join(".passwd");
+            std::fs::write(&passwd_path, "old").unwrap();
+            std::fs::set_permissions(&passwd_path, Permissions::from_mode(0o644)).unwrap();
+            let watch = cc_fs::CreateWatch::new(dir.path());
+
+            write_passwd(&passwd_path, "custom").await.unwrap();
+
+            let created_names = watch.created_names();
+            assert!(created_names.iter().any(|name| name == ".passwd").not());
+            let mode = std::fs::metadata(&passwd_path)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, cc_fs::PRIVATE_MODE);
+            let stored_hash = read_stored_hash(&passwd_path).await.unwrap().unwrap();
+            assert!(verify_password_argon2("custom", &stored_hash));
+        });
+    }
+
+    #[test]
+    #[serial]
     fn default_check_verifies_each_stored_hash_once() {
         // Goal: a remembered verdict answers for the same stored hash, and a changed file is
         // verified again. Method: plant a wrong verdict for the stored hash; getting it back
@@ -492,7 +607,7 @@ mod tests {
                 let key = load_or_generate_session_key_at(&key_path).await.unwrap();
 
                 let mode = std::fs::metadata(&key_path).unwrap().permissions().mode();
-                assert_eq!(mode & 0o777, DEFAULT_PERMISSIONS);
+                assert_eq!(mode & 0o777, cc_fs::PRIVATE_MODE);
 
                 let reloaded = load_or_generate_session_key_at(&key_path).await.unwrap();
                 assert_eq!(key.master(), reloaded.master());

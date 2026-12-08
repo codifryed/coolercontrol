@@ -9,14 +9,9 @@
 //! there. Main-thread callers (a few startup paths) dispatch onto the sidecar via
 //! `SidecarHandle::run`. The contents are tiny and rarely written.
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::fs::Permissions;
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
-
-/// The mode of a file only the daemon may read.
-const PRIVATE_MODE: u32 = 0o600;
 
 /// Reads the entire contents of a text file into a UTF-8 encoded string.
 pub async fn read_txt(path: impl AsRef<Path>) -> Result<String> {
@@ -56,38 +51,7 @@ pub async fn set_permissions(path: impl AsRef<Path>, perm: Permissions) -> Resul
 /// renames it over the target, whatever the mode of the file it replaces.
 pub async fn write_private_atomic(path: impl AsRef<Path>, data: Vec<u8>) -> Result<()> {
     let path = path.as_ref().to_path_buf();
-    tokio::task::spawn_blocking(move || write_private_atomic_blocking(&path, &data)).await?
-}
-
-fn write_private_atomic_blocking(path: &Path, data: &[u8]) -> Result<()> {
-    let Some(file_name) = path.file_name() else {
-        return Err(anyhow!("No file name in {}", path.display()));
-    };
-    // The shared tmp name, so the startup sweep removes one a crash leaves behind. One
-    // sequence is enough: the tmp of an earlier write is removed first.
-    let tmp = super::tmp_sibling(path, file_name, 0);
-    assert_ne!(tmp, path);
-    assert_eq!(tmp.parent(), path.parent());
-    // A tmp left by a stopped earlier run. `create_new` does not follow a planted link.
-    let _ = std::fs::remove_file(&tmp);
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(PRIVATE_MODE)
-        .open(&tmp)
-        .and_then(|mut file| {
-            // The umask can only take bits away, so this pins the exact mode.
-            file.set_permissions(Permissions::from_mode(PRIVATE_MODE))?;
-            file.write_all(data)?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&tmp, path));
-    if let Err(err) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err.into());
-    }
-    super::sync_parent_dir(path);
-    Ok(())
+    tokio::task::spawn_blocking(move || super::write_private_atomic_blocking(&path, &data)).await?
 }
 
 /// Initialize and run a Tokio runtime for tests of sidecar-resident code.
@@ -106,8 +70,9 @@ pub fn test_runtime<F: std::future::Future>(future: F) -> F::Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cc_fs::PRIVATE_MODE;
     use std::ops::Not;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     /// Goal: a secret replacing a readable file never sits in that file: the target is a
     /// new private file, not the old one rewritten. Method: write over a 0644 file and

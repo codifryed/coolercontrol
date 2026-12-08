@@ -19,6 +19,7 @@ import { HealthCheck } from '@/models/HealthCheck.ts'
 import { DaemonStatus, useDaemonState } from '@/stores/DaemonState.ts'
 import { showLoadingOverlay } from '@/components/loadingOverlay.ts'
 import { waitForDaemon } from '@/stores/restartWait.ts'
+import { loginRefusalReason } from '@/stores/loginRefusal.ts'
 import { useSettingsStore } from '@/stores/SettingsStore.ts'
 import { AlertLog, alertToast, AlertState } from '@/models/Alert.ts'
 import {
@@ -101,6 +102,7 @@ export const useDeviceStore = defineStore('device', () => {
     const loggedIn: Ref<boolean> = ref(false)
     const isDefaultPasswd: Ref<boolean> = ref(true)
     const accessDenied: Ref<boolean> = ref(false)
+    const accessDeniedReason: Ref<string> = ref('')
     // Capped, pre-highlighted log lines (see logLines.ts).
     const logLines: Ref<LogLine[]> = ref([])
     // One for the whole system. Undefined until loaded.
@@ -387,15 +389,19 @@ export const useDeviceStore = defineStore('device', () => {
         setTimeout(() => reloadUI(true), 500)
     }
 
-    async function requestPasswd(retryCount: number = 1): Promise<boolean> {
+    // Qt may start hidden in the tray; a login prompt or refusal must be visible.
+    async function showDesktopWindow(): Promise<void> {
         const thisStore = useDeviceStore()
         if (thisStore.isQtApp()) {
-            // The desktop app window should be shown if login fails
             // @ts-ignore
             const ipc = window.ipc
             await ipc.loadFinished()
             await ipc.forceShow()
         }
+    }
+
+    async function requestPasswd(retryCount: number = 1): Promise<boolean> {
+        await showDesktopWindow()
         return new Promise((resolve) => {
             dialog.open(passwordDialog, {
                 props: {
@@ -564,6 +570,13 @@ export const useDeviceStore = defineStore('device', () => {
                 detail: defaultLoginResult.error,
                 life: 8000,
             })
+            accessDenied.value = true
+            return false
+        }
+        const refusalReason = loginRefusalReason(defaultLoginResult)
+        if (refusalReason != null) {
+            await showDesktopWindow()
+            accessDeniedReason.value = refusalReason
             accessDenied.value = true
             return false
         }
@@ -1281,6 +1294,7 @@ export const useDeviceStore = defineStore('device', () => {
         loggedIn,
         isDefaultPasswd,
         accessDenied,
+        accessDeniedReason,
         updateStatus,
         updateFromSSE,
         initNotificationWorker,

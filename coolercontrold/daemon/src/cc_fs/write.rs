@@ -4,12 +4,15 @@
 use anyhow::{anyhow, Result};
 use log::debug;
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{ErrorKind, Write};
 use std::ops::Not;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The mode of a file only the daemon may read.
+pub const PRIVATE_MODE: u32 = 0o600;
 
 /// Numbers the tmp files of this process, so overlapping saves of one file never share a tmp.
 static TMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -97,6 +100,47 @@ fn write_atomic_blocking(path: &Path, data: &[u8]) -> Result<()> {
         return Ok(std::fs::write(&target, data)?);
     }
     Err(err.into())
+}
+
+/// Replaces the file at `path` with `data` in a file that is private from its first byte.
+///
+/// A write in place keeps the mode of the file it truncates, so a secret written over a
+/// readable file is readable until its mode is set. This writes a private tmp sibling and
+/// renames it over the target, whatever the mode of the file it replaces.
+pub async fn write_private_atomic(path: impl AsRef<Path>, data: Vec<u8>) -> Result<()> {
+    let path = path.as_ref().to_path_buf();
+    crate::rt::spawn_blocking(move || write_private_atomic_blocking(&path, &data)).await?
+}
+
+pub fn write_private_atomic_blocking(path: &Path, data: &[u8]) -> Result<()> {
+    let Some(file_name) = path.file_name() else {
+        return Err(anyhow!("No file name in {}", path.display()));
+    };
+    // The shared tmp name, so the startup sweep removes one a crash leaves behind. One
+    // sequence is enough: the tmp of an earlier write is removed first.
+    let tmp = tmp_sibling(path, file_name, 0);
+    assert_ne!(tmp, path);
+    assert_eq!(tmp.parent(), path.parent());
+    // A tmp left by a stopped earlier run. `create_new` does not follow a planted link.
+    let _ = std::fs::remove_file(&tmp);
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(PRIVATE_MODE)
+        .open(&tmp)
+        .and_then(|mut file| {
+            // The umask can only take bits away, so this pins the exact mode.
+            file.set_permissions(Permissions::from_mode(PRIVATE_MODE))?;
+            file.write_all(data)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    sync_parent_dir(path);
+    Ok(())
 }
 
 /// Creates a tmp that no other writer has. `create_new` neither truncates another writer's tmp
@@ -256,6 +300,34 @@ fn is_tmp_file_name(file_name: &OsStr) -> bool {
         return false;
     }
     sequence.parse::<u64>().is_ok() && pid.parse::<u32>().is_ok()
+}
+
+/// Records the files created directly in a directory, which a rename into it is not.
+#[cfg(all(test, feature = "gated-tests"))]
+pub struct CreateWatch(nix::sys::inotify::Inotify);
+
+#[cfg(all(test, feature = "gated-tests"))]
+impl CreateWatch {
+    pub fn new(dir: &Path) -> Self {
+        use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+        let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+        inotify.add_watch(dir, AddWatchFlags::IN_CREATE).unwrap();
+        Self(inotify)
+    }
+
+    /// The names created since `new`.
+    pub fn created_names(&self) -> Vec<OsString> {
+        const EVENT_READS_MAX: usize = 64;
+        let mut names = Vec::new();
+        for _ in 0..EVENT_READS_MAX {
+            match self.0.read_events() {
+                Ok(events) => names.extend(events.into_iter().filter_map(|event| event.name)),
+                Err(nix::errno::Errno::EAGAIN) => return names,
+                Err(err) => panic!("Reading inotify events failed: {err}"),
+            }
+        }
+        panic!("More than {EVENT_READS_MAX} reads of inotify events");
+    }
 }
 
 /// Atomically renames `from` to `to` on the same filesystem (a metadata-only
