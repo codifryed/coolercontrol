@@ -2341,7 +2341,10 @@ mod tests {
                 let body = response.into_body().collect().await.unwrap().to_bytes();
                 let body = String::from_utf8(body.to_vec()).unwrap();
                 assert!(body.contains(&passwd_path.display().to_string()), "{body}");
-                assert!(body.contains("coolercontrold --reset-password"), "{body}");
+                assert!(
+                    body.contains("`sudo coolercontrold --reset-password`"),
+                    "{body}"
+                );
                 // Stops the actors so the scope can finish.
                 cancel_token.cancel();
                 Ok(())

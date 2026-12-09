@@ -128,7 +128,7 @@ async fn read_stored_hash(passwd_path: &Path) -> Result<Option<String>> {
             return Err(CCError::ConfigFileInvalid {
                 msg: format!(
                     "{} cannot be read, so logins are refused. The file was left untouched: \
-                    {err:#}. Reset the password with `coolercontrold --reset-password`.",
+                    {err:#}. Reset the password with `sudo coolercontrold --reset-password`.",
                     passwd_path.display()
                 ),
             }
@@ -413,7 +413,10 @@ mod tests {
                 panic!("{err:#}");
             };
             assert!(msg.contains(&passwd_path.display().to_string()), "{msg}");
-            assert!(msg.contains("coolercontrold --reset-password"), "{msg}");
+            assert!(
+                msg.contains("`sudo coolercontrold --reset-password`"),
+                "{msg}"
+            );
 
             let err = save_passwd_at(&passwd_path, "custom")
                 .await
