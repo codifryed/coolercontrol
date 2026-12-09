@@ -67,10 +67,10 @@ GROUPS = ("main", "pool", "sidecar", "other")
 def thread_group(name):
     if name == "coolercontrold":
         return "main"  # current-thread runtime: poll loop (+ near-idle driver thread)
-    if name == "cc-sidecar":
-        return "sidecar"  # zbus/tonic host runtime
-    if name.startswith("cc-wrk") or name.startswith("iou-wrk"):
-        return "pool"  # tokio blocking pool / io_uring io-wq workers
+    if name == "cc-sidecar" or name == "cc-sidecar-wrk":
+        return "sidecar"  # zbus/tonic host runtime and its blocking pool
+    if name == "cc-main-wrk":
+        return "pool"  # main runtime's blocking pool
     return "other"
 
 

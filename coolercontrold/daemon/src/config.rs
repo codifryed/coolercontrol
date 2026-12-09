@@ -1037,7 +1037,7 @@ impl Config {
                 .to_string();
             let device_uid = temp_source_table
                 .get("device_uid")
-                .with_context(|| "temp_source must have frontend_temp_name and device_uid set")?
+                .with_context(|| "temp_source must have temp_name and device_uid set")?
                 .as_str()
                 .with_context(|| "device_uid should be a String")?
                 .to_string();

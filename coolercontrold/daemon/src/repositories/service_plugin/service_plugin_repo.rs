@@ -1425,9 +1425,8 @@ impl Repository for ServicePluginRepo {
             // A call that started after the abort is worth reporting.
             return Err(anyhow!("The stop's LCD budget ran out"));
         };
-        let result = result.map_err(|status| {
-            anyhow!("Error applying lighting settings for device channel: {status}")
-        });
+        let result = result
+            .map_err(|status| anyhow!("Error applying LCD settings for device channel: {status}"));
         record_write_time(device_lock, write_started, &result);
         apply_device_command_delay(self.device_delay(device_uid)).await;
         result

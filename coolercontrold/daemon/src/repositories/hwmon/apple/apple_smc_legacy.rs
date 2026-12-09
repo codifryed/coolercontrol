@@ -388,7 +388,7 @@ impl AppleSmcLegacy {
             .map_err(|err| {
                 anyhow!(
                     "Unable to set Fan Manual value {FAN_AUTO_CONTROL} for {} Reason: {err}",
-                    fan_min_path.display()
+                    fan_manual_path.display()
                 )
             })
     }
@@ -410,7 +410,7 @@ impl AppleSmcLegacy {
         .map_err(|err| {
             anyhow!(
                 "Unable to set Fan Manual value {FAN_MANUAL_CONTROL} for {} Reason: {err}",
-                fan_min_path.display()
+                fan_manual_path.display()
             )
         })
     }
@@ -519,7 +519,7 @@ impl AppleSmcLegacy {
     fn interpolate_rpm_from_duty(&self, channel_number: u8, duty: Duty) -> RPM {
         self.fans.get(&channel_number).map_or_else(
             || {
-                error!("Apple SCM fan channel: {channel_number} not found. Using maximum speed.");
+                error!("Apple SMC fan channel: {channel_number} not found. Using maximum speed.");
                 DEFAULT_MAX_FAN_SPEED
             },
             |fan| {

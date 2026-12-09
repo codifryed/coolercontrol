@@ -18,7 +18,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("CoolerControl-RDNA3")
 
-__VERSION__ = "0.0.1"
+__VERSION__ = "0.0.2"
 
 
 class RDNA3Test:
@@ -314,7 +314,7 @@ def main():
     test.wait_for_fan_stabilization()
     test.read_sensors()
 
-    log.info("Applying flat spread 20% fan curve")
+    log.info("Applying flat spread 30% fan curve")
     log.info("##################################################")
     test.apply_flat_spread_fan_curve(30)
     test.wait_for_fan_stabilization()
@@ -332,7 +332,7 @@ def main():
     test.wait_for_fan_stabilization()
     test.read_sensors()
 
-    log.info("Applying flat simple 20% fan curve")
+    log.info("Applying flat simple 30% fan curve")
     log.info("##################################################")
     test.apply_flat_simple_fan_curve(30)
     test.wait_for_fan_stabilization()

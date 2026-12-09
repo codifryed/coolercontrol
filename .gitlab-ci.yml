@@ -705,7 +705,6 @@ build_debian_old_x86_64:
     - if: $CI_COMMIT_TAG
   script:
     - !reference [.release_artifacts, fetch]
-    - rm -f ../coolercontrol*.deb
     - |
       python3 --version
       cargo --version
@@ -735,7 +734,6 @@ build_debian_old_aarch64:
     - build_start
     - job: prerelease_verify
       optional: true
-    - build_debian_old_x86_64
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
       when: never
@@ -749,7 +747,6 @@ build_debian_old_aarch64:
     - if: $CI_COMMIT_TAG
   script:
     - !reference [.release_artifacts, fetch]
-    - rm -f ../coolercontrol*.deb
     - |
       python3 --version
       cargo --version
@@ -794,7 +791,6 @@ build_ubuntu_old_x86_64:
     - if: $CI_COMMIT_TAG
   script:
     - !reference [.release_artifacts, fetch]
-    - rm -f ../coolercontrol*.deb
     - apt-get update
     - |
       python3 --version
@@ -827,7 +823,6 @@ build_ubuntu_old_aarch64:
     - build_start
     - job: prerelease_verify
       optional: true
-    - build_ubuntu_old_x86_64
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
       when: never
@@ -841,7 +836,6 @@ build_ubuntu_old_aarch64:
     - if: $CI_COMMIT_TAG
   script:
     - !reference [.release_artifacts, fetch]
-    - rm -f ../coolercontrol*.deb
     - apt-get update
     - |
       python3 --version
@@ -911,21 +905,8 @@ build_beta_docker_debian_x86_64:
       when: manual
       allow_failure: true
   script:
-    - |
-      if [ "$CI_COMMIT_TAG" ]; then 
-        IMAGE_TAG=$CI_COMMIT_TAG
-      else 
-        IMAGE_TAG="beta-$CI_MERGE_REQUEST_IID"
-      fi
-      export IMAGE_TAG
+    - export IMAGE_TAG="beta-${CI_MERGE_REQUEST_IID:-$CI_COMMIT_REF_SLUG}"
     - echo "$DH_REGISTRY_PASSWORD" | docker login -u "$DH_REGISTRY_USER" --password-stdin "$DH_URI"
-    - |
-      if [ "$CI_COMMIT_TAG" ]; then
-        TAG_LINE="--tag $DH_REGISTRY_IMAGE:$IMAGE_TAG --tag $DH_REGISTRY_IMAGE:latest"
-      else 
-        TAG_LINE="--tag $DH_REGISTRY_IMAGE:$IMAGE_TAG"
-      fi
-      export TAG_LINE
     - |
       apk add curl jq
       ARCH=${CI_RUNNER_EXECUTABLE_ARCH#*/}
@@ -936,7 +917,7 @@ build_beta_docker_debian_x86_64:
     - |
       docker buildx build \
         --platform linux/amd64 \
-        $TAG_LINE \
+        --tag "$DH_REGISTRY_IMAGE:$IMAGE_TAG" \
         -f .gitlab/images/dockerhub/debian/Dockerfile \
         --push \
         .
@@ -986,21 +967,8 @@ build_beta_docker_alpine_aarch64:
       when: manual
       allow_failure: true
   script:
-    - |
-      if [ "$CI_COMMIT_TAG" ]; then 
-        IMAGE_TAG="alpine-$CI_COMMIT_TAG"
-      else 
-        IMAGE_TAG="alpine-beta-$CI_MERGE_REQUEST_IID"
-      fi
-      export IMAGE_TAG
+    - export IMAGE_TAG="alpine-beta-${CI_MERGE_REQUEST_IID:-$CI_COMMIT_REF_SLUG}"
     - echo "$DH_REGISTRY_PASSWORD" | docker login -u "$DH_REGISTRY_USER" --password-stdin "$DH_URI"
-    - |
-      if [ "$CI_COMMIT_TAG" ]; then
-        TAG_LINE="--tag $DH_REGISTRY_IMAGE:$IMAGE_TAG --tag $DH_REGISTRY_IMAGE:alpine-latest --tag $DH_REGISTRY_IMAGE:alpine"
-      else 
-        TAG_LINE="--tag $DH_REGISTRY_IMAGE:$IMAGE_TAG"
-      fi
-      export TAG_LINE
     - |
       apk add curl jq
       ARCH=${CI_RUNNER_EXECUTABLE_ARCH#*/}
@@ -1011,7 +979,7 @@ build_beta_docker_alpine_aarch64:
     - |
       docker buildx build \
         --platform linux/arm64 \
-        $TAG_LINE \
+        --tag "$DH_REGISTRY_IMAGE:$IMAGE_TAG" \
         -f .gitlab/images/dockerhub/alpine/Dockerfile \
         --push \
         .

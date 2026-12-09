@@ -59,7 +59,10 @@ fn sample(dev: &str, hwmon: &str) -> Sample {
 
 fn find_paths() -> Option<(String, String)> {
     for entry in std::fs::read_dir("/sys/class/drm").ok()? {
-        let name = entry.ok()?.file_name().to_string_lossy().to_string();
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().to_string();
         if !name.starts_with("card") || name.contains('-') {
             continue;
         }
@@ -68,13 +71,13 @@ fn find_paths() -> Option<(String, String)> {
             continue;
         }
         let hwmon_dir = format!("{dev}/hwmon");
-        let hwmon = std::fs::read_dir(&hwmon_dir)
-            .ok()?
-            .next()?
-            .ok()?
-            .file_name()
-            .to_string_lossy()
-            .to_string();
+        let Some(Ok(hwmon_entry)) = std::fs::read_dir(&hwmon_dir)
+            .ok()
+            .and_then(|mut entries| entries.next())
+        else {
+            continue;
+        };
+        let hwmon = hwmon_entry.file_name().to_string_lossy().to_string();
         return Some((dev.clone(), format!("{hwmon_dir}/{hwmon}")));
     }
     None

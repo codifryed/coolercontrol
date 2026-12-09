@@ -1997,7 +1997,7 @@ impl Repository for CustomSensorsRepo {
         _channel_name: &str,
     ) -> Result<()> {
         Err(CCError::UserError {
-            msg: "Applying settings is not supported for CUSTOMER_SENSORS devices".to_string(),
+            msg: "Applying settings is not supported for CustomSensors devices".to_string(),
         }
         .into())
     }
@@ -2009,7 +2009,7 @@ impl Repository for CustomSensorsRepo {
         _speed_fixed: u8,
     ) -> Result<()> {
         Err(CCError::UserError {
-            msg: "Applying settings Speed Fixed is not supported for CUSTOMER_SENSORS devices"
+            msg: "Applying settings Speed Fixed is not supported for CustomSensors devices"
                 .to_string(),
         }
         .into())
@@ -2022,7 +2022,7 @@ impl Repository for CustomSensorsRepo {
         _speed_profile: &[(f64, u8)],
     ) -> Result<()> {
         Err(CCError::UserError {
-            msg: "Applying settings Speed Profile is not supported for CUSTOMER_SENSORS devices"
+            msg: "Applying settings Speed Profile is not supported for CustomSensors devices"
                 .to_string(),
         }
         .into())
@@ -2034,7 +2034,7 @@ impl Repository for CustomSensorsRepo {
         _lighting: &LightingSettings,
     ) -> Result<()> {
         Err(CCError::UserError {
-            msg: "Applying settings Lighting is not supported for CUSTOMER_SENSORS devices"
+            msg: "Applying settings Lighting is not supported for CustomSensors devices"
                 .to_string(),
         }
         .into())
@@ -2046,7 +2046,7 @@ impl Repository for CustomSensorsRepo {
         _lcd: &LcdSettings,
     ) -> Result<()> {
         Err(CCError::UserError {
-            msg: "Applying settings LCD is not supported for CUSTOMER_SENSORS devices".to_string(),
+            msg: "Applying settings LCD is not supported for CustomSensors devices".to_string(),
         }
         .into())
     }
@@ -2057,7 +2057,7 @@ impl Repository for CustomSensorsRepo {
         _pwm_mode: u8,
     ) -> Result<()> {
         Err(CCError::UserError {
-            msg: "Applying settings pwm_mode is not supported for CUSTOMER_SENSORS devices"
+            msg: "Applying settings pwm_mode is not supported for CustomSensors devices"
                 .to_string(),
         }
         .into())

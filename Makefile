@@ -5,8 +5,7 @@ daemon_dir := 'coolercontrold'
 ui_dir := 'coolercontrol-ui'
 qt_dir := 'coolercontrol'
 
-# Prefer the newest cargo; mirrors coolercontrold/Makefile ordering.
-CARGO := $(shell command -v cargo || command -v cargo-1.91 || command -v cargo-1.88)
+CARGO := $(shell command -v cargo)
 
 .PHONY: help \
 	build build-ui build-daemon build-qt \

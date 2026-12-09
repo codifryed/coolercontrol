@@ -139,6 +139,7 @@ export class SensorAndChannelSettings {
 
     @Exclude()
     channelLabel: string = ''
+    // DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): round-trip only, see DEPRECATIONS.md.
     userName?: string
 
     viewType: ChannelViewType = ChannelViewType.Control
@@ -158,12 +159,12 @@ export class SensorAndChannelSettings {
     }
 
     get name(): string {
-        // channelLabel already includes user overrides; userName is round-trip only.
         return this.channelLabel
     }
 }
 
 export class DeviceUISettingsDTO {
+    // DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): round-trip only, see DEPRECATIONS.md.
     userName?: string
     userColor?: Color
     names: Array<string> = []
@@ -180,6 +181,7 @@ export type AllDeviceSettings = Map<UID, DeviceUISettings>
 
 export class DeviceUISettings {
     displayName: string = ''
+    // DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): round-trip only, see DEPRECATIONS.md.
     userName?: string
     // Defaults to the theme's text color.
     userColor?: Color
@@ -187,7 +189,6 @@ export class DeviceUISettings {
     readonly sensorsAndChannels: Map<string, SensorAndChannelSettings> = new Map()
 
     get name(): string {
-        // displayName already includes user overrides; userName is round-trip only.
         return this.displayName
     }
 }
