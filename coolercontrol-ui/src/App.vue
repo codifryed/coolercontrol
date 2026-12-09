@@ -27,6 +27,7 @@ import SafeModeScreen from '@/shell/SafeModeScreen.vue'
 import SupportWizardOverlay from '@/shell/SupportWizardOverlay.vue'
 import UiConfirmDialog from '@/shell/ui/UiConfirmDialog.vue'
 import UiModal from '@/shell/ui/UiModal.vue'
+import AccessDeniedMessage from '@/components/AccessDeniedMessage.vue'
 import UiDynamicDialog from '@/shell/ui/UiDynamicDialog.vue'
 import { ThemeMode } from '@/models/UISettings.ts'
 import { useDaemonState } from '@/stores/DaemonState.ts'
@@ -418,20 +419,12 @@ onMounted(async () => {
         content-class="leading-loose"
         :open="deviceStore.accessDenied"
         :title="t('views.error.accessDenied')"
-        :content-style="{ width: '30vw' }"
+        :content-style="{ width: deviceStore.accessDeniedReason ? 'min(44rem, 95vw)' : '30vw' }"
         :closable="false"
         :dismissable="false"
         :close-on-escape="false"
     >
-        <p>
-            {{ t('views.error.accessDeniedMessage') }}
-        </p>
-        <p
-            v-if="deviceStore.accessDeniedReason"
-            class="mt-2 text-sm text-text-color-secondary break-words"
-        >
-            {{ deviceStore.accessDeniedReason }}
-        </p>
+        <AccessDeniedMessage :reason="deviceStore.accessDeniedReason" />
         <div class="mt-4 flex justify-end">
             <UiButton
                 class="gap-1"
