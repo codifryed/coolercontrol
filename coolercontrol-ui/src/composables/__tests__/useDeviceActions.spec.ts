@@ -41,7 +41,6 @@ vi.mock('@/stores/DeviceStore.ts', () => ({
                 state.shutdowns++
             },
         },
-        sleep: async (): Promise<void> => {},
         waitAndReload: async (): Promise<void> => {},
     }),
 }))

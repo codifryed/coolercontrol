@@ -41,33 +41,6 @@ module.exports = {
                 // The last applicable theme here takes precedence. No mediaQuery on any
                 // theme: SettingsStore applies the theme class itself.
                 {
-                    name: 'system-theme',
-                    selectors: ['.system-theme'],
-                    extend: {
-                        colors: {
-                            accent: 'AccentColor',
-                            // No gradient: the OS palette offers no second brand color.
-                            'accent-gradient-to': 'AccentColor',
-                            'bg-one': 'Canvas',
-                            'bg-two': 'ButtonFace',
-                            'border-one': 'ButtonBorder',
-                            'surface-hover': 'rgba(255, 255, 255, 0.05)',
-                            'text-color': 'CanvasText',
-                            'text-color-secondary': 'GreyText',
-                            white: '#f5f6f9',
-                            pink: '#ff007f',
-                            green: '#00ff7f',
-                            success: '#00ff7f',
-                            red: '#ff5555',
-                            error: '#ff5555',
-                            yellow: '#f1fa8c',
-                            warning: '#f1fa8c',
-                            blue: '#568af2',
-                            info: '#568af2',
-                        },
-                    },
-                },
-                {
                     name: 'high-contrast-dark',
                     selectors: ['.high-contrast-dark'],
                     extend: {

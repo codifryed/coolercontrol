@@ -410,8 +410,6 @@ export default {
                 warning: 'Advertencia',
                 error: 'Error',
                 info: 'Información',
-                export: 'Exportar Tema',
-                import: 'Importar Tema',
                 copyCode: 'Copiar Código',
                 pasteCode: 'Pegar Código',
                 themeCodeCopied: 'Código del tema copiado',
@@ -1076,6 +1074,9 @@ export default {
             backward: 'Atrás',
             numberOfColors: 'Número de colores',
             numberOfColorsTooltip: 'Número de colores a usar para el modo de iluminación elegido.',
+            unsavedChanges:
+                'Hay cambios no guardados realizados en esta configuración de iluminación.',
+            unsavedChangesHeader: 'Cambios no guardados',
         },
         lcd: {
             saveLcdSettings: 'Guardar configuración de LCD',
@@ -1093,6 +1094,7 @@ export default {
                 'Introduzca la ruta absoluta al directorio que contiene las imágenes.\nEl directorio debe contener al menos un archivo de imagen, y pueden\nser imágenes estáticas o gifs. El Carrusel los recorrerá\ncon el retraso seleccionado. Todos los archivos se procesan\nal enviarse para garantizar la máxima compatibilidad.',
             browse: 'Explorar',
             browseTooltip: 'Explorar un directorio de imágenes',
+            selectImagesDirectory: 'Seleccionar directorio de imágenes',
             delayInterval: 'Intervalo de retraso',
             delayIntervalTooltip:
                 'Número mínimo de segundos de retraso entre cambios de imagen.\nTenga en cuenta que el retraso real puede ser mayor debido a la tasa de sondeo del daemon.',
@@ -1325,6 +1327,7 @@ export default {
             tagName: 'Nombre de etiqueta',
             editTag: 'Editar etiqueta',
             deleteTag: 'Eliminar etiqueta',
+            nameTaken: 'Ya existe una etiqueta con este nombre.',
         },
         wizards: {
             calibration: {
@@ -1442,6 +1445,7 @@ export default {
                 generated: '{count} perfiles generados.',
                 generateError: 'No se pudieron generar los perfiles.',
                 applyError: 'No se pudieron crear los perfiles.',
+                caseFans: 'Ventiladores de la caja',
                 kind: {
                     CpuCooler: 'Refrigerador de aire de CPU',
                     GpuFan: 'Ventilador de GPU',

@@ -369,122 +369,109 @@ export const mouseWheelZoomPlugin = () => {
     return {
         hooks: {
             ready: (u: uPlot) => {
-                function sleep(ms: number) {
-                    return new Promise((resolve) => setTimeout(resolve, ms))
-                }
-                sleep(200).then(() => {
-                    const factor = 0.75
-                    function clamp(
-                        nRange: number,
-                        nMin: number,
-                        nMax: number,
-                        xRange: number,
-                        xMin: number,
-                        xMax: number,
-                        timeScale: uPlot.Scale,
-                    ) {
-                        if (nRange < 10) {
-                            // 10 seconds
-                            nMin = timeScale.min!
-                            nMax = timeScale.max!
-                        } else if (nRange > xRange) {
-                            nMin = xMin
-                            nMax = xMax
-                        } else if (nMin < xMin) {
-                            nMin = xMin
-                            nMax = xMin + nRange
-                        } else if (nMax > xMax) {
-                            nMax = xMax
-                            nMin = xMax - nRange
-                        }
-                        return [nMin, nMax]
+                const factor = 0.75
+                function clamp(
+                    nRange: number,
+                    nMin: number,
+                    nMax: number,
+                    xRange: number,
+                    xMin: number,
+                    xMax: number,
+                    timeScale: uPlot.Scale,
+                ) {
+                    if (nRange < 10) {
+                        // 10 seconds
+                        nMin = timeScale.min!
+                        nMax = timeScale.max!
+                    } else if (nRange > xRange) {
+                        nMin = xMin
+                        nMax = xMax
+                    } else if (nMin < xMin) {
+                        nMin = xMin
+                        nMax = xMin + nRange
+                    } else if (nMax > xMax) {
+                        nMax = xMax
+                        nMin = xMax - nRange
                     }
-                    const rect = u.over.getBoundingClientRect()
-                    u.over.addEventListener('wheel', (e) => {
-                        // Plain wheel scrolls the page; Ctrl+wheel (and trackpad
-                        // pinch, which sets ctrlKey) zooms the chart.
-                        if (!e.ctrlKey) return
-                        e.preventDefault()
-                        const xMin = u.data[0][0]!
-                        const xMax = u.data[0][u.data[0].length - 1]!
-                        const xRange = xMax - xMin
+                    return [nMin, nMax]
+                }
+                u.over.addEventListener('wheel', (e) => {
+                    // Plain wheel scrolls the page; Ctrl+wheel (and trackpad
+                    // pinch, which sets ctrlKey) zooms the chart.
+                    if (!e.ctrlKey) return
+                    e.preventDefault()
+                    const xMin = u.data[0][0]!
+                    const xMax = u.data[0][u.data[0].length - 1]!
+                    const xRange = xMax - xMin
 
-                        const left: number = u.cursor.left!
+                    const left: number = u.cursor.left!
 
-                        const leftPct = left / rect.width
-                        const xVal = u.posToVal(left, 'x')
-                        const timeScale: uPlot.Scale = u.scales.x!
-                        const oxRange = timeScale.max! - timeScale.min!
+                    // Read per event: the chart resizes with its container.
+                    const leftPct = left / u.over.clientWidth
+                    const xVal = u.posToVal(left, 'x')
+                    const timeScale: uPlot.Scale = u.scales.x!
+                    const oxRange = timeScale.max! - timeScale.min!
 
-                        const nxRange: number = e.deltaY < 0 ? oxRange * factor : oxRange / factor
-                        let nxMin: number = xVal - leftPct * nxRange
-                        let nxMax: number = nxMin + nxRange
-                        ;[nxMin, nxMax] = clamp(
-                            nxRange,
-                            nxMin,
-                            nxMax,
-                            xRange,
-                            xMin,
-                            xMax,
-                            timeScale,
-                        )
+                    const nxRange: number = e.deltaY < 0 ? oxRange * factor : oxRange / factor
+                    let nxMin: number = xVal - leftPct * nxRange
+                    let nxMax: number = nxMin + nxRange
+                    ;[nxMin, nxMax] = clamp(nxRange, nxMin, nxMax, xRange, xMin, xMax, timeScale)
 
-                        u.batch(() => {
-                            u.setScale('x', {
-                                min: nxMin,
-                                max: nxMax,
-                            })
+                    u.batch(() => {
+                        u.setScale('x', {
+                            min: nxMin,
+                            max: nxMax,
                         })
                     })
+                })
 
-                    u.over.addEventListener('contextmenu', (e) => {
-                        u.over.style.cursor = 'move'
+                u.over.addEventListener('contextmenu', (e) => {
+                    u.over.style.cursor = 'move'
+                    e.preventDefault()
+
+                    const xMin = u.data[0][0]!
+                    const xMax = u.data[0][u.data[0].length - 1]!
+
+                    const left0 = e.clientX
+
+                    const scXMin0 = u.scales.x.min!
+                    const scXMax0 = u.scales.x.max!
+                    const xRange = scXMax0 - scXMin0
+
+                    const xUnitsPerPx = u.posToVal(1, 'x') - u.posToVal(0, 'x')
+
+                    function onmove(e: any) {
                         e.preventDefault()
 
-                        const xMin = u.data[0][0]!
-                        const xMax = u.data[0][u.data[0].length - 1]!
+                        const left1 = e.clientX
 
-                        const left0 = e.clientX
+                        const dx = xUnitsPerPx * (left1 - left0)
+                        let nMin = scXMin0 - dx
+                        let nMax = scXMax0 - dx
 
-                        const scXMin0 = u.scales.x.min!
-                        const scXMax0 = u.scales.x.max!
-                        const xRange = scXMax0 - scXMin0
-
-                        const xUnitsPerPx = u.posToVal(1, 'x') - u.posToVal(0, 'x')
-
-                        function onmove(e: any) {
-                            e.preventDefault()
-
-                            const left1 = e.clientX
-
-                            const dx = xUnitsPerPx * (left1 - left0)
-                            let nMin = scXMin0 - dx
-                            let nMax = scXMax0 - dx
-
-                            if (nMin < xMin) {
-                                nMin = xMin
-                                nMax = xMin + xRange
-                            } else if (nMax > xMax) {
-                                nMax = xMax
-                                nMin = xMax - xRange
-                            }
-                            u.batch(() => {
-                                u.setScale('x', {
-                                    min: nMin,
-                                    max: nMax,
-                                })
+                        if (nMin < xMin) {
+                            nMin = xMin
+                            nMax = xMin + xRange
+                        } else if (nMax > xMax) {
+                            nMax = xMax
+                            nMin = xMax - xRange
+                        }
+                        u.batch(() => {
+                            u.setScale('x', {
+                                min: nMin,
+                                max: nMax,
                             })
-                        }
+                        })
+                    }
 
-                        function onup(_: any) {
-                            u.over.style.cursor = 'auto'
-                            document.removeEventListener('mousemove', onmove)
-                            document.removeEventListener('mouseup', onup)
-                        }
+                    function onup(_: any) {
+                        u.over.style.cursor = 'auto'
+                        document.removeEventListener('mousemove', onmove)
+                        document.removeEventListener('mouseup', onup)
+                    }
 
-                        document.addEventListener('mousemove', onmove)
-                        document.addEventListener('mouseup', onup)
-                    })
+                    document.addEventListener('mousemove', onmove)
+                    document.addEventListener('mouseup', onup)
                 })
             },
         },

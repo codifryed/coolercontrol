@@ -16,6 +16,17 @@ export interface ReferenceSource {
     metric: ChannelMetric
 }
 
+// One alert's thresholds apply to all its sources, so they share a metric and, for RPM, a unit.
+export const sourceSelectable = (
+    candidate: ReferenceSource,
+    first: ReferenceSource | undefined,
+    rpmUnit: (source: ReferenceSource) => string,
+): boolean => {
+    if (first == null) return true
+    if (candidate.metric !== first.metric) return false
+    return candidate.metric !== ChannelMetric.RPM || rpmUnit(candidate) === rpmUnit(first)
+}
+
 export const metricDataType = (metric: ChannelMetric): DataType => {
     switch (metric) {
         case ChannelMetric.Duty:

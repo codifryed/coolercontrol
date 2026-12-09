@@ -457,25 +457,6 @@ class CustomColorTheme {
         return customColorTheme
     }
 
-    static fromJson(jsonObj: any): CustomColorTheme {
-        if (CustomColorTheme.isCustomThemeSettings(jsonObj)) {
-            return CustomColorTheme.fromCustomThemeSettings(jsonObj)
-        }
-        throw new Error('Invalid JSON object for CustomColorTheme')
-    }
-
-    static isCustomThemeSettings(jsonObj: any): jsonObj is CustomThemeSettings {
-        const valid = (value: any): boolean =>
-            typeof value === 'string' && colorStore.isValidHex(value)
-        // Exports written before the status colors existed carry only the first
-        // six keys; they still import, and the rest fall back to the defaults.
-        if (THEME_TOKEN_KEYS.slice(0, 6).some((key) => !valid(jsonObj[key]))) return false
-        for (const key of THEME_TOKEN_KEYS) {
-            if (jsonObj[key] == null) jsonObj[key] = colorStore.rgbToHex(defaultCustomTheme[key])
-        }
-        return THEME_TOKEN_KEYS.every((key) => valid(jsonObj[key]))
-    }
-
     applyCustomColorTheme(): void {
         for (const key of THEME_TOKEN_KEYS) {
             setCustomColor(key, this[key])
@@ -547,53 +528,6 @@ const applyPastedThemeCode = (): void => {
         life: 2000,
     })
 }
-
-const downloadThemeFileName = 'coolercontrol-color-theme.json'
-const downloadThemeHref = computed((): string => {
-    const customColorTheme = CustomColorTheme.fromCustomThemeSettings(settingsStore.customTheme)
-    const blob = new Blob([JSON.stringify(customColorTheme)], { type: 'application/json' })
-    return URL.createObjectURL(blob)
-})
-const downloadThemeDatasetURL = computed((): string => {
-    return ['application/json', downloadThemeFileName, downloadThemeHref].join(':')
-})
-const createJsonUploader = (): void => {
-    const inputFileElement = document.createElement('input')
-    inputFileElement.setAttribute('type', 'file')
-    inputFileElement.setAttribute('accept', '.json')
-    inputFileElement.onchange = function () {
-        getUploadedJson(this)
-    }
-    document.body.appendChild(inputFileElement)
-    inputFileElement.click()
-    inputFileElement.remove()
-}
-const getUploadedJson = (fileInput: any) => {
-    const files = fileInput.files
-    if (files.length <= 0) return
-    const file = files[0]
-    if (file.size > 1024) {
-        console.error('JSON File too large for single Color Theme')
-        return
-    }
-    file.text().then(function (text: string) {
-        console.log('text', text)
-        const result = JSON.parse(text)
-        const customThemeSettings = CustomColorTheme.fromJson(result)
-        customThemeSettings.applyCustomColorTheme()
-    })
-}
-void { downloadThemeHref, downloadThemeDatasetURL, createJsonUploader }
-
-onMounted(() => {
-    window.addEventListener('language-changed', () => {
-        window.dispatchEvent(new CustomEvent('theme-options-updated'))
-    })
-})
-
-onUnmounted(() => {
-    window.removeEventListener('language-changed', () => {})
-})
 </script>
 
 <template>

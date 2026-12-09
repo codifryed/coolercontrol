@@ -42,6 +42,18 @@ describe('configProblems', () => {
         ])
     })
 
+    it('quotes a path the shell would split', () => {
+        const problems = [
+            { ...problem('config.toml', 'control'), path: "/opt/cc config/it's.toml" },
+        ]
+        const moveAside = fixCommands(problems).find(
+            (step) => step.labelKey === 'views.configHealth.fixMoveAside',
+        )
+        expect(moveAside?.commands).toEqual([
+            `sudo mv '/opt/cc config/it'\\''s.toml' '/opt/cc config/it'\\''s.toml.bad'`,
+        ])
+    })
+
     it('leaves the move-aside step out when only notices exist', () => {
         const steps = fixCommands([problem('calibrations.json', 'notice')])
         const keys = steps.map((step) => step.labelKey)

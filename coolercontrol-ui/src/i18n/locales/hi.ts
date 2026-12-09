@@ -406,8 +406,6 @@ export default {
                 warning: 'चेतावनी',
                 error: 'त्रुटि',
                 info: 'जानकारी',
-                export: 'थीम निर्यात करें',
-                import: 'थीम आयात करें',
                 copyCode: 'कोड कॉपी करें',
                 pasteCode: 'कोड पेस्ट करें',
                 themeCodeCopied: 'थीम कोड कॉपी किया गया',
@@ -1058,6 +1056,8 @@ export default {
             backward: 'पीछे',
             numberOfColors: 'रंगों की संख्या',
             numberOfColorsTooltip: 'चुने गए लाइटिंग मोड के लिए उपयोग करने के लिए रंगों की संख्या।',
+            unsavedChanges: 'इन लाइटिंग सेटिंग्स में असहेजे परिवर्तन हैं।',
+            unsavedChangesHeader: 'असहेजे परिवर्तन',
         },
         lcd: {
             saveLcdSettings: 'LCD सेटिंग्स सहेजें',
@@ -1075,6 +1075,7 @@ export default {
                 'छवियों वाली डायरेक्टरी का पूर्ण पथ दर्ज करें।\nडायरेक्टरी में कम से कम एक छवि फ़ाइल होनी चाहिए, और वे\nस्थिर छवियां या GIF हो सकती हैं। कैरोसेल चयनित विलंब के साथ\nउनके माध्यम से चक्र चलाएगा। अधिकतम संगतता सुनिश्चित करने के लिए\nसबमिशन पर सभी फ़ाइलों को संसाधित किया जाता है।',
             browse: 'ब्राउज़ करें',
             browseTooltip: 'छवि डायरेक्टरी के लिए ब्राउज़ करें',
+            selectImagesDirectory: 'छवि डायरेक्टरी चुनें',
             delayInterval: 'विलंब अंतराल',
             delayIntervalTooltip:
                 'छवि परिवर्तनों के बीच विलंब के सेकंडों की न्यूनतम संख्या।\nध्यान दें कि डेमॉन पोलिंग दर के कारण वास्तविक विलंब अधिक लंबा हो सकता है।',
@@ -1304,6 +1305,7 @@ export default {
             tagName: 'टैग का नाम',
             editTag: 'टैग संपादित करें',
             deleteTag: 'टैग हटाएं',
+            nameTaken: 'इस नाम का टैग पहले से मौजूद है।',
         },
         wizards: {
             calibration: {
@@ -1420,6 +1422,7 @@ export default {
                 generated: '{count} प्रोफ़ाइल बनाई गईं।',
                 generateError: 'प्रोफ़ाइल नहीं बनाई जा सकीं।',
                 applyError: 'प्रोफ़ाइल नहीं बनाई जा सकीं।',
+                caseFans: 'केस पंखे',
                 kind: {
                     CpuCooler: 'CPU एयर कूलर',
                     GpuFan: 'GPU पंखा',

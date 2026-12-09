@@ -413,8 +413,6 @@ export default {
                 warning: 'Warnung',
                 error: 'Fehler',
                 info: 'Info',
-                export: 'Theme exportieren',
-                import: 'Theme importieren',
                 copyCode: 'Code kopieren',
                 pasteCode: 'Code einfügen',
                 themeCodeCopied: 'Theme-Code kopiert',
@@ -1089,6 +1087,9 @@ export default {
             numberOfColors: 'Anzahl der Farben',
             numberOfColorsTooltip:
                 'Anzahl der Farben, die für den ausgewählten Beleuchtungsmodus verwendet werden sollen.',
+            unsavedChanges:
+                'Es gibt ungespeicherte Änderungen an diesen Beleuchtungseinstellungen.',
+            unsavedChangesHeader: 'Ungespeicherte Änderungen',
         },
         lcd: {
             saveLcdSettings: 'LCD-Einstellungen speichern',
@@ -1106,6 +1107,7 @@ export default {
                 'Geben Sie den absoluten Pfad zum Verzeichnis mit den Bildern ein.\nDas Verzeichnis muss mindestens eine Bilddatei enthalten, und diese\nkönnen statische Bilder oder GIFs sein. Das Karussell wird\nsie mit der ausgewählten Verzögerung durchlaufen. Alle Dateien werden\nbei der Übermittlung verarbeitet, um maximale Kompatibilität zu gewährleisten.',
             browse: 'Durchsuchen',
             browseTooltip: 'Nach einem Bildverzeichnis suchen',
+            selectImagesDirectory: 'Bildverzeichnis auswählen',
             delayInterval: 'Verzögerungsintervall',
             delayIntervalTooltip:
                 'Minimale Anzahl der Sekunden Verzögerung zwischen Bildwechseln.\nBeachten Sie, dass die tatsächliche Verzögerung aufgrund der Daemon-Abfragerate länger sein kann.',
@@ -1337,6 +1339,7 @@ export default {
             tagName: 'Tag-Name',
             editTag: 'Tag bearbeiten',
             deleteTag: 'Tag löschen',
+            nameTaken: 'Ein Tag mit diesem Namen existiert bereits.',
         },
         wizards: {
             calibration: {
@@ -1456,6 +1459,7 @@ export default {
                 generated: '{count} Profile erstellt.',
                 generateError: 'Profile konnten nicht erstellt werden.',
                 applyError: 'Die Profile konnten nicht erstellt werden.',
+                caseFans: 'Gehäuselüfter',
                 kind: {
                     CpuCooler: 'CPU-Luftkühler',
                     GpuFan: 'GPU-Lüfter',

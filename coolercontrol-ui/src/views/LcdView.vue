@@ -437,7 +437,7 @@ const delayIntervalFormatted: ComputedRef<string> = computed((): string => {
 const pathBrowse = async (): Promise<void> => {
     // @ts-ignore
     const ipc = window.ipc
-    imagesPath.value = await ipc.directoryPathDialog('Select Images Directory')
+    imagesPath.value = await ipc.directoryPathDialog(t('views.lcd.selectImagesDirectory'))
 }
 
 const brightnessScrolled = (event: WheelEvent): void => {
@@ -463,8 +463,6 @@ const addScrollEventListeners = () => {
 
 watch(fileDataURLs.value, () => {
     if (fileDataURLs.value.length === 0) {
-        return
-    } else if (fileDataURLs.value.length > 1) {
         return
     }
     const img: HTMLImageElement =

@@ -3,7 +3,7 @@
 
 import { defineStore } from 'pinia'
 import { mdiAlertOutline } from '@mdi/js'
-import { appendLogChunk, type LogLine } from '@/stores/logLines.ts'
+import { appendLogChunk, chunkIssueLevel, type LogLine } from '@/stores/logLines.ts'
 import { Device, DeviceType, type UID } from '@/models/Device'
 import DaemonClient from '@/stores/DaemonClient'
 import { ChannelInfo } from '@/models/ChannelInfo'
@@ -125,6 +125,8 @@ export const useDeviceStore = defineStore('device', () => {
             try {
                 ipc.forceRefresh()
             } catch (_) {
+                // An older desktop app can connect to a newer daemon that serves this UI, and
+                // desktop apps before forceRefresh lack it.
                 console.error(
                     'Could not force refresh the UI. Please restart the desktop application.',
                 )
@@ -887,9 +889,10 @@ export const useDeviceStore = defineStore('device', () => {
 
         async function handleLog(newLog: string): Promise<void> {
             logLines.value = appendLogChunk(logLines.value, newLog)
-            if (newLog.includes('ERROR')) {
+            const issueLevel = chunkIssueLevel(newLog)
+            if (issueLevel === 'ERROR') {
                 await daemonState.setStatus(DaemonStatus.ERROR)
-            } else if (newLog.includes('WARN')) {
+            } else if (issueLevel === 'WARN') {
                 if (daemonState.status !== DaemonStatus.ERROR) {
                     await daemonState.setStatus(DaemonStatus.WARN)
                 }
@@ -1155,8 +1158,9 @@ export const useDeviceStore = defineStore('device', () => {
         } else {
             // A brief hide does not suspend the app, so only a long one needs a reload.
             appShownTimestamp = Date.now()
-            if (appShownTimestamp - appHiddenTimestamp > reloadAfterShownThreshold) {
-                console.info(`App resumed after ${reloadAfterShownThreshold}ms, reloading UI`)
+            const hiddenMs = appShownTimestamp - appHiddenTimestamp
+            if (hiddenMs > reloadAfterShownThreshold) {
+                console.info(`App resumed after ${hiddenMs}ms, reloading UI`)
                 reloadUI()
             }
         }

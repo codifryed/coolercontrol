@@ -12,20 +12,49 @@ export interface LogLine {
     html: string
 }
 
-const LEVEL_SPANS: Array<[string, string]> = [
-    ['INFO', '<span class="text-success">INFO</span>'],
-    ['ERROR', '<span class="text-error">ERROR</span>'],
-    ['WARN', '<span class="text-warning">WARN</span>'],
-    ['DEBUG', '<span class="text-info">DEBUG</span>'],
-    ['TRACE', '<span class="text-pink">TRACE</span>'],
-]
+export type LogLevel = 'ERROR' | 'WARN' | 'INFO' | 'DEBUG' | 'TRACE'
+export type LogLevelFilter = 'all' | 'warn' | 'error'
+
+const LEVEL_CLASSES: Record<LogLevel, string> = {
+    ERROR: 'text-error',
+    WARN: 'text-warning',
+    INFO: 'text-success',
+    DEBUG: 'text-info',
+    TRACE: 'text-pink',
+}
+
+// Only the token after the stamp is the level: a message may quote ERROR or WARN at any level.
+// Matches the daemon's UTC stamp and the localized one, which has a space inside.
+const LEVEL_TOKEN = /^(\[\S+(?: \d{2}:\d{2}:\d{2}(?:\.\d+)?)? )(ERROR|WARN|INFO|DEBUG|TRACE)\b/
+
+export function logLineLevel(raw: string): LogLevel | undefined {
+    return LEVEL_TOKEN.exec(raw)?.[2] as LogLevel | undefined
+}
+
+export function filterLogLines(lines: LogLine[], filter: LogLevelFilter): LogLine[] {
+    if (filter === 'all') return lines
+    return lines.filter((line) => {
+        const level = logLineLevel(line.raw)
+        return level === 'ERROR' || (filter === 'warn' && level === 'WARN')
+    })
+}
+
+export function chunkIssueLevel(chunk: string): 'ERROR' | 'WARN' | undefined {
+    const levels = chunk.split('\n').map(logLineLevel)
+    if (levels.includes('ERROR')) return 'ERROR'
+    if (levels.includes('WARN')) return 'WARN'
+    return undefined
+}
+
+const escapeHtml = (text: string): string =>
+    text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 
 export function highlightLogLine(raw: string): string {
-    let html = raw.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-    for (const [level, span] of LEVEL_SPANS) {
-        html = html.replaceAll(level, span)
-    }
-    return html
+    const match = LEVEL_TOKEN.exec(raw)
+    if (match === null) return escapeHtml(raw)
+    const [token, prefix, level] = match
+    const span = `<span class="${LEVEL_CLASSES[level as LogLevel]}">${level}</span>`
+    return escapeHtml(prefix) + span + escapeHtml(raw.slice(token.length))
 }
 
 // The daemon stamps lines in UTC: `[2026-11-08T17:21:40Z` or `[...40.123Z`.

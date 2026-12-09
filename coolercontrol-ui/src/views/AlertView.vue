@@ -46,7 +46,12 @@ import {
 import { groupDigits } from '@/shell/digitGroups.ts'
 import AlertSourceReference from '@/components/AlertSourceReference.vue'
 import HelpIcon from '@/components/info/HelpIcon.vue'
-import type { ReferenceSource, ThresholdTarget, Thresholds } from '@/components/alertReference.ts'
+import {
+    type ReferenceSource,
+    sourceSelectable,
+    type ThresholdTarget,
+    type Thresholds,
+} from '@/components/alertReference.ts'
 
 interface Props {
     alertUID?: string
@@ -376,6 +381,8 @@ if (shouldCreateAlert && route.query.max == null && selectedMetric.value === Cha
     chosenMax.value = maxLimit.value
 }
 
+const sourceRpmUnit = (source: ReferenceSource): string =>
+    settingsStore.rpmUnit(source.deviceUID, source.channelName)
 // The thresholds are in the first source's unit.
 const thresholdSuffix = computed((): string => valueSuffix(selectedChannels.value[0]))
 const sourceGroups = computed(() =>
@@ -387,7 +394,7 @@ const sourceGroups = computed(() =>
             value: channelKey(channel),
             color: channel.lineColor,
             rightText: `${groupDigits(channel.value)}${valueSuffix(channel)}`,
-            disabled: selectedMetric.value != null && channel.metric !== selectedMetric.value,
+            disabled: !sourceSelectable(channel, selectedChannels.value[0], sourceRpmUnit),
         })),
     })),
 )
@@ -422,7 +429,7 @@ const valueSuffix = (source: ReferenceSource | undefined): string => {
         case ChannelMetric.Load:
             return ` ${t('common.percentUnit')}`
         case ChannelMetric.RPM:
-            return ` ${settingsStore.rpmUnit(source.deviceUID, source.channelName)}`
+            return ` ${sourceRpmUnit(source)}`
         case ChannelMetric.Freq:
             return ` ${t('common.mhzAbbr')}`
         case ChannelMetric.Temp:

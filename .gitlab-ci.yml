@@ -176,8 +176,9 @@ semgrep-sast:
     # The BiDiTrojanSource rule flags the Arabic locale for its right-to-left script and the
     # directional marks it needs. These are string tables, not logic; the UI test `has no bidi
     # formatting characters in locales` enforces the real invariant. The first four entries
-    # repeat the template defaults, since setting this replaces them.
-    SAST_EXCLUDED_PATHS: 'spec, test, tests, tmp, coolercontrol-ui/src/i18n/locales'
+    # repeat the template defaults, since setting this replaces them. `__tests__` extends those
+    # defaults to the UI's vitest directories, which they miss.
+    SAST_EXCLUDED_PATHS: 'spec, test, tests, tmp, __tests__, coolercontrol-ui/src/i18n/locales'
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
       when: never
