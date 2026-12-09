@@ -82,7 +82,7 @@ pub fn validate_function(function: &Function) -> Result<(), CCError> {
         invalid_msg = Some("duty_maximum must be less than 101".to_string());
     } else if function.step_size_min > function.step_size_max && function.step_size_max != 0 {
         invalid_msg = Some(
-            "duty_minimum must be less than duty_maximum when using a non-fixed step size"
+            "duty_minimum must be at most duty_maximum when using a non-fixed step size"
                 .to_string(),
         );
     } else if function.step_size_min_decreasing > 100 {
@@ -92,7 +92,11 @@ pub fn validate_function(function: &Function) -> Result<(), CCError> {
     } else if function.step_size_min_decreasing > function.step_size_max_decreasing
         && function.step_size_max_decreasing != 0
     {
-        invalid_msg = Some("step_size_min_decreasing must be less than step_size_max_decreasing when using a non-fixed step size".to_string());
+        invalid_msg = Some(
+            "step_size_min_decreasing must be at most step_size_max_decreasing \
+            when using a non-fixed step size"
+                .to_string(),
+        );
     }
     if let Some(msg) = invalid_msg {
         Err(CCError::UserError { msg })
@@ -152,7 +156,12 @@ mod tests {
     fn test_validate_function_step_size_min_zero() {
         let mut func = valid_function();
         func.step_size_min = 0;
-        assert!(validate_function(&func).is_err());
+        let Err(CCError::UserError { msg }) = validate_function(&func) else {
+            panic!("expected a user error");
+        };
+        let wire = serde_json::to_value(&func).unwrap();
+        assert!(wire.get("duty_minimum").is_some());
+        assert!(msg.starts_with("duty_minimum "), "{msg}");
     }
 
     #[test]
@@ -197,6 +206,44 @@ mod tests {
         func.step_size_min_decreasing = 50;
         func.step_size_max_decreasing = 25;
         assert!(validate_function(&func).is_err());
+    }
+
+    #[test]
+    fn a_duty_minimum_above_duty_maximum_names_the_bound() {
+        let mut func = valid_function();
+        func.step_size_min = 10;
+        func.step_size_max = 5;
+        let Err(CCError::UserError { msg }) = validate_function(&func) else {
+            panic!("expected a user error");
+        };
+        assert!(
+            msg.contains("duty_minimum must be at most duty_maximum"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn a_decreasing_minimum_above_its_maximum_names_the_bound() {
+        let mut func = valid_function();
+        func.step_size_min_decreasing = 10;
+        func.step_size_max_decreasing = 5;
+        let Err(CCError::UserError { msg }) = validate_function(&func) else {
+            panic!("expected a user error");
+        };
+        assert!(
+            msg.contains("step_size_min_decreasing must be at most step_size_max_decreasing"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn equal_minimum_and_maximum_step_sizes_are_valid() {
+        let mut func = valid_function();
+        func.step_size_min = 10;
+        func.step_size_max = 10;
+        func.step_size_min_decreasing = 10;
+        func.step_size_max_decreasing = 10;
+        assert!(validate_function(&func).is_ok());
     }
 
     #[test]

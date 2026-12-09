@@ -1629,7 +1629,7 @@ class DeviceService:
                 None,  # a few devices can return None on initialization like the Legacy690Lc
             ] = init_job.result(timeout=DEVICE_TIMEOUT_SECS)
             log.debug(
-                f"LC #{device_id} {lc_device.__class__.__name__}initialize() "
+                f"LC #{device_id} {lc_device.__class__.__name__}.initialize() "
                 f"RESPONSE: {lc_init_status}"
             )
             statuses = self._stringify_status(lc_init_status)
@@ -1874,7 +1874,7 @@ class DeviceService:
                 HTTPStatus.NOT_FOUND, f"Device with id:{device_id} not found"
             )
         log.debug(
-            f"Setting fixes speed for device: {device_id} with args: {speed_kwargs}"
+            f"Setting fixed speed for device: {device_id} with args: {speed_kwargs}"
         )
         try:
             lc_device = self.devices[device_id]
@@ -1920,7 +1920,8 @@ class DeviceService:
         except BaseException as err:
             if log.getLogger().isEnabledFor(logging.DEBUG):
                 log.error(
-                    f"Liquidctl Error setting color with {speed_kwargs} - {traceback.format_exc()}"
+                    f"Liquidctl Error setting speed profile with {speed_kwargs} - "
+                    f"{traceback.format_exc()}"
                 )
             raise LiquidctlException(
                 f"Unexpected Device communication error: {err}"

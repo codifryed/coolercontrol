@@ -607,7 +607,8 @@ impl Repository for GpuRepo {
             .is_some_and(|infos| infos.fan_curve_info.is_some());
         if is_supported.not() {
             return Err(anyhow!(
-                "Applying Internal Profiler Error: device_uid: {device_uid}. Only AMD RNDA3/7000 series and newer GPU's support hardware fan curves."
+                "Applying Internal Profiler Error: device_uid: {device_uid}. \
+                Only AMD RDNA3/7000 series and newer GPUs support hardware fan curves."
             ));
         }
         if &temp_source.device_uid != device_uid {
@@ -645,7 +646,7 @@ impl Repository for GpuRepo {
         _lighting: &LightingSettings,
     ) -> Result<()> {
         Err(CCError::UserError {
-            msg: "Applying Speed Profiles are not supported for GPU devices".to_string(),
+            msg: "Applying Lighting is not supported for GPU devices".to_string(),
         }
         .into())
     }

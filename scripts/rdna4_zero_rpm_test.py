@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from time import sleep, time
 
-__VERSION__ = "0.1.1"
+__VERSION__ = "0.2.0"
 
 LOG_FILE = "rdna4_zero_rpm_test.log"
 JSON_FILE = "rdna4_zero_rpm_test.json"
@@ -589,9 +589,13 @@ class Trial:
 
     @property
     def verdict(self):
+        step_verdict = self.steps[0]["verdict"] if self.steps else None
         if self.armed is False:
-            return NOT_ARMED
-        return self.steps[0]["verdict"] if self.steps else None
+            if step_verdict is None:
+                return NOT_ARMED
+            # Flagged rather than voided: a boot trial still runs when the fan was turning.
+            return f"{step_verdict} (not armed)"
+        return step_verdict
 
     @property
     def latched(self):

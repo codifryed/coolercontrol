@@ -3,7 +3,7 @@ prefix := '/usr'
 executable := 'coolercontrold'
 release :=
 
-CARGO := $(shell command -v cargo || command -v cargo-1.91 || command -v cargo-1.88)
+CARGO := $(shell command -v cargo)
 
 # ccont uses cargo-zigbuild so it needs to override the build commands. However, it does not take
 # any subcommands so we can't simply override cargo itself.

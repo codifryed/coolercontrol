@@ -1440,7 +1440,7 @@ impl GpuAMD {
                 } else {
                     warn!(
                     "AMD GPU RDNA - Only zero_rpm stop temps within range of {}C to {}C are allowed. \
-                Clamping passed temp of {curve_temp}% to nearest limit",
+                Clamping passed temp of {curve_temp}C to nearest limit",
                     fan_curve_info.zero_rpm_stop_temp_range.start(),
                     fan_curve_info.zero_rpm_stop_temp_range.end(),
                 );
@@ -1488,7 +1488,7 @@ impl GpuAMD {
             } else {
                 warn!(
                     "AMD GPU RDNA - Only fan curve temps within range of {}C to {}C are allowed. \
-                Clamping passed temp of {temp_integer}% to nearest limit",
+                Clamping passed temp of {temp_integer}C to nearest limit",
                     fan_curve_info.temperature_range.start(),
                     fan_curve_info.temperature_range.end(),
                 );

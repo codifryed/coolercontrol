@@ -46,7 +46,6 @@ macro_rules! format_pwm_auto_point_pwm { ($($arg:tt)*) => {{ format!("pwm{}_auto
 macro_rules! format_pwm_auto_point_temp { ($($arg:tt)*) => {{ format!("pwm{}_auto_point{}_temp", $($arg)*) }}; }
 macro_rules! format_temp_auto_point_pwm { ($($arg:tt)*) => {{ format!("temp{}_auto_point{}_pwm", $($arg)*) }}; }
 macro_rules! format_temp_auto_point_temp { ($($arg:tt)*) => {{ format!("temp{}_auto_point{}_temp", $($arg)*) }}; }
-const CURVE_RANGE_PWM: RangeInclusive<CurvePWM> = 0..=255;
 const CURVE_RANGE_DUTY: RangeInclusive<CurvePWM> = 0..=100;
 const CURVE_RANGE_TEMP: RangeInclusive<CurveTemp> = 0..=100_000;
 const DEVICE_NAMES_NZXT_KRAKEN3: [&str; 3] = ["z53", "kraken2023", "kraken2023elite"];
@@ -371,20 +370,7 @@ fn normalize_speed_profile(
     let capped_profile = cap_speed_profile(speed_profile, curve_length);
     let capped_profile_length = capped_profile.len();
     for (temp, duty) in capped_profile {
-        let pwm_value: CurvePWM = fans::duty_to_pwm_value(duty);
-        let clamped_pwm = if CURVE_RANGE_PWM.contains(&pwm_value) {
-            pwm_value
-        } else {
-            warn!(
-                "HWMon Auto Curve - Only fan pwm values within range of {}% to {}% are allowed. \
-                    Clamping passed duty of {pwm_value}% to nearest limit",
-                CURVE_RANGE_PWM.start(),
-                CURVE_RANGE_PWM.end(),
-            );
-            *CURVE_RANGE_PWM
-                .end()
-                .min(CURVE_RANGE_PWM.start().max(&pwm_value))
-        };
+        let pwm: CurvePWM = fans::duty_to_pwm_value(duty);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let temp_millidegrees = (temp * 1000.0).round() as CurveTemp;
         let clamped_temp = if CURVE_RANGE_TEMP.contains(&temp_millidegrees) {
@@ -392,15 +378,15 @@ fn normalize_speed_profile(
         } else {
             warn!(
                 "HWMon Auto Curve - Only curve temps within range of {}C to {}C are allowed. \
-                Clamping passed temp of {temp_millidegrees}% to nearest limit",
-                CURVE_RANGE_TEMP.start(),
-                CURVE_RANGE_TEMP.end(),
+                Clamping passed temp of {temp}C to nearest limit",
+                CURVE_RANGE_TEMP.start() / 1000,
+                CURVE_RANGE_TEMP.end() / 1000,
             );
             *CURVE_RANGE_TEMP
                 .end()
                 .min(CURVE_RANGE_TEMP.start().max(&temp_millidegrees))
         };
-        normalized_curve.push((clamped_temp, clamped_pwm));
+        normalized_curve.push((clamped_temp, pwm));
     }
     let last_point = *normalized_curve
         .last()
@@ -645,7 +631,7 @@ fn interpolate_kraken3_curve(speed_profile: &[(Temp, Duty)]) -> Vec<CurvePWM> {
         } else {
             warn!(
                 "HWMon Kraken3 Auto Curve - Only curve temps within range of {}C to {}C are allowed. \
-                Clamping passed temp of {temp_integer}% to nearest limit",
+                Clamping passed temp of {temp_integer}C to nearest limit",
                 CURVE_RANGE_TEMP_NZXT_KRAKEN3.start(),
                 CURVE_RANGE_TEMP_NZXT_KRAKEN3.end(),
             );
@@ -815,10 +801,7 @@ mod tests {
                 && normalized[0].0 <= *CURVE_RANGE_TEMP.end()
         );
         assert_eq!(normalized[0].0, 0);
-        assert!(
-            normalized[0].1 >= *CURVE_RANGE_PWM.start()
-                && normalized[0].1 <= *CURVE_RANGE_PWM.end()
-        );
+        assert_eq!(normalized[0].1, 255);
         assert_eq!(normalized[1], normalized[0]);
         assert_eq!(normalized[2], normalized[0]);
     }
@@ -843,12 +826,8 @@ mod tests {
         let pwms = interpolate_kraken3_curve(&profile);
 
         assert_eq!(pwms.len(), POINT_LENGTH_NZXT_KRAKEN3 as usize);
-        assert!(!pwms.is_empty());
-        assert!(pwms.last().is_some());
-        assert!(pwms[0] <= *CURVE_RANGE_PWM.end());
-        assert!(pwms[0] >= *CURVE_RANGE_PWM.start());
-        assert!(pwms.last().unwrap() <= &CURVE_RANGE_PWM.end().to_owned());
-        assert!(pwms.last().unwrap() >= &CURVE_RANGE_PWM.start().to_owned());
+        assert_eq!(pwms[0], 0);
+        assert_eq!(pwms.last(), Some(&255));
     }
 
     #[test]

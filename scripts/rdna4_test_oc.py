@@ -15,11 +15,11 @@ log_format = "%(asctime)-15s %(levelname)-8s %(message)s"
 logging.basicConfig(
     level=logging.INFO,
     format=log_format,
-    handlers=[logging.FileHandler("rdna4_test.log"), logging.StreamHandler()],
+    handlers=[logging.FileHandler("rdna4_test_oc.log"), logging.StreamHandler()],
 )
 log = logging.getLogger("CoolerControl-RDNA3/4-OC")
 
-__VERSION__ = "6"
+__VERSION__ = "7"
 
 
 class RDNA4Test:
@@ -66,7 +66,7 @@ class RDNA4Test:
             log.info("zero_rpm_stop_temperature file exists")
         else:
             log.error(
-                f"zero_rpm_stop_temperature file not found in {self.zero_rpm_enable_path}"
+                f"zero_rpm_stop_temperature file not found in {self.zer_rpm_stop_temp_path}"
             )
 
         self.pp_od_clk_voltage_path: Path = self.get_pp_od_clk_voltage_path()
@@ -658,7 +658,7 @@ def main():
     log_line_filler()
     log.info("Testing Complete")
     log_line_filler()
-    log.info("Output saved to rdna4_test.log")
+    log.info("Output saved to rdna4_test_oc.log")
     log.info("Thank you for testing for CoolerControl RDNA3/4 support!")
 
 

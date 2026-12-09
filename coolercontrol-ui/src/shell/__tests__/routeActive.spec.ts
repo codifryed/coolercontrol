@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { isSameTarget } from '../routeActive.ts'
 
 const at = (name: string, params: Record<string, string> = {}) => ({ name, params })
@@ -48,8 +49,13 @@ describe('isSameTarget', () => {
     // As vue-router's exact-active does, so a row keeps its highlight when a
     // page writes state into the query.
     it('ignores query, matching exact-active semantics', () => {
-        const current = { name: 'monitoring-sensor', params: { deviceUID: 'dev-1' } }
-        const target = { name: 'monitoring-sensor', params: { deviceUID: 'dev-1' } }
+        const router = createRouter({
+            history: createMemoryHistory(),
+            routes: [{ path: '/sensor/:deviceUID', name: 'monitoring-sensor', component: {} }],
+        })
+        const current = router.resolve('/sensor/dev-1?tab=2')
+        const target = router.resolve('/sensor/dev-1')
+        expect(current.query).not.toEqual(target.query)
         expect(isSameTarget(current, target)).toBe(true)
     })
 

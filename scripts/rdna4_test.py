@@ -18,7 +18,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("CoolerControl-RDNA3/4")
 
-__VERSION__ = "0.0.1"
+__VERSION__ = "0.0.2"
 
 
 class RDNA4Test:
@@ -65,7 +65,7 @@ class RDNA4Test:
             log.info("zero_rpm_stop_temperature file exists")
         else:
             log.error(
-                f"zero_rpm_stop_temperature file not found in {self.zero_rpm_enable_path}"
+                f"zero_rpm_stop_temperature file not found in {self.zer_rpm_stop_temp_path}"
             )
 
         self.temp_min: int = -1

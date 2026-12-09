@@ -315,7 +315,7 @@ fn device_routes() -> ApiRouter<AppState> {
                 o.id("setThinkPadFanControl")
                     .summary("ThinkPad Fan Control")
                     .description(
-                        "Enables/Disabled Fan Control for ThinkPads, if acpi driver is present.",
+                        "Enables/Disables Fan Control for ThinkPads, if acpi driver is present.",
                     )
                     .tag("device")
                     .security_requirement("CookieAuth")
@@ -500,7 +500,7 @@ fn device_routes() -> ApiRouter<AppState> {
                 o.id("processChannelLcdImage")
                     .summary("Process Device Channel LCD Image")
                     .description(
-                        "This takes and image file and processes it for optimal \
+                        "This takes an image file and processes it for optimal \
                 use by the specified device channel. This is useful for a UI Preview \
                 and is used internally before applying the image to the device.",
                     )
@@ -579,7 +579,7 @@ fn device_routes() -> ApiRouter<AppState> {
                 o.id("resetChannel")
                     .summary("Device Channel Reset")
                     .description(
-                        "Resents the specific device channel settings to not-set/device default.",
+                        "Resets the specific device channel settings to not-set/device default.",
                     )
                     .tag("device")
                     .security_requirement("CookieAuth")
@@ -1636,9 +1636,9 @@ fn calibration_routes() -> ApiRouter<AppState> {
                     .summary("Get the calibration status")
                     .description(
                         "Returns the most recent calibration status for the channel \
-                         (in_progress / completed / failed). 404 if no diagnosis has \
-                         ever been observed. Intended for UI polling at ~1 Hz while \
-                         a diagnosis is in flight.",
+                         (not_started / in_progress / completed / failed), not_started if \
+                         no diagnosis has ever been observed. Intended for UI polling at \
+                         ~1 Hz while a diagnosis is in flight.",
                     )
                     .tag("calibration")
                     .security_requirement("CookieAuth")
@@ -1954,8 +1954,9 @@ fn sse_routes() -> ApiRouter<AppState> {
                         "Subscribes to every event stream on one connection. Optional \
                          `events` query parameter narrows the subscription to a \
                          comma-separated subset of: status, health, logs, modes, alerts, \
-                         notifications, system. Prefer this over the per-stream endpoints: \
-                         browsers cap concurrent connections per origin over HTTP/1.1.",
+                         notifications, system, amd-gpu-overdrive. Prefer this over the \
+                         per-stream endpoints: browsers cap concurrent connections per origin \
+                         over HTTP/1.1.",
                     )
                     .tag("sse")
                     .response::<200, sse::SseStream>()

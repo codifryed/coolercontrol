@@ -619,7 +619,8 @@ pub struct Function {
     pub step_size_min_decreasing: Duty,
 
     /// The maximum step size to apply when decreasing.
-    /// A value of `0` indicates a fixed step size. Use `step_size_minimum_decreasing` to set the step size.
+    /// A value of `0` indicates a fixed step size.
+    /// Use `step_size_min_decreasing` to set the step size.
     #[schemars(range(max = 100))]
     pub step_size_max_decreasing: Duty,
 

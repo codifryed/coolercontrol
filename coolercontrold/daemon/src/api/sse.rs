@@ -178,7 +178,8 @@ fn wire_examples() -> IndexMap<String, ReferenceOr<Example>> {
             "status".to_string(),
             sample(
                 "One poll tick, sent continuously",
-                "event: status\ndata: {\"devices\":[{\"uid\":\"8f2a...\",\"name\":\"nct6798\",\
+                "event: status\ndata: {\"devices\":[{\"type\":\"Hwmon\",\"type_index\":1,\
+                 \"uid\":\"8f2a...\",\
                  \"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\
                  \"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\
                  \"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n",

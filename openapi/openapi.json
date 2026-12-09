@@ -539,7 +539,7 @@
           "device"
         ],
         "summary": "ThinkPad Fan Control",
-        "description": "Enables/Disabled Fan Control for ThinkPads, if acpi driver is present.",
+        "description": "Enables/Disables Fan Control for ThinkPads, if acpi driver is present.",
         "operationId": "setThinkPadFanControl",
         "requestBody": {
           "content": {
@@ -1427,7 +1427,7 @@
           "device"
         ],
         "summary": "Process Device Channel LCD Image",
-        "description": "This takes and image file and processes it for optimal use by the specified device channel. This is useful for a UI Preview and is used internally before applying the image to the device.",
+        "description": "This takes an image file and processes it for optimal use by the specified device channel. This is useful for a UI Preview and is used internally before applying the image to the device.",
         "operationId": "processChannelLcdImage",
         "parameters": [
           {
@@ -1817,7 +1817,7 @@
           "device"
         ],
         "summary": "Device Channel Reset",
-        "description": "Resents the specific device channel settings to not-set/device default.",
+        "description": "Resets the specific device channel settings to not-set/device default.",
         "operationId": "resetChannel",
         "parameters": [
           {
@@ -5980,7 +5980,7 @@
           "calibration"
         ],
         "summary": "Get the calibration status",
-        "description": "Returns the most recent calibration status for the channel (in_progress / completed / failed). 404 if no diagnosis has ever been observed. Intended for UI polling at ~1 Hz while a diagnosis is in flight.",
+        "description": "Returns the most recent calibration status for the channel (not_started / in_progress / completed / failed), not_started if no diagnosis has ever been observed. Intended for UI polling at ~1 Hz while a diagnosis is in flight.",
         "operationId": "getCalibrationStatus",
         "parameters": [
           {
@@ -7382,7 +7382,7 @@
           "sse"
         ],
         "summary": "Server Sent Events",
-        "description": "Subscribes to every event stream on one connection. Optional `events` query parameter narrows the subscription to a comma-separated subset of: status, health, logs, modes, alerts, notifications, system. Prefer this over the per-stream endpoints: browsers cap concurrent connections per origin over HTTP/1.1.",
+        "description": "Subscribes to every event stream on one connection. Optional `events` query parameter narrows the subscription to a comma-separated subset of: status, health, logs, modes, alerts, notifications, system, amd-gpu-overdrive. Prefer this over the per-stream endpoints: browsers cap concurrent connections per origin over HTTP/1.1.",
         "operationId": "streamEvents",
         "parameters": [
           {
@@ -7431,7 +7431,7 @@
                 "examples": {
                   "status": {
                     "summary": "One poll tick, sent continuously",
-                    "value": "event: status\ndata: {\"devices\":[{\"uid\":\"8f2a...\",\"name\":\"nct6798\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
+                    "value": "event: status\ndata: {\"devices\":[{\"type\":\"Hwmon\",\"type_index\":1,\"uid\":\"8f2a...\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
                   },
                   "log": {
                     "summary": "Raw daemon log text, not JSON",
@@ -7499,7 +7499,7 @@
                 "examples": {
                   "status": {
                     "summary": "One poll tick, sent continuously",
-                    "value": "event: status\ndata: {\"devices\":[{\"uid\":\"8f2a...\",\"name\":\"nct6798\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
+                    "value": "event: status\ndata: {\"devices\":[{\"type\":\"Hwmon\",\"type_index\":1,\"uid\":\"8f2a...\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
                   },
                   "log": {
                     "summary": "Raw daemon log text, not JSON",
@@ -7577,7 +7577,7 @@
                 "examples": {
                   "status": {
                     "summary": "One poll tick, sent continuously",
-                    "value": "event: status\ndata: {\"devices\":[{\"uid\":\"8f2a...\",\"name\":\"nct6798\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
+                    "value": "event: status\ndata: {\"devices\":[{\"type\":\"Hwmon\",\"type_index\":1,\"uid\":\"8f2a...\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
                   },
                   "log": {
                     "summary": "Raw daemon log text, not JSON",
@@ -7655,7 +7655,7 @@
                 "examples": {
                   "status": {
                     "summary": "One poll tick, sent continuously",
-                    "value": "event: status\ndata: {\"devices\":[{\"uid\":\"8f2a...\",\"name\":\"nct6798\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
+                    "value": "event: status\ndata: {\"devices\":[{\"type\":\"Hwmon\",\"type_index\":1,\"uid\":\"8f2a...\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
                   },
                   "log": {
                     "summary": "Raw daemon log text, not JSON",
@@ -7733,7 +7733,7 @@
                 "examples": {
                   "status": {
                     "summary": "One poll tick, sent continuously",
-                    "value": "event: status\ndata: {\"devices\":[{\"uid\":\"8f2a...\",\"name\":\"nct6798\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
+                    "value": "event: status\ndata: {\"devices\":[{\"type\":\"Hwmon\",\"type_index\":1,\"uid\":\"8f2a...\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
                   },
                   "log": {
                     "summary": "Raw daemon log text, not JSON",
@@ -7811,7 +7811,7 @@
                 "examples": {
                   "status": {
                     "summary": "One poll tick, sent continuously",
-                    "value": "event: status\ndata: {\"devices\":[{\"uid\":\"8f2a...\",\"name\":\"nct6798\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
+                    "value": "event: status\ndata: {\"devices\":[{\"type\":\"Hwmon\",\"type_index\":1,\"uid\":\"8f2a...\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
                   },
                   "log": {
                     "summary": "Raw daemon log text, not JSON",
@@ -11588,7 +11588,7 @@
             "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]*$"
           },
           "step_size_max_decreasing": {
-            "description": "The maximum step size to apply when decreasing.\n A value of `0` indicates a fixed step size. Use `step_size_minimum_decreasing` to set the step size.",
+            "description": "The maximum step size to apply when decreasing.\n A value of `0` indicates a fixed step size.\n Use `step_size_min_decreasing` to set the step size.",
             "type": "integer",
             "format": "uint8",
             "maximum": 100,
@@ -11703,7 +11703,7 @@
             "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028-\\u202e\\u2066-\\u2069]*$"
           },
           "step_size_max_decreasing": {
-            "description": "The maximum step size to apply when decreasing.\n A value of `0` indicates a fixed step size. Use `step_size_minimum_decreasing` to set the step size.",
+            "description": "The maximum step size to apply when decreasing.\n A value of `0` indicates a fixed step size.\n Use `step_size_min_decreasing` to set the step size.",
             "type": "integer",
             "format": "uint8",
             "maximum": 100,
