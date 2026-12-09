@@ -281,14 +281,6 @@ pub trait DeviceSupport: Debug {
         }
     }
 
-    #[allow(dead_code)]
-    fn add_noise_level(&self, status_map: &StatusMap, refill: &mut StatusRefill<'_>) {
-        let noise_lvl = status_map.get("noise level").and_then(parse_float);
-        if let Some(noise) = noise_lvl {
-            refill.temp("noise", noise);
-        }
-    }
-
     fn refill_channel_statuses(
         &self,
         status_map: &StatusMap,
@@ -832,29 +824,6 @@ mod tests {
             ],
         )];
         assert_temp_status_vector_contents_eq(&device_support, given_expected);
-    }
-
-    #[test]
-    fn add_noise_level() {
-        let device_support = KrakenX3Support::new();
-        let noise_lvl = "33.3".to_string();
-        let given_expected = vec![(
-            HashMap::from([("noise level".to_string(), noise_lvl.clone())]),
-            vec![TempStatus {
-                name: "noise".to_string(),
-                temp: noise_lvl.parse().unwrap(),
-            }],
-        )];
-        for (given, expected) in given_expected {
-            let (_, result_temps) =
-                refilled(|refill| device_support.add_noise_level(&given, refill));
-            assert!(expected
-                .iter()
-                .all(|temp_status| result_temps.contains(temp_status)));
-            assert!(result_temps
-                .iter()
-                .all(|temp_status| expected.contains(temp_status)));
-        }
     }
 
     fn assert_channel_statuses_eq(

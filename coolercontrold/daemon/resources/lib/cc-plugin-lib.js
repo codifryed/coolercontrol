@@ -129,7 +129,7 @@ const loadParentStyles = () => {
 
 /* A convenience function for simulating a cached synchronous Plugin Config request */
 const getPluginConfig = async (force = false) => {
-    if (_pluginConfig.length > 0 && !force) return _pluginConfig
+    if (Object.keys(_pluginConfig).length > 0 && !force) return _pluginConfig
     _increaseMessageCount()
     window.parent.postMessage({ type: 'loadConfig' }, document.location.origin)
     await waitTillAllMessagesReceived()
@@ -245,9 +245,8 @@ const getDevices = async (force = false) => {
     return _devices
 }
 
-/* A convenience function for simulating a cached synchronous Status request */
-const getStatus = async (force = false) => {
-    if (_status.length > 0 && !force) return _status
+/* Status changes every poll, so it is always requested fresh. */
+const getStatus = async () => {
     _increaseMessageCount()
     window.parent.postMessage({ type: 'status' }, document.location.origin)
     await waitTillAllMessagesReceived()

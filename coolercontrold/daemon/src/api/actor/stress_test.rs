@@ -1086,23 +1086,43 @@ fn validate_device_path(device_path: &str) -> Result<()> {
 
 fn find_mount_point(device_path: &str) -> Option<String> {
     let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
+    find_mount_point_in(&mounts, device_path)
+}
+
+/// The whole device wins over any of its partitions.
+fn find_mount_point_in(mounts: &str, device_path: &str) -> Option<String> {
+    let mut partition_mount = None;
     for line in mounts.lines() {
         let mut fields = line.split_whitespace();
-        let dev = fields.next()?;
-        let mount = fields.next()?;
+        let (Some(dev), Some(mount)) = (fields.next(), fields.next()) else {
+            continue;
+        };
         if dev == device_path {
             return Some(mount.to_string());
         }
-    }
-    for line in mounts.lines() {
-        let mut fields = line.split_whitespace();
-        let dev = fields.next()?;
-        let mount = fields.next()?;
-        if dev.starts_with(device_path) && dev.len() > device_path.len() {
-            return Some(mount.to_string());
+        if partition_mount.is_none() && is_partition_of(dev, device_path) {
+            partition_mount = Some(mount.to_string());
         }
     }
-    None
+    partition_mount
+}
+
+/// Kernel partition naming: `sda` + `1`, but `nvme0n1` + `p1` because the disk name already
+/// ends in a digit.
+fn is_partition_of(partition_path: &str, device_path: &str) -> bool {
+    let Some(suffix) = partition_path.strip_prefix(device_path) else {
+        return false;
+    };
+    let ends_in_digit = device_path.ends_with(|c: char| c.is_ascii_digit());
+    let digits = if ends_in_digit {
+        let Some(digits) = suffix.strip_prefix('p') else {
+            return false;
+        };
+        digits
+    } else {
+        suffix
+    };
+    digits.is_empty().not() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// stress-ng aims at one device node, so a selected GPU without one cannot be reached
@@ -1860,10 +1880,39 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "gated-tests")]
     fn find_mount_point_parses_proc_mounts() {
-        let result = find_mount_point("/dev/nonexistent_device_xyz");
-        assert!(result.is_none());
+        let mounts = "\
+/dev/sdaa1 /mnt/other ext4 rw 0 0
+/dev/sda2 /mnt/data ext4 rw 0 0
+/dev/nvme0n10p1 /mnt/nvme10 ext4 rw 0 0
+/dev/nvme0n1p2 /mnt/nvme ext4 rw 0 0
+/dev/sdb /mnt/whole ext4 rw 0 0
+/dev/sdb1 /mnt/part ext4 rw 0 0
+";
+        assert_eq!(
+            find_mount_point_in(mounts, "/dev/sda").as_deref(),
+            Some("/mnt/data")
+        );
+        assert_eq!(
+            find_mount_point_in(mounts, "/dev/nvme0n1").as_deref(),
+            Some("/mnt/nvme")
+        );
+        assert_eq!(
+            find_mount_point_in(mounts, "/dev/sdb").as_deref(),
+            Some("/mnt/whole")
+        );
+        assert_eq!(find_mount_point_in(mounts, "/dev/sdc"), None);
+    }
+
+    #[test]
+    fn find_mount_point_ignores_a_longer_device_name() {
+        let mounts = "\
+/dev/sdaa1 /mnt/other ext4 rw 0 0
+/dev/nvme0n10p1 /mnt/nvme10 ext4 rw 0 0
+/dev/sdab /mnt/sdab ext4 rw 0 0
+";
+        assert_eq!(find_mount_point_in(mounts, "/dev/sda"), None);
+        assert_eq!(find_mount_point_in(mounts, "/dev/nvme0n1"), None);
     }
 
     #[test]

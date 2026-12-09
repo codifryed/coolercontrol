@@ -1318,7 +1318,7 @@ impl Config {
                 let clamped_port = value
                     .as_integer()
                     .with_context(|| "port should be an integer value")?
-                    .clamp(80, i64::from(u16::MAX)) as u16;
+                    .clamp(0, i64::from(u16::MAX)) as u16;
                 Some(clamped_port)
             } else {
                 None
@@ -1612,10 +1612,7 @@ impl Config {
         base_settings["allow_unencrypted"] = Item::Value(Value::Boolean(Formatted::new(
             cc_settings.allow_unencrypted,
         )));
-        if let Some(ref header) = cc_settings.protocol_header {
-            base_settings["protocol_header"] =
-                Item::Value(Value::String(Formatted::new(header.clone())));
-        }
+        write_protocol_header(base_settings, cc_settings.protocol_header.as_deref());
         write_trusted_proxies(base_settings, &cc_settings.trusted_proxies);
         base_settings["sensors_auto_detect"] = Item::Value(Value::Boolean(Formatted::new(
             cc_settings.sensors_auto_detect,
@@ -1701,11 +1698,10 @@ impl Config {
                 }
                 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
                 if let Some(value) = device_ext_table.get("delay_millis") {
-                    extensions.delay_millis = (value
+                    extensions.delay_millis = value
                         .as_integer()
                         .with_context(|| "delay_millis should be an integer value")?
-                        as u16)
-                        .min(250);
+                        .clamp(0, 250) as u16;
                 }
                 if let Some(value) = device_ext_table.get("per_thread_freq") {
                     extensions.per_thread_freq = value
@@ -3118,6 +3114,19 @@ fn debug_assert_trimmed_entries(entries: &[String]) {
     }
 }
 
+/// The key is removed when cleared so the old header does not return on the next start.
+fn write_protocol_header(base_settings: &mut Item, protocol_header: Option<&str>) {
+    let Some(header) = protocol_header else {
+        if let Some(table) = base_settings.as_table_mut() {
+            table.remove("protocol_header");
+        }
+        return;
+    };
+    debug_assert!(header.is_empty().not());
+    base_settings["protocol_header"] =
+        Item::Value(Value::String(Formatted::new(header.to_string())));
+}
+
 /// The key is removed when there are none so no stale list remains.
 fn write_trusted_proxies(base_settings: &mut Item, trusted_proxies: &[String]) {
     if trusted_proxies.is_empty() {
@@ -3335,6 +3344,21 @@ mod tests {
             .unwrap();
         assert!(read.extensions.per_thread_freq.not());
         assert_eq!(read.extensions.delay_millis, 20);
+    }
+
+    #[test]
+    fn delay_millis_out_of_range_is_clamped() {
+        for (written, expected) in [(65_536, 250), (-1, 0), (251, 250), (250, 250)] {
+            let config = config_from(&format!(
+                "[settings.{CURRENT_UID}]\nname = \"CPU\"\n\
+                extensions = {{ delay_millis = {written} }}\n"
+            ));
+            let read = config
+                .get_cc_settings_for_device(CURRENT_UID)
+                .unwrap()
+                .unwrap();
+            assert_eq!(read.extensions.delay_millis, expected, "written {written}");
+        }
     }
 
     fn config_from(document: &str) -> Config {
@@ -3692,6 +3716,40 @@ mod tests {
         assert!(config.get_settings().unwrap().trusted_proxies.is_empty());
         assert!(config.document.borrow()["settings"]
             .get("trusted_proxies")
+            .is_none());
+    }
+
+    #[test]
+    fn port_is_read_as_written() {
+        for (written, expected) in [(1, 1), (79, 79), (11_987, 11_987), (65_535, 65_535)] {
+            let settings = config_from(&format!("[settings]\nport = {written}\n"))
+                .get_settings()
+                .unwrap();
+            assert_eq!(settings.port, Some(expected), "written {written}");
+        }
+        for written in [0, -1] {
+            let settings = config_from(&format!("[settings]\nport = {written}\n"))
+                .get_settings()
+                .unwrap();
+            assert_eq!(settings.port, Some(0), "written {written}");
+        }
+    }
+
+    #[test]
+    fn protocol_header_round_trips_and_clears() {
+        let config = config_from("[settings]\n");
+        let mut settings = config.get_settings().unwrap();
+        settings.protocol_header = Some("X-Forwarded-Proto".to_string());
+        config.set_settings(&settings);
+        assert_eq!(
+            config.get_settings().unwrap().protocol_header.as_deref(),
+            Some("X-Forwarded-Proto")
+        );
+        settings.protocol_header = None;
+        config.set_settings(&settings);
+        assert!(config.get_settings().unwrap().protocol_header.is_none());
+        assert!(config.document.borrow()["settings"]
+            .get("protocol_header")
             .is_none());
     }
 

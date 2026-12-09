@@ -5,7 +5,7 @@ use crate::api::actor::AlertHandle;
 use crate::api::CCError;
 use crate::backup::AutoBackups;
 use crate::calibration::{CalibrationAlertGate, DiagnosisRegistry};
-use crate::config_health::{ConfigHealth, StoreFile};
+use crate::config_health::{is_not_found, ConfigHealth, StoreFile};
 use crate::device::UID;
 use crate::events::notifier::{self, NotificationHandle, NotificationIcon};
 use crate::overrides::OverridesController;
@@ -17,7 +17,7 @@ use crate::{cc_fs, rt, AllDevices};
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Local};
 use indexmap::IndexMap;
-use log::{info, trace, warn};
+use log::{error, info, trace, warn};
 use moro_local::Scope;
 use schemars::JsonSchema;
 use serde::de::{self, Visitor};
@@ -26,7 +26,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::Not;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use strum::{Display, EnumString};
@@ -503,6 +503,10 @@ pub struct AlertController {
     logs: RefCell<VecDeque<AlertLog>>,
     logs_dirty: Cell<bool>,
     last_log_flush: Cell<Instant>,
+    logs_file: PathBuf,
+    /// Set when the logs file exists but could not be read: writing would replace history
+    /// that may still be intact.
+    logs_file_unreadable: Cell<bool>,
     /// When startup found the alerts file invalid: no alerts, and no edits.
     config_file: StoreFile,
     /// The daemon started without devices, on an invalid `config.toml`. Every source
@@ -550,6 +554,8 @@ impl AlertController {
             // Set to a past time so the first state change always flushes immediately.
             #[allow(clippy::unchecked_time_subtraction)]
             last_log_flush: Cell::new(Instant::now() - LOG_FLUSH_COOLDOWN),
+            logs_file: paths::alert_logs_file().to_path_buf(),
+            logs_file_unreadable: Cell::new(false),
             config_file: StoreFile::new(config_path, config_health).with_backups(backups),
             devices_absent: config_health.devices_absent(),
         };
@@ -557,7 +563,8 @@ impl AlertController {
             alert_controller.load_data_from_alert_config_file().await?;
         } else {
             warn!("Alerts are off: the Alerts configuration file is invalid.");
-            alert_controller.fill_logs(Self::load_logs_from_data_dir(Vec::new()).await);
+            let logs = alert_controller.load_logs_from_data_dir(Vec::new()).await;
+            alert_controller.fill_logs(logs);
         }
         Ok(alert_controller)
     }
@@ -612,7 +619,8 @@ impl AlertController {
                 alerts_lock.insert(alert.uid.clone(), alert);
             }
         }
-        self.fill_logs(Self::load_logs_from_data_dir(alert_config.logs).await);
+        let logs = self.load_logs_from_data_dir(alert_config.logs).await;
+        self.fill_logs(logs);
         Ok(())
     }
 
@@ -624,20 +632,31 @@ impl AlertController {
 
     /// `legacy_logs` come from the combined config file older versions wrote; they are migrated
     /// when the data-dir file does not exist yet.
-    async fn load_logs_from_data_dir(legacy_logs: Vec<AlertLog>) -> Vec<AlertLog> {
-        let path = paths::alert_logs_file();
-        if path.exists() {
-            let contents = cc_fs::read_txt(path).await.unwrap_or_default();
-            return match serde_json::from_str::<AlertLogsFile>(&contents) {
-                Ok(file) => file.logs,
-                Err(err) => {
-                    warn!(
-                        "Alert logs file {} is unusable, starting with an empty log: {err}",
-                        path.display()
-                    );
-                    Vec::new()
-                }
-            };
+    async fn load_logs_from_data_dir(&self, legacy_logs: Vec<AlertLog>) -> Vec<AlertLog> {
+        let path = self.logs_file.as_path();
+        match cc_fs::read_txt(path).await {
+            Ok(contents) => {
+                return match serde_json::from_str::<AlertLogsFile>(&contents) {
+                    Ok(file) => file.logs,
+                    Err(err) => {
+                        warn!(
+                            "Alert logs file {} is unusable, starting with an empty log: {err}",
+                            path.display()
+                        );
+                        Vec::new()
+                    }
+                };
+            }
+            Err(err) if is_not_found(&err) => {}
+            Err(err) => {
+                error!(
+                    "Alert logs file {} could not be read: {err}. New alert logs are kept in \
+                    memory only until it is moved aside and the daemon restarted.",
+                    path.display()
+                );
+                self.logs_file_unreadable.set(true);
+                return Vec::new();
+            }
         }
         if legacy_logs.is_empty() {
             return Vec::new();
@@ -683,9 +702,12 @@ impl AlertController {
     }
 
     async fn save_alert_logs(&self) -> Result<()> {
+        if self.logs_file_unreadable.get() {
+            return Ok(());
+        }
         let logs: Vec<AlertLog> = self.logs.borrow().iter().cloned().collect();
         let json = serde_json::to_string(&AlertLogsFile { logs })?;
-        cc_fs::write_string_atomic(paths::alert_logs_file(), json)
+        cc_fs::write_string_atomic(&self.logs_file, json)
             .await
             .map_err(|err| anyhow!("Writing Alert Logs File - {err}"))
     }
@@ -911,6 +933,9 @@ impl AlertController {
         if !self.logs_dirty.get() {
             return;
         }
+        if self.logs_file_unreadable.get() {
+            return;
+        }
         let elapsed = self.last_log_flush.get().elapsed();
         if elapsed < LOG_FLUSH_COOLDOWN {
             return;
@@ -919,12 +944,11 @@ impl AlertController {
         self.last_log_flush.set(Instant::now());
         rt::spawn({
             let logs: Vec<AlertLog> = self.logs.borrow().iter().cloned().collect();
+            let logs_file = self.logs_file.clone();
             async move {
                 match serde_json::to_string(&AlertLogsFile { logs }) {
                     Ok(json) => {
-                        if let Err(err) =
-                            cc_fs::write_string_atomic(paths::alert_logs_file(), json).await
-                        {
+                        if let Err(err) = cc_fs::write_string_atomic(&logs_file, json).await {
                             warn!("Failed to flush alert logs to disk: {err}");
                         }
                     }
@@ -2880,6 +2904,70 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe, b'{']);
     }
 
+    fn make_log(uid: &str) -> AlertLog {
+        AlertLog {
+            uid: uid.to_string(),
+            name: format!("Alert-{uid}"),
+            state: AlertState::Active,
+            message: "Over threshold".to_string(),
+            timestamp: Local::now(),
+            silenced: false,
+            resolved: false,
+            kind: AlertLogKind::Triggered,
+            quiet: false,
+        }
+    }
+
+    #[test]
+    fn an_unreadable_alert_logs_file_is_never_overwritten() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let logs_file = dir.path().join("alert-logs.json");
+            std::fs::write(&logs_file, [0xff, 0xfe, b'{']).unwrap();
+            let registry = Rc::new(DiagnosisRegistry::new());
+            let mut controller = make_test_controller(make_test_device(&[], 30.0), &registry);
+            controller.logs_file.clone_from(&logs_file);
+            controller
+                .last_log_flush
+                .set(Instant::now() - LOG_FLUSH_COOLDOWN);
+
+            let logs = controller.load_logs_from_data_dir(Vec::new()).await;
+            controller.fill_logs(logs);
+            assert!(controller.logs_file_unreadable.get());
+            controller.logs.borrow_mut().push_back(make_log("uid-1"));
+            controller.logs_dirty.set(true);
+            controller.flush_logs_if_needed();
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            controller.save_alert_logs().await.unwrap();
+
+            assert_eq!(std::fs::read(&logs_file).unwrap(), [0xff, 0xfe, b'{']);
+            assert_eq!(controller.logs.borrow().len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_missing_alert_logs_file_is_created_on_save() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let logs_file = dir.path().join("alert-logs.json");
+            let registry = Rc::new(DiagnosisRegistry::new());
+            let mut controller = make_test_controller(make_test_device(&[], 30.0), &registry);
+            controller.logs_file.clone_from(&logs_file);
+
+            let logs = controller.load_logs_from_data_dir(Vec::new()).await;
+            controller.fill_logs(logs);
+            assert!(controller.logs_file_unreadable.get().not());
+            controller.logs.borrow_mut().push_back(make_log("uid-1"));
+            controller.save_alert_logs().await.unwrap();
+
+            let saved: AlertLogsFile =
+                serde_json::from_str(&std::fs::read_to_string(&logs_file).unwrap()).unwrap();
+            assert_eq!(saved.logs.len(), 1);
+        });
+    }
+
     #[test]
     fn alerts_are_not_processed_without_devices() {
         cc_fs::test_runtime(async {
@@ -3105,6 +3193,8 @@ mod tests {
             logs: RefCell::new(VecDeque::with_capacity(LOG_BUFFER_SIZE)),
             logs_dirty: Cell::new(false),
             last_log_flush: Cell::new(Instant::now()),
+            logs_file: paths::alert_logs_file().to_path_buf(),
+            logs_file_unreadable: Cell::new(false),
             config_file: StoreFile::new(paths::alert_config_file(), &ConfigHealth::default()),
             devices_absent: false,
         }

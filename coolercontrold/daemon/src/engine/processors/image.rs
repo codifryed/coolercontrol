@@ -85,6 +85,14 @@ fn process_carousel_images_blocking(
         let processed_image_path = create_carousel_lcd_image_path(&content_type, image_hash);
         debug!("New Image Path created: {}", processed_image_path.display());
         if processed_image_path.exists().not() {
+            let too_large_marker_path = too_large_marker_path(&processed_image_path, lcd_info);
+            if too_large_marker_path.exists() {
+                debug!(
+                    "Skipping Image file {}, known too large for LCD",
+                    path.display()
+                );
+                continue;
+            }
             let Some((_, processed_image_data)) = skip_on_panic(|| {
                 cc_image::process_image(
                     &content_type,
@@ -105,6 +113,8 @@ fn process_carousel_images_blocking(
                     path.display(),
                     lcd_info.max_image_size_bytes / 1_000_000 / 2
                 );
+                // Without a cache file every schedule would process it again only to skip it.
+                std::fs::write(&too_large_marker_path, [])?;
                 continue;
             }
             std::fs::write(&processed_image_path, processed_image_data)?;
@@ -202,6 +212,16 @@ fn create_carousel_lcd_image_path(content_type: &Mime, image_hash: String) -> Pa
     }
 }
 
+/// Named by the LCD parameters that decided the size, so another LCD or a changed limit retries.
+fn too_large_marker_path(processed_image_path: &Path, lcd_info: &LcdInfo) -> PathBuf {
+    let mut marker_path = processed_image_path.as_os_str().to_owned();
+    marker_path.push(format!(
+        ".{}x{}.{}.skip",
+        lcd_info.screen_width, lcd_info.screen_height, lcd_info.max_image_size_bytes
+    ));
+    PathBuf::from(marker_path)
+}
+
 /// Names a processed image by its source's contents. Image files are bounded, so they are read
 /// whole to hash.
 fn image_digest(bytes: &[u8]) -> String {
@@ -238,6 +258,53 @@ mod tests {
             image_digest(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    const PNG_1X1: [u8; 70] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64,
+        0x60, 0xf8, 0x5f, 0x0f, 0x00, 0x02, 0x87, 0x01, 0x80, 0xeb, 0x47, 0xba, 0x92, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    fn lcd_info(max_image_size_bytes: u32) -> LcdInfo {
+        LcdInfo {
+            screen_width: 1,
+            screen_height: 1,
+            max_image_size_bytes,
+            gif_supported: false,
+        }
+    }
+
+    #[test]
+    fn a_too_large_carousel_image_is_skipped_only_for_the_same_lcd() {
+        let images_dir = tempfile::tempdir().unwrap();
+        std::fs::write(images_dir.path().join("one.png"), PNG_1X1).unwrap();
+        let images_path = images_dir.path().to_str().unwrap();
+        let processed_image_path =
+            create_carousel_lcd_image_path(&mime::IMAGE_PNG, image_digest(&PNG_1X1));
+        let too_small_lcd = lcd_info(2);
+
+        let too_small = process_carousel_images_blocking(images_path, &too_small_lcd).unwrap();
+        assert!(too_small.is_empty());
+        assert!(too_large_marker_path(&processed_image_path, &too_small_lcd).exists());
+
+        // The image fits this LCD, so only its marker can make it skip.
+        let marked_lcd = lcd_info(u32::MAX - 1);
+        std::fs::write(
+            too_large_marker_path(&processed_image_path, &marked_lcd),
+            [],
+        )
+        .unwrap();
+        let marked = process_carousel_images_blocking(images_path, &marked_lcd).unwrap();
+        assert!(marked.is_empty());
+        assert!(processed_image_path.exists().not());
+
+        let large_enough =
+            process_carousel_images_blocking(images_path, &lcd_info(u32::MAX)).unwrap();
+        assert_eq!(large_enough.len(), 1);
+        assert!(processed_image_path.exists());
     }
 
     #[test]

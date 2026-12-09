@@ -65,7 +65,14 @@ pub fn ensure_test_handle() {
 
 type TaskBuilder = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()>>> + Send + 'static>;
 
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+/// The unit's `TimeoutStopSec` in `packaging/systemd/coolercontrold.service`.
+const SYSTEMD_TIMEOUT_STOP: Duration = Duration::from_secs(10);
+const RUNTIME_SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+/// The join covers the actor drain plus the runtime's own shutdown grace, so it must outlast that
+/// grace, and still end before systemd kills the daemon.
+const JOIN_GRACE: Duration = Duration::from_secs(5);
+const _: () = assert!(JOIN_GRACE.as_secs() > RUNTIME_SHUTDOWN_GRACE.as_secs());
+const _: () = assert!(JOIN_GRACE.as_secs() < SYSTEMD_TIMEOUT_STOP.as_secs());
 
 #[derive(Clone)]
 pub struct SidecarHandle {
@@ -130,15 +137,15 @@ impl Sidecar {
     /// Forces the process down if a wedged hosted task keeps the sidecar from finishing, so a hung
     /// shutdown never blocks past systemd's `TimeoutStopSec`.
     pub fn join(self) {
-        if self.join_within(SHUTDOWN_GRACE).not() {
-            warn!("Sidecar did not shut down within {SHUTDOWN_GRACE:?}; forcing process exit");
+        if self.join_within(JOIN_GRACE).not() {
+            warn!("Sidecar did not shut down within {JOIN_GRACE:?}; forcing process exit");
             // A wedged hosted task means the async runtime can no longer drive the liqctld
             // supervisor's kill path, and `process::exit` runs no destructors (so the child's
             // `kill_on_drop` never fires). Kill the liqctld process group directly first so systemd
             // is never left to reap (and SIGABRT) an orphan. A no-op if it already exited.
             crate::repositories::liquidctl::liqctld_service::force_kill_liqctld();
             log::logger().flush();
-            std::process::exit(0);
+            std::process::exit(1);
         }
     }
 
@@ -187,7 +194,7 @@ fn run(mut task_rx: mpsc::UnboundedReceiver<TaskBuilder>, cancel_token: Cancella
             let _ = handle.await;
         }
     }));
-    runtime.shutdown_timeout(SHUTDOWN_GRACE);
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
 }
 
 #[cfg(all(test, feature = "gated-tests"))]
@@ -212,7 +219,7 @@ mod tests {
         assert_eq!(value, 42);
         cancel.cancel();
         assert!(
-            sidecar.join_within(SHUTDOWN_GRACE),
+            sidecar.join_within(JOIN_GRACE),
             "the sidecar did not finish"
         );
     }
@@ -231,7 +238,7 @@ mod tests {
         assert_eq!(result, 42);
         cancel.cancel();
         assert!(
-            sidecar.join_within(SHUTDOWN_GRACE),
+            sidecar.join_within(JOIN_GRACE),
             "the sidecar did not finish"
         );
     }
@@ -246,7 +253,7 @@ mod tests {
         });
         rx.blocking_recv().expect("actor ran");
         assert!(
-            sidecar.join_within(SHUTDOWN_GRACE),
+            sidecar.join_within(JOIN_GRACE),
             "the sidecar did not finish"
         );
     }

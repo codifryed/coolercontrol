@@ -1261,11 +1261,11 @@ class DeviceExecutor:
                 return False
         return self._device_queues[device_id].empty()
 
-    def shutdown(self) -> None:
+    def shutdown(self, wait: bool = True) -> None:
         for channel in self._device_queues.values():
             channel.put(None)  # our logic to end queue_worker loops
         if self._thread_pool is not None:
-            self._thread_pool.shutdown()
+            self._thread_pool.shutdown(wait=wait)
         self._device_queues.clear()
         with self._lock:
             self._pending_writes.clear()
@@ -1382,8 +1382,21 @@ class DeviceService:
             log.info("No Liquidctl devices detected")
             return []
         except BaseException as e:
-            self.devices.clear()  # in case a single device has an issue and gets hung up
+            self._abandon_failed_connect()
             raise e  # try_connect_to_liquidctl_devices retries on startup
+
+    def _abandon_failed_connect(self) -> None:
+        """The retry builds a new executor, so the old workers would block on their queues
+        forever, and a device left open can refuse the retry's claim of its interface. The old
+        executor is not waited for: a worker hung on the failed connect may never return.
+        """
+        for device_id, lc_device in self.devices.items():
+            try:
+                self._disconnect_device(device_id, lc_device)
+            except BaseException as err:
+                log.debug(f"LC #{device_id} disconnect after a failed connect: {err}")
+        self.devices.clear()
+        self.device_executor.shutdown(wait=False)
 
     def scan_devices(self) -> List[Device]:
         """Perform a fresh device scan without modifying the cached device state.

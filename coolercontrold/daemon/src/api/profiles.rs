@@ -147,6 +147,13 @@ fn validate_graph(profile: &Profile) -> Result<(), CCError> {
                 msg: "A Graph profile temp_max must be from 0 to 200".to_string(),
             });
         }
+        if let (Some(min), Some(max)) = (temp_min, temp_max) {
+            if min >= max {
+                return Err(CCError::UserError {
+                    msg: "A Graph profile temp_min must be below temp_max".to_string(),
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -266,6 +273,27 @@ mod tests {
         assert!(with_bounds(-1.0, 100.0).is_err());
         assert!(with_bounds(101.0, 150.0).is_err());
         assert!(with_bounds(0.0, 201.0).is_err());
+    }
+
+    #[test]
+    fn validate_graph_rejects_an_inverted_axis() {
+        let with_bounds = |min: f64, max: f64| {
+            let mut profile = graph_profile(vec![(20.0, 50)]);
+            if let ProfileKind::Graph {
+                temp_min, temp_max, ..
+            } = &mut profile.kind
+            {
+                *temp_min = Some(min);
+                *temp_max = Some(max);
+            }
+            validate_profile(&profile)
+        };
+        assert!(with_bounds(20.0, 90.0).is_ok());
+        assert!(matches!(
+            with_bounds(90.0, 50.0),
+            Err(CCError::UserError { .. })
+        ));
+        assert!(with_bounds(50.0, 50.0).is_err());
     }
 
     #[test]
