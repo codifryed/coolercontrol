@@ -403,8 +403,6 @@ export default {
                 warning: 'Warning',
                 error: 'Error',
                 info: 'Info',
-                export: 'Export Theme',
-                import: 'Import Theme',
                 copyCode: 'Copy Code',
                 pasteCode: 'Paste Code',
                 themeCodeCopied: 'Theme code copied',
@@ -1058,6 +1056,8 @@ export default {
             backward: 'Backward',
             numberOfColors: 'Number of Colors',
             numberOfColorsTooltip: 'Number of Colors to use for the chosen Lighting Mode.',
+            unsavedChanges: 'There are unsaved changes made to these Lighting Settings.',
+            unsavedChangesHeader: 'Unsaved Changes',
         },
         lcd: {
             saveLcdSettings: 'Save LCD Settings',
@@ -1075,6 +1075,7 @@ export default {
                 'Enter the absolute path to the directory containing images.\nThe directory must contain at least one image file, and they\nmay be static images or gifs. The Carousel will cycle\nthrough them with the selected delay. All files are processed\nupon submission to ensure maximum compatibility.',
             browse: 'Browse',
             browseTooltip: 'Browse for a image directory',
+            selectImagesDirectory: 'Select Images Directory',
             delayInterval: 'Delay Interval',
             delayIntervalTooltip:
                 'Minimum number of seconds of delay between image changes.\nNote that the actual delay may be longer due to the daemon polling rate.',
@@ -1302,6 +1303,7 @@ export default {
             tagName: 'Tag name',
             editTag: 'Edit tag',
             deleteTag: 'Delete tag',
+            nameTaken: 'A tag with this name already exists.',
         },
         wizards: {
             calibration: {
@@ -1417,6 +1419,7 @@ export default {
                 generated: 'Generated {count} profiles.',
                 generateError: 'Could not generate profiles.',
                 applyError: 'Could not create the profiles.',
+                caseFans: 'Case fans',
                 kind: {
                     CpuCooler: 'CPU air cooler',
                     GpuFan: 'GPU fan',

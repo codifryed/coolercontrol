@@ -82,10 +82,6 @@ function changeLanguage(value: string | undefined) {
                 settingsStore.language = value
                 settingsStore.applyLanguage()
 
-                // Kept for the settings page, which recomputes its theme option
-                // labels off this event.
-                window.dispatchEvent(new CustomEvent('language-changed', { detail: value }))
-
                 toast.add({
                     severity: 'success',
                     summary: t('common.success'),

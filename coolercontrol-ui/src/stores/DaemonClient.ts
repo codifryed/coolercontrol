@@ -286,7 +286,7 @@ export default class DaemonClient {
                     },
                 },
             )
-            this.logDaemonResponse(response, 'Login')
+            this.logDaemonResponse(response, 'Session Check')
             return true
         } catch (err: any) {
             this.logError(err)
@@ -312,7 +312,7 @@ export default class DaemonClient {
                     },
                 },
             )
-            this.logDaemonResponse(response, 'Login')
+            this.logDaemonResponse(response, 'Set Password')
             return undefined
         } catch (err: any) {
             this.logError(err)

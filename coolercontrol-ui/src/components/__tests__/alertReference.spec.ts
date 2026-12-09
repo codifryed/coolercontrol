@@ -10,6 +10,7 @@ import {
     metricHasDriverLimits,
     observedRange,
     runReachesWarmup,
+    sourceSelectable,
     thresholdAttributes,
     timeOutside,
 } from '@/components/alertReference.ts'
@@ -207,5 +208,42 @@ describe('runReachesWarmup', () => {
         expect(runReachesWarmup(2, 5, 5)).toBe(false)
         expect(runReachesWarmup(11, 0.5, 5)).toBe(false)
         expect(runReachesWarmup(3, 1, 1)).toBe(true)
+    })
+})
+
+describe('sourceSelectable', () => {
+    const source = (channelName: string, metric: ChannelMetric) => ({
+        deviceUID: 'device',
+        channelName,
+        channelFrontendName: channelName,
+        lineColor: '#000000',
+        value: '0',
+        metric,
+    })
+    const units: Record<string, string> = { fan1: 'rpm', fan2: 'rpm', flow: 'L/h' }
+    const rpmUnit = (candidate: { channelName: string }) => units[candidate.channelName]
+    const fan1 = source('fan1', ChannelMetric.RPM)
+    const fan2 = source('fan2', ChannelMetric.RPM)
+    const flow = source('flow', ChannelMetric.RPM)
+
+    it('takes any source first', () => {
+        expect(sourceSelectable(flow, undefined, rpmUnit)).toBe(true)
+    })
+
+    it('keeps RPM sources to the unit of the first', () => {
+        expect(sourceSelectable(fan2, fan1, rpmUnit)).toBe(true)
+        expect(sourceSelectable(flow, fan1, rpmUnit)).toBe(false)
+        expect(sourceSelectable(fan1, flow, rpmUnit)).toBe(false)
+    })
+
+    it('keeps every source to the metric of the first', () => {
+        expect(sourceSelectable(source('fan1', ChannelMetric.Duty), fan1, rpmUnit)).toBe(false)
+        expect(
+            sourceSelectable(
+                source('t1', ChannelMetric.Temp),
+                source('t2', ChannelMetric.Temp),
+                rpmUnit,
+            ),
+        ).toBe(true)
     })
 })

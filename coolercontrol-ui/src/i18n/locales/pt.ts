@@ -410,8 +410,6 @@ export default {
                 warning: 'Aviso',
                 error: 'Erro',
                 info: 'Informação',
-                export: 'Exportar Tema',
-                import: 'Importar Tema',
                 copyCode: 'Copiar Código',
                 pasteCode: 'Colar Código',
                 themeCodeCopied: 'Código do tema copiado',
@@ -1075,6 +1073,8 @@ export default {
             numberOfColors: 'Número de Cores',
             numberOfColorsTooltip:
                 'Número de cores a serem usadas para o Modo de Iluminação escolhido.',
+            unsavedChanges: 'As configurações de iluminação têm alterações não salvas.',
+            unsavedChangesHeader: 'Alterações Não Salvas',
         },
         lcd: {
             saveLcdSettings: 'Salvar Configurações do LCD',
@@ -1092,6 +1092,7 @@ export default {
                 'Digite o caminho absoluto para o diretório contendo imagens.\nO diretório deve conter pelo menos um arquivo de imagem,\nque pode ser uma imagem estática ou GIF. O slideshow os percorrerá\ncom base no atraso selecionado. Todos os arquivos são processados\nno momento do envio para garantir máxima compatibilidade.',
             browse: 'Navegar',
             browseTooltip: 'Navegar pelo diretório de imagens',
+            selectImagesDirectory: 'Selecionar diretório de imagens',
             delayInterval: 'Intervalo de Atraso',
             delayIntervalTooltip:
                 'Segundos mínimos entre alterações de imagem.\nObserve que o atraso real pode ser maior devido à taxa de sondagem de backend.',
@@ -1323,6 +1324,7 @@ export default {
             tagName: 'Nome da tag',
             editTag: 'Editar tag',
             deleteTag: 'Excluir tag',
+            nameTaken: 'Já existe uma tag com este nome.',
         },
         wizards: {
             calibration: {
@@ -1440,6 +1442,7 @@ export default {
                 generated: '{count} perfis gerados.',
                 generateError: 'Não foi possível gerar os perfis.',
                 applyError: 'Não foi possível criar os perfis.',
+                caseFans: 'Ventiladores do gabinete',
                 kind: {
                     CpuCooler: 'Cooler de ar da CPU',
                     GpuFan: 'Ventilador da GPU',

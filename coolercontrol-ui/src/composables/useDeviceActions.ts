@@ -34,7 +34,6 @@ export function useDeviceActions() {
 
     const saveAndRestart = async (ccSetting: CoolerControlDeviceSettingsDTO): Promise<boolean> => {
         const result = await deviceStore.daemonClient.saveCCDeviceSettings(ccSetting.uid, ccSetting)
-        await deviceStore.sleep(50)
         if (result === true) {
             toast.add({
                 severity: 'success',

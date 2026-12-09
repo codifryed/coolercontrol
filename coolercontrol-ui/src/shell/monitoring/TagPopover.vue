@@ -66,6 +66,8 @@ const editingTagName: Ref<string | null> = ref(null)
 const editName: Ref<string> = ref('')
 const editColor: Ref<string> = ref('')
 const editNameInput = ref()
+const editNameTaken: Ref<boolean> = ref(false)
+watch(editName, () => (editNameTaken.value = false))
 
 const assignedTags = computed(() =>
     settingsStore.getChannelTags(props.deviceUID, props.channelName),
@@ -81,11 +83,11 @@ const toggleTag = (tagName: string): void => {
 
 const newTagValid = computed(
     () =>
-        newTagName.value.trim().length > 0 && newTagName.value.trim().length < MAX_TAG_NAME_LENGTH,
+        newTagName.value.trim().length > 0 && newTagName.value.trim().length <= MAX_TAG_NAME_LENGTH,
 )
 const createAndAssign = (): void => {
+    if (!newTagValid.value) return
     const name = newTagName.value.trim()
-    if (name.length === 0) return
     if (!settingsStore.tags.has(name)) {
         settingsStore.createTag(name, newTagColor.value)
     }
@@ -113,6 +115,10 @@ const saveEdit = (): void => {
     const newName = editName.value.trim()
     if (newName.length === 0) {
         cancelEdit()
+        return
+    }
+    if (newName !== oldName && settingsStore.tags.has(newName)) {
+        editNameTaken.value = true
         return
     }
     settingsStore.updateTagColor(oldName, editColor.value)
@@ -171,23 +177,29 @@ const inputClasses =
                     <div v-for="entry in tagList" :key="entry.name">
                         <div
                             v-if="editingTagName === entry.name"
-                            class="flex items-center gap-2 rounded-lg bg-bg-one p-1.5"
+                            class="rounded-lg bg-bg-one p-1.5"
                         >
-                            <CCColorPicker
-                                v-model="editColor"
-                                color-format="hex"
-                                :default-color="editColor"
-                                :size="1.5"
-                            />
-                            <input
-                                ref="editNameInput"
-                                v-model="editName"
-                                :maxlength="MAX_TAG_NAME_LENGTH"
-                                :class="inputClasses"
-                                @keydown.enter.prevent="saveEdit"
-                                @keydown.escape.prevent="cancelEdit"
-                                @blur="saveEdit"
-                            />
+                            <div class="flex items-center gap-2">
+                                <CCColorPicker
+                                    v-model="editColor"
+                                    color-format="hex"
+                                    :default-color="editColor"
+                                    :size="1.5"
+                                />
+                                <input
+                                    ref="editNameInput"
+                                    v-model="editName"
+                                    :maxlength="MAX_TAG_NAME_LENGTH"
+                                    :class="inputClasses"
+                                    :aria-invalid="editNameTaken"
+                                    @keydown.enter.prevent="saveEdit"
+                                    @keydown.escape.prevent="cancelEdit"
+                                    @blur="saveEdit"
+                                />
+                            </div>
+                            <div v-if="editNameTaken" class="px-1 pt-1 text-xs text-error">
+                                {{ t('components.menuTagAssign.nameTaken') }}
+                            </div>
                         </div>
                         <div
                             v-else

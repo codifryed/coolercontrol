@@ -1684,15 +1684,31 @@ void MainWindow::watchDaemonEvents() const {
   });
 }
 
+// Only the token after the stamp is the level: a message may quote ERROR or WARN at any level.
 void MainWindow::handleLogEvent(const QString& log) const {
-  if (const auto logContainsErrors = log.contains("ERROR");
-      logContainsErrors && !m_daemonHasErrors) {
+  static const QRegularExpression issueLevel(QStringLiteral(R"(^\[\S+ (ERROR|WARN)\b)"),
+                                             QRegularExpression::MultilineOption);
+  auto logHasErrors = false;
+  auto logHasWarnings = false;
+  for (auto matches = issueLevel.globalMatch(log); matches.hasNext();) {
+    if (matches.next().capturedView(1) == QLatin1String("ERROR")) {
+      logHasErrors = true;
+    } else {
+      logHasWarnings = true;
+    }
+  }
+  auto badgeChanged = false;
+  if (logHasErrors && !m_daemonHasErrors) {
     m_daemonHasErrors = true;
+    badgeChanged = true;
     notifyDaemonErrors();
   }
-  if (const auto logContainsWarnings = log.contains("WARN");
-      logContainsWarnings && !m_daemonHasWarnings) {
+  if (logHasWarnings && !m_daemonHasWarnings) {
     m_daemonHasWarnings = true;
+    badgeChanged = true;
+  }
+  if (badgeChanged) {
+    applyTrayIconNotificationBadge();
   }
 }
 

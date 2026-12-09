@@ -238,12 +238,12 @@ const checkForUnsavedChanges = (): boolean | Promise<boolean> => {
     }
     return new Promise<boolean>((resolve) => {
         confirm.require({
-            message: 'There are unsaved changes made to these Lighting Settings.',
-            header: 'Unsaved Changes',
+            message: t('views.lighting.unsavedChanges'),
+            header: t('views.lighting.unsavedChangesHeader'),
             icon: mdiAlertOutline,
             defaultFocus: 'accept',
-            rejectLabel: 'Stay',
-            acceptLabel: 'Discard',
+            rejectLabel: t('common.stay'),
+            acceptLabel: t('common.discard'),
             accept: () => {
                 contextIsDirty.value = false
                 resolve(true)
@@ -260,9 +260,12 @@ onMounted(() => {
     watch(selectedMode, () => {
         nextTick(addScrollEventListeners)
     })
-    watch([selectedMode, selectedSpeed, selectedBackwardEnabled, selectedNumberOfColors], () => {
-        contextIsDirty.value = true
-    })
+    watch(
+        [selectedMode, selectedSpeed, selectedBackwardEnabled, selectedNumberOfColors, ...colorsUI],
+        () => {
+            contextIsDirty.value = true
+        },
+    )
 })
 </script>
 

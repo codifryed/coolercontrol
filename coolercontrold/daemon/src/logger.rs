@@ -16,11 +16,12 @@ use nix::NixPath;
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::io::Write as _;
 use std::ops::Not;
 use std::path::PathBuf;
-use std::str::{from_utf8_unchecked, FromStr};
+use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::ThreadId;
 use std::time::Duration;
@@ -40,7 +41,7 @@ const LOG_TRUNCATION_MARKER: &str = " ...[truncated]\n";
 // Broadcast slots for SSE subscribers. Bursts coalesce into single events, so this rarely
 // fills; a lagged subscriber skips missed lines (recent history stays at GET /logs).
 const NEW_LOG_CHANNEL_CAP: usize = 16;
-// Bounded buffer between the synchronous `Write` impl (called from arbitrary threads) and the
+// Bounded buffer between the synchronous `push` (called from arbitrary threads) and the
 // log-buffer actor. Sized so bursts rarely overflow; on overflow a UI-buffer line is dropped.
 const LOG_MSG_CHANNEL_CAP: usize = 64;
 const _: () = assert!(LOG_TRUNCATION_MARKER.len() < LOG_ENTRY_MAX_BYTES);
@@ -282,7 +283,10 @@ struct CCLogger {
     max_level: LevelFilter,
     log_filter: Logger,
     sink: SinkFeed,
-    buf_logger: Box<dyn Log>,
+    /// A formatter apart from the sink keeps stderr colour codes out of the UI buffer. Records at
+    /// INFO and above are rare, so formatting them twice costs little.
+    ui_format: Logger,
+    log_buf_handle: LogBufHandle,
 }
 
 impl CCLogger {
@@ -311,19 +315,18 @@ impl CCLogger {
             )
         };
         let log_buf_handle = LogBufHandle::new(run_token).with_level_info(level_info);
-        let buf_logger = Box::new(
-            env_logger::Builder::new()
-                .filter_level(max_level)
-                .format_timestamp(Some(timestamp_precision))
-                .target(env_logger::Target::Pipe(Box::new(log_buf_handle.clone())))
-                .build(),
-        );
+        let ui_format = env_logger::Builder::new()
+            .filter_level(max_level)
+            .format_timestamp(Some(timestamp_precision))
+            .target(env_logger::Target::Pipe(Box::new(UiLineWriter)))
+            .build();
         Ok((
             Self {
                 max_level,
                 log_filter,
                 sink,
-                buf_logger,
+                ui_format,
+                log_buf_handle: log_buf_handle.clone(),
             },
             log_buf_handle,
         ))
@@ -387,7 +390,13 @@ impl Log for CCLogger {
         if self.log_filter.matches(record) {
             self.sink.log(record);
             if is_ui_buffered(record.level()) {
-                self.buf_logger.log(record);
+                self.ui_format.log(record);
+                let line = UI_LINE
+                    .try_with(|line| std::mem::take(&mut *line.borrow_mut()))
+                    .unwrap_or_default();
+                if line.is_empty().not() {
+                    self.log_buf_handle.push(record.level(), line);
+                }
             }
         }
     }
@@ -555,6 +564,25 @@ impl std::io::Write for LineBuf {
     }
 }
 
+thread_local! {
+    /// Per thread, so no lock is held while `ui_format` formats a record.
+    static UI_LINE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+struct UiLineWriter;
+
+impl std::io::Write for UiLineWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // During thread teardown the line is lost; the journal or stderr sink still has it.
+        let _ = UI_LINE.try_with(|line| line.borrow_mut().extend_from_slice(buf));
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// The colour choice `env_logger` makes for its own stderr target, which a pipe target skips.
 fn stderr_write_style() -> WriteStyle {
     anstream::AutoStream::choice(&std::io::stderr()).into()
@@ -568,7 +596,25 @@ fn is_ui_buffered(level: Level) -> bool {
 
 pub struct CCLog {
     pub timestamp: DateTime<Local>,
+    pub level: Level,
     pub message: String,
+}
+
+/// By level, not text: a message may quote the words WARN or ERROR at any level.
+fn count_issues(logs: &VecDeque<CCLog>, since: DateTime<Local>) -> (usize, usize) {
+    let mut warnings = 0;
+    let mut errors = 0;
+    for cc_log in logs {
+        if since < cc_log.timestamp {
+            match cc_log.level {
+                Level::Warn => warnings += 1,
+                Level::Error => errors += 1,
+                Level::Info | Level::Debug | Level::Trace => {}
+            }
+        }
+    }
+    debug_assert!(warnings + errors <= logs.len());
+    (warnings, errors)
 }
 
 struct LogBufferActor {
@@ -587,6 +633,7 @@ enum CCLogBufferMessage {
         respond_to: oneshot::Sender<(usize, usize)>,
     },
     Log {
+        level: Level,
         log: String,
     },
     AcknowledgeIssues {
@@ -638,29 +685,14 @@ impl LogBufferActor {
                 }
                 let _ = respond_to.send(all_logs);
             }
-            CCLogBufferMessage::Log { log } => {
+            CCLogBufferMessage::Log { level, log } => {
                 let log = truncate_entry(log);
                 pending_broadcast.push_str(&log);
-                self.push_entry(log);
+                self.push_entry(level, log);
             }
             CCLogBufferMessage::WarningsErrors { respond_to } => {
-                let warnings = self
-                    .buf
-                    .iter()
-                    .filter(|cc_log| {
-                        self.acknowledge_issues_timestamp < cc_log.timestamp
-                            && cc_log.message.contains("WARN")
-                    })
-                    .count();
-                let errors = self
-                    .buf
-                    .iter()
-                    .filter(|cc_log| {
-                        self.acknowledge_issues_timestamp < cc_log.timestamp
-                            && cc_log.message.contains("ERROR")
-                    })
-                    .count();
-                let _ = respond_to.send((warnings, errors));
+                let issues = count_issues(&self.buf, self.acknowledge_issues_timestamp);
+                let _ = respond_to.send(issues);
             }
             CCLogBufferMessage::AcknowledgeIssues { respond_to } => {
                 self.acknowledge_issues_timestamp = Local::now();
@@ -669,11 +701,12 @@ impl LogBufferActor {
         }
     }
 
-    fn push_entry(&mut self, message: String) {
+    fn push_entry(&mut self, level: Level, message: String) {
         assert!(message.len() <= LOG_ENTRY_MAX_BYTES);
         self.buf_bytes += message.len();
         self.buf.push_back(CCLog {
             timestamp: Local::now(),
+            level,
             message,
         });
         // Terminates: each iteration pops one entry, and an empty buffer is under budget.
@@ -742,9 +775,25 @@ impl LogBufHandle {
         self.level_info
     }
 
-    #[allow(dead_code)]
-    pub async fn log(&self, log: String) {
-        let _ = self.msg_sender.send(CCLogBufferMessage::Log { log }).await;
+    /// Called synchronously from arbitrary threads (e.g. library logging on their own threads),
+    /// so it cannot await and cannot assume a runtime is entered. On a full channel the line is
+    /// dropped: this only feeds the UI log ring, while the journal/stderr sink records every line.
+    pub fn push(&self, level: Level, line: Vec<u8>) {
+        debug_assert!(is_ui_buffered(level));
+        debug_assert!(line.is_empty().not());
+        let log = String::from_utf8(line)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
+        let _ = self
+            .msg_sender
+            .try_send(CCLogBufferMessage::Log { level, log });
+    }
+
+    #[cfg(test)]
+    pub async fn log(&self, level: Level, log: String) {
+        let _ = self
+            .msg_sender
+            .send(CCLogBufferMessage::Log { level, log })
+            .await;
     }
 
     pub async fn get_logs(&self) -> String {
@@ -784,24 +833,6 @@ async fn run_log_buf_actor(mut log_buf_actor: LogBufferActor, cancel_token: Canc
         }
     }
     trace!("LogBuffer is shutting down");
-}
-
-impl std::io::Write for LogBufHandle {
-    #[inline]
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let log = unsafe { from_utf8_unchecked(buf).to_owned() };
-        // Called synchronously from arbitrary threads (e.g. library logging on their own threads),
-        // so we cannot await and cannot assume a runtime is entered. `try_send` is non-blocking and
-        // thread-safe. On a full channel the line is dropped: this only feeds the UI log ring, while
-        // the journal/stderr sink still records every line.
-        let _ = self.msg_sender.try_send(CCLogBufferMessage::Log { log });
-        Ok(buf.len())
-    }
-
-    #[inline]
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 /// Test-only: sets the process-wide max log level and restores the previous one on drop, so a
@@ -847,7 +878,6 @@ impl LogBufHandle {
 mod tests {
     use super::*;
     use serial_test::serial;
-    use std::io::Write;
 
     #[test]
     #[serial]
@@ -872,21 +902,21 @@ mod tests {
     // The actor drains the bounded channel FIFO, so the logged line is processed before the
     // later `GetLogs` request resolves.
     #[test]
-    fn write_delivers_line_to_buffer_actor() {
+    fn push_delivers_line_to_buffer_actor() {
         crate::rt::test_runtime(async {
-            let mut handle = LogBufHandle::new(CancellationToken::new());
-            handle.write_all(b"hello buffer\n").unwrap();
+            let handle = LogBufHandle::new(CancellationToken::new());
+            handle.push(Level::Info, b"hello buffer\n".to_vec());
             let logs = handle.get_logs().await;
             assert!(logs.contains("hello buffer"), "logs were: {logs:?}");
         });
     }
 
     #[test]
-    fn write_does_not_block_or_panic_when_channel_full() {
+    fn push_does_not_block_or_panic_when_channel_full() {
         crate::rt::test_runtime(async {
-            let mut handle = LogBufHandle::new(CancellationToken::new());
+            let handle = LogBufHandle::new(CancellationToken::new());
             for _ in 0..(LOG_MSG_CHANNEL_CAP * 4) {
-                handle.write_all(b"overflow\n").unwrap();
+                handle.push(Level::Info, b"overflow\n".to_vec());
             }
         });
     }
@@ -916,7 +946,7 @@ mod tests {
             let entry_count = 200; // ~7 KB * 200 = ~1.4 MB, past the 1 MB budget
             for i in 0..entry_count {
                 let line = format!("{i:04} {}\n", "z".repeat(7 * 1024));
-                handle.log(line).await;
+                handle.log(Level::Info, line).await;
             }
             let logs = handle.get_logs().await;
             assert!(logs.len() <= LOG_BUFFER_MAX_BYTES);
@@ -931,7 +961,7 @@ mod tests {
             let handle = LogBufHandle::new(CancellationToken::new());
             let entry_count = LOG_BUFFER_LINE_SIZE + 100;
             for i in 0..entry_count {
-                handle.log(format!("entry {i}\n")).await;
+                handle.log(Level::Info, format!("entry {i}\n")).await;
             }
             let logs = handle.get_logs().await;
             assert_eq!(logs.lines().count(), LOG_BUFFER_LINE_SIZE);
@@ -945,11 +975,11 @@ mod tests {
     #[test]
     fn burst_broadcasts_as_single_coalesced_event() {
         crate::rt::test_runtime(async {
-            let mut handle = LogBufHandle::new(CancellationToken::new());
+            let handle = LogBufHandle::new(CancellationToken::new());
             let mut rx = handle.broadcaster().subscribe();
             let line_count = 10;
             for i in 0..line_count {
-                handle.write_all(format!("burst {i}\n").as_bytes()).unwrap();
+                handle.push(Level::Info, format!("burst {i}\n").into_bytes());
             }
             let event = rx.recv().await.unwrap();
             assert_eq!(event.lines().count(), line_count);
@@ -1034,6 +1064,38 @@ mod tests {
             assert!(logs.contains("info line"), "logs were: {logs:?}");
             assert!(logs.contains("debug line").not(), "logs were: {logs:?}");
             assert_eq!(handle.level_info(), level_info);
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn ui_buffer_counts_issues_by_record_level() {
+        crate::rt::test_runtime(async {
+            let level_info = LogLevelInfo {
+                level: LevelFilter::Info,
+                source: LogLevelSource::Settings,
+                journal: false,
+            };
+            let (mut cc_logger, handle) =
+                CCLogger::new(level_info, None, VERSION, CancellationToken::new()).unwrap();
+            cc_logger.sink = SinkFeed::Journal(
+                LogWriter::start("nowhere", drop::<QueuedRecord>, QueuedRecord::of).unwrap(),
+            );
+            cc_logger.log(
+                &Record::builder()
+                    .level(Level::Warn)
+                    .target("coolercontrold")
+                    .args(format_args!("hook printed ERROR"))
+                    .build(),
+            );
+            cc_logger.log(
+                &Record::builder()
+                    .level(Level::Info)
+                    .target("coolercontrold")
+                    .args(format_args!("device WARN-1 found"))
+                    .build(),
+            );
+            assert_eq!(handle.warning_errors().await, (1, 0));
         });
     }
 
@@ -1214,6 +1276,39 @@ mod tests {
         assert!(first.ends_with("first report\n"), "{first:?}");
         assert!(second.ends_with("second report\n"), "{second:?}");
         assert!(second.contains("first").not(), "{second:?}");
+    }
+
+    #[test]
+    fn count_issues_by_level_not_text() {
+        let acknowledged = Local::now();
+        let before = acknowledged - chrono::Duration::seconds(1);
+        let after = acknowledged + chrono::Duration::seconds(1);
+        let entry = |timestamp, level, message: &str| CCLog {
+            timestamp,
+            level,
+            message: message.to_owned(),
+        };
+        let logs = VecDeque::from([
+            entry(before, Level::Warn, "WARN acknowledged\n"),
+            entry(before, Level::Error, "ERROR acknowledged\n"),
+            entry(after, Level::Info, "INFO read ERROR register\n"),
+            entry(after, Level::Info, "INFO device WARN-1 found\n"),
+            entry(
+                after,
+                Level::Warn,
+                "WARN overdrive: ==> ERROR: mkinitcpio failed\n",
+            ),
+        ]);
+
+        assert_eq!(count_issues(&logs, acknowledged), (1, 0));
+
+        let mut logs = logs;
+        logs.push_back(entry(after, Level::Error, "ERROR write failed\n"));
+        assert_eq!(count_issues(&logs, acknowledged), (1, 1));
+        assert_eq!(
+            count_issues(&logs, before - chrono::Duration::seconds(1)),
+            (2, 2)
+        );
     }
 
     #[test]

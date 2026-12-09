@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ConfigProblem, ConfigProblemClass } from '@/models/HealthCheck.ts'
+import { shellWord } from '@/shell/backups.ts'
 
 export const CONFIG_FILES_DOCS_URL = 'https://docs.coolercontrol.org/daemon/config-files.html'
 
@@ -32,7 +33,7 @@ export function hasBlockingProblem(problems: Array<ConfigProblem>, name: string)
 
 export function fixCommands(problems: Array<ConfigProblem>): Array<FixStep> {
     const moveAside = blockingProblems(problems).map(
-        (problem) => `sudo mv ${problem.path} ${problem.path}.bad`,
+        (problem) => `sudo mv ${shellWord(problem.path)} ${shellWord(`${problem.path}.bad`)}`,
     )
     const steps: Array<FixStep> = [
         { labelKey: 'views.configHealth.fixRepair', commands: ['sudo coolercontrold check'] },

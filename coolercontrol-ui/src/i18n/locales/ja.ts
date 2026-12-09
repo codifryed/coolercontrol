@@ -407,8 +407,6 @@ export default {
                 warning: '警告',
                 error: 'エラー',
                 info: '情報',
-                export: 'テーマをエクスポート',
-                import: 'テーマをインポート',
                 copyCode: 'コードをコピー',
                 pasteCode: 'コードを貼り付け',
                 themeCodeCopied: 'テーマコードをコピーしました',
@@ -1066,6 +1064,8 @@ export default {
             backward: '後方',
             numberOfColors: '色数',
             numberOfColorsTooltip: '選択した照明モードに使用する色の数。',
+            unsavedChanges: 'これらの照明設定に未保存の変更があります。',
+            unsavedChangesHeader: '未保存の変更',
         },
         lcd: {
             saveLcdSettings: 'LCD設定を保存',
@@ -1083,6 +1083,7 @@ export default {
                 '画像を含むディレクトリへの絶対パスを入力してください。\nディレクトリには少なくとも1つの画像ファイルが含まれている必要があり、\n静的画像またはGIFである可能性があります。カルーセルは\n選択した遅延でそれらを循環表示します。すべてのファイルは\n最大の互換性を確保するために提出時に処理されます。',
             browse: 'ブラウズ',
             browseTooltip: '画像ディレクトリを参照',
+            selectImagesDirectory: '画像ディレクトリを選択',
             delayInterval: '遅延間隔',
             delayIntervalTooltip:
                 '画像変更間の最小秒数の遅延。\n実際の遅延はデーモンのポーリングレートによってさらに長くなる場合があることに注意してください。',
@@ -1311,6 +1312,7 @@ export default {
             tagName: 'タグ名',
             editTag: 'タグを編集',
             deleteTag: 'タグを削除',
+            nameTaken: 'この名前のタグはすでに存在します。',
         },
         wizards: {
             calibration: {
@@ -1427,6 +1429,7 @@ export default {
                 generated: '{count} 個のプロファイルを生成しました。',
                 generateError: 'プロファイルを生成できませんでした。',
                 applyError: 'プロファイルを作成できませんでした。',
+                caseFans: 'ケースファン',
                 kind: {
                     CpuCooler: 'CPU空冷クーラー',
                     GpuFan: 'GPUファン',

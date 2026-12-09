@@ -4,9 +4,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
     appendLogChunk,
+    chunkIssueLevel,
+    filterLogLines,
     highlightLogLine,
     localizeLogStamp,
     LOG_LINE_CAP,
+    logLineLevel,
     toLogLines,
 } from '../logLines.ts'
 
@@ -77,14 +80,76 @@ describe('localizeLogStamp', () => {
 })
 
 describe('highlightLogLine', () => {
-    it('escapes html and wraps log levels', () => {
-        const html = highlightLogLine('WARN <bad> & done')
-        expect(html).toBe('<span class="text-warning">WARN</span> &lt;bad&gt; &amp; done')
+    it('escapes html and wraps the log level', () => {
+        const html = highlightLogLine('[2026-11-08T17:21:40Z WARN  x] <bad> & done')
+        expect(html).toBe(
+            '[2026-11-08T17:21:40Z <span class="text-warning">WARN</span>  x] &lt;bad&gt; &amp; done',
+        )
     })
 
-    it('escapes before highlighting so injected spans stay inert', () => {
-        const html = highlightLogLine('<span>ERROR</span>')
-        expect(html).toBe('&lt;span&gt;<span class="text-error">ERROR</span>&lt;/span&gt;')
+    it('escapes injected spans so they stay inert', () => {
+        const html = highlightLogLine('[2026-11-08T17:21:40Z INFO  x] <span>ERROR</span>')
+        expect(html).toBe(
+            '[2026-11-08T17:21:40Z <span class="text-success">INFO</span>  x] ' +
+                '&lt;span&gt;ERROR&lt;/span&gt;',
+        )
+    })
+
+    it('leaves level words in the message alone', () => {
+        expect(highlightLogLine('WARN without a stamp')).toBe('WARN without a stamp')
+        expect(highlightLogLine('[2026-11-08 18:21:40 DEBUG x] read ERROR register')).toBe(
+            '[2026-11-08 18:21:40 <span class="text-info">DEBUG</span> x] read ERROR register',
+        )
+    })
+})
+
+describe('logLineLevel', () => {
+    it('reads the level after a UTC or localized stamp', () => {
+        expect(logLineLevel('[2026-11-08T17:21:40Z ERROR x] m')).toBe('ERROR')
+        expect(logLineLevel('[2026-11-08T17:21:40.123Z WARN  x] m')).toBe('WARN')
+        expect(logLineLevel('[2026-11-08 18:21:40 INFO  x] m')).toBe('INFO')
+        expect(logLineLevel('[2026-11-08 18:21:40.123 TRACE x] m')).toBe('TRACE')
+    })
+
+    it('ignores level words outside the level token', () => {
+        expect(logLineLevel('[2026-11-08 18:21:40 INFO  x] read ERROR register')).toBe('INFO')
+        expect(logLineLevel('    ERROR in a continuation line')).toBeUndefined()
+        expect(logLineLevel('[2026-11-08 18:21:40 INFOS x] m')).toBeUndefined()
+    })
+})
+
+describe('filterLogLines', () => {
+    const lines = toLogLines(
+        [
+            '[2026-11-08T17:21:40Z INFO  x] read ERROR register',
+            '[2026-11-08T17:21:41Z DEBUG x] device WARN-1 found',
+            '[2026-11-08T17:21:42Z WARN  x] overdrive: ==> ERROR: mkinitcpio failed',
+            '[2026-11-08T17:21:43Z ERROR x] write failed',
+        ].join('\n'),
+    )
+    const messages = (filtered: typeof lines) => filtered.map((line) => line.raw.split('] ')[1])
+
+    it('keeps every line for all', () => {
+        expect(filterLogLines(lines, 'all')).toBe(lines)
+    })
+
+    it('matches the level token, not the message text', () => {
+        expect(messages(filterLogLines(lines, 'error'))).toEqual(['write failed'])
+        expect(messages(filterLogLines(lines, 'warn'))).toEqual([
+            'overdrive: ==> ERROR: mkinitcpio failed',
+            'write failed',
+        ])
+    })
+})
+
+describe('chunkIssueLevel', () => {
+    it('reports the highest level token in a chunk', () => {
+        const info = '[2026-11-08T17:21:40Z INFO  x] read ERROR register\n'
+        const warn = '[2026-11-08T17:21:41Z WARN  x] overdrive: ==> ERROR: failed\n'
+        const error = '[2026-11-08T17:21:42Z ERROR x] write failed\n'
+        expect(chunkIssueLevel(info)).toBeUndefined()
+        expect(chunkIssueLevel(info + warn)).toBe('WARN')
+        expect(chunkIssueLevel(warn + error + info)).toBe('ERROR')
     })
 })
 

@@ -402,8 +402,6 @@ export default {
                 warning: 'تحذير',
                 error: 'خطأ',
                 info: 'معلومات',
-                export: 'تصدير السمة',
-                import: 'استيراد السمة',
                 copyCode: 'نسخ الرمز',
                 pasteCode: 'لصق الرمز',
                 themeCodeCopied: 'تم نسخ رمز السمة',
@@ -1048,6 +1046,8 @@ export default {
             backward: 'للخلف',
             numberOfColors: 'عدد الألوان',
             numberOfColorsTooltip: 'عدد الألوان المراد استخدامها لوضع الإضاءة المختار.',
+            unsavedChanges: 'هناك تغييرات غير محفوظة تم إجراؤها على إعدادات الإضاءة هذه.',
+            unsavedChangesHeader: 'تغييرات غير محفوظة',
         },
         lcd: {
             saveLcdSettings: 'حفظ إعدادات شاشة LCD',
@@ -1065,6 +1065,7 @@ export default {
                 'أدخل المسار المطلق إلى الدليل الذي يحتوي على الصور.\nيجب أن يحتوي الدليل على ملف صورة واحد على الأقل، وقد تكون\nصورًا ثابتة أو صور متحركة GIF. سيتنقل معرض الصور\nبينها بالتأخير المحدد. تتم معالجة جميع الملفات\nعند التقديم لضمان أقصى قدر من التوافق.',
             browse: 'تصفح',
             browseTooltip: 'تصفح دليل الصور',
+            selectImagesDirectory: 'اختر دليل الصور',
             delayInterval: 'فترة التأخير',
             delayIntervalTooltip:
                 'الحد الأدنى لعدد ثواني التأخير بين تغييرات الصورة.\nلاحظ أن التأخير الفعلي قد يكون أطول بسبب معدل استطلاع الخدمة.',
@@ -1291,6 +1292,7 @@ export default {
             tagName: 'اسم العلامة',
             editTag: 'تعديل العلامة',
             deleteTag: 'حذف العلامة',
+            nameTaken: 'توجد علامة بهذا الاسم بالفعل.',
         },
         wizards: {
             calibration: {
@@ -1405,6 +1407,7 @@ export default {
                 generated: 'تم إنشاء {count} ملف تعريف.',
                 generateError: 'تعذّر إنشاء الملفات.',
                 applyError: 'تعذّر إنشاء الملفات.',
+                caseFans: 'مراوح الصندوق',
                 kind: {
                     CpuCooler: 'مبرّد هوائي للمعالج',
                     GpuFan: 'مروحة كرت الشاشة',

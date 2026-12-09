@@ -390,8 +390,6 @@ export default {
                 warning: '警告',
                 error: '錯誤',
                 info: '資訊',
-                export: '匯出主題',
-                import: '匯入主題',
                 copyCode: '複製代碼',
                 pasteCode: '貼上代碼',
                 themeCodeCopied: '主題代碼已複製',
@@ -1015,6 +1013,8 @@ export default {
             backward: '反向',
             numberOfColors: '顏色數量',
             numberOfColorsTooltip: '所選燈光模式使用的顏色數量。',
+            unsavedChanges: '燈光設定有未儲存的變更。',
+            unsavedChangesHeader: '未儲存的變更',
         },
         lcd: {
             saveLcdSettings: '儲存LCD設定',
@@ -1032,6 +1032,7 @@ export default {
                 '輸入包含圖片的目錄的絕對路徑。\n目錄必須包含至少一個圖片檔案，\n可以是靜態圖片或GIF。輪播將按照\n所選延遲循環顯示它們。所有檔案在\n提交時都會經過處理以確保最大相容性。',
             browse: '瀏覽',
             browseTooltip: '瀏覽圖片目錄',
+            selectImagesDirectory: '選擇圖片目錄',
             delayInterval: '延遲間隔',
             delayIntervalTooltip:
                 '圖片更換之間的最小秒數。\n請注意，由於背景輪詢速率的原因，實際延遲可能會更長。',
@@ -1251,6 +1252,7 @@ export default {
             tagName: '標籤名稱',
             editTag: '編輯標籤',
             deleteTag: '刪除標籤',
+            nameTaken: '已存在同名標籤。',
         },
         wizards: {
             calibration: {
@@ -1359,6 +1361,7 @@ export default {
                 generated: '已產生 {count} 個設定檔。',
                 generateError: '無法產生設定檔。',
                 applyError: '無法建立設定檔。',
+                caseFans: '機殼風扇',
                 kind: {
                     CpuCooler: 'CPU 風冷散熱器',
                     GpuFan: 'GPU 風扇',

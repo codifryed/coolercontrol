@@ -403,8 +403,6 @@ export default {
                 warning: '경고',
                 error: '오류',
                 info: '정보',
-                export: '테마 내보내기',
-                import: '테마 가져오기',
                 copyCode: '코드 복사',
                 pasteCode: '코드 붙여넣기',
                 themeCodeCopied: '테마 코드가 복사되었습니다',
@@ -1048,6 +1046,8 @@ export default {
             backward: '뒤로',
             numberOfColors: '색상 수',
             numberOfColorsTooltip: '선택한 조명 모드에 사용할 색상 수입니다.',
+            unsavedChanges: '이 조명 설정에는 저장되지 않은 변경 사항이 있습니다.',
+            unsavedChangesHeader: '저장되지 않은 변경 사항',
         },
         lcd: {
             saveLcdSettings: 'LCD 설정 저장',
@@ -1065,6 +1065,7 @@ export default {
                 '이미지 파일이 있는 디렉터리의 절대 경로를 입력하세요.\n디렉터리에는 최소 하나 이상의 이미지 파일이 있어야 하며,\n정적 이미지 또는 GIF 파일일 수 있습니다. 캐러셀은\n선택한 지연 시간 간격으로 이미지를 순환하며 표시합니다.\n모든 파일은 호환성을 최대한 확보하기 위해 제출 즉시 처리됩니다.',
             browse: '찾아보기',
             browseTooltip: '이미지 디렉터리 찾아보기',
+            selectImagesDirectory: '이미지 디렉터리 선택',
             delayInterval: '지연 간격',
             delayIntervalTooltip:
                 '이미지 변경 간 최소 지연 시간(초)입니다.\n데몬 폴링 속도로 인해 실제 지연 시간은 더 길어질 수 있습니다.',
@@ -1294,6 +1295,7 @@ export default {
             tagName: '태그 이름',
             editTag: '태그 편집',
             deleteTag: '태그 삭제',
+            nameTaken: '이 이름의 태그가 이미 있습니다.',
         },
         wizards: {
             calibration: {
@@ -1409,6 +1411,7 @@ export default {
                 generated: '프로필 {count}개를 생성했습니다.',
                 generateError: '프로필을 생성할 수 없습니다.',
                 applyError: '프로필을 만들 수 없습니다.',
+                caseFans: '케이스 팬',
                 kind: {
                     CpuCooler: 'CPU 공랭 쿨러',
                     GpuFan: 'GPU 팬',

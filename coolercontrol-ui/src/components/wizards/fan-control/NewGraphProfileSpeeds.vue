@@ -595,7 +595,7 @@ const setGraphData = () => {
         currentProfile.value.temp_max == null &&
         selectedTempSource!.tempMax < axisXTempMax.value - 5
     ) {
-        const maxTemp = Math.min(selectedTempSource!.tempMax + 5, 100)
+        const maxTemp = Math.min(selectedTempSource!.tempMax + 5, graphTempMaxLimit)
         axisXTempMax.value = maxTemp
         option.xAxis.max = maxTemp
     } else if (
@@ -605,7 +605,7 @@ const setGraphData = () => {
         const maxTemp = Math.min(
             currentProfile.value.speed_profile[currentProfile.value.speed_profile.length - 1][0] +
                 5,
-            100,
+            graphTempMaxLimit,
         )
         axisXTempMax.value = maxTemp
         option.xAxis.max = maxTemp
@@ -615,10 +615,7 @@ const setGraphData = () => {
         axisXTempMax.value = maxTemp
     }
     markAreaData[0] = [{ xAxis: axisXTempMin.value }, { xAxis: selectedTempSource!.tempMin }]
-    markAreaData[1] = [
-        { xAxis: Math.min(selectedTempSource!.tempMax, 100) },
-        { xAxis: axisXTempMax.value },
-    ]
+    markAreaData[1] = [{ xAxis: selectedTempSource!.tempMax }, { xAxis: axisXTempMax.value }]
     setTempSourceTemp()
     // @ts-ignore
     option.series[2].lineStyle.color = selectedTempSource.color
@@ -1432,10 +1429,7 @@ onMounted(async () => {
     })
     watch(axisXTempMax, (newValue: number) => {
         option.xAxis.max = newValue
-        markAreaData[1] = [
-            { xAxis: Math.min(selectedTempSource!.tempMax, 100) },
-            { xAxis: newValue },
-        ]
+        markAreaData[1] = [{ xAxis: selectedTempSource!.tempMax }, { xAxis: newValue }]
         afterPointDragging(data.length - 1, [
             Math.min(selectedTempSource!.tempMax, newValue),
             data[data.length - 1].value[1],

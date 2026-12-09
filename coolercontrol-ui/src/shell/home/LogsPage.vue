@@ -12,7 +12,7 @@ import { useRoute } from 'vue-router'
 import { copyText } from '@/shell/clipboard'
 import { useI18n } from 'vue-i18n'
 import { useDeviceStore } from '@/stores/DeviceStore.ts'
-import type { LogLine } from '@/stores/logLines.ts'
+import { filterLogLines, type LogLevelFilter, type LogLine } from '@/stores/logLines.ts'
 import { DaemonStatus, useDaemonState } from '@/stores/DaemonState.ts'
 import { useToast } from '@/shell/toast'
 import {
@@ -45,7 +45,6 @@ const copyDebugCommand = async (): Promise<void> => {
     })
 }
 
-type LogLevelFilter = 'all' | 'warn' | 'error'
 const filterFromQuery = (): LogLevelFilter =>
     route.query.level === 'warn' || route.query.level === 'error'
         ? (route.query.level as LogLevelFilter)
@@ -62,15 +61,7 @@ const levelOptions = computed(() => [
     { value: 'warn', label: t('layout.shell.homePage.logsWarnings') },
     { value: 'error', label: t('layout.shell.homePage.logsErrors') },
 ])
-const visibleLines = computed(() => {
-    if (levelFilter.value === 'all') return deviceStore.logLines
-    if (levelFilter.value === 'error') {
-        return deviceStore.logLines.filter((line) => line.raw.includes('ERROR'))
-    }
-    return deviceStore.logLines.filter(
-        (line) => line.raw.includes('ERROR') || line.raw.includes('WARN'),
-    )
-})
+const visibleLines = computed(() => filterLogLines(deviceStore.logLines, levelFilter.value))
 
 const logContainer = ref<HTMLElement | null>(null)
 const isUserScrolledUp = ref(false)

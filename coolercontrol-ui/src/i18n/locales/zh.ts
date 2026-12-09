@@ -390,8 +390,6 @@ export default {
                 warning: '警告',
                 error: '错误',
                 info: '信息',
-                export: '导出主题',
-                import: '导入主题',
                 copyCode: '复制代码',
                 pasteCode: '粘贴代码',
                 themeCodeCopied: '主题代码已复制',
@@ -1013,6 +1011,8 @@ export default {
             backward: '反向',
             numberOfColors: '颜色数量',
             numberOfColorsTooltip: '所选灯光模式使用的颜色数量。',
+            unsavedChanges: '灯光设置有未保存的更改。',
+            unsavedChangesHeader: '未保存的更改',
         },
         lcd: {
             saveLcdSettings: '保存LCD设置',
@@ -1030,6 +1030,7 @@ export default {
                 '输入包含图片的目录的绝对路径。\n目录必须包含至少一个图片文件，\n可以是静态图片或GIF。轮播将按照\n所选延迟循环显示它们。所有文件在\n提交时都会经过处理以确保最大兼容性。',
             browse: '浏览',
             browseTooltip: '浏览图片目录',
+            selectImagesDirectory: '选择图片目录',
             delayInterval: '延迟间隔',
             delayIntervalTooltip:
                 '图片更换之间的最小秒数。\n请注意，由于后台轮询速率的原因，实际延迟可能会更长。',
@@ -1248,6 +1249,7 @@ export default {
             tagName: '标签名称',
             editTag: '编辑标签',
             deleteTag: '删除标签',
+            nameTaken: '已存在同名标签。',
         },
         wizards: {
             calibration: {
@@ -1356,6 +1358,7 @@ export default {
                 generated: '已生成 {count} 个配置文件。',
                 generateError: '无法生成配置文件。',
                 applyError: '无法创建配置文件。',
+                caseFans: '机箱风扇',
                 kind: {
                     CpuCooler: 'CPU 风冷散热器',
                     GpuFan: 'GPU 风扇',

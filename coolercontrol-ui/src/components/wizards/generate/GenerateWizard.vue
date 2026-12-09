@@ -239,7 +239,7 @@ const buildOverrideRows = (): void => {
     if (assigned.has(FanKind.CaseIntake) || assigned.has(FanKind.CaseExhaust)) {
         rows.push({
             key: 'case',
-            label: 'Case fans',
+            label: t('components.wizards.generate.caseFans'),
             kinds: [FanKind.CaseIntake, FanKind.CaseExhaust],
             preset: globalPreset.value,
         })
