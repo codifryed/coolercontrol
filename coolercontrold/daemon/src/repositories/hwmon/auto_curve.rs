@@ -143,6 +143,13 @@ fn init_temp_based_curve(base_path: &Path, fan: &mut HwmonChannelInfo) -> Result
             *curr_num_points = point_number;
         }
     }
+    if found_auto_points.not() {
+        warn!(
+            "HWMon Auto Curve temperature-associated: Expected auto points, but found none. {}",
+            base_path.display()
+        );
+        return Ok(());
+    }
     if can_set_temp_point_values.not() {
         warn!(
             "HWMon Auto Curve temperature-associated points do not allow setting temperature values. This is not supported. {}",
@@ -153,13 +160,6 @@ fn init_temp_based_curve(base_path: &Path, fan: &mut HwmonChannelInfo) -> Result
     if can_set_pwm_point_values.not() {
         warn!(
             "HWMon Auto Curve temperature-associated points do not allow setting pwm values. This is not supported. {}",
-            base_path.display()
-        );
-        return Ok(());
-    }
-    if found_auto_points.not() {
-        warn!(
-            "HWMon Auto Curve temperature-associated: Expected auto points, but found none. {}",
             base_path.display()
         );
         return Ok(());
@@ -931,6 +931,31 @@ mod tests {
                 }
                 _ => panic!("Expected Temp auto curve"),
             }
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn init_temp_based_curve_without_points_leaves_curve_none() {
+        cc_fs::test_runtime(async {
+            let ctx = setup();
+            let test_base_path = &ctx.test_base_path;
+            cc_fs::write(
+                test_base_path.join("pwm1_auto_channels_temp"),
+                b"1".to_vec(),
+            )
+            .await
+            .unwrap();
+            let mut fan = HwmonChannelInfo {
+                number: 1,
+                caps: HwmonChannelCapabilities::FAN_WRITABLE,
+                ..Default::default()
+            };
+
+            let res = init_temp_based_curve(test_base_path, &mut fan);
+
+            assert!(res.is_ok());
+            assert!(matches!(fan.auto_curve, AutoCurveInfo::None));
         });
     }
 

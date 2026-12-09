@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use tokio::sync::OnceCell;
 
+use crate::api::CCError;
 use crate::config::Config;
 use crate::device::health::FailsafeRef;
 use crate::device::{
@@ -306,8 +307,6 @@ impl GpuNVidia {
             .get(device_uid)
             .with_context(|| format!("Device UID not found! {device_uid}"))?;
         if self.is_nvml_controlled(nvidia_gpu_info).not() {
-            // `GPUFanControlState` is per GPU, so this takes every fan on it.
-            nvidia_gpu_info.taken_channels.mark_device();
             self.set_nvidia_settings_fan_duty(nvidia_gpu_info, speed_fixed)
                 .await
         } else {
@@ -722,7 +721,7 @@ impl GpuNVidia {
     }
 
     fn convert_milliwatts_to_watts(milli_watts: u32) -> f64 {
-        f64::from(milli_watts / 1_000)
+        f64::from(milli_watts) / 1_000.0
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -1294,6 +1293,9 @@ impl GpuNVidia {
     /// Some systems are sensitive to the display id and only give the proper output for the
     /// correct one, so each is tried in turn.
     /// See: [issue](https://gitlab.com/coolercontrol/coolercontrol/-/issues/104)
+    ///
+    /// The first display that answers wins, by design: GPUs on another X server are left to
+    /// NVML, which needs no display.
     async fn get_nvidia_device_infos(
         &self,
     ) -> Result<HashMap<GpuIndex, (DisplayId, Vec<FanIndex>)>> {
@@ -1502,8 +1504,14 @@ impl GpuNVidia {
         fixed_speed: Duty,
     ) -> Result<()> {
         if self.xauthority_path.borrow().is_none() {
-            return Ok(()); // nvidia-settings won't work
+            return Err(CCError::UserError {
+                msg: "nvidia-settings needs an Xauthority cookie to set NVIDIA fan speeds"
+                    .to_string(),
+            }
+            .into());
         }
+        // `GPUFanControlState` is per GPU, so this takes every fan on it.
+        nvidia_info.taken_channels.mark_device();
         let mut command = format!(
             "nvidia-settings -c :{0} -a \"[gpu:{1}]/GPUFanControlState=1\"",
             nvidia_info.display_id, nvidia_info.gpu_index
@@ -2115,6 +2123,13 @@ mod tests {
     use crate::setting::{CCChannelSettings, CCDeviceSettings};
     use tokio::sync::mpsc;
 
+    #[test]
+    fn convert_milliwatts_keeps_fraction() {
+        assert_eq!(GpuNVidia::convert_milliwatts_to_watts(85_999), 85.999);
+        assert_eq!(GpuNVidia::convert_milliwatts_to_watts(85_000), 85.0);
+        assert_eq!(GpuNVidia::convert_milliwatts_to_watts(999), 0.999);
+    }
+
     fn add_pci_device(pci_devices_path: &Path, slot: &str, vendor: &str, class: &str) {
         let device_path = pci_devices_path.join(slot);
         std::fs::create_dir_all(&device_path).unwrap();
@@ -2376,18 +2391,32 @@ mod tests {
         });
     }
 
-    /// With no NVML worker and no Xauthority, both calls succeed without running the command.
+    /// With no NVML worker and no Xauthority, the reset succeeds without running the command.
     #[test]
-    fn nvidia_settings_takes_and_releases_the_whole_gpu() {
+    fn nvidia_settings_releases_the_whole_gpu() {
         crate::rt::test_runtime(async {
             let (repo, uid, _rx) = repo_with_two_fans(false);
-            assert!(repo.is_channel_taken(&uid, "fan1").not());
+            repo.nvidia_device_infos[&uid].taken_channels.mark_device();
 
-            repo.set_fan_duty(&uid, "fan1", 50).await.unwrap();
-            let fan2_taken = repo.is_channel_taken(&uid, "fan2");
             repo.reset_device(&uid, "fan2").await.unwrap();
 
-            assert!(fan2_taken);
+            assert!(repo.is_channel_taken(&uid, "fan1").not());
+            assert!(repo.is_channel_taken(&uid, "fan2").not());
+        });
+    }
+
+    #[test]
+    fn cli_fan_duty_without_xauthority_is_an_error() {
+        crate::rt::test_runtime(async {
+            let (repo, uid, _rx) = repo_with_two_fans(false);
+            assert!(repo.xauthority_path.borrow().is_none());
+
+            let written = repo.set_fan_duty(&uid, "fan1", 50).await;
+
+            assert!(matches!(
+                written.unwrap_err().downcast_ref::<CCError>(),
+                Some(CCError::UserError { .. })
+            ));
             assert!(repo.is_channel_taken(&uid, "fan1").not());
             assert!(repo.is_channel_taken(&uid, "fan2").not());
         });
@@ -2535,8 +2564,7 @@ mod tests {
 
     /// The handle map is drained into the workers at init, so it is empty for the whole life
     /// of a running daemon. Deciding the control path from it therefore sends every NVML card down
-    /// the `nvidia-settings` branch, which returns `Ok(())` without doing anything when there is no
-    /// xauthority: fan speeds are silently never applied, with nothing in the log to say so.
+    /// the `nvidia-settings` branch, which cannot set a fan speed without an xauthority.
     #[test]
     fn a_gpu_with_a_worker_is_nvml_controlled_though_the_handle_map_is_empty() {
         let mut repo = repo_with_disabled(&[]);

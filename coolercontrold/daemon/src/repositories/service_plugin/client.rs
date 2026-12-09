@@ -32,7 +32,7 @@ use std::future::Future;
 use std::ops::Not;
 use std::rc::Rc;
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio::time::timeout;
 use tonic::metadata::{Ascii, MetadataValue};
 use tonic::{Code, Request, Status};
@@ -240,13 +240,28 @@ impl DeviceServiceClient {
         *self.device_ids.borrow_mut() = device_id_map;
     }
 
-    /// Clones the `Rc<Mutex>`es out of the map first so the `RefCell` borrow is not held across the
-    /// locks.
-    async fn wait_till_all_clients_are_free(&self) {
-        let device_clients: Vec<_> = self.device_clients.borrow().values().cloned().collect();
+    /// Clones the `Rc<Mutex>`es out of the map so the `RefCell` borrow is not held across the
+    /// locks. UID order keeps two service-wide RPCs from each holding a lock the other waits on.
+    fn device_clients_in_lock_order(&self) -> Vec<Rc<Mutex<PluginClient>>> {
+        let device_clients = self.device_clients.borrow();
+        let mut ordered: Vec<_> = device_clients.iter().collect();
+        ordered.sort_unstable_by_key(|(device_uid, _)| *device_uid);
+        ordered
+            .into_iter()
+            .map(|(_, device_client)| Rc::clone(device_client))
+            .collect()
+    }
+
+    /// A service-wide RPC holds every device lock until it returns, so no device RPC overlaps it.
+    async fn lock_all_device_clients(
+        device_clients: &[Rc<Mutex<PluginClient>>],
+    ) -> Vec<MutexGuard<'_, PluginClient>> {
+        let mut device_guards = Vec::with_capacity(device_clients.len());
         for device_client in device_clients {
-            let _ = device_client.lock().await;
+            device_guards.push(device_client.lock().await);
         }
+        debug_assert_eq!(device_guards.len(), device_clients.len());
+        device_guards
     }
 
     fn get_device_client(&self, device_uid: &DeviceUID) -> Result<Rc<Mutex<PluginClient>>> {
@@ -306,7 +321,8 @@ impl DeviceServiceClient {
     /// thread via `map_devices`.
     pub async fn list_devices_raw(&self) -> Result<ListDevicesResponse> {
         self.timed(|| "list devices".to_owned(), async {
-            self.wait_till_all_clients_are_free().await;
+            let device_clients = self.device_clients_in_lock_order();
+            let _device_guards = Self::lock_all_device_clients(&device_clients).await;
             let request = self.request(ListDevicesRequest {});
             let mut service_client = self.service_client.lock().await;
             service_client
@@ -319,8 +335,9 @@ impl DeviceServiceClient {
     }
 
     pub async fn initialize_device(&self, device_uid: &DeviceUID) -> Result<()> {
-        self.timed(|| "initialize devices".to_owned(), async {
-            self.wait_till_all_clients_are_free().await;
+        self.timed(|| format!("initialize device {device_uid}"), async {
+            let device_clients = self.device_clients_in_lock_order();
+            let _device_guards = Self::lock_all_device_clients(&device_clients).await;
             let request = self.request(InitializeDeviceRequest {
                 device_id: self.get_service_device_id(device_uid)?,
             });
@@ -329,14 +346,15 @@ impl DeviceServiceClient {
                 .initialize_device(request)
                 .await
                 .map(|_| ())
-                .map_err(|s| anyhow!("Failed to initialize devices: {s}"))
+                .map_err(|s| anyhow!("Failed to initialize device {device_uid}: {s}"))
         })
         .await
     }
 
     pub async fn shutdown(&self) -> Result<()> {
         let call = async {
-            self.wait_till_all_clients_are_free().await;
+            let device_clients = self.device_clients_in_lock_order();
+            let _device_guards = Self::lock_all_device_clients(&device_clients).await;
             let request = self.request(ShutdownRequest {});
             let mut service_client = self.service_client.lock().await;
             match service_client.shutdown(request).await {
@@ -375,8 +393,12 @@ impl DeviceServiceClient {
                     temp_min: info_res.temp_min.map_or(0, safe_u8_temp),
                     // The defaults `device_info.proto` promises plugins that omit these.
                     temp_max: info_res.temp_max.map_or(100, safe_u8_temp),
-                    profile_max_length: info_res.profile_max_length.map_or(17, safe_u8),
-                    profile_min_length: info_res.profile_min_length.map_or(2, safe_u8),
+                    profile_max_length: info_res
+                        .profile_max_length
+                        .map_or(17, |length| safe_u8(length, "profile_max_length")),
+                    profile_min_length: info_res
+                        .profile_min_length
+                        .map_or(2, |length| safe_u8(length, "profile_min_length")),
                     model: info_res.model,
                     thinkpad_fan_control: None,
                     amd_gpu_overdrive: None,
@@ -426,8 +448,8 @@ impl DeviceServiceClient {
     fn map_channel_info(channel_info_res: models::v1::ChannelInfo) -> ChannelInfo {
         let kind = match channel_info_res.options {
             Some(Options::SpeedOptions(speed_options)) => ChannelKind::Speed(SpeedOptions {
-                min_duty: safe_u8(speed_options.min_duty),
-                max_duty: safe_u8(speed_options.max_duty),
+                min_duty: safe_u8(speed_options.min_duty, "min_duty"),
+                max_duty: safe_u8(speed_options.max_duty, "max_duty"),
                 fixed_enabled: speed_options.fixed_enabled,
                 extension: Self::map_channel_extension_names(speed_options.extension),
             }),
@@ -438,8 +460,8 @@ impl DeviceServiceClient {
                     .map(|mode| LightingMode {
                         frontend_name: mode.frontend_name.unwrap_or_else(|| mode.name.clone()),
                         name: mode.name,
-                        min_colors: safe_u8(mode.min_colors),
-                        max_colors: safe_u8(mode.max_colors),
+                        min_colors: safe_u8(mode.min_colors, "min_colors"),
+                        max_colors: safe_u8(mode.max_colors, "max_colors"),
                         speed_enabled: mode.speed_enabled,
                         backward_enabled: mode.backward_enabled,
                         type_: LightingModeType::Custom,
@@ -496,7 +518,7 @@ impl DeviceServiceClient {
                     temp_name,
                     TempInfo {
                         label: temp_info.label,
-                        number: safe_u8(temp_info.number),
+                        number: safe_u8(temp_info.number, "temp number"),
                     },
                 )
             })
@@ -806,9 +828,9 @@ fn safe_u8_temp(value: f64) -> u8 {
 }
 
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-fn safe_u8(value: u32) -> u8 {
+fn safe_u8(value: u32, value_name: &str) -> u8 {
     if value > 255 {
-        error!("High u32 temp number from Device Service detected.");
+        error!("{value_name} of {value} from Device Service is above 255, using 255.");
         return 255;
     }
     value as u8
@@ -1452,6 +1474,24 @@ mod stub_plugin_tests {
             assert!(status_ran.is_none(), "the status takes the lock and stalls");
             let shutdown = assert_shutdown_gives_up(&client);
             futures_util::future::select(status, std::pin::pin!(shutdown)).await;
+        });
+    }
+
+    #[test]
+    fn a_service_wide_call_holds_every_device_lock_until_it_returns() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("stub.sock");
+        crate::rt::test_runtime(async {
+            let mut client = silent_client(&path).await;
+            client.service_wait_timeout = GUARD;
+            let device_uid = DEVICE_UID.to_string();
+            let device_client = client.get_device_client(&device_uid).unwrap();
+
+            let mut list_devices = std::pin::pin!(client.list_devices_raw());
+            let listed = futures_util::future::poll_immediate(list_devices.as_mut()).await;
+            assert!(listed.is_none(), "the list takes the locks and stalls");
+
+            assert!(device_client.try_lock().is_err());
         });
     }
 

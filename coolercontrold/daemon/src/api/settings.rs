@@ -434,6 +434,21 @@ mod tests {
     }
 
     #[test]
+    fn merge_keeps_an_omitted_protocol_header_and_clears_an_empty_one() {
+        let current = CoolerControlSettings {
+            protocol_header: Some("X-Forwarded-Proto".to_string()),
+            ..Default::default()
+        };
+        let mut dto = empty_dto();
+        assert_eq!(
+            dto.merge(current.clone()).protocol_header.as_deref(),
+            Some("X-Forwarded-Proto")
+        );
+        dto.protocol_header = Some(String::new());
+        assert!(dto.merge(current).protocol_header.is_none());
+    }
+
+    #[test]
     fn trusted_proxies_are_config_file_only() {
         let current = CoolerControlSettings {
             trusted_proxies: vec!["127.0.0.1".to_string()],

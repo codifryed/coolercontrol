@@ -149,11 +149,12 @@ pub async fn start_server<'s>(
         .ok()
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or_else(|| {
-            config
-                .get_settings()
-                .ok()
-                .and_then(|settings| settings.port)
-                .unwrap_or(API_SERVER_PORT_DEFAULT)
+            configured_port(
+                config
+                    .get_settings()
+                    .ok()
+                    .and_then(|settings| settings.port),
+            )
         });
     let (ipv4, ipv6) = resolve_server_addresses(&config, rest_port);
 
@@ -1358,6 +1359,20 @@ fn unavailable_log<A4, A6>(
     ))
 }
 
+fn configured_port(port: Option<Port>) -> Port {
+    match port {
+        Some(0) => {
+            warn!(
+                "The configured port must be between 1 and 65535, using the default port \
+                {API_SERVER_PORT_DEFAULT}"
+            );
+            API_SERVER_PORT_DEFAULT
+        }
+        Some(port) => port,
+        None => API_SERVER_PORT_DEFAULT,
+    }
+}
+
 /// An empty result is not fatal: the daemon keeps controlling fans either way.
 fn resolve_server_addresses(
     config: &Rc<Config>,
@@ -1681,6 +1696,14 @@ mod tests {
     use axum::Extension;
     use std::collections::HashSet;
     use tower::ServiceExt as _;
+
+    #[test]
+    fn configured_port_zero_falls_back_to_the_default() {
+        assert_eq!(configured_port(Some(0)), API_SERVER_PORT_DEFAULT);
+        assert_eq!(configured_port(None), API_SERVER_PORT_DEFAULT);
+        assert_eq!(configured_port(Some(1)), 1);
+        assert_eq!(configured_port(Some(u16::MAX)), u16::MAX);
+    }
 
     /// 412 is the status the UI keys its restart notice on; a plain conflict stays 409.
     #[test]

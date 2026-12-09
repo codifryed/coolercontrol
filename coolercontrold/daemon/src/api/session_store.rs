@@ -14,6 +14,7 @@ use crate::auth::admin;
 use crate::cc_fs::sidecar_fs;
 use async_trait::async_trait;
 use indexmap::IndexMap;
+use log::{debug, warn};
 use time::OffsetDateTime;
 use tower_sessions::session::{Id, Record};
 use tower_sessions::session_store;
@@ -172,13 +173,33 @@ impl SessionStore for FileSessionStore {
     }
 }
 
+/// Never returns an error: tower-sessions ends the hourly sweep task on the first one.
 #[async_trait]
 impl ExpiredDeletion for FileSessionStore {
     async fn delete_expired(&self) -> session_store::Result<()> {
-        let mut entries = tokio::fs::read_dir(&self.folder)
-            .await
-            .map_err(from_std_to_backend)?;
-        while let Some(entry) = entries.next_entry().await.map_err(from_std_to_backend)? {
+        let mut entries = match tokio::fs::read_dir(&self.folder).await {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                warn!(
+                    "Could not read the session folder {}: {err}",
+                    self.folder.display()
+                );
+                return Ok(());
+            }
+        };
+        loop {
+            let entry = match entries.next_entry().await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => break,
+                Err(err) => {
+                    warn!(
+                        "Could not read the session folder {}: {err}",
+                        self.folder.display()
+                    );
+                    break;
+                }
+            };
             let Some(session_id) = entry
                 .file_name()
                 .to_str()
@@ -186,8 +207,14 @@ impl ExpiredDeletion for FileSessionStore {
             else {
                 continue;
             };
-            let Some(record) = self.load(&session_id).await? else {
-                continue;
+            // A session file that does not parse may be mid-write, so it is skipped, not removed.
+            let record = match self.load(&session_id).await {
+                Ok(Some(record)) => record,
+                Ok(None) => continue,
+                Err(err) => {
+                    debug!("Skipping unreadable session file {session_id}: {err}");
+                    continue;
+                }
             };
             if OffsetDateTime::now_utc() > record.expiry_date {
                 let _ = sidecar_fs::remove_file(entry.path()).await;
@@ -195,11 +222,6 @@ impl ExpiredDeletion for FileSessionStore {
         }
         Ok(())
     }
-}
-
-#[allow(clippy::needless_pass_by_value)]
-fn from_std_to_backend(err: std::io::Error) -> session_store::Error {
-    session_store::Error::Backend(err.to_string())
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -217,6 +239,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use std::ops::Not;
     use time::Duration;
 
     fn create_test_record(id: Id) -> Record {
@@ -477,6 +500,29 @@ mod tests {
             "Expired session should be removed"
         );
         assert!(loaded_valid.is_some(), "Valid session should remain");
+    }
+
+    #[tokio::test]
+    async fn delete_expired_is_ok_without_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSessionStore::new(dir.path().join("sessions"));
+
+        assert!(store.delete_expired().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn delete_expired_skips_a_corrupt_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSessionStore::new(dir.path().to_path_buf());
+        let mut expired = create_expired_record(Id::default());
+        store.create(&mut expired).await.unwrap();
+        let corrupt_path = dir.path().join(Id::default().to_string());
+        std::fs::write(&corrupt_path, "{\"id\":").unwrap();
+
+        assert!(store.delete_expired().await.is_ok());
+
+        assert!(dir.path().join(expired.id.to_string()).exists().not());
+        assert!(corrupt_path.exists());
     }
 
     #[tokio::test]

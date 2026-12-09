@@ -40,7 +40,7 @@ use std::collections::HashMap;
 use std::ops::Not;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::io::AsRawFd;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 
@@ -801,20 +801,21 @@ fn drive_stress_thread(path: &str, thread_idx: u16, max_offset: u64, deadline: I
 
     let mut buf = DirectIoBuffer::new(DRIVE_STRESS_BLOCK_SIZE);
     // Mix thread index with a large prime (from PCG's default
-    // multiplier) and XOR with nanosecond time. This gives each thread
-    // a different random offset sequence, spreading I/O across the
-    // full device instead of all threads reading the same blocks.
+    // multiplier) and XOR with wall-clock nanoseconds. This gives each
+    // thread a different random offset sequence, spreading I/O across
+    // the full device, and each run a different one from the last.
     // Truncation is intentional: we only need entropy for PRNG seeding.
     #[allow(clippy::cast_possible_truncation)]
-    let seed = u64::from(thread_idx).wrapping_mul(6_364_136_223_846_793_005)
-        ^ (Instant::now().elapsed().as_nanos() as u64);
+    let clock_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+    let seed = u64::from(thread_idx).wrapping_mul(6_364_136_223_846_793_005) ^ clock_nanos;
     let mut rng = XorShift64::new(seed);
 
     while Instant::now() < deadline {
         for _ in 0..READS_PER_DEADLINE_CHECK {
-            // Align offset to DRIVE_STRESS_BLOCK_SIZE boundary.
-            let offset = (rng.next() % (max_offset / DRIVE_STRESS_BLOCK_SIZE as u64))
-                * DRIVE_STRESS_BLOCK_SIZE as u64;
+            let offset = random_block_offset(&mut rng, max_offset);
             // SAFETY: pread reads into a user-supplied buffer without
             // modifying the file descriptor's offset (thread-safe).
             // - fd: valid open file descriptor (OpenOptions above).
@@ -836,6 +837,18 @@ fn drive_stress_thread(path: &str, thread_idx: u16, max_offset: u64, deadline: I
         }
     }
     std::hint::black_box(buf.as_slice()[0]);
+}
+
+/// A block-aligned offset in `[0, max_offset]`.
+fn random_block_offset(rng: &mut XorShift64, max_offset: u64) -> u64 {
+    let block_size = DRIVE_STRESS_BLOCK_SIZE as u64;
+    // Aligned offsets are 0, 1, ..., max_offset / block_size blocks: the + 1 counts block 0, so
+    // the modulus is never zero.
+    let block_count = max_offset / block_size + 1;
+    let offset = (rng.next() % block_count) * block_size;
+    debug_assert!(offset <= max_offset);
+    debug_assert_eq!(offset % block_size, 0);
+    offset
 }
 
 /// PCI vendor and device IDs identifying one GPU model, as printed in
@@ -1511,6 +1524,32 @@ mod tests {
         let buf = DirectIoBuffer::new(DRIVE_STRESS_BLOCK_SIZE);
         assert_eq!(buf.ptr as usize % DRIVE_STRESS_ALIGNMENT, 0);
         assert_eq!(buf.layout.size(), DRIVE_STRESS_BLOCK_SIZE);
+    }
+
+    #[test]
+    fn random_block_offset_stays_in_range_on_tiny_devices() {
+        let block_size = DRIVE_STRESS_BLOCK_SIZE as u64;
+        let mut rng = XorShift64::new(42);
+        for max_offset in [0, block_size - 1] {
+            for _ in 0..100 {
+                assert_eq!(random_block_offset(&mut rng, max_offset), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn random_block_offset_reaches_the_last_block() {
+        let block_size = DRIVE_STRESS_BLOCK_SIZE as u64;
+        let max_offset = 3 * block_size;
+        let mut rng = XorShift64::new(42);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..1_000 {
+            let offset = random_block_offset(&mut rng, max_offset);
+            assert!(offset <= max_offset);
+            assert_eq!(offset % block_size, 0);
+            seen.insert(offset);
+        }
+        assert_eq!(seen.len(), 4);
     }
 
     #[test]
