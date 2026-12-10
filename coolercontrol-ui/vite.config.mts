@@ -6,7 +6,6 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import svgLoader from 'vite-svg-loader'
 import loadVersion from 'vite-plugin-package-version'
 import legacy from '@vitejs/plugin-legacy'
 
@@ -108,7 +107,6 @@ export default defineConfig({
     plugins: [
         reflectMetadataPlugin(),
         vue(),
-        svgLoader(),
         loadVersion(),
         legacy({
             renderLegacyChunks: false,

@@ -128,8 +128,10 @@ struct Tokens {
     write: String,
 }
 
-/// Collects every mismatch, so one run lists them all.
+/// Collects every mismatch, so one run lists them all. The token routes write the shared
+/// tokens file.
 #[test]
+#[serial_test::serial(tokens_file)]
 fn every_operation_enforces_its_declared_auth() {
     crate::rt::test_runtime(async {
         let operations = documented_operations();
