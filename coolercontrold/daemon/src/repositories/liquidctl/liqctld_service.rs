@@ -269,17 +269,6 @@ mod tests {
     use std::process::Command as StdCommand;
 
     #[test]
-    #[serial]
-    #[cfg(feature = "gated-tests")]
-    fn test_verify_env() {
-        sidecar_fs::test_runtime(async {
-            let result = verify_env().await;
-            // Err would mean that the liquidctl package is not installed, which is fine for testing.
-            assert!(result.is_ok() || result.is_err());
-        });
-    }
-
-    #[test]
     fn each_in_place_restart_is_counted_before_its_start() {
         sidecar_fs::test_runtime(async {
             let restarts = AtomicU32::new(0);

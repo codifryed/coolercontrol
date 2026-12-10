@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::HashMap;
-#[cfg(test)]
-use std::collections::HashSet;
 use std::ops::Not;
 
 use crate::device::health::{FailsafeKind, FailsafeRef};
@@ -172,36 +170,6 @@ impl FailsafeStatusData {
             }
         }
         action
-    }
-
-    #[cfg(test)]
-    fn overwrite_missing(
-        &self,
-        channels: &mut Vec<ChannelStatus>,
-        temps: &mut Vec<TempStatus>,
-        fresh_channel_names: &HashSet<&str>,
-        fresh_temp_names: &HashSet<&str>,
-    ) {
-        for (name, failsafe_channel) in &self.channel_failsafes {
-            if fresh_channel_names.contains(name.as_str()) {
-                continue;
-            }
-            if let Some(entry) = channels.iter_mut().find(|c| &c.name == name) {
-                *entry = failsafe_channel.clone();
-            } else {
-                channels.push(failsafe_channel.clone());
-            }
-        }
-        for (name, failsafe_temp) in &self.temp_failsafes {
-            if fresh_temp_names.contains(name.as_str()) {
-                continue;
-            }
-            if let Some(entry) = temps.iter_mut().find(|t| &t.name == name) {
-                *entry = failsafe_temp.clone();
-            } else {
-                temps.push(failsafe_temp.clone());
-            }
-        }
     }
 
     /// Returns `(newly_failsafing, just_recovered)` so the caller can
@@ -676,201 +644,28 @@ mod tests {
         assert!(fsd.threshold_exceeded());
     }
 
-    #[test]
-    fn overwrite_missing_no_op_when_all_fresh_names_present() {
-        let (ch, te) = create_failsafe_data(&sample_channels(), &sample_temps());
-        let fsd = FailsafeStatusData::new(ch, te).unwrap();
-        let mut channels = vec![
-            ChannelStatus {
-                name: "fan1".to_string(),
-                rpm: Some(1500),
-                duty: Some(60.0),
-                ..Default::default()
-            },
-            ChannelStatus {
-                name: "power1".to_string(),
-                watts: Some(40.0),
-                ..Default::default()
-            },
-        ];
-        let mut temps = vec![TempStatus {
-            name: "temp1".to_string(),
-            temp: 48.0,
-        }];
-        let fresh_channels: HashSet<&str> = ["fan1", "power1"].into_iter().collect();
-        let fresh_temps: HashSet<&str> = ["temp1"].into_iter().collect();
-
-        fsd.overwrite_missing(&mut channels, &mut temps, &fresh_channels, &fresh_temps);
-
-        assert_eq!(channels.len(), 2);
-        let fan1 = channels.iter().find(|c| c.name == "fan1").unwrap();
-        assert_eq!(fan1.rpm, Some(1500));
-        assert_eq!(fan1.duty, Some(60.0));
-        let power1 = channels.iter().find(|c| c.name == "power1").unwrap();
-        assert_eq!(power1.watts, Some(40.0));
-        assert_eq!(temps.len(), 1);
-        assert!((temps[0].temp - 48.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn overwrite_missing_replaces_only_absent_entry_in_place() {
-        let (ch, te) = create_failsafe_data(&sample_channels(), &sample_temps());
-        let fsd = FailsafeStatusData::new(ch, te).unwrap();
-        let mut channels = vec![
-            ChannelStatus {
-                name: "fan1".to_string(),
-                rpm: Some(1500),
-                duty: Some(60.0),
-                ..Default::default()
-            },
-            ChannelStatus {
-                name: "power1".to_string(),
-                watts: Some(40.0),
-                ..Default::default()
-            },
-        ];
-        let mut temps = vec![TempStatus {
-            name: "temp1".to_string(),
-            temp: 48.0,
-        }];
-        let fresh_channels: HashSet<&str> = ["fan1"].into_iter().collect();
-        let fresh_temps: HashSet<&str> = ["temp1"].into_iter().collect();
-
-        fsd.overwrite_missing(&mut channels, &mut temps, &fresh_channels, &fresh_temps);
-
-        assert_eq!(channels.len(), 2);
-        let fan1 = channels.iter().find(|c| c.name == "fan1").unwrap();
-        assert_eq!(fan1.rpm, Some(1500));
-        assert_eq!(fan1.duty, Some(60.0));
-        let power1 = channels.iter().find(|c| c.name == "power1").unwrap();
-        assert_eq!(power1.watts, Some(MISSING_WATTS_FAILSAFE));
-        assert_eq!(temps.len(), 1);
-        assert!((temps[0].temp - 48.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn overwrite_missing_replaces_every_entry_when_all_absent() {
-        let (ch, te) = create_failsafe_data(&sample_channels(), &sample_temps());
-        let fsd = FailsafeStatusData::new(ch, te).unwrap();
-        let mut channels = vec![
-            ChannelStatus {
-                name: "fan1".to_string(),
-                rpm: Some(1500),
-                duty: Some(60.0),
-                ..Default::default()
-            },
-            ChannelStatus {
-                name: "power1".to_string(),
-                watts: Some(40.0),
-                ..Default::default()
-            },
-        ];
-        let mut temps = vec![TempStatus {
-            name: "temp1".to_string(),
-            temp: 48.0,
-        }];
-        let fresh_channels: HashSet<&str> = HashSet::new();
-        let fresh_temps: HashSet<&str> = HashSet::new();
-
-        fsd.overwrite_missing(&mut channels, &mut temps, &fresh_channels, &fresh_temps);
-
-        assert_eq!(channels.len(), 2);
-        let fan1 = channels.iter().find(|c| c.name == "fan1").unwrap();
-        assert_eq!(fan1.rpm, Some(MISSING_RPM_FAILSAFE));
-        assert_eq!(fan1.duty, Some(MISSING_DUTY_FAILSAFE));
-        let power1 = channels.iter().find(|c| c.name == "power1").unwrap();
-        assert_eq!(power1.watts, Some(MISSING_WATTS_FAILSAFE));
-        assert_eq!(temps.len(), 1);
-        assert!((temps[0].temp - MISSING_TEMP_FAILSAFE).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn overwrite_missing_ignores_unexpected_fresh_names() {
-        let (ch, te) = create_failsafe_data(&sample_channels(), &sample_temps());
-        let fsd = FailsafeStatusData::new(ch, te).unwrap();
-        let mut channels = vec![
-            ChannelStatus {
-                name: "fan1".to_string(),
-                rpm: Some(1500),
-                duty: Some(60.0),
-                ..Default::default()
-            },
-            ChannelStatus {
-                name: "power1".to_string(),
-                watts: Some(40.0),
-                ..Default::default()
-            },
-        ];
-        let mut temps = vec![TempStatus {
-            name: "temp1".to_string(),
-            temp: 48.0,
-        }];
-        let fresh_channels: HashSet<&str> = ["fan1", "power1", "unknown_fan"].into_iter().collect();
-        let fresh_temps: HashSet<&str> = ["temp1"].into_iter().collect();
-
-        fsd.overwrite_missing(&mut channels, &mut temps, &fresh_channels, &fresh_temps);
-
-        assert_eq!(channels.len(), 2);
-        let fan1 = channels.iter().find(|c| c.name == "fan1").unwrap();
-        assert_eq!(fan1.rpm, Some(1500));
-        let power1 = channels.iter().find(|c| c.name == "power1").unwrap();
-        assert_eq!(power1.watts, Some(40.0));
-        assert_eq!(temps.len(), 1);
-        assert!((temps[0].temp - 48.0).abs() < f64::EPSILON);
-    }
-
-    fn simulate_tick(
+    fn tick_with_fresh_temps(
         fsd: &mut FailsafeStatusData,
         cached_channels: &mut Vec<ChannelStatus>,
         cached_temps: &mut Vec<TempStatus>,
-        fresh_channels: Vec<ChannelStatus>,
-        fresh_temps: Vec<TempStatus>,
-        any_failure: bool,
-    ) {
-        let failsafe_active = if any_failure {
-            fsd.record_failure()
-        } else {
-            fsd.record_success();
-            false
-        };
-        let fresh_channel_names_owned: Vec<String> =
-            fresh_channels.iter().map(|c| c.name.clone()).collect();
-        let fresh_temp_names_owned: Vec<String> =
-            fresh_temps.iter().map(|t| t.name.clone()).collect();
-        for fresh in fresh_channels {
-            if let Some(entry) = cached_channels.iter_mut().find(|c| c.name == fresh.name) {
-                *entry = fresh;
-            } else {
-                cached_channels.push(fresh);
-            }
-        }
+        fresh_temps: &[TempStatus],
+    ) -> (bool, bool) {
+        fsd.reset_fresh_this_tick();
         for fresh in fresh_temps {
-            if let Some(entry) = cached_temps.iter_mut().find(|t| t.name == fresh.name) {
-                *entry = fresh;
-            } else {
-                cached_temps.push(fresh);
-            }
+            let entry = cached_temps
+                .iter_mut()
+                .find(|t| t.name == fresh.name)
+                .unwrap();
+            *entry = fresh.clone();
+            fsd.mark_temp_fresh(&fresh.name);
         }
-        if failsafe_active {
-            let fresh_channel_names: HashSet<&str> = fresh_channel_names_owned
-                .iter()
-                .map(String::as_str)
-                .collect();
-            let fresh_temp_names: HashSet<&str> =
-                fresh_temp_names_owned.iter().map(String::as_str).collect();
-            fsd.overwrite_missing(
-                cached_channels,
-                cached_temps,
-                &fresh_channel_names,
-                &fresh_temp_names,
-            );
-        }
+        fsd.tick_per_channel_staleness(cached_channels, cached_temps)
     }
 
+    /// Regression guard for a user report: before the threshold a failing temp must keep its
+    /// last-known-good value, never 0.0.
     #[test]
     fn mixed_reads_serve_last_known_good_until_threshold_then_failsafe() {
-        // Regression guard for a user report: before the threshold a
-        // failing temp must keep its last-known-good value, never 0.0.
         let initial_temps = vec![
             TempStatus {
                 name: "tempA".to_string(),
@@ -889,18 +684,17 @@ mod tests {
         for tick in 1..=MISSING_STATUS_THRESHOLD {
             #[allow(clippy::cast_precision_loss)]
             let fresh_a_value = 40.0 + tick as f64;
-            let fresh_temps = vec![TempStatus {
+            let fresh_temps = [TempStatus {
                 name: "tempA".to_string(),
                 temp: fresh_a_value,
             }];
-            simulate_tick(
+            let (newly, _) = tick_with_fresh_temps(
                 &mut fsd,
                 &mut cached_channels,
                 &mut cached_temps,
-                Vec::new(),
-                fresh_temps,
-                true,
+                &fresh_temps,
             );
+            assert!(newly.not(), "pre-threshold tick {tick} failsafed");
             let temp_a = cached_temps.iter().find(|t| t.name == "tempA").unwrap();
             assert!((temp_a.temp - fresh_a_value).abs() < f64::EPSILON);
             let temp_b = cached_temps.iter().find(|t| t.name == "tempB").unwrap();
@@ -909,21 +703,19 @@ mod tests {
                 "pre-threshold tick {tick}: tempB must be 48.0, got {}",
                 temp_b.temp,
             );
-            assert!(temp_b.temp.abs() > f64::EPSILON);
         }
 
-        let fresh_temps = vec![TempStatus {
+        let fresh_temps = [TempStatus {
             name: "tempA".to_string(),
             temp: 50.0,
         }];
-        simulate_tick(
+        let (newly, _) = tick_with_fresh_temps(
             &mut fsd,
             &mut cached_channels,
             &mut cached_temps,
-            Vec::new(),
-            fresh_temps,
-            true,
+            &fresh_temps,
         );
+        assert!(newly);
         let temp_a = cached_temps.iter().find(|t| t.name == "tempA").unwrap();
         assert!((temp_a.temp - 50.0).abs() < f64::EPSILON);
         let temp_b = cached_temps.iter().find(|t| t.name == "tempB").unwrap();
@@ -946,34 +738,28 @@ mod tests {
         let mut cached_temps = initial_temps.clone();
 
         for _ in 0..=MISSING_STATUS_THRESHOLD {
-            simulate_tick(
-                &mut fsd,
-                &mut cached_channels,
-                &mut cached_temps,
-                Vec::new(),
-                Vec::new(),
-                true,
-            );
+            tick_with_fresh_temps(&mut fsd, &mut cached_channels, &mut cached_temps, &[]);
         }
-        assert!(fsd.threshold_exceeded());
-        let temp_a = cached_temps.iter().find(|t| t.name == "tempA").unwrap();
-        assert!((temp_a.temp - MISSING_TEMP_FAILSAFE).abs() < f64::EPSILON);
+        assert!(fsd.temp_state["tempA"].is_failsafed);
+        assert!((cached_temps[0].temp - MISSING_TEMP_FAILSAFE).abs() < f64::EPSILON);
 
-        let fresh_temps = vec![TempStatus {
+        let fresh_temps = [TempStatus {
             name: "tempA".to_string(),
             temp: 55.0,
         }];
-        simulate_tick(
+        let (_, recovered) = tick_with_fresh_temps(
             &mut fsd,
             &mut cached_channels,
             &mut cached_temps,
-            Vec::new(),
-            fresh_temps,
-            false,
+            &fresh_temps,
         );
-        assert!(fsd.threshold_exceeded().not());
-        let temp_a = cached_temps.iter().find(|t| t.name == "tempA").unwrap();
-        assert!((temp_a.temp - 55.0).abs() < f64::EPSILON);
+        assert!(recovered);
+        assert!((cached_temps[0].temp - 55.0).abs() < f64::EPSILON);
+
+        let (newly, _) =
+            tick_with_fresh_temps(&mut fsd, &mut cached_channels, &mut cached_temps, &[]);
+        assert!(newly.not());
+        assert!((cached_temps[0].temp - 55.0).abs() < f64::EPSILON);
     }
 
     #[test]

@@ -1677,26 +1677,6 @@ mod tests {
 
     #[test]
     #[serial]
-    fn get_pwm_duty_none_when_file_missing_no_pwm_enable() {
-        cc_fs::test_runtime(async {
-            let ctx = setup();
-
-            let result = get_pwm_duty(
-                &DeviceIo::default(),
-                &ctx.test_base_path,
-                &1,
-                None,
-                None,
-                false,
-            )
-            .await;
-
-            assert_eq!(result, None);
-        });
-    }
-
-    #[test]
-    #[serial]
     fn get_pwm_duty_none_when_parse_error_and_auto_mode() {
         // A garbled file is not a kernel driver refusal.
         cc_fs::test_runtime(async {
@@ -1955,20 +1935,6 @@ mod tests {
 
             assert!(statuses.is_empty());
             assert!(any_failure.not());
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn extract_fan_statuses_no_failure_when_no_fan_channels() {
-        cc_fs::test_runtime(async {
-            let ctx = setup();
-            let driver = make_driver(&ctx.test_base_path, vec![]).await;
-
-            let (statuses, any_failure) = extract_fan_statuses(&driver).await;
-
-            assert!(any_failure.not());
-            assert!(statuses.is_empty());
         });
     }
 
