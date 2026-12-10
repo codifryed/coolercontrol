@@ -3762,18 +3762,13 @@ mod preload_tests {
         assert!((temp_entry.temp - failsafe::MISSING_TEMP_FAILSAFE).abs() < f64::EPSILON);
     }
 
+    /// fan1 has no files, so only a flag left set before the preload could leave it fresh.
     #[test]
     #[serial]
     fn preload_start_clears_fresh_this_tick_flags() {
         cc_fs::test_runtime(async {
             let ctx = setup();
             let base = &ctx.test_base_path;
-            cc_fs::write(base.join("pwm1"), b"128".to_vec())
-                .await
-                .unwrap();
-            cc_fs::write(base.join("fan1_input"), b"1200".to_vec())
-                .await
-                .unwrap();
             let driver =
                 driver_with_channels(base, vec![fan_channel_with_paths(1, "fan1", base)]).await;
             let repo = new_test_repo();
@@ -3788,15 +3783,9 @@ mod preload_tests {
 
             repo.preload_device_statuses(TEST_TYPE_INDEX, &driver).await;
 
-            {
-                let fsd_map = repo.failsafe_statuses.borrow();
-                let fsd = fsd_map.get(&TEST_TYPE_INDEX).unwrap();
-                // fan1 is fresh because this preload's sink fired,
-                // not because of the pre-populated flag. Verified by
-                // the stale_ticks counter staying at 0 (no tick up).
-                assert_eq!(fsd.channel_state["fan1"].stale_ticks, 0);
-                assert!(fsd.channel_state["fan1"].fresh_this_tick);
-            }
+            let fsd_map = repo.failsafe_statuses.borrow();
+            let fsd = fsd_map.get(&TEST_TYPE_INDEX).unwrap();
+            assert!(fsd.channel_state["fan1"].fresh_this_tick.not());
         });
     }
 

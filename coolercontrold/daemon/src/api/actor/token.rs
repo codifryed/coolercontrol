@@ -491,6 +491,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(tokens_file)]
     async fn legacy_waiters_are_released() {
         let raw = token::generate_token();
         let handle = make_handle_with_tokens(vec![make_legacy_token(&raw)]);
@@ -539,6 +540,7 @@ mod tests {
 
     /// Upgrading the daemon must not invalidate tokens minted before 5.0.0.
     #[tokio::test]
+    #[serial_test::serial(tokens_file)]
     async fn test_validate_legacy_token_still_authenticates() {
         let raw = token::generate_token();
         let handle = make_handle_with_tokens(vec![make_legacy_token(&raw)]);
@@ -548,6 +550,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(tokens_file)]
     async fn test_validate_legacy_token_records_digest() {
         let raw = token::generate_token();
         let handle = make_handle_with_tokens(vec![make_legacy_token(&raw)]);
@@ -561,6 +564,7 @@ mod tests {
 
     /// With the argon2 hash corrupted, success is only possible through the digest path.
     #[tokio::test]
+    #[serial_test::serial(tokens_file)]
     async fn test_upgraded_token_validates_without_argon2() {
         let raw = token::generate_token();
         let handle = make_handle_with_tokens(vec![make_legacy_token(&raw)]);
@@ -630,23 +634,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_delete_removes_token_and_cache() {
+    #[serial_test::serial(tokens_file)]
+    async fn delete_removes_the_token_from_memory_cache_and_disk() {
         let raw = token::generate_token();
-        let (stored, _) = make_stored_token(&raw);
-        let token_id = stored.id.clone();
-        let handle = make_handle_with_tokens(vec![stored]);
+        let (deleted, _) = make_stored_token(&raw);
+        let (kept, _) = make_stored_token(&token::generate_token());
+        let deleted_id = deleted.id.clone();
+        let kept_id = kept.id.clone();
+        let handle = make_handle_with_tokens(vec![deleted, kept]);
+        handle.validate(raw).await.unwrap();
 
-        handle.validate(raw.clone()).await.unwrap();
+        handle.delete(deleted_id.clone()).await.unwrap();
 
-        handle.cache().remove(&token_id);
-        {
-            let mut tokens = handle.tokens.write().await;
-            tokens.retain(|t| t.id != token_id);
-        }
-
-        let listed = handle.list().await.unwrap();
-        assert!(listed.is_empty());
-        assert!(handle.cache().contains_key(&token_id).not());
+        assert!(handle.cache().contains_key(&deleted_id).not());
+        let listed: Vec<String> = handle
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(listed, [kept_id]);
+        let saved: Vec<String> = token::load_tokens()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(saved, listed);
     }
 
     #[tokio::test]
@@ -668,31 +683,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_flush_last_used() {
+    #[serial_test::serial(tokens_file)]
+    async fn flush_last_used_moves_the_cache_into_the_saved_tokens() {
         let raw = token::generate_token();
         let (stored, _) = make_stored_token(&raw);
         let token_id = stored.id.clone();
         let handle = make_handle_with_tokens(vec![stored]);
-
         handle.validate(raw).await.unwrap();
-        assert!(handle.cache().is_empty().not());
+        let cached = handle.cache()[&token_id];
 
-        {
-            let updates: HashMap<String, DateTime<Local>> = {
-                let mut cache = handle.cache();
-                std::mem::take(&mut *cache)
-            };
-            let mut tokens = handle.tokens.write().await;
-            for token in tokens.iter_mut() {
-                if let Some(last) = updates.get(&token.id) {
-                    token.last_used = Some(*last);
-                }
-            }
-        }
+        handle.flush_last_used().await.unwrap();
 
         assert!(handle.cache().is_empty());
-        let tokens = handle.tokens.read().await;
-        let t = tokens.iter().find(|t| t.id == token_id).unwrap();
-        assert!(t.last_used.is_some());
+        assert_eq!(handle.tokens.read().await[0].last_used, Some(cached));
+        let saved = token::load_tokens().await.unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, token_id);
+        assert_eq!(saved[0].last_used, Some(cached));
     }
 }

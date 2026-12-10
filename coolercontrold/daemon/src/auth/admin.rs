@@ -599,20 +599,21 @@ mod tests {
     }
 
     #[test]
-    #[serial]
-    fn test_load_or_generate_session_key_creates_file() {
+    fn a_missing_session_key_is_generated_and_saved() {
         sidecar_fs::test_runtime(async {
             let dir = tempfile::tempdir().unwrap();
             let key_path = dir.path().join(".session_key");
 
-            let key = Key::generate();
-            let encoded = BASE64.encode(key.master());
-            sidecar_fs::write_string(&key_path, encoded).await.unwrap();
+            let key = load_or_generate_session_key_at(&key_path).await.unwrap();
 
-            let loaded_encoded = sidecar_fs::read_txt(&key_path).await.unwrap();
-            let bytes = BASE64.decode(loaded_encoded.trim()).unwrap();
-            let loaded_key = Key::from(&bytes);
-            assert_eq!(key.master(), loaded_key.master());
+            let saved = BASE64
+                .decode(std::fs::read_to_string(&key_path).unwrap())
+                .unwrap();
+            assert_eq!(saved, key.master());
+            let mode = std::fs::metadata(&key_path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, cc_fs::PRIVATE_MODE);
+            let reloaded = load_or_generate_session_key_at(&key_path).await.unwrap();
+            assert_eq!(reloaded.master(), key.master());
         });
     }
 }

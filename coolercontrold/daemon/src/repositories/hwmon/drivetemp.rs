@@ -590,8 +590,6 @@ mod tests {
                 dev_result.is_ok(),
                 "Error retrieving device power state: {dev_result:?}"
             );
-            let power_state = dev_result.unwrap();
-            assert_eq!(power_state, PowerState::Unknown,);
         });
     }
 

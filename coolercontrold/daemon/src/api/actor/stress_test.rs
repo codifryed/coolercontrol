@@ -1584,28 +1584,36 @@ mod tests {
     }
 
     #[test]
-    fn stress_test_status_defaults() {
-        let status = StressTestStatus {
-            stress_ng_available: false,
-            cpu_active: false,
-            cpu_duration_secs: None,
-            cpu_backend: StressBackend::BuiltIn,
-            gpu_active: false,
-            gpu_duration_secs: None,
-            gpu_backend: StressBackend::BuiltIn,
-            ram_active: false,
-            ram_duration_secs: None,
-            ram_backend: StressBackend::BuiltIn,
-            drive_active: false,
-            drive_duration_secs: None,
-            drive_backend: StressBackend::BuiltIn,
-        };
+    fn a_new_actor_reports_no_test_running_on_built_in_backends() {
+        let (sender, receiver) = mpsc::channel(1);
+        let mut actor = StressTestActor::new(receiver, sender, StressNgCaps { path: None });
+
+        let status = actor.status();
+
+        assert!(status.stress_ng_available.not());
         assert!(status.cpu_active.not());
         assert!(status.gpu_active.not());
         assert!(status.ram_active.not());
         assert!(status.drive_active.not());
-        assert!(status.stress_ng_available.not());
+        assert_eq!(status.cpu_duration_secs, None);
+        assert_eq!(status.gpu_duration_secs, None);
+        assert_eq!(status.ram_duration_secs, None);
+        assert_eq!(status.drive_duration_secs, None);
         assert_eq!(status.cpu_backend, StressBackend::BuiltIn);
+        assert_eq!(status.gpu_backend, StressBackend::BuiltIn);
+        assert_eq!(status.ram_backend, StressBackend::BuiltIn);
+        assert_eq!(status.drive_backend, StressBackend::BuiltIn);
+    }
+
+    #[test]
+    fn a_found_stress_ng_is_reported_available() {
+        let (sender, receiver) = mpsc::channel(1);
+        let stress_ng = StressNgCaps {
+            path: Some(PathBuf::from("/usr/bin/stress-ng")),
+        };
+        let mut actor = StressTestActor::new(receiver, sender, stress_ng);
+
+        assert!(actor.status().stress_ng_available);
     }
 
     fn target(id: &str, discrete: bool, render_node: Option<&str>) -> GpuTarget {

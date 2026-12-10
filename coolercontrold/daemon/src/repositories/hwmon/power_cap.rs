@@ -127,6 +127,44 @@ fn check_parsing_f64(value: cc_fs::SysfsValue) -> Result<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repositories::hwmon::hwmon_repo::ChannelReadSlots;
+
+    async fn read_counter(contents: Option<&str>) -> Option<f64> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("energy_uj");
+        if let Some(contents) = contents {
+            std::fs::write(&path, contents).unwrap();
+        }
+        let io = DeviceIo::default();
+        io.install_registry(vec![path]).await.unwrap();
+        let channel = HwmonChannelInfo {
+            hwmon_type: HwmonChannelType::PowerCap,
+            read_slot: ChannelReadSlots {
+                value: Some(0),
+                ..ChannelReadSlots::default()
+            },
+            ..HwmonChannelInfo::default()
+        };
+        extract_power_joule_counter(&io, &channel).await
+    }
+
+    #[test]
+    fn a_valid_counter_reads_as_joules() {
+        let joules = crate::rt::test_runtime(read_counter(Some("2500000\n")));
+        assert!((joules.unwrap() - 2.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_garbage_counter_reads_as_none() {
+        let joules = crate::rt::test_runtime(read_counter(Some("not_a_number\n")));
+        assert_eq!(joules, None);
+    }
+
+    #[test]
+    fn a_missing_counter_reads_as_none() {
+        let joules = crate::rt::test_runtime(read_counter(None));
+        assert_eq!(joules, None);
+    }
 
     #[test]
     fn microjoules_to_joules_converts_correctly() {

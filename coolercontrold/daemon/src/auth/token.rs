@@ -410,11 +410,9 @@ mod tests {
     }
 
     #[test]
-    fn test_load_save_roundtrip() {
+    #[serial_test::serial(tokens_file)]
+    fn saved_tokens_load_back_unchanged() {
         sidecar_fs::test_runtime(async {
-            let dir = tempfile::tempdir().unwrap();
-            let tokens_path = dir.path().join(".tokens");
-
             let raw = generate_token();
             let tokens = vec![StoredToken {
                 id: "id1".to_string(),
@@ -422,11 +420,9 @@ mod tests {
                 ..stored_token(&raw, true)
             }];
 
-            let json = serde_json::to_string_pretty(&tokens).unwrap();
-            sidecar_fs::write_string(&tokens_path, json).await.unwrap();
+            save_tokens(&tokens).await.unwrap();
+            let loaded = load_tokens().await.unwrap();
 
-            let contents = sidecar_fs::read_txt(&tokens_path).await.unwrap();
-            let loaded: Vec<StoredToken> = serde_json::from_str(contents.trim()).unwrap();
             assert_eq!(loaded.len(), 1);
             assert_eq!(loaded[0].id, "id1");
             assert_eq!(loaded[0].label, "Test");

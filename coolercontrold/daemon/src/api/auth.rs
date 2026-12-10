@@ -572,6 +572,7 @@ mod tests {
 
     /// The response is left unmarked, so the throttle records the match only once.
     #[tokio::test]
+    #[serial_test::serial(tokens_file)]
     async fn legacy_match_clears_the_streak_once() {
         let peer = test_peer(43);
         let (app, raw) = legacy_app();
@@ -599,6 +600,7 @@ mod tests {
     /// The first match clears the streak and persists the digest, so later requests take the
     /// free path. The final call must come back marked, as only the digest path marks.
     #[tokio::test]
+    #[serial_test::serial(tokens_file)]
     async fn legacy_token_burst_is_a_one_time_cost() {
         use axum::http::StatusCode;
         let peer = test_peer(45);

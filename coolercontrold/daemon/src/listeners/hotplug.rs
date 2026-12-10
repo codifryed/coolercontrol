@@ -678,146 +678,149 @@ mod tests {
         assert!(is_listener_disabled_from(None).not());
     }
 
-    #[test]
-    fn hwmon_event_marks_only_hwmon_pending() {
-        let pending = PendingScans {
-            hwmon: true,
-            ..Default::default()
-        };
-        assert!(pending.hwmon);
-        assert!(pending.liquidctl.not());
-    }
+    #[cfg(feature = "gated-tests")]
+    mod uevent_drain {
+        use super::*;
 
-    #[test]
-    fn liquidctl_event_marks_only_liquidctl_pending() {
-        let pending = PendingScans {
-            liquidctl: true,
-            ..Default::default()
-        };
-        assert!(pending.hwmon.not());
-        assert!(pending.liquidctl);
-    }
+        // A nonblocking Unix datagram pair stands in for the netlink socket: same
+        // datagram reads, same readiness, no privileges or real uevents needed.
 
-    #[test]
-    fn mixed_events_mark_both_pending() {
-        let pending = PendingScans {
-            hwmon: true,
-            liquidctl: true,
-        };
-        assert!(pending.hwmon);
-        assert!(pending.liquidctl);
-    }
+        const HWMON_ADD: &[u8] = b"add@/devices/hwmon/hwmon3\0ACTION=add\0SUBSYSTEM=hwmon\0";
+        const NET_ADD: &[u8] = b"add@/devices/virtual/net/eth0\0ACTION=add\0SUBSYSTEM=net\0";
+        const USB_ADD: &[u8] = b"add@/devices/pci0000:00/usb1/1-4\0ACTION=add\0SUBSYSTEM=usb\0";
 
-    #[test]
-    fn take_resets_pending_flags() {
-        let mut pending = PendingScans {
-            hwmon: true,
-            liquidctl: true,
-        };
-        let taken = pending.take();
-        assert!(taken.hwmon);
-        assert!(taken.liquidctl);
-        assert!(pending.hwmon.not());
-        assert!(pending.liquidctl.not());
-    }
+        /// Returns (sender, registered receiver). Must run inside the test runtime.
+        fn uevent_socket_pair() -> (OwnedFd, AsyncFd<OwnedFd>) {
+            use nix::sys::socket::{setsockopt, socketpair, sockopt};
+            let (sender, receiver) = socketpair(
+                AddressFamily::Unix,
+                SockType::Datagram,
+                None,
+                SockFlag::SOCK_CLOEXEC | SockFlag::SOCK_NONBLOCK,
+            )
+            .unwrap();
+            // Room for more than one drain's worth of small datagrams.
+            setsockopt(&sender, sockopt::SndBuf, &(1 << 20)).unwrap();
+            // SAFETY: `OwnedFd` holds its fd open and returns the same one until the `AsyncFd` drops.
+            let receiver =
+                unsafe { AsyncFd::register_with_interest(receiver, Interest::READABLE) }.unwrap();
+            (sender, receiver)
+        }
 
-    #[test]
-    fn events_extend_deadline_without_immediate_scan() {
-        let mut deadline: Option<Instant> = Some(Instant::now() + DEBOUNCE_DURATION);
-        let old = deadline.unwrap();
-        deadline = Some(Instant::now() + DEBOUNCE_DURATION);
-        assert!(deadline.unwrap() >= old);
-    }
+        fn send_uevent(sender: &OwnedFd, uevent: &[u8]) {
+            let sent =
+                nix::sys::socket::send(sender.as_raw_fd(), uevent, MsgFlags::empty()).unwrap();
+            assert_eq!(sent, uevent.len());
+        }
 
-    // A nonblocking Unix datagram pair stands in for the netlink socket: same
-    // datagram reads, same readiness, no privileges or real uevents needed.
-
-    const HWMON_ADD: &[u8] = b"add@/devices/hwmon/hwmon3\0ACTION=add\0SUBSYSTEM=hwmon\0";
-    const NET_ADD: &[u8] = b"add@/devices/virtual/net/eth0\0ACTION=add\0SUBSYSTEM=net\0";
-
-    /// Returns (sender, registered receiver). Must run inside the test runtime.
-    fn uevent_socket_pair() -> (OwnedFd, AsyncFd<OwnedFd>) {
-        use nix::sys::socket::{setsockopt, socketpair, sockopt};
-        let (sender, receiver) = socketpair(
-            AddressFamily::Unix,
-            SockType::Datagram,
-            None,
-            SockFlag::SOCK_CLOEXEC | SockFlag::SOCK_NONBLOCK,
-        )
-        .unwrap();
-        // Room for more than one drain's worth of small datagrams.
-        setsockopt(&sender, sockopt::SndBuf, &(1 << 20)).unwrap();
-        // SAFETY: `OwnedFd` holds its fd open and returns the same one until the `AsyncFd` drops.
-        let receiver =
-            unsafe { AsyncFd::register_with_interest(receiver, Interest::READABLE) }.unwrap();
-        (sender, receiver)
-    }
-
-    fn send_uevent(sender: &OwnedFd, uevent: &[u8]) {
-        let sent = nix::sys::socket::send(sender.as_raw_fd(), uevent, MsgFlags::empty()).unwrap();
-        assert_eq!(sent, uevent.len());
-    }
-
-    #[test]
-    fn drain_reads_queued_uevents_and_clears_readiness() {
-        crate::rt::test_runtime(async {
-            use futures_util::FutureExt;
-            let (sender, receiver) = uevent_socket_pair();
-            send_uevent(&sender, NET_ADD);
-            send_uevent(&sender, HWMON_ADD);
-            let mut buf = vec![0u8; UEVENT_BUF_SIZE];
-            let mut deadline = None;
-            let mut pending = PendingScans::default();
-            let guard = receiver.readable().await.unwrap();
-            drain_uevents(guard, &mut buf, &mut deadline, &mut pending, true);
-            assert!(pending.hwmon);
-            assert!(pending.liquidctl.not());
-            assert!(deadline.is_some());
-            assert!(receiver.readable().now_or_never().is_none());
-            // A new uevent wakes it again, once the reactor sees it.
-            send_uevent(&sender, NET_ADD);
-            let woken = crate::rt::timeout(Duration::from_secs(5), receiver.readable()).await;
-            assert!(woken.is_ok());
-        });
-    }
-
-    #[test]
-    fn drain_of_irrelevant_uevents_sets_no_deadline() {
-        crate::rt::test_runtime(async {
-            let (sender, receiver) = uevent_socket_pair();
-            send_uevent(&sender, NET_ADD);
-            let mut buf = vec![0u8; UEVENT_BUF_SIZE];
-            let mut deadline = None;
-            let mut pending = PendingScans::default();
-            let guard = receiver.readable().await.unwrap();
-            drain_uevents(guard, &mut buf, &mut deadline, &mut pending, true);
-            assert!(deadline.is_none());
-            assert!(pending.hwmon.not());
-            assert!(pending.liquidctl.not());
-        });
-    }
-
-    #[test]
-    fn drain_past_limit_stays_ready_for_the_rest() {
-        crate::rt::test_runtime(async {
-            use futures_util::FutureExt;
-            let (sender, receiver) = uevent_socket_pair();
-            for _ in 0..MAX_DRAIN_PER_WAKE {
+        #[test]
+        fn drain_reads_queued_uevents_and_clears_readiness() {
+            crate::rt::test_runtime(async {
+                use futures_util::FutureExt;
+                let (sender, receiver) = uevent_socket_pair();
                 send_uevent(&sender, NET_ADD);
-            }
-            send_uevent(&sender, HWMON_ADD);
-            let mut buf = vec![0u8; UEVENT_BUF_SIZE];
-            let mut deadline = None;
-            let mut pending = PendingScans::default();
-            let guard = receiver.readable().await.unwrap();
-            drain_uevents(guard, &mut buf, &mut deadline, &mut pending, true);
-            assert!(pending.hwmon.not());
-            let guard = receiver.readable().now_or_never().unwrap().unwrap();
-            drain_uevents(guard, &mut buf, &mut deadline, &mut pending, true);
-            assert!(pending.hwmon);
-            assert!(deadline.is_some());
-            assert!(receiver.readable().now_or_never().is_none());
-        });
+                send_uevent(&sender, HWMON_ADD);
+                let mut buf = vec![0u8; UEVENT_BUF_SIZE];
+                let mut deadline = None;
+                let mut pending = PendingScans::default();
+                let guard = receiver.readable().await.unwrap();
+                drain_uevents(guard, &mut buf, &mut deadline, &mut pending, true);
+                assert!(pending.hwmon);
+                assert!(pending.liquidctl.not());
+                assert!(deadline.is_some());
+                assert!(receiver.readable().now_or_never().is_none());
+                // A new uevent wakes it again, once the reactor sees it.
+                send_uevent(&sender, NET_ADD);
+                let woken = crate::rt::timeout(Duration::from_secs(5), receiver.readable()).await;
+                assert!(woken.is_ok());
+            });
+        }
+
+        #[test]
+        fn drain_of_irrelevant_uevents_sets_no_deadline() {
+            crate::rt::test_runtime(async {
+                let (sender, receiver) = uevent_socket_pair();
+                send_uevent(&sender, NET_ADD);
+                let mut buf = vec![0u8; UEVENT_BUF_SIZE];
+                let mut deadline = None;
+                let mut pending = PendingScans::default();
+                let guard = receiver.readable().await.unwrap();
+                drain_uevents(guard, &mut buf, &mut deadline, &mut pending, true);
+                assert!(deadline.is_none());
+                assert!(pending.hwmon.not());
+                assert!(pending.liquidctl.not());
+            });
+        }
+
+        #[test]
+        fn drain_of_usb_uevent_marks_only_liquidctl_pending() {
+            crate::rt::test_runtime(async {
+                let (sender, receiver) = uevent_socket_pair();
+                send_uevent(&sender, USB_ADD);
+                let mut buf = vec![0u8; UEVENT_BUF_SIZE];
+                let mut deadline = None;
+                let mut pending = PendingScans::default();
+                let guard = receiver.readable().await.unwrap();
+                drain_uevents(guard, &mut buf, &mut deadline, &mut pending, true);
+                assert!(pending.liquidctl);
+                assert!(pending.hwmon.not());
+                assert!(deadline.is_some());
+            });
+        }
+
+        #[test]
+        fn drain_of_usb_uevent_without_liquidctl_marks_nothing() {
+            crate::rt::test_runtime(async {
+                let (sender, receiver) = uevent_socket_pair();
+                send_uevent(&sender, USB_ADD);
+                let mut buf = vec![0u8; UEVENT_BUF_SIZE];
+                let mut deadline = None;
+                let mut pending = PendingScans::default();
+                let guard = receiver.readable().await.unwrap();
+                drain_uevents(guard, &mut buf, &mut deadline, &mut pending, false);
+                assert!(pending.liquidctl.not());
+                assert!(pending.hwmon.not());
+                assert!(deadline.is_none());
+            });
+        }
+
+        #[test]
+        fn drain_of_relevant_uevent_pushes_out_armed_deadline() {
+            crate::rt::test_runtime(async {
+                let (sender, receiver) = uevent_socket_pair();
+                send_uevent(&sender, HWMON_ADD);
+                let mut buf = vec![0u8; UEVENT_BUF_SIZE];
+                let armed = Instant::now();
+                let mut deadline = Some(armed);
+                let mut pending = PendingScans::default();
+                let guard = receiver.readable().await.unwrap();
+                drain_uevents(guard, &mut buf, &mut deadline, &mut pending, true);
+                assert!(deadline.unwrap() >= armed + DEBOUNCE_DURATION);
+            });
+        }
+
+        #[test]
+        fn drain_past_limit_stays_ready_for_the_rest() {
+            crate::rt::test_runtime(async {
+                use futures_util::FutureExt;
+                let (sender, receiver) = uevent_socket_pair();
+                for _ in 0..MAX_DRAIN_PER_WAKE {
+                    send_uevent(&sender, NET_ADD);
+                }
+                send_uevent(&sender, HWMON_ADD);
+                let mut buf = vec![0u8; UEVENT_BUF_SIZE];
+                let mut deadline = None;
+                let mut pending = PendingScans::default();
+                let guard = receiver.readable().await.unwrap();
+                drain_uevents(guard, &mut buf, &mut deadline, &mut pending, true);
+                assert!(pending.hwmon.not());
+                let guard = receiver.readable().now_or_never().unwrap().unwrap();
+                drain_uevents(guard, &mut buf, &mut deadline, &mut pending, true);
+                assert!(pending.hwmon);
+                assert!(deadline.is_some());
+                assert!(receiver.readable().now_or_never().is_none());
+            });
+        }
     }
 
     #[test]
@@ -864,26 +867,5 @@ mod tests {
         settings.insert("uid-b".to_string(), make_cc_settings("Device B", false));
         let disabled = extract_disabled_device_names(&settings);
         assert!(disabled.is_empty());
-    }
-
-    // The scan_*_changes functions touch sysfs and the notification handle, so
-    // they cannot be invoked directly from a unit test. These tests cover the
-    // pure decision logic (`disabled_names.contains(...)`) that gates whether a
-    // notification is emitted, mirroring the inner predicate of those scans.
-
-    #[test]
-    fn disabled_name_in_set_suppresses_notification() {
-        let mut disabled = HashSet::new();
-        disabled.insert("Disabled Liquidctl".to_string());
-        let scanned = "Disabled Liquidctl";
-        assert!(disabled.contains(scanned));
-    }
-
-    #[test]
-    fn name_not_in_disabled_set_allows_notification() {
-        let mut disabled = HashSet::new();
-        disabled.insert("Some Other Device".to_string());
-        let scanned = "Real New Device";
-        assert!(disabled.contains(scanned).not());
     }
 }

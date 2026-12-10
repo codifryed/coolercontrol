@@ -1090,6 +1090,7 @@ mod tests {
             ChannelVerdict::Controllable,
             ChannelVerdict::FirmwareOverride,
             ChannelVerdict::FamilyMayNeedOutOfTree,
+            ChannelVerdict::NotSupportedByDriver,
             ChannelVerdict::NoPwm,
             ChannelVerdict::PwmReadOnly,
             ChannelVerdict::IgnoresDuty,
@@ -1276,27 +1277,47 @@ mod tests {
         assert_eq!(devices[0].fans.len(), 2, "retained channels must survive");
     }
 
+    /// The kept channel list names only fan1, so fan2 can come only from reading the device.
     #[test]
-    #[cfg(feature = "gated-tests")]
+    #[serial]
     fn a_device_with_a_hidden_channel_is_re_read() {
-        let retained = [driver_info("nct6687", &["fan1"])];
-        let canonical = cc_fs::canonicalize(Path::new("/sys/class/hwmon"))
-            .unwrap_or_else(|_| PathBuf::from("/sys/class/hwmon"));
-        let mut hidden = HiddenHardware::default();
-        hidden.channels.insert(
-            (canonical, "fan7".to_string()),
-            ChannelExclusion::UserDisabled,
-        );
-        let devices = crate::rt::test_runtime(async {
-            collect_retained(
+        crate::rt::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            seed_files(dir.path(), &[("fan1_input", "900"), ("fan2_input", "1200")]).await;
+            let canonical = cc_fs::canonicalize(dir.path()).unwrap();
+            let retained = [Rc::new(HwmonDriverInfo {
+                name: "nct6687".to_string(),
+                path: dir.path().to_path_buf(),
+                channels: vec![HwmonChannelInfo {
+                    hwmon_type: HwmonChannelType::Fan,
+                    name: "fan1".to_string(),
+                    ..HwmonChannelInfo::default()
+                }],
+                ..HwmonDriverInfo::default()
+            })];
+            let mut hidden = HiddenHardware::default();
+            hidden.channels.insert(
+                (canonical, "fan2".to_string()),
+                ChannelExclusion::UserDisabled,
+            );
+
+            let devices = collect_retained(
                 &retained,
                 &hidden,
                 ReadBudget::starting_now(),
                 DeviceIo::default,
             )
-            .await
+            .await;
+
+            assert_eq!(devices.len(), 1);
+            assert!(devices[0].unresponsive.not());
+            let fans: Vec<&str> = devices[0]
+                .fans
+                .iter()
+                .map(|fan| fan.name.as_str())
+                .collect();
+            assert_eq!(fans, ["fan1", "fan2"]);
         });
-        assert_eq!(devices.len(), 1);
     }
 
     /// The hidden channel forces the re-read; the worker is timed out to the unreachable threshold.
