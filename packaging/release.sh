@@ -24,6 +24,8 @@ git add CHANGELOG.md \
     packaging/fedora/coolercontrol-rc1.spec \
     packaging/fedora/coolercontrold-rc1.spec \
     packaging/debian/changelog \
+    packaging/man/coolercontrol.1 \
+    packaging/man/coolercontrold.8 \
     openapi/openapi.json
 # --allow-empty: after a failed rehearsal, the fixed release gets a new, empty Release commit.
 git commit -S --allow-empty -m "Release ${RELEASE_VERSION}"

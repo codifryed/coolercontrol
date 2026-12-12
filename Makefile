@@ -98,7 +98,7 @@ man:
 	@$(MAKE) -C $(daemon_dir) $@
 	@$(MAKE) build-qt
 	@printf '$(man_see_also)\n' | QT_QPA_PLATFORM=offscreen LC_ALL=C help2man --no-info \
-		--no-discard-stderr --section=1 --name='desktop window for the CoolerControl daemon' \
+		--section=1 --name='desktop window for the CoolerControl daemon' \
 		--include=/dev/stdin --output=packaging/man/coolercontrol.1 \
 		$(qt_dir)/build/coolercontrol
 	@echo "Wrote packaging/man/coolercontrol.1"
