@@ -26,10 +26,9 @@ the schema cannot drift from the wire; note though that it models a frame as
 The real bytes are SSE framing, which is what the examples show. Frames beginning with `:` are
 keep-alive ticks and carry no data.
 
-Prefer it to the per-stream `/sse/{logs,status,modes,alerts,notifications}` endpoints, which are
-deprecated. Browsers cap concurrent connections per origin over HTTP/1.1 (6 in Chrome, counted per
-profile rather than per tab), so a client that opens one connection per event kind starves its own
-ordinary requests. That was the bug this endpoint exists to fix.
+Open one connection and subscribe to the event kinds you need on it. Browsers cap concurrent
+connections per origin over HTTP/1.1 (6 in Chrome, counted per profile rather than per tab), so a
+client that opens one connection per event kind starves its own ordinary requests.
 
 Subscribe narrowly when you only want rare events. `status` alone is a few KB every poll interval,
 so a notifications-only consumer that takes the full stream moves tens of MB an hour for nothing.

@@ -496,7 +496,11 @@ mod tests {
         crate::auth::token::StoredToken {
             id: uuid::Uuid::new_v4().to_string(),
             label: "Test Token".to_string(),
-            hash: crate::auth::token::hash_token(raw).unwrap(),
+            hash: if digest {
+                None
+            } else {
+                Some(crate::auth::token::hash_token(raw).unwrap())
+            },
             digest: digest.then(|| crate::auth::token::digest_token(raw)),
             created_at: chrono::Local::now(),
             expires_at: None,

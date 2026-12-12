@@ -11,7 +11,7 @@ use chrono::{DateTime, Local};
 use env_logger::fmt::TimestampPrecision;
 use env_logger::{Logger, WriteStyle};
 use glob::glob;
-use log::{debug, info, trace, Level, LevelFilter, Log, Metadata, Record, SetLoggerError};
+use log::{debug, info, trace, warn, Level, LevelFilter, Log, Metadata, Record, SetLoggerError};
 use nix::NixPath;
 use regex::Regex;
 use schemars::JsonSchema;
@@ -66,6 +66,9 @@ pub async fn setup_logging(
     };
     let (logger, log_buf_handle) = CCLogger::new(level_info, journal, VERSION, run_token)?;
     logger.init()?;
+    if std::env::var_os(ENV_CC_LOG).is_none() && std::env::var_os(ENV_LOG).is_some() {
+        warn!("{ENV_LOG} is deprecated and will be removed in 5.4.0. Use {ENV_CC_LOG} instead.");
+    }
     if cmd_args.wants_system_info_banner() {
         info!("Log level: {level} ({})", source.description());
         log_system_info().await;

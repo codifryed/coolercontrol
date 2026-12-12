@@ -254,8 +254,6 @@ fn wire_examples() -> IndexMap<String, ReferenceOr<Example>> {
     ])
 }
 
-/// Named after the legacy endpoint it came from, except that `Status` and `Health` are
-/// separate broadcasters that both fed `/sse/status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Substream {
     Status,
@@ -365,13 +363,6 @@ fn sse_response(app_state: &AppState, selected: &[Substream]) -> SseResponse {
     ))
 }
 
-/// DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): see DEPRECATIONS.md. This and the other
-/// per-stream handlers below back the legacy `/sse/{logs,status,modes,alerts,notifications}`
-/// routes, superseded by `GET /sse?events=`. Kept so a 4.3.x UI still receives events.
-pub async fn logs(State(app_state): State<AppState>) -> SseResponse {
-    sse_response(&app_state, &[Substream::Logs])
-}
-
 fn log_stream(log_buf_handle: &LogBufHandle) -> EventStream {
     let stream = log_lines(log_buf_handle).map(|log| Ok(SseEvent::Log(log).into()));
     Box::pin(stream)
@@ -385,10 +376,6 @@ fn log_lines(log_buf_handle: &LogBufHandle) -> impl Stream<Item = String> + use<
     BroadcastStream::new(log_buf_handle.broadcaster().subscribe())
         .take_until(async move { cancel_token.cancelled().await })
         .filter_map(|result| async { result.ok() })
-}
-
-pub async fn status(State(app_state): State<AppState>) -> SseResponse {
-    sse_response(&app_state, &[Substream::Status, Substream::Health])
 }
 
 fn status_stream(status_handle: &StatusHandle) -> EventStream {
@@ -449,10 +436,6 @@ fn health_snapshot_to_sse(snapshot: DeviceHealthDto) -> Event {
     SseEvent::Health(snapshot).into()
 }
 
-pub async fn modes(State(app_state): State<AppState>) -> SseResponse {
-    sse_response(&app_state, &[Substream::Modes])
-}
-
 fn mode_stream(mode_handle: &ModeHandle) -> EventStream {
     let cancel_token = mode_handle.cancel_token();
     let stream = BroadcastStream::new(mode_handle.broadcaster().subscribe())
@@ -461,20 +444,12 @@ fn mode_stream(mode_handle: &ModeHandle) -> EventStream {
     Box::pin(stream)
 }
 
-pub async fn alerts(State(app_state): State<AppState>) -> SseResponse {
-    sse_response(&app_state, &[Substream::Alerts])
-}
-
 fn alert_stream(alert_handle: &AlertHandle) -> EventStream {
     let cancel_token = alert_handle.cancel_token();
     let stream = BroadcastStream::new(alert_handle.broadcaster().subscribe())
         .take_until(async move { cancel_token.cancelled().await })
         .map(|alert_state| Ok(SseEvent::Alert(alert_state.unwrap_or_default()).into()));
     Box::pin(stream)
-}
-
-pub async fn notifications(State(app_state): State<AppState>) -> SseResponse {
-    sse_response(&app_state, &[Substream::Notifications])
 }
 
 fn notification_stream(notification_handle: &NotificationHandle) -> EventStream {

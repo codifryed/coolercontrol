@@ -78,6 +78,7 @@ mod watchdog;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+// DEPRECATED(added 2.2.2, remove 5.4.0): superseded by `ENV_CC_LOG`. See DEPRECATIONS.md.
 const ENV_LOG: &str = "COOLERCONTROL_LOG";
 
 const ENV_CC_LOG: &str = "CC_LOG";
@@ -147,6 +148,7 @@ struct Args {
     system_info: bool,
 
     /// Deprecated: use the `backup` subcommand. Runs a backup with defaults.
+    // DEPRECATED(added 5.0.0, remove 5.4.0): see DEPRECATIONS.md.
     #[arg(long, short, hide = true)]
     backup: bool,
 
@@ -772,7 +774,10 @@ async fn handle_config_commands(args: &Args) -> Result<()> {
         _ => {}
     }
     if args.backup {
-        warn!("`--backup`/`-b` is deprecated; use `coolercontrold backup`");
+        warn!(
+            "`--backup`/`-b` is deprecated and will be removed in 5.4.0. \
+             Use `coolercontrold backup` instead."
+        );
         finish_backup(backup::run_backup(&backup::BackupOptions::default()).await);
     }
     Ok(())

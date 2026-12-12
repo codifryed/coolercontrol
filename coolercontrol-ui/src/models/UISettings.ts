@@ -139,8 +139,6 @@ export class SensorAndChannelSettings {
 
     @Exclude()
     channelLabel: string = ''
-    // DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): round-trip only, see DEPRECATIONS.md.
-    userName?: string
 
     viewType: ChannelViewType = ChannelViewType.Control
     @Type(() => Dashboard)
@@ -164,8 +162,6 @@ export class SensorAndChannelSettings {
 }
 
 export class DeviceUISettingsDTO {
-    // DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): round-trip only, see DEPRECATIONS.md.
-    userName?: string
     userColor?: Color
     names: Array<string> = []
     @Type(() => SensorAndChannelSettings)
@@ -181,8 +177,6 @@ export type AllDeviceSettings = Map<UID, DeviceUISettings>
 
 export class DeviceUISettings {
     displayName: string = ''
-    // DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): round-trip only, see DEPRECATIONS.md.
-    userName?: string
     // Defaults to the theme's text color.
     userColor?: Color
 

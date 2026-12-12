@@ -14,8 +14,8 @@ one.
 2. Create Release Tag and Commit and Build Release Artifacts
    1. Verify Milestone exists for the to-be-released version in GitLab
    2. All commits and tags are to be signed. Make sure your PGP keys are setup.
-   3. Check `DEPRECATIONS.md`: remove any shim whose Remove version is at or below the version being
-      released, along with its registry row.
+   3. Check `DEPRECATIONS.md`: remove any shim or deprecated input whose Remove version is at or
+      below the version being released, along with its registry row.
    4. In CoolerControl Repo root directory
       1. IF version needs to be increase again (from post-release) run `make bump`
       2. without argument for a quick patch update 1.0.0 -> 1.0.1

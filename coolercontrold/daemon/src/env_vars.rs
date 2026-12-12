@@ -40,7 +40,7 @@ pub const ENV_VARS: &[EnvVarDoc] = &[
         name: ENV_CC_LOG,
         description: "Log level. The --debug flag and the debug_logging setting raise it \
                       to DEBUG but never lower it. The older COOLERCONTROL_LOG name is \
-                      deprecated but still honored.",
+                      still honored, but deprecated and removed in 5.4.0.",
         values: "ERROR | WARN | INFO | DEBUG | TRACE",
         default: "INFO",
     },
@@ -248,6 +248,7 @@ mod tests {
     fn every_env_const_is_documented() {
         // The deprecated older name for CC_LOG. Still honored as a fallback, and named
         // inside the CC_LOG description, but deliberately not offered as its own entry.
+        // DEPRECATED(added 2.2.2, remove 5.4.0): see DEPRECATIONS.md.
         const DEPRECATED: &str = "COOLERCONTROL_LOG";
         let documented: HashSet<&str> = ENV_VARS.iter().map(|var| var.name).collect();
         let declared = env_names_declared_in_main();

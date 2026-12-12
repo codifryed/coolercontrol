@@ -368,7 +368,6 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                     let lcd_settings = LcdSettings {
                         brightness,
                         orientation,
-                        colors: Vec::new(),
                         mode: LcdModeKind::from_name(mode, Some(image_path), None, None),
                     };
                     self.engine
@@ -565,7 +564,6 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                     let lcd_settings = LcdSettings {
                         brightness,
                         orientation,
-                        colors: Vec::new(),
                         mode: LcdModeKind::from_name(mode, Some(image_path), None, None),
                     };
                     self.config
@@ -1047,7 +1045,6 @@ mod tests {
                 lcd: LcdSettings {
                     brightness: Some(80),
                     orientation: Some(0),
-                    colors: Vec::new(),
                     mode: LcdModeKind::Image {
                         image_file_processed: Some("/tmp/external.png".to_string()),
                     },

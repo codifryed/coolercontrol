@@ -127,13 +127,6 @@ pub struct LcdSettings {
     /// The LCD orientation (0, 90, 180, 270). Applies across modes, so it stays shared.
     pub orientation: Option<u16>,
 
-    /// Unused; kept for downgrade compatibility.
-    // Written as an empty no-op because 4.3.x hard-requires this field when parsing
-    // config.toml and modes.json, so removing it breaks a daemon downgrade.
-    // DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): see DEPRECATIONS.md.
-    #[serde(default)]
-    pub colors: Vec<(R, G, B)>,
-
     /// The mode and its mode-specific fields. Flattened so `mode` and the payload stay flat
     /// siblings of the shared fields on the wire (the legacy shape).
     #[serde(flatten)]
@@ -1369,7 +1362,6 @@ mod tests {
                 lcd: LcdSettings {
                     brightness: Some(80),
                     orientation: None,
-                    colors: Vec::new(),
                     mode: LcdModeKind::Liquid,
                 },
             },
@@ -1383,7 +1375,6 @@ mod tests {
         LcdSettings {
             brightness: Some(80),
             orientation: None,
-            colors: Vec::new(),
             mode,
         }
     }
@@ -1482,19 +1473,11 @@ mod tests {
         assert!(matches!(parsed.mode, LcdModeKind::Image { .. }));
     }
 
-    // 4.3.x requires `colors` after a downgrade; colors-less dev builds wrote files without it.
     #[test]
-    fn lcd_colors_downgrade_compat() {
+    fn lcd_serializes_without_colors() {
         let serialized = serde_json::to_value(lcd(LcdModeKind::Liquid)).unwrap();
-        assert_eq!(serialized["colors"], json!([]));
-
-        let stripped = json!({
-            "mode": "liquid",
-            "brightness": 80,
-            "orientation": null
-        });
-        let parsed: LcdSettings = serde_json::from_value(stripped).unwrap();
-        assert!(parsed.colors.is_empty());
+        assert!(serialized.get("colors").is_none());
+        assert_eq!(serialized["mode"], json!("liquid"));
     }
 
     fn profile(kind: ProfileKind) -> Profile {

@@ -117,6 +117,9 @@ impl Config {
             .await
             .inspect_err(|err| error!("Configuration File contains invalid settings: {err}"))?;
         info!("Configuration file check successful");
+        if let Err(err) = config.convert_disable_channels().await {
+            warn!("Converting the pre-3.0.0 disable_channels key failed: {err}");
+        }
         config.record_ui_file().await;
         Ok(config)
     }
@@ -726,10 +729,6 @@ impl Config {
                     Item::Value(Value::String(Formatted::new(images_path.clone())));
             }
         }
-        // Always written even though unused: 4.3.x hard-requires lcd.colors on load, so
-        // omitting it breaks a daemon downgrade.
-        // DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): see DEPRECATIONS.md.
-        channel_setting["lcd"]["colors"] = Item::Value(Value::Array(toml_edit::Array::new()));
         if let Some(temp_source) = lcd.temp_source() {
             channel_setting["lcd"]["temp_source"]["temp_name"] =
                 Item::Value(Value::String(Formatted::new(temp_source.temp_name.clone())));
@@ -887,6 +886,46 @@ impl Config {
             }
         }
         Ok(devices_settings)
+    }
+
+    /// Saves at load so the pre-3.0.0 key leaves the file without waiting for a device save.
+    /// An unusable file holds the defaults, so skipping it loses nothing.
+    async fn convert_disable_channels(&self) -> Result<()> {
+        if self.file.is_usable().not() {
+            return Ok(());
+        }
+        let device_uids = self.devices_with_disable_channels();
+        if device_uids.is_empty() {
+            return Ok(());
+        }
+        for device_uid in &device_uids {
+            let settings = self
+                .get_cc_settings_for_device(device_uid)?
+                .with_context(|| "A device table holding the key has settings")?;
+            self.set_cc_settings_for_device(device_uid, &settings);
+        }
+        self.save_config_file().await?;
+        info!(
+            "Converted the pre-3.0.0 disable_channels key of {} device(s) to channel_settings",
+            device_uids.len()
+        );
+        assert_eq!(self.devices_with_disable_channels(), Vec::<UID>::new());
+        Ok(())
+    }
+
+    fn devices_with_disable_channels(&self) -> Vec<UID> {
+        let doc = self.document.borrow();
+        let Some(settings_table) = doc.get("settings").and_then(Item::as_table) else {
+            return Vec::new();
+        };
+        settings_table
+            .iter()
+            .filter(|(_, item)| {
+                item.as_table()
+                    .is_some_and(|device_table| device_table.contains_key("disable_channels"))
+            })
+            .map(|(device_uid, _)| device_uid.to_string())
+            .collect()
     }
 
     fn get_speed_fixed(setting_table: &Table) -> Result<Option<u8>> {
@@ -1239,7 +1278,6 @@ impl Config {
             Some(LcdSettings {
                 brightness,
                 orientation,
-                colors: Vec::new(),
                 mode: LcdModeKind::from_name(mode, image_file_processed, temp_source, carousel),
             })
         } else {
@@ -1709,7 +1747,8 @@ impl Config {
                         .with_context(|| "per_thread_freq should be a boolean value")?;
                 }
             }
-            // deprecated(3.0.0). We convert this to the new model for backwards compatibility:
+            // Pre-3.0.0 files list disabled channels here, and long-lived configs still do.
+            // `convert_disable_channels` rewrites them at load through this read, so it stays.
             let disable_channels =
                 if let Some(value) = device_settings_table.get("disable_channels") {
                     let mut disable_channels = Vec::new();
@@ -1823,7 +1862,7 @@ impl Config {
         device_settings_table["disable"] =
             Item::Value(Value::Boolean(Formatted::new(cc_device_settings.disable)));
         Self::set_device_extensions(device_settings_table, &cc_device_settings.extensions);
-        // deprecated (3.0.0). channel_settings is now used instead:
+        // `convert_disable_channels` relies on this to drop the pre-3.0.0 key.
         device_settings_table["disable_channels"] = Item::None;
         let mut channel_settings_table = Item::Table(Table::new());
         for (channel_name, channel_setting) in &cc_device_settings.channel_settings {
@@ -3921,6 +3960,56 @@ mod tests {
     /// The daemon's own writes during the load, such as adding the default profile, must not be
     /// mistaken for a hand edit.
     #[test]
+    fn load_converts_the_legacy_disable_channels_key() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("config.toml");
+            let legacy_uid = "a".repeat(64);
+            let empty_uid = "b".repeat(64);
+            let contents = format!(
+                "{}\n\
+                 [settings.{legacy_uid}]\n\
+                 name = \"nvme0\"\n\
+                 disable = false\n\
+                 disable_channels = [\"temp2\", \"temp3\"]\n\
+                 [settings.{empty_uid}]\n\
+                 name = \"drivetemp\"\n\
+                 disable = false\n\
+                 disable_channels = []\n",
+                String::from_utf8(super::DEFAULT_CONFIG_FILE_BYTES.to_vec()).unwrap()
+            );
+            std::fs::write(&path, contents).unwrap();
+            let path_ui = tmp.path().join("config-ui.json");
+
+            let config = Config::load_at(path.clone(), path_ui.clone(), Rc::default(), None)
+                .await
+                .unwrap();
+
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert!(saved.contains("disable_channels").not(), "{saved}");
+            drop(config);
+            let reloaded = Config::load_at(path, path_ui, Rc::default(), None)
+                .await
+                .unwrap();
+            let nvme = reloaded
+                .get_cc_settings_for_device(&legacy_uid)
+                .unwrap()
+                .unwrap();
+            assert!(nvme.channel_settings["temp2"].disabled);
+            assert!(nvme.channel_settings["temp3"].disabled);
+            assert_eq!(nvme.name, "nvme0");
+            let drivetemp = reloaded
+                .get_cc_settings_for_device(&empty_uid)
+                .unwrap()
+                .unwrap();
+            assert!(drivetemp
+                .channel_settings
+                .values()
+                .all(|channel| channel.disabled.not()));
+        });
+    }
+
+    #[test]
     fn save_keeps_a_hand_edit_made_while_running() {
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
@@ -4727,7 +4816,6 @@ offset = 5
             let lcd = LcdSettings {
                 brightness: Some(50),
                 orientation: Some(90),
-                colors: Vec::new(),
                 mode: LcdModeKind::Image {
                     image_file_processed: Some(
                         "/etc/coolercontrol/lcd_shutdown/test-device-uid-lcd1.png".to_string(),
@@ -4740,15 +4828,13 @@ offset = 5
 
             config.set_lcd_shutdown_setting(device_uid, channel_name, &lcd);
 
-            // 4.3.x hard-requires lcd.colors on load, so the no-op write must keep it present.
-            // DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): remove with the colors field.
             {
                 let doc = config.document.borrow();
-                let colors = doc["lcd-shutdown-settings"][device_uid][channel_name]["lcd"]
-                    ["colors"]
-                    .as_array()
-                    .expect("colors key present");
-                assert!(colors.is_empty());
+                let lcd_table = doc["lcd-shutdown-settings"][device_uid][channel_name]["lcd"]
+                    .as_table_like()
+                    .expect("lcd table present");
+                assert!(lcd_table.contains_key("mode"));
+                assert!(lcd_table.contains_key("colors").not());
             }
 
             let all = config.get_all_lcd_shutdown_settings().unwrap();
@@ -5209,7 +5295,6 @@ sample_window = 10
                     lcd: LcdSettings {
                         brightness: Some(80),
                         orientation: Some(180),
-                        colors: Vec::new(),
                         mode: LcdModeKind::Image {
                             image_file_processed: Some("/tmp/img.png".to_string()),
                         },
@@ -5291,7 +5376,6 @@ sample_window = 10
                 lcd: LcdSettings {
                     brightness: Some(brightness),
                     orientation: Some(0),
-                    colors: Vec::new(),
                     mode,
                 },
             },

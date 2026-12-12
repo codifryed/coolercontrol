@@ -4,8 +4,8 @@
 use crate::cc_fs;
 use crate::cc_fs::sidecar_fs;
 use crate::hashutil;
-use anyhow::{anyhow, Result};
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use anyhow::Result;
+use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use chrono::{DateTime, Local};
 use log::error;
 use serde::{Deserialize, Serialize};
@@ -29,10 +29,17 @@ fn default_write_access() -> bool {
 pub struct StoredToken {
     pub id: String,
     pub label: String,
-    /// DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): see DEPRECATIONS.md. Superseded by
-    /// `digest`, and only read on the legacy fallback path, but still written so a
-    /// downgraded daemon can keep validating tokens minted here.
-    pub hash: String,
+    /// Argon2 hash of a token minted before 5.0.0 that has not been presented since. Read
+    /// only by the legacy pass, and dropped once the token has a `digest`.
+    /// DOWNGRADE-COMPAT(added 5.2.0, remove 5.3.0): 5.1.x requires a `hash` string but reads
+    /// it only for a token without a digest, so an absent hash is written as "". See
+    /// DEPRECATIONS.md.
+    #[serde(
+        default,
+        serialize_with = "serialize_hash",
+        deserialize_with = "deserialize_hash"
+    )]
+    pub hash: Option<String>,
     /// SHA-256 of the raw token, absent on tokens minted before 5.0.0. `TokenHandle::validate`
     /// upgrades those in place the first time they are presented.
     #[serde(default)]
@@ -44,14 +51,32 @@ pub struct StoredToken {
     pub write_access: bool,
 }
 
+// serde hands `serialize_with` a reference to the field's own type.
+#[allow(clippy::ref_option)]
+fn serialize_hash<S: serde::Serializer>(
+    hash: &Option<String>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(hash.as_deref().unwrap_or_default())
+}
+
+fn deserialize_hash<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let hash = Option::<String>::deserialize(deserializer)?;
+    Ok(hash.filter(|hash| hash.is_empty().not()))
+}
+
 pub fn generate_token() -> String {
     format!("cc_{}", Uuid::new_v4().simple())
 }
 
+#[cfg(test)]
 pub fn hash_token(token: &str) -> Result<String> {
+    use argon2::PasswordHasher;
     let hash = Argon2::default()
         .hash_password(token.as_bytes())
-        .map_err(|e| anyhow!("Failed to hash token: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("Failed to hash token: {e}"))?;
     Ok(hash.to_string())
 }
 
@@ -111,12 +136,22 @@ pub async fn load_tokens() -> Result<Vec<StoredToken>> {
         if trimmed.is_empty() {
             return Ok(Vec::new());
         }
-        let tokens: Vec<StoredToken> = serde_json::from_str(trimmed)?;
+        let mut tokens: Vec<StoredToken> = serde_json::from_str(trimmed)?;
+        drop_superseded_hashes(&mut tokens);
         sidecar_fs::set_permissions(tokens_path, Permissions::from_mode(cc_fs::PRIVATE_MODE))
             .await?;
         Ok(tokens)
     } else {
         Ok(Vec::new())
+    }
+}
+
+/// 5.0.x and 5.1.x wrote the argon2 hash beside the digest. The digest alone validates.
+fn drop_superseded_hashes(tokens: &mut [StoredToken]) {
+    for token in tokens.iter_mut() {
+        if token.digest.is_some() {
+            token.hash = None;
+        }
     }
 }
 
@@ -177,10 +212,12 @@ pub fn legacy_tokens(tokens: &[StoredToken]) -> Vec<LegacyToken> {
         .iter()
         .filter(|token| token.digest.is_none())
         .filter(|token| is_expired(token, now).not())
-        .map(|token| LegacyToken {
-            id: token.id.clone(),
-            write_access: token.write_access,
-            hash: token.hash.clone(),
+        .filter_map(|token| {
+            Some(LegacyToken {
+                id: token.id.clone(),
+                write_access: token.write_access,
+                hash: token.hash.clone()?,
+            })
         })
         .collect()
 }
@@ -227,7 +264,7 @@ mod tests {
         StoredToken {
             id: "test-id".to_string(),
             label: "Test Token".to_string(),
-            hash: hash_token(raw).unwrap(),
+            hash: None,
             digest: Some(digest_token(raw)),
             created_at: Local::now(),
             expires_at: None,
@@ -238,9 +275,49 @@ mod tests {
 
     fn legacy_token(raw: &str, write_access: bool) -> StoredToken {
         StoredToken {
+            hash: Some(hash_token(raw).unwrap()),
             digest: None,
             ..stored_token(raw, write_access)
         }
+    }
+
+    #[test]
+    fn drop_superseded_hashes_keeps_only_undigested_hashes() {
+        let raw = generate_token();
+        let mut tokens = vec![
+            StoredToken {
+                hash: Some(hash_token(&raw).unwrap()),
+                ..stored_token(&raw, true)
+            },
+            legacy_token(&raw, true),
+        ];
+        drop_superseded_hashes(&mut tokens);
+        assert_eq!(tokens[0].hash, None);
+        assert!(tokens[0].digest.is_some());
+        assert!(tokens[1].hash.is_some());
+        assert_eq!(tokens[1].digest, None);
+    }
+
+    /// Neither a digest nor a hash: no pass can match it, so the argon2 pass must not
+    /// pay for it.
+    #[test]
+    fn legacy_tokens_skips_a_token_without_a_hash() {
+        let raw = generate_token();
+        let unmatchable = StoredToken {
+            hash: None,
+            ..legacy_token(&raw, true)
+        };
+        assert!(legacy_tokens(&[unmatchable]).is_empty());
+        assert_eq!(legacy_tokens(&[legacy_token(&raw, true)]).len(), 1);
+    }
+
+    #[test]
+    fn test_serialized_legacy_token_keeps_its_hash() {
+        let raw = generate_token();
+        let value = serde_json::to_value([legacy_token(&raw, true)]).unwrap();
+        let hash = value[0]["hash"].as_str().unwrap();
+        assert!(verify_token(&raw, hash));
+        assert!(value[0]["digest"].is_null());
     }
 
     #[test]
@@ -380,7 +457,7 @@ mod tests {
         let token_a = generate_token();
         let token_b = generate_token();
         let mismatched = StoredToken {
-            hash: hash_token(&token_b).unwrap(),
+            hash: Some(hash_token(&token_b).unwrap()),
             digest: Some(digest_token(&token_a)),
             ..stored_token(&token_a, true)
         };
@@ -428,7 +505,7 @@ mod tests {
             assert_eq!(loaded[0].label, "Test");
             assert!(loaded[0].write_access);
             assert_eq!(loaded[0].digest, Some(digest_token(&raw)));
-            assert!(verify_token(&raw, &loaded[0].hash));
+            assert_eq!(loaded[0].hash, None);
         });
     }
 
@@ -493,17 +570,34 @@ mod tests {
         assert_eq!(tokens[0].digest, None);
     }
 
-    /// DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0). A 4.3.x daemon reads
-    /// `hash` and knows nothing of `digest`, so `hash` must still be present and
-    /// valid on everything we write.
+    /// The fields 5.1.x requires of each saved token.
+    #[derive(Deserialize)]
+    struct TokenV51 {
+        hash: String,
+        digest: Option<String>,
+    }
+
     #[test]
-    fn test_serialized_token_keeps_argon2_hash_for_downgrade() {
+    fn test_serialized_token_stays_readable_by_5_1() {
+        let raw = generate_token();
+        let json = serde_json::to_string(&[stored_token(&raw, true)]).unwrap();
+        let downgraded: Vec<TokenV51> = serde_json::from_str(&json).unwrap();
+        assert_eq!(downgraded.len(), 1);
+        assert!(downgraded[0].hash.is_empty());
+        assert_eq!(
+            downgraded[0].digest.as_deref(),
+            Some(digest_token(&raw).0.as_str())
+        );
+        let reloaded: Vec<StoredToken> = serde_json::from_str(&json).unwrap();
+        assert_eq!(reloaded[0].hash, None);
+    }
+
+    #[test]
+    fn test_serialized_token_writes_an_absent_hash_empty() {
         let raw = generate_token();
         let json = serde_json::to_string(&[stored_token(&raw, true)]).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        let hash = value[0]["hash"].as_str().unwrap();
-        assert!(hash.starts_with("$argon2id$"));
-        assert!(verify_token(&raw, hash));
+        assert_eq!(value[0]["hash"].as_str(), Some(""));
         // `TokenDigest` is a newtype only in Rust: on disk it stays a plain string, so a
         // daemon that predates the type still parses the file.
         assert_eq!(
@@ -525,7 +619,7 @@ mod tests {
             StoredToken {
                 id: format!("id-{index}"),
                 label: String::new(),
-                hash: String::new(),
+                hash: None,
                 digest: Some(digest_token(raw)),
                 created_at: Local::now(),
                 expires_at: None,

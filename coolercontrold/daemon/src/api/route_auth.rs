@@ -412,7 +412,7 @@ fn stored_token(raw: &str, write_access: bool) -> StoredToken {
     StoredToken {
         id: uuid::Uuid::new_v4().to_string(),
         label: "Route Auth Test".to_string(),
-        hash: String::new(),
+        hash: None,
         digest: Some(token::digest_token(raw)),
         created_at: Local::now(),
         expires_at: None,

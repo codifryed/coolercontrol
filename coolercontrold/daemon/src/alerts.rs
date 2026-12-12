@@ -61,12 +61,18 @@ pub struct Alert {
     pub uid: UID,
     pub name: AlertName,
 
-    /// DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): 4.3.x hard-requires a single
-    /// `channel_source` in alerts.json; kept written as `channel_sources[0]`.
-    pub channel_source: ChannelSource,
+    /// The single source pre-4.4.0 files hold instead of `channel_sources`. Read only to
+    /// seed `channel_sources` on load, so it is None in memory.
+    /// DOWNGRADE-COMPAT(added 5.2.0, remove 5.3.0): 5.1.x requires it in alerts.json, so
+    /// `save_alert_data_to_config` writes `channel_sources[0]` here. See DEPRECATIONS.md.
+    #[serde(
+        default,
+        rename = "channel_source",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legacy_channel_source: Option<ChannelSource>,
 
     /// All watched sources. Every entry shares the same `ChannelMetric`.
-    /// Empty in pre-4.4.0 files; seeded from `channel_source` by `normalize_sources`.
     #[serde(default)]
     pub channel_sources: Vec<ChannelSource>,
 
@@ -149,15 +155,25 @@ fn default_true() -> bool {
 }
 
 impl Alert {
-    /// Enforces the source invariants: `channel_sources` is the authoritative list,
-    /// legacy `channel_source` mirrors its first entry, and the runtime per-source
-    /// states stay parallel.
-    pub fn normalize_sources(&mut self) {
-        if self.channel_sources.is_empty() {
-            self.channel_sources.push(self.channel_source.clone());
-        } else {
-            self.channel_source = self.channel_sources[0].clone();
+    /// Files written since 5.0.0 hold both fields, the legacy one only a copy of the first
+    /// source, so the list wins.
+    fn adopt_legacy_source(&mut self) -> Result<()> {
+        if let Some(legacy_source) = self.legacy_channel_source.take() {
+            if self.channel_sources.is_empty() {
+                self.channel_sources.push(legacy_source);
+            }
         }
+        if self.channel_sources.is_empty() {
+            return Err(anyhow!("Alert {} has no channel sources", self.name));
+        }
+        assert!(self.legacy_channel_source.is_none());
+        Ok(())
+    }
+
+    /// Enforces the source invariants: the list is non-empty and bounded, and the runtime
+    /// per-source states stay parallel to it.
+    pub fn normalize_sources(&mut self) {
+        assert!(self.channel_sources.is_empty().not());
         // The API rejects an over-long list, but a hand-edited alerts.json reaches this
         // without passing it, and every tick walks these sources. Trim rather than refuse
         // the file: one malformed alert must not stop the daemon from loading the rest.
@@ -379,11 +395,6 @@ pub struct AlertLog {
     #[serde(default)]
     pub silenced: bool,
 
-    // DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): derivable from `kind`, but a
-    // 5.0.x daemon reading alert-logs.json still expects it. See DEPRECATIONS.md.
-    #[serde(default)]
-    pub resolved: bool,
-
     /// What happened, independent of whether it interrupts the user.
     #[serde(default)]
     pub kind: AlertLogKind,
@@ -402,7 +413,6 @@ impl Default for AlertLog {
             message: "Unknown".to_string(),
             timestamp: Local::now(),
             silenced: false,
-            resolved: false,
             kind: AlertLogKind::Unknown,
             quiet: false,
         }
@@ -604,13 +614,12 @@ impl AlertController {
         let path = self.config_file.path();
         let config_contents = read_or_init_alert_config(path).await?;
         self.config_file.record_read(&config_contents);
-        let alert_config: AlertConfigFile =
-            serde_json::from_str(&config_contents).map_err(|err| {
-                anyhow!(
-                    "Parsing Alert configuration file {} - {err}",
-                    path.display()
-                )
-            })?;
+        let alert_config = parse_alert_config(&config_contents).map_err(|err| {
+            anyhow!(
+                "Parsing Alert configuration file {} - {err}",
+                path.display()
+            )
+        })?;
         {
             let mut alerts_lock = self.alerts.borrow_mut();
             alerts_lock.clear();
@@ -693,8 +702,19 @@ impl AlertController {
     /// Logs are excluded: they live in the data dir, see `save_alert_logs`.
     async fn save_alert_data_to_config(&self) -> Result<()> {
         self.config_file.ensure_usable()?;
+        let alerts = self
+            .alerts
+            .borrow()
+            .values()
+            .map(|alert| {
+                let mut alert = alert.clone();
+                // DOWNGRADE-COMPAT(added 5.2.0, remove 5.3.0): see `legacy_channel_source`.
+                alert.legacy_channel_source = alert.channel_sources.first().cloned();
+                alert
+            })
+            .collect();
         let alert_config = AlertConfigFile {
-            alerts: self.alerts.borrow().values().cloned().collect(),
+            alerts,
             logs: Vec::new(),
         };
         let alert_config_json = serde_json::to_string(&alert_config)?;
@@ -1461,8 +1481,6 @@ impl AlertController {
             message: event.message.clone(),
             timestamp: Local::now(),
             silenced: event.silenced,
-            // DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): superseded by `kind`.
-            resolved: event.kind == AlertEventKind::Resolved,
             kind: event.kind.into(),
             quiet: event.quiet,
         };
@@ -1683,9 +1701,17 @@ async fn read_or_init_alert_config(path: &Path) -> Result<String> {
     crate::config_health::read_or_init(path, default_json.as_bytes()).await
 }
 
+fn parse_alert_config(contents: &str) -> Result<AlertConfigFile> {
+    let mut alert_config: AlertConfigFile = serde_json::from_str(contents)?;
+    for alert in &mut alert_config.alerts {
+        alert.adopt_legacy_source()?;
+    }
+    Ok(alert_config)
+}
+
 pub fn validate(contents: &str) -> anyhow::Result<()> {
     use anyhow::Context;
-    serde_json::from_str::<AlertConfigFile>(contents)
+    parse_alert_config(contents)
         .context("Parsing alerts configuration")
         .map(|_| ())
 }
@@ -1705,8 +1731,8 @@ mod tests {
         Alert {
             uid: uid.to_string(),
             name: format!("Alert-{uid}"),
-            channel_sources: vec![channel_source.clone()],
-            channel_source,
+            legacy_channel_source: None,
+            channel_sources: vec![channel_source],
             min,
             max,
             state,
@@ -1951,26 +1977,45 @@ mod tests {
     }
 
     #[test]
-    fn normalize_sources_seeds_from_legacy_field() {
+    fn adopt_legacy_source_seeds_an_empty_source_list() {
         let mut alert = make_alert("a", 20.0, 80.0, AlertState::Inactive);
         alert.channel_sources.clear();
-        alert.source_states.clear();
-        alert.normalize_sources();
-        assert_eq!(alert.channel_sources.len(), 1);
-        assert_eq!(alert.channel_sources[0], alert.channel_source);
-        assert_eq!(alert.source_states, vec![AlertState::Inactive]);
+        alert.legacy_channel_source = Some(make_source("fan9", ChannelMetric::RPM));
+        alert.adopt_legacy_source().unwrap();
+        assert_eq!(
+            alert.channel_sources,
+            vec![make_source("fan9", ChannelMetric::RPM)]
+        );
+        assert!(alert.legacy_channel_source.is_none());
     }
 
     #[test]
-    fn normalize_sources_mirrors_first_into_legacy_field() {
-        let mut alert = make_alert("a", 0.0, 1000.0, AlertState::Inactive);
-        alert.channel_sources = vec![
-            make_source("fan1", ChannelMetric::RPM),
-            make_source("fan2", ChannelMetric::RPM),
-        ];
-        alert.normalize_sources();
-        assert_eq!(alert.channel_source, alert.channel_sources[0]);
-        assert_eq!(alert.source_states.len(), 2);
+    fn adopt_legacy_source_keeps_an_existing_source_list() {
+        let mut alert = make_alert("a", 20.0, 80.0, AlertState::Inactive);
+        let existing = alert.channel_sources.clone();
+        alert.legacy_channel_source = Some(make_source("fan9", ChannelMetric::RPM));
+        alert.adopt_legacy_source().unwrap();
+        assert_eq!(alert.channel_sources, existing);
+        assert!(alert.legacy_channel_source.is_none());
+    }
+
+    #[test]
+    fn adopt_legacy_source_rejects_an_alert_without_sources() {
+        let mut alert = make_alert("a", 20.0, 80.0, AlertState::Inactive);
+        alert.channel_sources.clear();
+        assert!(alert.adopt_legacy_source().is_err());
+    }
+
+    #[test]
+    fn validate_rejects_an_alert_without_sources() {
+        let json = r#"{"alerts": [{
+            "uid": "test-uid",
+            "name": "Test Alert",
+            "min": 10.0,
+            "max": 90.0,
+            "state": "Inactive"
+        }]}"#;
+        assert!(validate(json).is_err());
     }
 
     #[test]
@@ -1984,10 +2029,7 @@ mod tests {
 
         assert_eq!(alert.channel_sources.len(), MAX_ALERT_SOURCES);
         assert_eq!(alert.source_states.len(), MAX_ALERT_SOURCES);
-        assert_eq!(
-            alert.channel_source, alert.channel_sources[0],
-            "the legacy mirror still tracks the first surviving source"
-        );
+        assert_eq!(alert.channel_sources[0].channel_name, "fan0");
     }
 
     fn machines(active: bool, error: bool) -> MachineState {
@@ -2912,7 +2954,6 @@ mod tests {
             message: "Over threshold".to_string(),
             timestamp: Local::now(),
             silenced: false,
-            resolved: false,
             kind: AlertLogKind::Triggered,
             quiet: false,
         }
@@ -3072,7 +3113,6 @@ mod tests {
             message: "Over threshold".to_string(),
             timestamp: Local::now(),
             silenced: false,
-            resolved: false,
             kind: AlertLogKind::Triggered,
             quiet: false,
         }];
@@ -3088,7 +3128,7 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)]
     fn alert_deserialize_with_missing_optional_fields() {
-        let json = r#"{
+        let json = r#"{"alerts": [{
             "uid": "test-uid",
             "name": "Test Alert",
             "channel_source": {
@@ -3099,17 +3139,15 @@ mod tests {
             "min": 10.0,
             "max": 90.0,
             "state": "Inactive"
-        }"#;
-        let alert: Alert = serde_json::from_str(json).unwrap();
+        }]}"#;
+        let alert = parse_alert_config(json).unwrap().alerts.remove(0);
         assert_eq!(alert.warmup_duration, 0.0);
         assert_eq!(alert.cooldown_duration, 0.0);
         assert_eq!(alert.repeat_interval, 0.0);
         assert!(alert.enabled);
         assert!(alert.silenced_until.is_none());
-        assert!(
-            alert.channel_sources.is_empty(),
-            "seeded later by normalize"
-        );
+        assert_eq!(alert.channel_sources.len(), 1);
+        assert_eq!(alert.channel_sources[0].channel_name, "ch");
         assert!(alert.desktop_notify);
         assert!(alert.desktop_notify_recovery);
         assert!(!alert.desktop_notify_audio);
@@ -3117,7 +3155,7 @@ mod tests {
     }
 
     #[test]
-    fn alert_serializes_both_source_fields() {
+    fn alert_serializes_only_the_source_list() {
         let mut alert = make_alert("uid-1", 0.0, 1000.0, AlertState::Inactive);
         alert.channel_sources = vec![
             make_source("fan1", ChannelMetric::RPM),
@@ -3125,11 +3163,55 @@ mod tests {
         ];
         alert.normalize_sources();
         let json = serde_json::to_string(&alert).unwrap();
-        assert!(json.contains("\"channel_source\""));
+        assert!(json.contains("\"channel_source\"").not());
         assert!(json.contains("\"channel_sources\""));
         let parsed: Alert = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.channel_source, parsed.channel_sources[0]);
         assert_eq!(parsed.channel_sources.len(), 2);
+    }
+
+    /// The fields 5.1.x requires of each saved alert.
+    #[derive(serde::Deserialize)]
+    struct AlertFileV51 {
+        alerts: Vec<AlertV51>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct AlertV51 {
+        channel_source: ChannelSource,
+    }
+
+    #[test]
+    fn saved_alerts_stay_readable_by_5_1() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("alerts.json");
+            let registry = Rc::new(DiagnosisRegistry::new());
+            let mut controller = make_test_controller(make_test_device(&[], 30.0), &registry);
+            controller.config_file = StoreFile::new(&path, &ConfigHealth::default());
+            let mut alert = make_alert("uid-1", 0.0, 1000.0, AlertState::Inactive);
+            alert.channel_sources = vec![
+                make_source("fan1", ChannelMetric::RPM),
+                make_source("fan2", ChannelMetric::RPM),
+            ];
+            alert.normalize_sources();
+            controller
+                .alerts
+                .borrow_mut()
+                .insert(alert.uid.clone(), alert);
+
+            controller.save_alert_data_to_config().await.unwrap();
+
+            let contents = std::fs::read_to_string(&path).unwrap();
+            let downgraded: AlertFileV51 = serde_json::from_str(&contents).unwrap();
+            assert_eq!(downgraded.alerts.len(), 1);
+            assert_eq!(downgraded.alerts[0].channel_source.channel_name, "fan1");
+            let reloaded = parse_alert_config(&contents).unwrap();
+            assert_eq!(reloaded.alerts[0].channel_sources.len(), 2);
+            assert!(reloaded.alerts[0].legacy_channel_source.is_none());
+            assert!(controller.alerts.borrow()["uid-1"]
+                .legacy_channel_source
+                .is_none());
+        });
     }
 
     #[test]
@@ -3138,7 +3220,18 @@ mod tests {
             "timestamp":"2025-01-01T00:00:00+00:00"}"#;
         let log: AlertLog = serde_json::from_str(json).unwrap();
         assert!(!log.silenced);
-        assert!(!log.resolved);
+        assert_eq!(log.kind, AlertLogKind::Unknown);
+    }
+
+    #[test]
+    fn alert_log_reads_and_drops_the_legacy_resolved_field() {
+        let json = r#"{"uid":"uid-1","name":"A","state":"Inactive","message":"m",
+            "timestamp":"2025-01-01T00:00:00+00:00","resolved":true,"kind":"resolved"}"#;
+        let log: AlertLog = serde_json::from_str(json).unwrap();
+        assert_eq!(log.kind, AlertLogKind::Resolved);
+        let serialized = serde_json::to_value(&log).unwrap();
+        assert!(serialized.get("resolved").is_none());
+        assert_eq!(serialized["kind"], "resolved");
     }
 
     use crate::device::{ChannelStatus, Device, DeviceInfo, DeviceType, Status, TempStatus};
@@ -3305,7 +3398,6 @@ mod tests {
             assert_eq!(entry.state, AlertState::Inactive);
             assert_eq!(entry.kind, AlertLogKind::Resolved);
             assert_eq!(entry.message, MESSAGE_TRIGGER_UNWATCHED);
-            assert!(entry.resolved, "the deprecated mirror still tracks kind");
             assert!(entry.quiet.not(), "an alert-level edge is not a detail row");
         });
     }

@@ -2009,32 +2009,19 @@ mod tests {
         assert_eq!(schemes["BearerAuth"]["bearerFormat"], "cc_<uuid>");
     }
 
-    /// The deprecated mark is how generated clients know to leave these routes out.
     #[test]
-    fn only_legacy_sse_routes_are_deprecated() {
+    fn sse_is_served_only_by_the_combined_route() {
         let spec = serde_json::to_value(openapi_spec()).expect("the spec serializes");
         let paths = spec["paths"].as_object().expect("the spec has paths");
-        let mut deprecated = Vec::new();
-        for (path, item) in paths {
-            let item = item.as_object().expect("a path item is an object");
-            for (method, operation) in item {
-                if operation["deprecated"] == serde_json::Value::Bool(true) {
-                    deprecated.push(format!("{method} {path}"));
-                }
-            }
-        }
-        deprecated.sort();
-        assert_eq!(
-            deprecated,
-            [
-                "get /sse/alerts",
-                "get /sse/logs",
-                "get /sse/modes",
-                "get /sse/notifications",
-                "get /sse/status",
-            ]
+        assert!(paths.contains_key("/sse"));
+        let per_stream: Vec<&String> = paths
+            .keys()
+            .filter(|path| path.starts_with("/sse/"))
+            .collect();
+        assert!(
+            per_stream.is_empty(),
+            "unexpected SSE routes: {per_stream:?}"
         );
-        assert!(paths["/sse"]["get"].get("deprecated").is_none());
     }
 
     /// A client must tell success from refusal by the spec alone: the auth layer's 401 and the
@@ -2986,7 +2973,7 @@ mod tests {
         let stored = crate::auth::token::StoredToken {
             id: "test-token".to_string(),
             label: "Test Token".to_string(),
-            hash: String::new(),
+            hash: None,
             digest: Some(crate::auth::token::digest_token(&raw_token)),
             created_at: chrono::Local::now(),
             expires_at: None,

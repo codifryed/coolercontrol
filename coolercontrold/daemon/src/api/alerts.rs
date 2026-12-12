@@ -72,18 +72,8 @@ fn validate_alert(alert: &AlertDto) -> Result<(), CCError> {
     validate_thresholds(alert)
 }
 
-fn effective_sources(alert: &AlertDto) -> Vec<ChannelSource> {
-    if alert.channel_sources.is_empty().not() {
-        return alert.channel_sources.clone();
-    }
-    alert
-        .channel_source
-        .clone()
-        .map_or_else(Vec::new, |source| vec![source])
-}
-
 fn validate_sources(alert: &AlertDto) -> Result<(), CCError> {
-    let sources = effective_sources(alert);
+    let sources = &alert.channel_sources;
     if sources.is_empty() {
         return Err(CCError::UserError {
             msg: "at least one channel source is required".to_string(),
@@ -95,15 +85,15 @@ fn validate_sources(alert: &AlertDto) -> Result<(), CCError> {
         });
     }
     let first_metric = &sources[0].channel_metric;
-    for source in &sources {
+    for source in sources {
         if source.device_uid.is_empty() {
             return Err(CCError::UserError {
-                msg: "channel_source.device_uid cannot be empty".to_string(),
+                msg: "channel_sources device_uid cannot be empty".to_string(),
             });
         }
         if source.channel_name.is_empty() {
             return Err(CCError::UserError {
-                msg: "channel_source.channel_name cannot be empty".to_string(),
+                msg: "channel_sources channel_name cannot be empty".to_string(),
             });
         }
         if source.channel_metric != *first_metric {
@@ -184,11 +174,6 @@ pub struct AlertDto {
     )]
     pub name: AlertName,
 
-    /// Legacy single source; still accepted on input when `channel_sources`
-    /// is empty and always populated on output for older API clients.
-    #[serde(default)]
-    pub channel_source: Option<ChannelSource>,
-
     /// All watched sources; entries must share one `ChannelMetric`.
     #[serde(default)]
     pub channel_sources: Vec<ChannelSource>,
@@ -263,7 +248,6 @@ impl From<Alert> for AlertDto {
         AlertDto {
             uid: alert.uid,
             name: alert.name,
-            channel_source: Some(alert.channel_source),
             channel_sources: alert.channel_sources,
             min: alert.min,
             max: alert.max,
@@ -284,15 +268,14 @@ impl From<Alert> for AlertDto {
 
 impl From<AlertDto> for Alert {
     fn from(alert_dto: AlertDto) -> Self {
-        let channel_sources = effective_sources(&alert_dto);
         // Guaranteed by validate_alert at the API boundary.
-        assert!(channel_sources.is_empty().not());
-        let source_count = channel_sources.len();
+        assert!(alert_dto.channel_sources.is_empty().not());
+        let source_count = alert_dto.channel_sources.len();
         Alert {
             uid: alert_dto.uid,
             name: alert_dto.name,
-            channel_source: channel_sources[0].clone(),
-            channel_sources,
+            legacy_channel_source: None,
+            channel_sources: alert_dto.channel_sources,
             min: alert_dto.min,
             max: alert_dto.max,
             state: AlertState::Inactive,
@@ -320,7 +303,7 @@ fn default_true() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{effective_sources, validate_alert, validate_sources, validate_thresholds};
+    use super::{validate_alert, validate_sources, validate_thresholds};
     use crate::alerts::{MAX_ALERT_SOURCES, MIN_REPEAT_INTERVAL_SECONDS};
     use crate::api::alerts::AlertDto;
     use crate::setting::{ChannelMetric, ChannelSource};
@@ -337,7 +320,6 @@ mod tests {
         AlertDto {
             uid: "alert-uid".to_string(),
             name: "Fan Stall".to_string(),
-            channel_source: None,
             channel_sources: vec![source("fan1", ChannelMetric::RPM)],
             min: 300.0,
             max: 2000.0,
@@ -362,20 +344,6 @@ mod tests {
     }
 
     #[test]
-    fn effective_sources_prefers_the_multi_source_list() {
-        let mut dto = valid_dto();
-        dto.channel_source = Some(source("legacy", ChannelMetric::RPM));
-        assert_eq!(effective_sources(&dto), dto.channel_sources);
-
-        dto.channel_sources = Vec::new();
-        assert_eq!(effective_sources(&dto).len(), 1);
-        assert_eq!(effective_sources(&dto)[0].channel_name, "legacy");
-
-        dto.channel_source = None;
-        assert!(effective_sources(&dto).is_empty());
-    }
-
-    #[test]
     fn an_alert_needs_a_uid_and_a_name() {
         let mut dto = valid_dto();
         dto.uid = String::new();
@@ -390,7 +358,6 @@ mod tests {
     fn an_alert_needs_at_least_one_source() {
         let mut dto = valid_dto();
         dto.channel_sources = Vec::new();
-        dto.channel_source = None;
         assert!(validate_sources(&dto).is_err());
     }
 

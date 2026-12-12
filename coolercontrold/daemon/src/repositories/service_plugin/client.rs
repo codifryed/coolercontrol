@@ -1371,7 +1371,6 @@ mod stub_plugin_tests {
             let lcd = LcdSettings {
                 brightness: None,
                 orientation: None,
-                colors: Vec::new(),
                 mode: LcdModeKind::None,
             };
             assert_times_out(client.health()).await;

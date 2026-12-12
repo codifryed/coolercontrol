@@ -61,8 +61,6 @@ export class LcdSettings {
     @Type(() => LcdCarouselSettings)
     carousel?: LcdCarouselSettings
 
-    colors: Array<[number, number, number]> = []
-
     @Type(() => TempSource)
     temp_source?: TempSource
 
