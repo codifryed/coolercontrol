@@ -284,6 +284,18 @@ const lineThicknessSelectOptions = computed(() =>
     })),
 )
 
+const zoomDescription = computed((): string => {
+    const factor = settingsStore.desktopZoomFactor
+    if (factor === 1) return t('layout.settings.tooltips.zoom')
+    // Bounds mirror MainWindow::applyZoomFactor, which clamps the applied product.
+    const total = Math.min(500, Math.max(25, Math.round(settingsStore.uiScale * factor)))
+    // The note links the zoom description itself so each locale picks the separator.
+    return t('layout.settings.tooltips.zoomDesktopTextScale', {
+        factor: Math.round(factor * 100) / 100,
+        total,
+    })
+})
+
 // Enum values are kept for config compatibility; their targets remap to the new
 // shell sections (AppInfo -> Home, Controls -> Cooling, dashboards -> Monitoring).
 const startupPageOptions = computed(() => [
@@ -806,7 +818,7 @@ const applyPastedThemeCode = (): void => {
                             id="setting-zoom"
                             :highlighted="highlightId === 'setting-zoom'"
                             :label="t('layout.settings.zoom')"
-                            :description="t('layout.settings.tooltips.zoom')"
+                            :description="zoomDescription"
                         >
                             <UiNumberInput
                                 v-model="settingsStore.uiScale"

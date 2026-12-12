@@ -240,6 +240,9 @@ export const useSettingsStore = defineStore('settings', () => {
     // publishes none, and read only while themeMode is System.
     const systemPalette: Ref<SystemPalette | null> = ref(null)
     const uiScale: Ref<number> = ref(100)
+    // The Qt app zooms by uiScale times this factor, which it takes from the
+    // desktop's text scaling setting.
+    const desktopZoomFactor: Ref<number> = ref(1)
     const time24: Ref<boolean> = ref(false)
     const menuOrder: Ref<Array<MenuOrderIds>> = ref([])
     // Replaced wholesale, never mutated in place: like menuOrder, the save
@@ -428,6 +431,10 @@ export const useSettingsStore = defineStore('settings', () => {
                 ipc.systemPaletteChanged?.connect((paletteJson: string) => {
                     systemPalette.value = parseSystemPalette(paletteJson)
                     applyThemeMode()
+                })
+                desktopZoomFactor.value = (await ipc.getDesktopZoomFactor?.()) ?? 1
+                ipc.desktopZoomFactorChanged?.connect((factor: number) => {
+                    desktopZoomFactor.value = factor
                 })
             } catch (err: any) {
                 console.error('Failed to get desktop setting: ', err)
@@ -1869,6 +1876,7 @@ export const useSettingsStore = defineStore('settings', () => {
         themeMode,
         systemPalette,
         uiScale,
+        desktopZoomFactor,
         time24,
         menuOrder,
         libraryFolderNames,

@@ -426,6 +426,8 @@ export default {
                 closeToTray:
                     'Closing the application window will leave the app running in the system tray',
                 zoom: 'Manually set the UI Zoom level.',
+                zoomDesktopTextScale:
+                    "@:{'layout.settings.tooltips.zoom'} Multiplied by your desktop text size (×{factor}): {total}% in total.",
                 desktopStartupDelay:
                     'Adds some delay before starting the desktop application (in seconds).\nHelps with issues that that arise from having the desktop application\nstarted automatically on login or starting too quickly',
                 applySettingsOnStartup:

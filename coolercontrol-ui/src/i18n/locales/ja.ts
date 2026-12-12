@@ -430,6 +430,8 @@ export default {
                 closeToTray:
                     'アプリケーションウィンドウを閉じると、アプリはシステムトレイで実行されたままになります',
                 zoom: '手動でUIズームレベルを設定します。',
+                zoomDesktopTextScale:
+                    "@:{'layout.settings.tooltips.zoom'}デスクトップの文字サイズ（×{factor}）が掛け合わされ、合計 {total}% になります。",
                 desktopStartupDelay:
                     'デスクトップアプリケーションを起動する前に遅延を追加します（秒単位）。\nデスクトップアプリケーションがログイン時に自動的に起動されるか、\nあまりにも早く起動することから生じる問題を解決するのに役立ちます。',
                 unlockRange: '推奨範囲外の値を許可する',

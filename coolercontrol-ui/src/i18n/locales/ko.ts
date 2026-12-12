@@ -424,6 +424,8 @@ export default {
                     '시스템 시작 시 메인 UI 창은 숨겨지고\n시스템 트레이 아이콘만 표시됩니다.',
                 closeToTray: '애플리케이션 창을 닫아도 앱은 시스템 트레이에서 계속 실행됩니다.',
                 zoom: 'UI 확대/축소 수준을 수동으로 설정합니다.',
+                zoomDesktopTextScale:
+                    "@:{'layout.settings.tooltips.zoom'} 데스크톱 텍스트 크기(×{factor})가 곱해져 전체 {total}%가 됩니다.",
                 desktopStartupDelay:
                     '데스크톱 애플리케이션 시작 전에 (몇 초 정도의) 지연 시간을 추가합니다.\n로그인 시 데스크톱 애플리케이션이 자동으로 시작되거나 너무 빨리 시작될 때\n발생하는 문제를 해결하는 데 도움이 됨',
                 unlockRange: '권장 범위를 벗어난 값 허용',

@@ -5,9 +5,6 @@
 
 #include <QColor>
 #include <QDBusArgument>
-#include <QDBusConnection>
-#include <QDBusInterface>
-#include <QDBusReply>
 #include <QFile>
 #include <QFileSystemWatcher>
 #include <QHash>
@@ -18,40 +15,20 @@
 #include <QTextStream>
 #include <optional>
 
+#include "portal_settings.h"
+
 namespace system_palette {
 
 namespace {
 
-constexpr auto PORTAL_SERVICE = "org.freedesktop.portal.Desktop";
-constexpr auto PORTAL_PATH = "/org/freedesktop/portal/desktop";
-constexpr auto PORTAL_SETTINGS = "org.freedesktop.portal.Settings";
 constexpr auto APPEARANCE_NS = "org.freedesktop.appearance";
 
 QString kdeGlobalsPath() {
   return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) % "/kdeglobals";
 }
 
-/*
-  ReadOne arrived with Settings version 2, which is also the version that added
-  accent-color. Older portals only have Read, which wraps its answer in a second
-  variant, so both shapes are unwrapped here rather than assuming a version.
-*/
 QVariant readPortalKey(const QString& key) {
-  QDBusInterface portal(PORTAL_SERVICE, PORTAL_PATH, PORTAL_SETTINGS,
-                        QDBusConnection::sessionBus());
-  if (!portal.isValid()) {
-    return {};
-  }
-  const QDBusReply<QDBusVariant> one = portal.call("ReadOne", APPEARANCE_NS, key);
-  if (one.isValid()) {
-    return one.value().variant();
-  }
-  const QDBusReply<QDBusVariant> legacy = portal.call("Read", APPEARANCE_NS, key);
-  if (!legacy.isValid()) {
-    return {};
-  }
-  const auto inner = legacy.value().variant();
-  return inner.canConvert<QDBusVariant>() ? inner.value<QDBusVariant>().variant() : inner;
+  return portal_settings::read(QLatin1String(APPEARANCE_NS), key);
 }
 
 /* The portal reports "no accent chosen" as an out-of-range triple, not an error. */
@@ -217,10 +194,8 @@ QString readAsJson() {
 }
 
 Watcher::Watcher(QObject* parent) : QObject(parent), m_files(new QFileSystemWatcher(this)) {
-  QDBusConnection::sessionBus().connect(
-      QLatin1String(PORTAL_SERVICE), QLatin1String(PORTAL_PATH), QLatin1String(PORTAL_SETTINGS),
-      QStringLiteral("SettingChanged"), this,
-      SLOT(onPortalSettingChanged(QString, QString, QDBusVariant)));
+  portal_settings::connectChanged(this,
+                                  SLOT(onPortalSettingChanged(QString, QString, QDBusVariant)));
   connect(m_files, &QFileSystemWatcher::fileChanged, this, &Watcher::onFileChanged);
   const auto path = kdeGlobalsPath();
   if (QFile::exists(path)) {

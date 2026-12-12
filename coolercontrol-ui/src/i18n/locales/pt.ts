@@ -433,6 +433,8 @@ export default {
                 closeToTray:
                     'Fechar a janela do aplicativo deixará o aplicativo em execução na bandeja do sistema',
                 zoom: 'Definir manualmente o nível de zoom da interface do usuário.',
+                zoomDesktopTextScale:
+                    "@:{'layout.settings.tooltips.zoom'} Multiplicado pelo tamanho do texto da sua área de trabalho (×{factor}): {total}% no total.",
                 desktopStartupDelay:
                     'Adiciona um atraso antes de iniciar o aplicativo de desktop (em segundos).\nAjuda com problemas que surgem ao ter o aplicativo de desktop\niniciado automaticamente no login ou iniciado muito rapidamente',
                 unlockRange: 'Permitir valores fora do intervalo recomendado',
