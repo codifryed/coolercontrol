@@ -109,6 +109,7 @@
     html {
         font-family: var(--font-family);
         /*In general, 14px seems to be the modern standard and fits better with other apps*/
+        /*The Qt app's desktop_text_scale.cpp divides by this ratio; change both together.*/
         font-size: 87.5%;
     }
 

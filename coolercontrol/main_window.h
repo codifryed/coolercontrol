@@ -20,6 +20,7 @@
 
 #include "address_wizard.h"
 #include "connections.h"
+#include "desktop_text_scale.h"
 #include "ipc.h"
 #include "origin_filter.h"
 
@@ -54,7 +55,7 @@ class MainWindow final : public QMainWindow {
 
   void startWatchingSSE() const;
 
-  void setZoomFactor(double zoomFactor) const;
+  void setZoomFactor(double zoomFactor);
 
   // The window state is the one fullscreen truth.
   void setFullScreen(bool fullScreen);
@@ -112,12 +113,17 @@ class MainWindow final : public QMainWindow {
  public:
   [[nodiscard]] QString systemPaletteJson() const { return m_systemPaletteJson; }
 
+  [[nodiscard]] double desktopZoomFactor() const { return m_desktopTextScale.zoomFactor; }
+
  private:
   QSystemTrayIcon* m_sysTrayIcon;
   QMenu* m_trayIconMenu;
   QMenu* m_modesTrayMenu;
   QMenu* m_daemonsTrayMenu;
   QActionGroup* m_daemonsActionGroup{nullptr};
+  double m_userZoomFactor{1.0};
+  // No read yields a 0px font, so the first refresh always applies.
+  desktop_text_scale::Scale m_desktopTextScale{0, 1.0};
   // Last palette pushed to the UI, kept so a repeat read does not re-emit.
   QString m_systemPaletteJson;
   // Rebuilt only when the pinned set changes, so the menu layout stays stable for hosts
@@ -215,6 +221,10 @@ class MainWindow final : public QMainWindow {
   void rebuildDaemonsTrayMenu();
 
   void refreshSystemPalette();
+
+  void refreshDesktopTextScale();
+
+  void applyZoomFactor() const;
 
   // Switches only when the connection addresses a different daemon than the live one.
   // By value, not by reference: the tray rows call this and it tears them down, so a

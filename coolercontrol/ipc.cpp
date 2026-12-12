@@ -67,6 +67,8 @@ QString IPC::directoryPathDialog(const QString& title) const {
 
 QString IPC::getSystemPalette() const { return m_mainWindow->systemPaletteJson(); }
 
+double IPC::getDesktopZoomFactor() const { return m_mainWindow->desktopZoomFactor(); }
+
 void IPC::setStartInTray(const bool startInTray) const {
   m_settings->setValue(SETTING_START_IN_TRAY.data(), startInTray);
 }

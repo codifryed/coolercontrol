@@ -408,6 +408,8 @@ export default {
                 startInTray: '启动时，主界面窗口将隐藏，只显示系统托盘图标。',
                 closeToTray: '关闭应用程序窗口将使应用程序在系统托盘中继续运行',
                 zoom: '手动设置界面缩放级别。',
+                zoomDesktopTextScale:
+                    "@:{'layout.settings.tooltips.zoom'}已乘以桌面文字大小（×{factor}），总计 {total}%。",
                 desktopStartupDelay:
                     '在启动桌面应用程序前添加一些延迟（以秒为单位）。\n有助于解决由于在登录时自动启动桌面应用程序或启动过快而产生的问题',
                 unlockRange: '允许超出推荐范围的值',

@@ -37,6 +37,10 @@ class IPC final : public QObject {
   // through systemPaletteChanged.
   Q_INVOKABLE [[nodiscard]] QString getSystemPalette() const;
 
+  // The desktop text scale zoom applied on top of getZoomFactor(), 1.0 when none.
+  // Later changes arrive through desktopZoomFactorChanged.
+  Q_INVOKABLE [[nodiscard]] double getDesktopZoomFactor() const;
+
  public slots:
   void setStartInTray(bool startInTray) const;
 
@@ -84,6 +88,8 @@ class IPC final : public QObject {
   void fullScreenToggled(bool fullScreen) const;
 
   void systemPaletteChanged(const QString& paletteJson) const;
+
+  void desktopZoomFactorChanged(double zoomFactor) const;
 
  private:
   QSettings* m_settings;

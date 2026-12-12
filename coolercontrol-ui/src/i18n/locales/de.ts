@@ -437,6 +437,8 @@ export default {
                 closeToTray:
                     'Wenn Sie das Anwendungsfenster schließen, bleibt die App im Systemtray aktiv',
                 zoom: 'Legen Sie manuell den Zoom-Level der Benutzeroberfläche fest.',
+                zoomDesktopTextScale:
+                    "@:{'layout.settings.tooltips.zoom'} Multipliziert mit der Textgröße Ihres Desktops (×{factor}): insgesamt {total}%.",
                 desktopStartupDelay:
                     'Fügt eine Verzögerung vor dem Start der Desktop-Anwendung hinzu (in Sekunden).\nHilft bei Problemen, die dadurch entstehen, dass die Desktop-Anwendung\nautomatisch beim Login gestartet wird oder zu schnell startet',
                 unlockRange: 'Werte außerhalb des empfohlenen Bereichs zulassen',

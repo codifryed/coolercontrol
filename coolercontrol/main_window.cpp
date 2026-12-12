@@ -183,6 +183,10 @@ MainWindow::MainWindow(QWidget* parent)
   const auto paletteWatcher = new system_palette::Watcher(this);
   connect(paletteWatcher, &system_palette::Watcher::changed, this,
           &MainWindow::refreshSystemPalette);
+  refreshDesktopTextScale();
+  const auto textScaleWatcher = new desktop_text_scale::Watcher(this);
+  connect(textScaleWatcher, &desktop_text_scale::Watcher::changed, this,
+          &MainWindow::refreshDesktopTextScale);
   // Web links only: any other scheme would be handed to whatever local handler is
   // registered for it.
   connect(m_page, &QWebEnginePage::newWindowRequested,
@@ -1080,6 +1084,22 @@ void MainWindow::refreshSystemPalette() {
   emit m_ipc->systemPaletteChanged(palette);
 }
 
+void MainWindow::refreshDesktopTextScale() {
+  const auto scale = desktop_text_scale::read();
+  if (scale == m_desktopTextScale) {
+    return;
+  }
+  const auto zoomChanged = scale.zoomFactor != m_desktopTextScale.zoomFactor;
+  m_desktopTextScale = scale;
+  qInfo() << "Desktop text scale: base font" << scale.defaultFontSizePx << "px, zoom"
+          << scale.zoomFactor;
+  m_profile->settings()->setFontSize(QWebEngineSettings::DefaultFontSize, scale.defaultFontSizePx);
+  applyZoomFactor();
+  if (zoomChanged) {
+    emit m_ipc->desktopZoomFactorChanged(scale.zoomFactor);
+  }
+}
+
 void MainWindow::resetPerDaemonState() {
   m_accessToken.clear();
   loadAccessToken();
@@ -1211,7 +1231,18 @@ void MainWindow::toggleWindow() {
   }
 }
 
-void MainWindow::setZoomFactor(const double zoomFactor) const { m_view->setZoomFactor(zoomFactor); }
+void MainWindow::setZoomFactor(const double zoomFactor) {
+  m_userZoomFactor = zoomFactor;
+  applyZoomFactor();
+}
+
+void MainWindow::applyZoomFactor() const {
+  // The range QWebEnginePage documents as valid; the product of two factors can leave it.
+  constexpr double MIN_ZOOM = 0.25;
+  constexpr double MAX_ZOOM = 5.0;
+  m_view->setZoomFactor(
+      qBound(MIN_ZOOM, m_userZoomFactor * m_desktopTextScale.zoomFactor, MAX_ZOOM));
+}
 
 void MainWindow::delay(const int millisecondsWait) {
   QEventLoop loop;

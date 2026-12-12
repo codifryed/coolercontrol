@@ -15,6 +15,8 @@ qt_add_executable(
   # WIN32 MACOSX_BUNDLE
   main.cpp
   dbus_listener.h
+  desktop_text_scale.cpp
+  desktop_text_scale.h
   notifier.cpp
   notifier.h
   main_window.cpp
@@ -33,6 +35,8 @@ qt_add_executable(
   tls_trust.h
   origin_filter.cpp
   origin_filter.h
+  portal_settings.cpp
+  portal_settings.h
   system_palette.cpp
   system_palette.h)
 

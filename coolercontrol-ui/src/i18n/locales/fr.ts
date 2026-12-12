@@ -442,6 +442,8 @@ export default {
                 closeToTray:
                     "Fermer la fenêtre de l'application laissera l'application en cours d'exécution dans la barre d'état système",
                 zoom: "Définir manuellement le niveau de zoom de l'interface utilisateur.",
+                zoomDesktopTextScale:
+                    "@:{'layout.settings.tooltips.zoom'} Multiplié par la taille du texte de votre bureau (×{factor}) : {total} % au total.",
                 desktopStartupDelay:
                     "Ajoute un délai avant de démarrer l'application de bureau (en secondes).\nAide à résoudre les problèmes qui surviennent lorsque l'application de bureau\nest démarrée automatiquement à la connexion ou démarre trop rapidement",
                 unlockRange: 'Autoriser les valeurs hors de la plage recommandée',

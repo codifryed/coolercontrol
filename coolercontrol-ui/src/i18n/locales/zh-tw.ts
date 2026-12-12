@@ -408,6 +408,8 @@ export default {
                 startInTray: '啟動時，主UI視窗將隱藏，僅\n系統匣圖示可見。',
                 closeToTray: '關閉應用程式視窗將使應用程式在系統匣中繼續執行',
                 zoom: '手動設定UI縮放級別。',
+                zoomDesktopTextScale:
+                    "@:{'layout.settings.tooltips.zoom'}已乘以桌面文字大小（×{factor}），總計 {total}%。",
                 desktopStartupDelay:
                     '在啟動桌面應用程式之前新增一些延遲（以秒為單位）。\n有助於解決在登入時自動啟動桌面應用程式或啟動過快時出現的問題',
                 unlockRange: '允許超出建議範圍的值',
