@@ -1574,7 +1574,9 @@ mod tests {
     }
 
     /// The helpers report in an order the sort then changes, so a few ticks let each kept name
-    /// settle where the sort leaves it before the count.
+    /// settle where the sort leaves it before the count. The fewest of several counts is kept:
+    /// regex's cache pool builds a fresh cache for a thread that finds its stack locked, which a
+    /// parallel test run can cause, while an allocation in the refill shows in every count.
     #[test]
     #[cfg(feature = "gated-tests")]
     fn a_warm_refill_allocates_nothing() {
@@ -1594,11 +1596,15 @@ mod tests {
             device_support.refill_status(&status_map, 1, &mut channels, &mut temps);
         }
 
-        let ((), allocations) = crate::alloc_count::count_allocations(|| {
-            device_support.refill_status(&status_map, 1, &mut channels, &mut temps);
-        });
+        let mut fewest_allocations = u64::MAX;
+        for _ in 0..5 {
+            let ((), allocations) = crate::alloc_count::count_allocations(|| {
+                device_support.refill_status(&status_map, 1, &mut channels, &mut temps);
+            });
+            fewest_allocations = fewest_allocations.min(allocations);
+        }
 
-        assert_eq!(allocations, 0);
+        assert_eq!(fewest_allocations, 0);
         assert_eq!(channels.len(), 4);
         assert_eq!(temps.len(), 2);
     }
