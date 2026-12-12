@@ -870,7 +870,6 @@ mod tests {
                 lcd: LcdSettings {
                     brightness: None,
                     orientation: None,
-                    colors: Vec::new(),
                     mode: LcdModeKind::Temp {
                         temp_source: Some(TempSource {
                             device_uid: temp_device_uid.to_string(),

@@ -25,7 +25,7 @@ import UiGroupedListbox from '@/shell/ui/UiGroupedListbox.vue'
 import UiLockToggle from '@/shell/ui/UiLockToggle.vue'
 import UiNumberInput from '@/shell/ui/UiNumberInput.vue'
 import UiSlider from '@/shell/ui/UiSlider.vue'
-import { Alert, alertIsSilenced, alertSources } from '@/models/Alert.ts'
+import { Alert, alertIsSilenced } from '@/models/Alert.ts'
 import UiTag from '@/shell/ui/UiTag.vue'
 import AlertSilenceMenu from '@/components/AlertSilenceMenu.vue'
 import { ChannelMetric, ChannelSource } from '@/models/ChannelSource.ts'
@@ -184,7 +184,7 @@ const findChannel = (
 const startingChannelKeys = (): Array<string> => {
     // The ?device/&channel/&metric query comes from the Monitoring "create alert" row.
     if (!shouldCreateAlert) {
-        return alertSources(alert)
+        return alert.channel_sources
             .map((source) =>
                 findChannel(source.device_uid, source.channel_name, source.channel_metric),
             )
@@ -222,7 +222,6 @@ const saveAlert = async (): Promise<void> => {
     alert.channel_sources = selectedChannels.value.map(
         (channel) => new ChannelSource(channel.deviceUID, channel.channelName, channel.metric),
     )
-    alert.channel_source = alert.channel_sources[0]
     if (shouldCreateAlert) {
         const successful = await settingsStore.createAlert(alert)
         if (successful) {
@@ -239,7 +238,7 @@ const saveAlert = async (): Promise<void> => {
 const duplicateAlert = async (): Promise<void> => {
     const copy = new Alert(
         `${alert.name} ${t('common.copy')}`,
-        alertSources(alert).map(
+        alert.channel_sources.map(
             (source) =>
                 new ChannelSource(source.device_uid, source.channel_name, source.channel_metric),
         ),

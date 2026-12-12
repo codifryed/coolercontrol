@@ -115,16 +115,12 @@ impl TokenHandle {
         write_access: bool,
     ) -> Result<(StoredToken, String)> {
         let raw_token = token::generate_token();
-        // DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): see DEPRECATIONS.md. `digest` is
-        // what validation reads; the argon2 hash is written only so a 4.3.x daemon can
-        // still validate this token after a downgrade.
-        let hash = token::hash_token(&raw_token)?;
         let digest = token::digest_token(&raw_token);
         let id = Uuid::new_v4().to_string();
         let stored = StoredToken {
             id,
             label,
-            hash,
+            hash: None,
             digest: Some(digest),
             created_at: Local::now(),
             expires_at,
@@ -234,6 +230,7 @@ impl TokenHandle {
             return; // a concurrent validation upgraded it first
         }
         token.digest = Some(digest);
+        token.hash = None;
         if let Err(err) = token::save_tokens(&tokens).await {
             warn!("Failed to persist upgraded token digest for {id}: {err}");
         }
@@ -362,11 +359,10 @@ mod tests {
     }
 
     fn make_stored_token_with_write(raw: &str, write_access: bool) -> (StoredToken, String) {
-        let hash = token::hash_token(raw).unwrap();
         let stored = StoredToken {
             id: Uuid::new_v4().to_string(),
             label: "Test Token".to_string(),
-            hash,
+            hash: None,
             digest: Some(token::digest_token(raw)),
             created_at: Local::now(),
             expires_at: None,
@@ -380,6 +376,7 @@ mod tests {
     fn make_legacy_token(raw: &str) -> StoredToken {
         let (stored, _) = make_stored_token(raw);
         StoredToken {
+            hash: Some(token::hash_token(raw).unwrap()),
             digest: None,
             ..stored
         }
@@ -560,6 +557,7 @@ mod tests {
 
         let tokens = handle.tokens.read().await;
         assert_eq!(tokens[0].digest, Some(token::digest_token(&raw)));
+        assert_eq!(tokens[0].hash, None);
     }
 
     /// With the argon2 hash corrupted, success is only possible through the digest path.
@@ -572,7 +570,7 @@ mod tests {
 
         {
             let mut tokens = handle.tokens.write().await;
-            tokens[0].hash = "$argon2id$v=19$m=19456,t=2,p=1$corrupt$corrupt".to_string();
+            tokens[0].hash = Some("$argon2id$v=19$m=19456,t=2,p=1$corrupt$corrupt".to_string());
         }
 
         let result = handle.validate(raw).await.unwrap();

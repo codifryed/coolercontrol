@@ -1944,133 +1944,24 @@ fn metrics_routes() -> ApiRouter<AppState> {
 }
 
 fn sse_routes() -> ApiRouter<AppState> {
-    ApiRouter::new()
-        .api_route(
-            "/sse",
-            get_with(sse::combined, |o| {
-                o.id("streamEvents")
-                    .summary("Server Sent Events")
-                    .description(
-                        "Subscribes to every event stream on one connection. Optional \
+    ApiRouter::new().api_route(
+        "/sse",
+        get_with(sse::combined, |o| {
+            o.id("streamEvents")
+                .summary("Server Sent Events")
+                .description(
+                    "Subscribes to every event stream on one connection. Optional \
                          `events` query parameter narrows the subscription to a \
                          comma-separated subset of: status, health, logs, modes, alerts, \
-                         notifications, system, amd-gpu-overdrive. Prefer this over the \
-                         per-stream endpoints: browsers cap concurrent connections per origin \
-                         over HTTP/1.1.",
-                    )
-                    .tag("sse")
-                    .response::<200, sse::SseStream>()
-                    .security_requirement("CookieAuth")
-                    .security_requirement("BearerAuth")
-            })
-            .layer(axum::middleware::from_fn(auth::auth_middleware)),
-        )
-        .merge(legacy_sse_routes())
-}
-
-/// The per-stream endpoints `/sse` replaced. Split out so neither registration function
-/// exceeds the line budget, and so the deprecated set is removable as one unit.
-/// DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): see DEPRECATIONS.md.
-fn legacy_sse_routes() -> ApiRouter<AppState> {
-    ApiRouter::new()
-        .api_route(
-            "/sse/logs",
-            get_with(sse::logs, |o| {
-                o.id("streamLogs")
-                    .summary("Log Server Sent Events")
-                    .description(
-                        "Deprecated: use GET /sse?events=logs. Subscribes and returns the \
-                         Server Sent Events for a Log stream",
-                    )
-                    .tag("sse")
-                    .response::<200, sse::SseStream>()
-                    .security_requirement("CookieAuth")
-                    .security_requirement("BearerAuth")
-                    .with(deprecated)
-            })
-            .layer(axum::middleware::from_fn(auth::auth_middleware)),
-        )
-        .api_route(
-            "/sse/status",
-            get_with(sse::status, |o| {
-                o.id("streamStatus")
-                    .summary("Recent Status Server Sent Events")
-                    .description(
-                        "Deprecated: use GET /sse?events=status,health. Subscribes and returns \
-                         the Server Sent Events for a Status stream",
-                    )
-                    .tag("sse")
-                    .response::<200, sse::SseStream>()
-                    .security_requirement("CookieAuth")
-                    .security_requirement("BearerAuth")
-                    .with(deprecated)
-            })
-            .layer(axum::middleware::from_fn(auth::auth_middleware)),
-        )
-        .api_route(
-            "/sse/modes",
-            get_with(sse::modes, |o| {
-                o.id("streamModes")
-                    .summary("Activated Mode Events")
-                    .description(
-                        "Deprecated: use GET /sse?events=modes. Subscribes and returns the \
-                         Server Sent Events for a ModeActivated stream",
-                    )
-                    .tag("sse")
-                    .response::<200, sse::SseStream>()
-                    .security_requirement("CookieAuth")
-                    .security_requirement("BearerAuth")
-                    .with(deprecated)
-            })
-            .layer(axum::middleware::from_fn(auth::auth_middleware)),
-        )
-        .merge(legacy_sse_event_routes())
-}
-
-/// The remaining deprecated per-stream endpoints, split from `legacy_sse_routes` purely
-/// to stay inside the line budget. Removed with it.
-/// DOWNGRADE-COMPAT(added 5.0.0, remove 5.2.0): see DEPRECATIONS.md.
-fn legacy_sse_event_routes() -> ApiRouter<AppState> {
-    ApiRouter::new()
-        .api_route(
-            "/sse/alerts",
-            get_with(sse::alerts, |o| {
-                o.id("streamAlerts")
-                    .summary("Alert Events")
-                    .description(
-                        "Deprecated: use GET /sse?events=alerts. Subscribes and returns Events \
-                         for when an Alert State has changed",
-                    )
-                    .tag("sse")
-                    .response::<200, sse::SseStream>()
-                    .security_requirement("CookieAuth")
-                    .security_requirement("BearerAuth")
-                    .with(deprecated)
-            })
-            .layer(axum::middleware::from_fn(auth::auth_middleware)),
-        )
-        .api_route(
-            "/sse/notifications",
-            get_with(sse::notifications, |o| {
-                o.id("streamNotifications")
-                    .summary("Desktop Notification Events")
-                    .description(
-                        "Deprecated: use GET /sse?events=notifications. Subscribes and returns \
-                         Events for desktop notifications that should be displayed to the user",
-                    )
-                    .tag("sse")
-                    .response::<200, sse::SseStream>()
-                    .security_requirement("CookieAuth")
-                    .security_requirement("BearerAuth")
-                    .with(deprecated)
-            })
-            .layer(axum::middleware::from_fn(auth::auth_middleware)),
-        )
-}
-
-fn deprecated(mut operation: TransformOperation) -> TransformOperation {
-    operation.inner_mut().deprecated = true;
-    operation
+                         notifications, system, amd-gpu-overdrive.",
+                )
+                .tag("sse")
+                .response::<200, sse::SseStream>()
+                .security_requirement("CookieAuth")
+                .security_requirement("BearerAuth")
+        })
+        .layer(axum::middleware::from_fn(auth::auth_middleware)),
+    )
 }
 
 /// Documents a response aide cannot infer: a raw body or a bare status. `media` is the body's
@@ -2158,7 +2049,7 @@ mod tests {
         StoredToken {
             id: "grpc-test".to_string(),
             label: "gRPC Test".to_string(),
-            hash: token::hash_token(raw).unwrap(),
+            hash: None,
             digest: Some(token::digest_token(raw)),
             created_at: Local::now(),
             expires_at: None,

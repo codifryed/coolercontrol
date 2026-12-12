@@ -77,10 +77,8 @@ pub struct Engine {
     /// `GET /calibrations/.../status`. Sticky until the next diagnosis
     /// starts on the same channel.
     calibration_statuses: RefCell<HashMap<ChannelKey, CalibrationStatus>>,
-    /// Optional handle for broadcasting `DesktopNotification`s via the
-    /// `/sse/notifications` channel. Wired by `main.rs` after the
-    /// notification system is created. None in tests; the broadcast is
-    /// then a no-op.
+    /// Wired by `main.rs` after the notification system is created. None in
+    /// tests; the broadcast is then a no-op.
     notification_handle: RefCell<Option<NotificationHandle>>,
     alert_gate: RefCell<Option<Rc<dyn CalibrationAlertGate>>>,
     overrides: Rc<OverridesController>,
@@ -983,7 +981,6 @@ impl Engine {
         let lcd_settings = LcdSettings {
             brightness: None,
             orientation: None,
-            colors: Vec::new(),
             mode: LcdModeKind::Image {
                 image_file_processed: Some(image_path),
             },
@@ -2419,7 +2416,6 @@ mod tests {
         LcdSettings {
             brightness: None,
             orientation: None,
-            colors: Vec::new(),
             mode: LcdModeKind::Image {
                 image_file_processed: image_path,
             },

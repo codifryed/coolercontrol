@@ -25,6 +25,9 @@ or `coolercontrol/` (Qt C++).
 - Mark each shim site the compiler cannot flag on removal with
   `// DOWNGRADE-COMPAT(added X.Y.0, remove X.Y+2.0): why.` and add a row to `DEPRECATIONS.md` at the
   repo root.
+- An older flag, environment variable or config key that a newer form supersedes is marked
+  `// DEPRECATED(added X.Y.0, remove A.B.0): why.` and gets a row in the Deprecated inputs table of
+  `DEPRECATIONS.md`. Warn the user where the daemon can, naming the Remove version.
 - Removal happens via the release checklist in `RELEASING.md`.
 
 ### Gated Tests

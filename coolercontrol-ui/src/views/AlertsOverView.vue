@@ -19,7 +19,6 @@ import { useSettingsStore } from '@/stores/SettingsStore.ts'
 import {
     Alert,
     alertIsSilenced,
-    alertSources,
     AlertState,
     getAlertStateDisplayName,
     getAlertStateIcon,
@@ -127,7 +126,7 @@ const liveValue = (source: ChannelSource): string => {
 }
 // min is validated >= 0, so a 0 floor cannot fire and is omitted.
 const triggerText = (alert: Alert): string => {
-    const unit = valueSuffix(alertSources(alert)[0])
+    const unit = valueSuffix(alert.channel_sources[0])
     const max = groupDigits(alert.max)
     if (alert.min > 0) {
         return t('views.alerts.triggersOutside', { min: groupDigits(alert.min), max, unit })
@@ -230,7 +229,7 @@ const lastLogTimes = computed(() => {
                             </div>
                             <div class="flex flex-col gap-1">
                                 <div
-                                    v-for="(source, index) in alertSources(alert)"
+                                    v-for="(source, index) in alert.channel_sources"
                                     :key="`${source.channel_name}/${source.channel_metric}`"
                                     class="flex items-center gap-2 text-base text-text-color"
                                 >
@@ -256,7 +255,7 @@ const lastLogTimes = computed(() => {
                             <div class="text-sm text-text-color-secondary">
                                 {{
                                     getChannelMetricDisplayName(
-                                        alertSources(alert)[0].channel_metric,
+                                        alert.channel_sources[0].channel_metric,
                                     )
                                 }}: {{ triggerText(alert) }}
                             </div>

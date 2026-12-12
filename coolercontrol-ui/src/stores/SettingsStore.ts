@@ -491,7 +491,6 @@ export const useSettingsStore = defineStore('settings', () => {
                 const deviceSettings = allUIDeviceSettings.value.has(uid)
                     ? allUIDeviceSettings.value.get(uid)!
                     : new DeviceUISettings()
-                deviceSettings.userName = deviceSettingsDto.userName
                 deviceSettings.userColor = deviceSettingsDto.userColor
                 if (
                     deviceSettingsDto.names.length !==
@@ -1140,9 +1139,6 @@ export const useSettingsStore = defineStore('settings', () => {
             })
             allUIDeviceSettings.value
                 .get(deviceUID)!
-                .sensorsAndChannels.get(customSensorID)!.userName = undefined
-            allUIDeviceSettings.value
-                .get(deviceUID)!
                 .sensorsAndChannels.get(customSensorID)!.userColor = undefined
             await deviceStore.waitAndReload()
         } else {
@@ -1400,7 +1396,6 @@ export const useSettingsStore = defineStore('settings', () => {
                 for (const [uid, deviceSettings] of allUIDeviceSettings.value) {
                     uiSettings.devices?.push(toRaw(uid))
                     const deviceSettingsDto = new DeviceUISettingsDTO()
-                    deviceSettingsDto.userName = deviceSettings.userName
                     deviceSettingsDto.userColor = deviceSettings.userColor
                     deviceSettings.sensorsAndChannels.forEach((sensorAndChannelSettings, name) => {
                         deviceSettingsDto.names.push(name)

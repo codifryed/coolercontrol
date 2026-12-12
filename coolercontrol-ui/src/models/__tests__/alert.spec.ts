@@ -9,7 +9,6 @@ import {
     alertIsSilencedAt,
     AlertLog,
     AlertLogKind,
-    alertSources,
     AlertsDTO,
     AlertState,
     alertToast,
@@ -23,11 +22,6 @@ const daemonPayload = {
         {
             uid: 'uid-1',
             name: 'Pump RPM',
-            channel_source: {
-                device_uid: 'dev-1',
-                channel_name: 'pump',
-                channel_metric: 'RPM',
-            },
             channel_sources: [
                 { device_uid: 'dev-1', channel_name: 'pump', channel_metric: 'RPM' },
                 { device_uid: 'dev-1', channel_name: 'fan2', channel_metric: 'RPM' },
@@ -83,7 +77,7 @@ describe('Alert deserialization', () => {
         const alert = dto.alerts[0]
         expect(alert.name).toBe('Pump RPM')
         expect(alert.channel_sources).toHaveLength(2)
-        expect(alert.channel_source.channel_name).toBe('pump')
+        expect(alert.channel_sources[0].channel_name).toBe('pump')
         expect(alert.source_states[1].state).toBe(AlertState.Active)
         expect(alert.cooldown_duration).toBe(5.0)
         expect(alert.repeat_interval).toBe(60.0)
@@ -91,19 +85,15 @@ describe('Alert deserialization', () => {
         expect(dto.logs[0].silenced).toBe(true)
     })
 
-    it('deserializes a pre-multi-source payload', () => {
-        // An older daemon sends only the single channel_source and no new
-        // fields; defaults must fill in and alertSources falls back.
-        const legacy = {
+    it('fills defaults for fields a payload omits', () => {
+        const sparse = {
             alerts: [
                 {
                     uid: 'uid-2',
                     name: 'CPU Temp',
-                    channel_source: {
-                        device_uid: 'dev-1',
-                        channel_name: 'temp1',
-                        channel_metric: 'Temp',
-                    },
+                    channel_sources: [
+                        { device_uid: 'dev-1', channel_name: 'temp1', channel_metric: 'Temp' },
+                    ],
                     min: 0,
                     max: 90,
                     state: 'Inactive',
@@ -116,14 +106,14 @@ describe('Alert deserialization', () => {
             ],
             logs: [],
         }
-        const dto = plainToInstance(AlertsDTO, legacy as object)
+        const dto = plainToInstance(AlertsDTO, sparse as object)
         const alert = dto.alerts[0]
         expect(alert.enabled).toBe(true)
         expect(alert.cooldown_duration).toBe(0)
         expect(alert.repeat_interval).toBe(0)
         expect(alertIsSilenced(alert)).toBe(false)
-        expect(alertSources(alert)).toHaveLength(1)
-        expect(alertSources(alert)[0].channel_name).toBe('temp1')
+        expect(alert.channel_sources).toHaveLength(1)
+        expect(alert.channel_sources[0].channel_name).toBe('temp1')
     })
 
     it('reports silenced only while the timestamp is in the future', () => {
@@ -156,7 +146,6 @@ describe('alertToast', () => {
             message: 'temp1: too hot',
             timestamp: new Date().toISOString(),
             silenced: false,
-            resolved: false,
             quiet: false,
             kind: AlertLogKind.Triggered,
             ...fields,

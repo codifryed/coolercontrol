@@ -1,20 +1,32 @@
 # Deprecations
 
-Registry of temporary backward-compatibility shims: code kept only so a recent stable release can
-still run after a downgrade. Shim sites the compiler cannot flag on removal are marked with a
-`// DOWNGRADE-COMPAT(added X.Y.0, remove X.Y+2.0): why.` comment pointing here.
+Registry of temporary backward-compatibility code, in two tables.
+
+## Downgrade shims
+
+Code kept only so a recent stable release can still run after a downgrade. Shim sites the compiler
+cannot flag on removal are marked with a `// DOWNGRADE-COMPAT(added X.Y.0, remove X.Y+2.0): why.`
+comment pointing here.
 
 Policy: a change that stops writing a field which an older daemon hard-requires from persisted state
 (config.toml, modes.json) keeps writing that field as a no-op for 2 minor releases. See
 `coolercontrold/RUST_STYLE.md` (Downgrade Compatibility) for the convention and `RELEASING.md` for
 the removal checklist.
 
-| What                                                                                                                                                                                                   | Where                                           | Added | Remove |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------- | ----- | ------ |
-| `lcd.colors` no-op field: 4.3.x requires it in config.toml and modes.json                                                                                                                              | `daemon/src/setting.rs`, `daemon/src/config.rs` | 5.0.0 | 5.2.0  |
-| Alert `channel_source` single-source field: 4.3.x requires it in alerts.json; written as `channel_sources[0]`                                                                                          | `daemon/src/alerts.rs`                          | 5.0.0 | 5.2.0  |
-| Per-stream SSE routes `/sse/{logs,status,modes,alerts,notifications}`: superseded by `GET /sse?events=`                                                                                                | `daemon/src/api/sse.rs`                         | 5.0.0 | 5.2.0  |
-| `AlertLog.resolved`: superseded by `AlertLog.kind`; still written for alert-logs.json readers                                                                                                          | `daemon/src/alerts.rs`                          | 5.0.0 | 5.2.0  |
-| Access-token argon2 `hash` field: 4.3.x validates tokens against it; superseded by the SHA-256 `digest`                                                                                                | `daemon/src/auth/token.rs`                      | 5.0.0 | 5.2.0  |
-| Custom sensor `offset` as a whole number: 5.0.x requires one; written where 5.0.x computes the same value. Not shimmed: 5.0.x refuses a config holding a `Sum` mix or a `channel_source` sensor source | `daemon/src/config.rs`                          | 5.1.0 | 5.3.0  |
-| UI `userName` in config-ui.json device and channel settings: read and written back for older UIs; names come from overrides.toml                                                                       | `coolercontrol-ui/src/models/UISettings.ts`     | 5.0.0 | 5.2.0  |
+| What                                                                                                                                                                                                   | Where                      | Added | Remove |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------- | ----- | ------ |
+| Custom sensor `offset` as a whole number: 5.0.x requires one; written where 5.0.x computes the same value. Not shimmed: 5.0.x refuses a config holding a `Sum` mix or a `channel_source` sensor source | `daemon/src/config.rs`     | 5.1.0 | 5.3.0  |
+| Alert `channel_source` single-source field: 5.1.x requires it in alerts.json; written as `channel_sources[0]`. Extends the 5.0.0 shim one release, since 5.2.0 is the first release that only reads it | `daemon/src/alerts.rs`     | 5.2.0 | 5.3.0  |
+| Access-token argon2 `hash` field: 5.1.x requires a string but reads it only for a token without a `digest`; written as `""` when absent                                                                | `daemon/src/auth/token.rs` | 5.2.0 | 5.3.0  |
+
+## Deprecated inputs
+
+Older flags, environment variables and config keys a newer form supersedes, still accepted until
+their Remove version. Each site the compiler cannot flag on removal is marked with a
+`// DEPRECATED(added X.Y.0, remove A.B.0): why.` comment pointing here. A user-facing notice names
+the Remove version wherever the daemon can give one.
+
+| What                                                                                                      | Where                                                                  | Added | Remove |
+| --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ----- | ------ |
+| `--backup` / `-b` flag: superseded by the `backup` subcommand; warns when used                            | `daemon/src/main.rs`                                                   | 5.0.0 | 5.4.0  |
+| `COOLERCONTROL_LOG` env var: superseded by `CC_LOG`, honored only when `CC_LOG` is unset; warns when used | `daemon/src/main.rs`, `daemon/src/logger.rs`, `daemon/src/env_vars.rs` | 2.2.2 | 5.4.0  |

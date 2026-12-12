@@ -3,7 +3,7 @@
 
 import { UID } from '@/models/Device.ts'
 import { Type } from 'class-transformer'
-import { ChannelMetric, ChannelSource } from '@/models/ChannelSource.ts'
+import { ChannelSource } from '@/models/ChannelSource.ts'
 import { v4 as uuidV4 } from 'uuid'
 import i18n from '@/i18n'
 import { mdiAlertCircle, mdiBellOutline, mdiBellRingOutline, mdiHelp } from '@mdi/js'
@@ -11,8 +11,6 @@ import { mdiAlertCircle, mdiBellOutline, mdiBellRingOutline, mdiHelp } from '@md
 export class Alert {
     uid: UID = uuidV4()
     name: string
-    /** Legacy single source; mirrors channel_sources[0]. */
-    channel_source: ChannelSource
     /** Every entry shares the same ChannelMetric. */
     channel_sources: Array<ChannelSource> = []
     min: number
@@ -45,8 +43,6 @@ export class Alert {
         // class-transformer instantiates with no arguments and assigns the
         // payload fields afterwards, so every argument may be undefined here.
         this.channel_sources = channel_sources ?? []
-        this.channel_source =
-            this.channel_sources[0] ?? new ChannelSource('', '', ChannelMetric.Temp)
         this.min = min
         this.max = max
         this.warmup_duration = warmup_duration
@@ -56,11 +52,6 @@ export class Alert {
 export interface SourceState {
     channel_source: ChannelSource
     state: AlertState
-}
-
-/** Tolerates pre-multi-source payloads. */
-export function alertSources(alert: Alert): Array<ChannelSource> {
-    return alert.channel_sources.length > 0 ? alert.channel_sources : [alert.channel_source]
 }
 
 export function alertIsSilenced(alert: Alert): boolean {
@@ -141,8 +132,6 @@ export class AlertLog {
     timestamp: string
     /** The change happened while silenced; update state but raise no toast. */
     silenced: boolean = false
-    /** @deprecated derivable from `kind`; kept for daemon downgrade compatibility. */
-    resolved: boolean = false
     /** What happened, independent of whether it interrupts the user. */
     kind: AlertLogKind = AlertLogKind.Unknown
     /** A per-source detail, not an alert-level change: record, do not toast. */

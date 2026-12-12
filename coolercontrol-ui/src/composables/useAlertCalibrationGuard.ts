@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useSettingsStore } from '@/stores/SettingsStore.ts'
-import { Alert, alertIsSilenced, alertSources, AlertState } from '@/models/Alert.ts'
+import { Alert, alertIsSilenced, AlertState } from '@/models/Alert.ts'
 import { ChannelMetric, ChannelSource } from '@/models/ChannelSource.ts'
 import type { UID } from '@/models/Device.ts'
 
@@ -20,7 +20,7 @@ export function useAlertCalibrationGuard() {
         deviceUID: UID,
         channelName: string,
     ): Array<ChannelSource> =>
-        alertSources(alert).filter(
+        alert.channel_sources.filter(
             (source) =>
                 source.channel_metric !== ChannelMetric.Temp &&
                 source.device_uid === deviceUID &&

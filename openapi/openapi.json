@@ -7382,7 +7382,7 @@
           "sse"
         ],
         "summary": "Server Sent Events",
-        "description": "Subscribes to every event stream on one connection. Optional `events` query parameter narrows the subscription to a comma-separated subset of: status, health, logs, modes, alerts, notifications, system, amd-gpu-overdrive. Prefer this over the per-stream endpoints: browsers cap concurrent connections per origin over HTTP/1.1.",
+        "description": "Subscribes to every event stream on one connection. Optional `events` query parameter narrows the subscription to a comma-separated subset of: status, health, logs, modes, alerts, notifications, system, amd-gpu-overdrive.",
         "operationId": "streamEvents",
         "parameters": [
           {
@@ -7479,396 +7479,6 @@
           }
         ]
       }
-    },
-    "/sse/logs": {
-      "get": {
-        "tags": [
-          "sse"
-        ],
-        "summary": "Log Server Sent Events",
-        "description": "Deprecated: use GET /sse?events=logs. Subscribes and returns the Server Sent Events for a Log stream",
-        "operationId": "streamLogs",
-        "responses": {
-          "200": {
-            "description": "A stream of Server Sent Events. Each frame is `event: <name>` followed by `data: <payload>` and a blank line. Dispatch on the event name. Frames beginning with `:` are keep-alive ticks and carry no data.",
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "$ref": "#/components/schemas/SseEvent"
-                },
-                "examples": {
-                  "status": {
-                    "summary": "One poll tick, sent continuously",
-                    "value": "event: status\ndata: {\"devices\":[{\"type\":\"Hwmon\",\"type_index\":1,\"uid\":\"8f2a...\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
-                  },
-                  "log": {
-                    "summary": "Raw daemon log text, not JSON",
-                    "value": "event: log\ndata: 2026-08-01T13:22:04.123 INFO coolercontrold Applied setting\n\n"
-                  },
-                  "mode": {
-                    "summary": "A mode became active",
-                    "value": "event: mode\ndata: {\"uid\":\"3c91...\",\"name\":\"Silent\",\"previous_uid\":\"7ab2...\"}\n\n"
-                  },
-                  "alert": {
-                    "summary": "An alert changed state",
-                    "value": "event: alert\ndata: {\"uid\":\"aa10...\",\"name\":\"CPU too hot\",\"state\":\"Active\",\"message\":\"CPUTIN at 95C\",\"silenced\":false,\"resolved\":false}\n\n"
-                  },
-                  "stale-source": {
-                    "summary": "Device-health transitions arrive as a batch of deltas",
-                    "value": "event: stale-source\ndata: [{\"entity_type\":\"Profile\",\"entity_uid\":\"11bd...\",\"entity_name\":\"GPU Curve\",\"present\":false}]\n\n"
-                  },
-                  "notification": {
-                    "summary": "A desktop notification to display",
-                    "value": "event: notification\ndata: {\"title\":\"CoolerControl\",\"body\":\"CPU too hot\",\"icon\":\"triggered\",\"audio\":true,\"urgency\":2}\n\n"
-                  },
-                  "system": {
-                    "summary": "System state changed outside CoolerControl",
-                    "value": "event: system\ndata: {\"kind\":\"power_profile\",\"value\":\"performance\",\"previous\":\"balanced\"}\n\n"
-                  },
-                  "amd-gpu-overdrive": {
-                    "summary": "The AMD GPU overdrive setup state changed",
-                    "value": "event: amd-gpu-overdrive\ndata: {\"state\":\"reboot_required\",\"tool\":\"mkinitcpio\",\"manual_command\":null,\"error\":null,\"rebuild_skipped\":false,\"action\":\"enable\",\"removable\":true}\n\n"
-                  },
-                  "keep-alive": {
-                    "summary": "Sent only when the subscription has been idle; ignore it",
-                    "value": ":\n\n"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized. Invalid credentials were provided."
-          },
-          "403": {
-            "description": "Forbidden. Insufficient permissions."
-          },
-          "429": {
-            "description": "Too Many Requests. Login attempts have been rate limited."
-          }
-        },
-        "deprecated": true,
-        "security": [
-          {
-            "CookieAuth": []
-          },
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/sse/status": {
-      "get": {
-        "tags": [
-          "sse"
-        ],
-        "summary": "Recent Status Server Sent Events",
-        "description": "Deprecated: use GET /sse?events=status,health. Subscribes and returns the Server Sent Events for a Status stream",
-        "operationId": "streamStatus",
-        "responses": {
-          "200": {
-            "description": "A stream of Server Sent Events. Each frame is `event: <name>` followed by `data: <payload>` and a blank line. Dispatch on the event name. Frames beginning with `:` are keep-alive ticks and carry no data.",
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "$ref": "#/components/schemas/SseEvent"
-                },
-                "examples": {
-                  "status": {
-                    "summary": "One poll tick, sent continuously",
-                    "value": "event: status\ndata: {\"devices\":[{\"type\":\"Hwmon\",\"type_index\":1,\"uid\":\"8f2a...\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
-                  },
-                  "log": {
-                    "summary": "Raw daemon log text, not JSON",
-                    "value": "event: log\ndata: 2026-08-01T13:22:04.123 INFO coolercontrold Applied setting\n\n"
-                  },
-                  "mode": {
-                    "summary": "A mode became active",
-                    "value": "event: mode\ndata: {\"uid\":\"3c91...\",\"name\":\"Silent\",\"previous_uid\":\"7ab2...\"}\n\n"
-                  },
-                  "alert": {
-                    "summary": "An alert changed state",
-                    "value": "event: alert\ndata: {\"uid\":\"aa10...\",\"name\":\"CPU too hot\",\"state\":\"Active\",\"message\":\"CPUTIN at 95C\",\"silenced\":false,\"resolved\":false}\n\n"
-                  },
-                  "stale-source": {
-                    "summary": "Device-health transitions arrive as a batch of deltas",
-                    "value": "event: stale-source\ndata: [{\"entity_type\":\"Profile\",\"entity_uid\":\"11bd...\",\"entity_name\":\"GPU Curve\",\"present\":false}]\n\n"
-                  },
-                  "notification": {
-                    "summary": "A desktop notification to display",
-                    "value": "event: notification\ndata: {\"title\":\"CoolerControl\",\"body\":\"CPU too hot\",\"icon\":\"triggered\",\"audio\":true,\"urgency\":2}\n\n"
-                  },
-                  "system": {
-                    "summary": "System state changed outside CoolerControl",
-                    "value": "event: system\ndata: {\"kind\":\"power_profile\",\"value\":\"performance\",\"previous\":\"balanced\"}\n\n"
-                  },
-                  "amd-gpu-overdrive": {
-                    "summary": "The AMD GPU overdrive setup state changed",
-                    "value": "event: amd-gpu-overdrive\ndata: {\"state\":\"reboot_required\",\"tool\":\"mkinitcpio\",\"manual_command\":null,\"error\":null,\"rebuild_skipped\":false,\"action\":\"enable\",\"removable\":true}\n\n"
-                  },
-                  "keep-alive": {
-                    "summary": "Sent only when the subscription has been idle; ignore it",
-                    "value": ":\n\n"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized. Invalid credentials were provided."
-          },
-          "403": {
-            "description": "Forbidden. Insufficient permissions."
-          },
-          "429": {
-            "description": "Too Many Requests. Login attempts have been rate limited."
-          }
-        },
-        "deprecated": true,
-        "security": [
-          {
-            "CookieAuth": []
-          },
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/sse/modes": {
-      "get": {
-        "tags": [
-          "sse"
-        ],
-        "summary": "Activated Mode Events",
-        "description": "Deprecated: use GET /sse?events=modes. Subscribes and returns the Server Sent Events for a ModeActivated stream",
-        "operationId": "streamModes",
-        "responses": {
-          "200": {
-            "description": "A stream of Server Sent Events. Each frame is `event: <name>` followed by `data: <payload>` and a blank line. Dispatch on the event name. Frames beginning with `:` are keep-alive ticks and carry no data.",
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "$ref": "#/components/schemas/SseEvent"
-                },
-                "examples": {
-                  "status": {
-                    "summary": "One poll tick, sent continuously",
-                    "value": "event: status\ndata: {\"devices\":[{\"type\":\"Hwmon\",\"type_index\":1,\"uid\":\"8f2a...\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
-                  },
-                  "log": {
-                    "summary": "Raw daemon log text, not JSON",
-                    "value": "event: log\ndata: 2026-08-01T13:22:04.123 INFO coolercontrold Applied setting\n\n"
-                  },
-                  "mode": {
-                    "summary": "A mode became active",
-                    "value": "event: mode\ndata: {\"uid\":\"3c91...\",\"name\":\"Silent\",\"previous_uid\":\"7ab2...\"}\n\n"
-                  },
-                  "alert": {
-                    "summary": "An alert changed state",
-                    "value": "event: alert\ndata: {\"uid\":\"aa10...\",\"name\":\"CPU too hot\",\"state\":\"Active\",\"message\":\"CPUTIN at 95C\",\"silenced\":false,\"resolved\":false}\n\n"
-                  },
-                  "stale-source": {
-                    "summary": "Device-health transitions arrive as a batch of deltas",
-                    "value": "event: stale-source\ndata: [{\"entity_type\":\"Profile\",\"entity_uid\":\"11bd...\",\"entity_name\":\"GPU Curve\",\"present\":false}]\n\n"
-                  },
-                  "notification": {
-                    "summary": "A desktop notification to display",
-                    "value": "event: notification\ndata: {\"title\":\"CoolerControl\",\"body\":\"CPU too hot\",\"icon\":\"triggered\",\"audio\":true,\"urgency\":2}\n\n"
-                  },
-                  "system": {
-                    "summary": "System state changed outside CoolerControl",
-                    "value": "event: system\ndata: {\"kind\":\"power_profile\",\"value\":\"performance\",\"previous\":\"balanced\"}\n\n"
-                  },
-                  "amd-gpu-overdrive": {
-                    "summary": "The AMD GPU overdrive setup state changed",
-                    "value": "event: amd-gpu-overdrive\ndata: {\"state\":\"reboot_required\",\"tool\":\"mkinitcpio\",\"manual_command\":null,\"error\":null,\"rebuild_skipped\":false,\"action\":\"enable\",\"removable\":true}\n\n"
-                  },
-                  "keep-alive": {
-                    "summary": "Sent only when the subscription has been idle; ignore it",
-                    "value": ":\n\n"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized. Invalid credentials were provided."
-          },
-          "403": {
-            "description": "Forbidden. Insufficient permissions."
-          },
-          "429": {
-            "description": "Too Many Requests. Login attempts have been rate limited."
-          }
-        },
-        "deprecated": true,
-        "security": [
-          {
-            "CookieAuth": []
-          },
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/sse/alerts": {
-      "get": {
-        "tags": [
-          "sse"
-        ],
-        "summary": "Alert Events",
-        "description": "Deprecated: use GET /sse?events=alerts. Subscribes and returns Events for when an Alert State has changed",
-        "operationId": "streamAlerts",
-        "responses": {
-          "200": {
-            "description": "A stream of Server Sent Events. Each frame is `event: <name>` followed by `data: <payload>` and a blank line. Dispatch on the event name. Frames beginning with `:` are keep-alive ticks and carry no data.",
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "$ref": "#/components/schemas/SseEvent"
-                },
-                "examples": {
-                  "status": {
-                    "summary": "One poll tick, sent continuously",
-                    "value": "event: status\ndata: {\"devices\":[{\"type\":\"Hwmon\",\"type_index\":1,\"uid\":\"8f2a...\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
-                  },
-                  "log": {
-                    "summary": "Raw daemon log text, not JSON",
-                    "value": "event: log\ndata: 2026-08-01T13:22:04.123 INFO coolercontrold Applied setting\n\n"
-                  },
-                  "mode": {
-                    "summary": "A mode became active",
-                    "value": "event: mode\ndata: {\"uid\":\"3c91...\",\"name\":\"Silent\",\"previous_uid\":\"7ab2...\"}\n\n"
-                  },
-                  "alert": {
-                    "summary": "An alert changed state",
-                    "value": "event: alert\ndata: {\"uid\":\"aa10...\",\"name\":\"CPU too hot\",\"state\":\"Active\",\"message\":\"CPUTIN at 95C\",\"silenced\":false,\"resolved\":false}\n\n"
-                  },
-                  "stale-source": {
-                    "summary": "Device-health transitions arrive as a batch of deltas",
-                    "value": "event: stale-source\ndata: [{\"entity_type\":\"Profile\",\"entity_uid\":\"11bd...\",\"entity_name\":\"GPU Curve\",\"present\":false}]\n\n"
-                  },
-                  "notification": {
-                    "summary": "A desktop notification to display",
-                    "value": "event: notification\ndata: {\"title\":\"CoolerControl\",\"body\":\"CPU too hot\",\"icon\":\"triggered\",\"audio\":true,\"urgency\":2}\n\n"
-                  },
-                  "system": {
-                    "summary": "System state changed outside CoolerControl",
-                    "value": "event: system\ndata: {\"kind\":\"power_profile\",\"value\":\"performance\",\"previous\":\"balanced\"}\n\n"
-                  },
-                  "amd-gpu-overdrive": {
-                    "summary": "The AMD GPU overdrive setup state changed",
-                    "value": "event: amd-gpu-overdrive\ndata: {\"state\":\"reboot_required\",\"tool\":\"mkinitcpio\",\"manual_command\":null,\"error\":null,\"rebuild_skipped\":false,\"action\":\"enable\",\"removable\":true}\n\n"
-                  },
-                  "keep-alive": {
-                    "summary": "Sent only when the subscription has been idle; ignore it",
-                    "value": ":\n\n"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized. Invalid credentials were provided."
-          },
-          "403": {
-            "description": "Forbidden. Insufficient permissions."
-          },
-          "429": {
-            "description": "Too Many Requests. Login attempts have been rate limited."
-          }
-        },
-        "deprecated": true,
-        "security": [
-          {
-            "CookieAuth": []
-          },
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/sse/notifications": {
-      "get": {
-        "tags": [
-          "sse"
-        ],
-        "summary": "Desktop Notification Events",
-        "description": "Deprecated: use GET /sse?events=notifications. Subscribes and returns Events for desktop notifications that should be displayed to the user",
-        "operationId": "streamNotifications",
-        "responses": {
-          "200": {
-            "description": "A stream of Server Sent Events. Each frame is `event: <name>` followed by `data: <payload>` and a blank line. Dispatch on the event name. Frames beginning with `:` are keep-alive ticks and carry no data.",
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "$ref": "#/components/schemas/SseEvent"
-                },
-                "examples": {
-                  "status": {
-                    "summary": "One poll tick, sent continuously",
-                    "value": "event: status\ndata: {\"devices\":[{\"type\":\"Hwmon\",\"type_index\":1,\"uid\":\"8f2a...\",\"status_history\":[{\"timestamp\":\"2026-08-01T13:22:04.001Z\",\"temps\":[{\"name\":\"CPUTIN\",\"temp\":42.0}],\"channels\":[{\"name\":\"fan1\",\"rpm\":1180,\"duty\":45.0}]}]}]}\n\n"
-                  },
-                  "log": {
-                    "summary": "Raw daemon log text, not JSON",
-                    "value": "event: log\ndata: 2026-08-01T13:22:04.123 INFO coolercontrold Applied setting\n\n"
-                  },
-                  "mode": {
-                    "summary": "A mode became active",
-                    "value": "event: mode\ndata: {\"uid\":\"3c91...\",\"name\":\"Silent\",\"previous_uid\":\"7ab2...\"}\n\n"
-                  },
-                  "alert": {
-                    "summary": "An alert changed state",
-                    "value": "event: alert\ndata: {\"uid\":\"aa10...\",\"name\":\"CPU too hot\",\"state\":\"Active\",\"message\":\"CPUTIN at 95C\",\"silenced\":false,\"resolved\":false}\n\n"
-                  },
-                  "stale-source": {
-                    "summary": "Device-health transitions arrive as a batch of deltas",
-                    "value": "event: stale-source\ndata: [{\"entity_type\":\"Profile\",\"entity_uid\":\"11bd...\",\"entity_name\":\"GPU Curve\",\"present\":false}]\n\n"
-                  },
-                  "notification": {
-                    "summary": "A desktop notification to display",
-                    "value": "event: notification\ndata: {\"title\":\"CoolerControl\",\"body\":\"CPU too hot\",\"icon\":\"triggered\",\"audio\":true,\"urgency\":2}\n\n"
-                  },
-                  "system": {
-                    "summary": "System state changed outside CoolerControl",
-                    "value": "event: system\ndata: {\"kind\":\"power_profile\",\"value\":\"performance\",\"previous\":\"balanced\"}\n\n"
-                  },
-                  "amd-gpu-overdrive": {
-                    "summary": "The AMD GPU overdrive setup state changed",
-                    "value": "event: amd-gpu-overdrive\ndata: {\"state\":\"reboot_required\",\"tool\":\"mkinitcpio\",\"manual_command\":null,\"error\":null,\"rebuild_skipped\":false,\"action\":\"enable\",\"removable\":true}\n\n"
-                  },
-                  "keep-alive": {
-                    "summary": "Sent only when the subscription has been idle; ignore it",
-                    "value": ":\n\n"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized. Invalid credentials were provided."
-          },
-          "403": {
-            "description": "Forbidden. Insufficient permissions."
-          },
-          "429": {
-            "description": "Too Many Requests. Login attempts have been rate limited."
-          }
-        },
-        "deprecated": true,
-        "security": [
-          {
-            "CookieAuth": []
-          },
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
     }
   },
   "components": {
@@ -7944,18 +7554,6 @@
       "AlertDto-Input": {
         "type": "object",
         "properties": {
-          "channel_source": {
-            "description": "Legacy single source; still accepted on input when `channel_sources`\n is empty and always populated on output for older API clients.",
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ChannelSource"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
           "channel_sources": {
             "description": "All watched sources; entries must share one `ChannelMetric`.",
             "type": "array",
@@ -8064,18 +7662,6 @@
       "AlertDto-Output": {
         "type": "object",
         "properties": {
-          "channel_source": {
-            "description": "Legacy single source; still accepted on input when `channel_sources`\n is empty and always populated on output for older API clients.",
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ChannelSource"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
           "channel_sources": {
             "description": "All watched sources; entries must share one `ChannelMetric`.",
             "type": "array",
@@ -8176,7 +7762,6 @@
         "required": [
           "uid",
           "name",
-          "channel_source",
           "channel_sources",
           "min",
           "max",
@@ -8216,10 +7801,6 @@
             "type": "boolean",
             "default": false
           },
-          "resolved": {
-            "type": "boolean",
-            "default": false
-          },
           "silenced": {
             "description": "The state change happened while the alert was silenced;\n clients update state from it but raise no toast.",
             "type": "boolean",
@@ -8243,7 +7824,6 @@
           "message",
           "timestamp",
           "silenced",
-          "resolved",
           "kind",
           "quiet"
         ]
@@ -12385,36 +11965,6 @@
             "maximum": 255,
             "minimum": 0
           },
-          "colors": {
-            "description": "Unused; kept for downgrade compatibility.",
-            "type": "array",
-            "default": [],
-            "items": {
-              "type": "array",
-              "maxItems": 3,
-              "minItems": 3,
-              "prefixItems": [
-                {
-                  "type": "integer",
-                  "format": "uint8",
-                  "maximum": 255,
-                  "minimum": 0
-                },
-                {
-                  "type": "integer",
-                  "format": "uint8",
-                  "maximum": 255,
-                  "minimum": 0
-                },
-                {
-                  "type": "integer",
-                  "format": "uint8",
-                  "maximum": 255,
-                  "minimum": 0
-                }
-              ]
-            }
-          },
           "orientation": {
             "description": "The LCD orientation (0, 90, 180, 270). Applies across modes, so it stays shared.",
             "type": [
@@ -12530,36 +12080,6 @@
             "maximum": 255,
             "minimum": 0
           },
-          "colors": {
-            "description": "Unused; kept for downgrade compatibility.",
-            "type": "array",
-            "default": [],
-            "items": {
-              "type": "array",
-              "maxItems": 3,
-              "minItems": 3,
-              "prefixItems": [
-                {
-                  "type": "integer",
-                  "format": "uint8",
-                  "maximum": 255,
-                  "minimum": 0
-                },
-                {
-                  "type": "integer",
-                  "format": "uint8",
-                  "maximum": 255,
-                  "minimum": 0
-                },
-                {
-                  "type": "integer",
-                  "format": "uint8",
-                  "maximum": 255,
-                  "minimum": 0
-                }
-              ]
-            }
-          },
           "orientation": {
             "description": "The LCD orientation (0, 90, 180, 270). Applies across modes, so it stays shared.",
             "type": [
@@ -12665,8 +12185,7 @@
         ],
         "required": [
           "brightness",
-          "orientation",
-          "colors"
+          "orientation"
         ]
       },
       "LightingMode": {

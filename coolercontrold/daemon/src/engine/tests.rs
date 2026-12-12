@@ -771,7 +771,6 @@ mod engine_tests {
                 lcd: LcdSettings {
                     brightness: None,
                     orientation: None,
-                    colors: Vec::new(),
                     mode: LcdModeKind::Temp {
                         temp_source: Some(temp_source),
                     },
@@ -3461,7 +3460,6 @@ mod lcd_shutdown_tests {
                 lcd: LcdSettings {
                     brightness: None,
                     orientation: None,
-                    colors: Vec::new(),
                     mode,
                 },
             },
@@ -3580,7 +3578,6 @@ mod lcd_shutdown_tests {
                 &LcdSettings {
                     brightness: None,
                     orientation: None,
-                    colors: Vec::new(),
                     mode: LcdModeKind::Image {
                         image_file_processed: Some(user_image.to_str().unwrap().to_string()),
                     },
@@ -3627,7 +3624,6 @@ mod lcd_shutdown_tests {
                 &LcdSettings {
                     brightness: None,
                     orientation: None,
-                    colors: Vec::new(),
                     mode: LcdModeKind::Image {
                         image_file_processed: Some(user_image.to_str().unwrap().to_string()),
                     },
@@ -3724,7 +3720,6 @@ mod lcd_shutdown_tests {
             let shutdown = LcdSettings {
                 brightness: None,
                 orientation: None,
-                colors: Vec::new(),
                 mode: LcdModeKind::Image {
                     image_file_processed: Some(user_image.to_str().unwrap().to_string()),
                 },
