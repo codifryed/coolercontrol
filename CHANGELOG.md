@@ -10,6 +10,85 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release notes are automatically generated from this file and git tags.
 -->
 
+## [5.2.0] - 2026-12-13
+
+### Added
+
+- Automatic config file backups at startup and after changes, with a Backups page in Daemon Settings
+  to view and restore them
+- Invalid settings are startup now initiazte a safe mode: no settings are applied or changed, and
+  the UI explains how to fix it or restore a backup (#650)
+- Exposes poll and write timings for every device, shown in Device Health and on each Device's page
+- Improved device names and details for hwmon devices, such as vendor, model, capacity and BIOS
+  information, including DIMM models
+- The RAM stress test shows the hottest DIMM temperature and can run for up to an hour, and stress
+  tests keep peak temperatures (#638)
+- DDR5 DIMM devices names also get show the i2c address, so it's clearer which temp belongs to which
+  slot (#638)
+- A beta `coolercontrold agent-guide` command that helps agents create cooling Profiles and Modes
+  for your setup
+- Generated man pages for the daemon and the desktop app binaries
+- Containers can now load host kernel drivers when given access, see docs. (#643)
+- A very helpful development container, `ccont`, replaces shell.nix (!634, @caferen)
+- The desktop app's text size follows your desktop's Qt and GDK scaling settings
+
+### Changed
+
+- The Settings page has been refactored with a description under each setting, and several
+  restart-required changes apply with one restart
+- Hand edits made to config files are no longer overwritten while the daemon runs
+- Configs with the pre-3.0.0 `disable_channels` key are converted to the current format
+- `--backup` and `COOLERCONTROL_LOG` now warn that they will be removed in 5.4.0
+- Secure boot super I/O driver detection will now load signed modules, and only warns when a chip's
+  driver is missing
+- Time in Range bands scale with the sensor's data and use its whole recorded history
+- The side panel keeps its scroll position in each section, instead of retaining a global position
+- CPU built-in stress test improvements that should produces more heat on certain setups
+- The daemon wakes less often and makes fewer system calls each poll
+- Daemon startup no longer waits on `udevadm settle`, as drivers should be fully loaded by then
+- API errors return specific status codes instead of a generic 500, with consistent limits across
+  endpoints
+- NVIDIA hotspot temperature handling improvements
+- Plugin services that report no devices are dropped, with an error in the log
+- Packages recommend `hwdata` for device names, and container images include it
+- Improved several translations
+
+### Removed
+
+- The deprecated per-stream `/sse/*` API routes; use `/sse`, which serves every event kind
+- The deprecated `channel_source` alert field, the `resolved` alert log field and the LCD `colors`
+  field from the API; use `channel_sources` and `kind`
+
+### Fixed
+
+- Some config files could be left empty or invalid after an interrupted shutdown, stopping the
+  daemon from starting (#650)
+- An invalid hand-written config could potentially crash the daemon, it now starts in safe mode
+- An unreadable password file blocks new logins with a dialog explaining how to reset it, while
+  cooling continues
+- DIMM temperature sensors (spd5118) are re-enabled when the driver fails to after resume
+- Setting a fan to Unmanaged right after a manual speed could let a calibration kick-in still run
+- Calibration can now be cancelled during its kick phase and handles write failures
+- Disabling the load channel for one GPU could disable it for all GPUs
+- Auto-profile generation could fail when temps on several devices shared a name
+- Command delay inconsistency for liquidctl and hwmon devices, and liquidctl sensor matching
+- The system name shown in the UI could change between starts
+- Apple SMC fans are capped at their real maximum RPM
+- self-signed certificates no longer list 0.0.0.0
+- NVIDIA power readings keep their decimals, and the API port can be set to any port
+- Plugin user creation works on more distros
+- Many rare daemon edge cases, including stress tests on tiny drives and unreadable alert logs
+- UI: lighting color changes enable Apply, RPM alert sources respect custom labels, and Tag names
+  must be unique
+
+### Security
+
+- Browser API writes from another origin, including another port on the same host, are refused
+  unless listed in `origins`
+- Hardened systemd units for the daemon and plugin services
+- Unreadable or invalid secret files are handled safely, and plugin response sizes are capped
+- Updated vulnerable dependencies
+
 ## [5.1.2] - 2026-11-14
 
 ### Added

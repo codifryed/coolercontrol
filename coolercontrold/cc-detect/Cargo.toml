@@ -1,6 +1,6 @@
 [package]
 name = "cc-detect"
-version = "1.0.1"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Super-I/O hardware detection"
