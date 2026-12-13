@@ -2061,6 +2061,33 @@ mod tests {
         assert!(missing.is_empty(), "undocumented statuses: {missing:#?}");
     }
 
+    /// A handler with nothing to return answers with no body, like the rest, not a JSON
+    /// `null`, which `OpenAPI` 3.0 generators cannot type.
+    #[test]
+    fn no_response_body_is_only_null() {
+        let spec = serde_json::to_value(openapi_spec()).expect("the spec serializes");
+        let paths = spec["paths"].as_object().expect("the spec has paths");
+        let mut null_bodies = Vec::new();
+        for (path, item) in paths {
+            let item = item.as_object().expect("a path item is an object");
+            for (method, operation) in item {
+                let responses = operation["responses"].as_object().expect("responses");
+                for (code, response) in responses {
+                    let Some(content) = response["content"].as_object() else {
+                        continue;
+                    };
+                    if content
+                        .values()
+                        .any(|media| media["schema"] == serde_json::json!({"type": "null"}))
+                    {
+                        null_bodies.push(format!("{method} {path}: {code}"));
+                    }
+                }
+            }
+        }
+        assert!(null_bodies.is_empty(), "null bodies: {null_bodies:#?}");
+    }
+
     /// The maximum tells a client the value a 422 will refuse.
     #[test]
     fn every_unsigned_integer_has_a_maximum() {
