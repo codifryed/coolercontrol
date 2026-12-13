@@ -6709,14 +6709,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "null"
-                }
-              }
-            }
+            "description": "no content"
           },
           "400": {
             "description": "Bad Request. The request is invalid"
@@ -6764,14 +6757,7 @@
         "operationId": "stopCpuStressTest",
         "responses": {
           "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "null"
-                }
-              }
-            }
+            "description": "no content"
           },
           "400": {
             "description": "Bad Request. The request is invalid"
@@ -6825,14 +6811,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "null"
-                }
-              }
-            }
+            "description": "no content"
           },
           "400": {
             "description": "Bad Request. The request is invalid"
@@ -6880,14 +6859,7 @@
         "operationId": "stopGpuStressTest",
         "responses": {
           "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "null"
-                }
-              }
-            }
+            "description": "no content"
           },
           "400": {
             "description": "Bad Request. The request is invalid"
@@ -6983,14 +6955,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "null"
-                }
-              }
-            }
+            "description": "no content"
           },
           "400": {
             "description": "Bad Request. The request is invalid"
@@ -7038,14 +7003,7 @@
         "operationId": "stopRamStressTest",
         "responses": {
           "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "null"
-                }
-              }
-            }
+            "description": "no content"
           },
           "400": {
             "description": "Bad Request. The request is invalid"
@@ -7099,14 +7057,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "null"
-                }
-              }
-            }
+            "description": "no content"
           },
           "400": {
             "description": "Bad Request. The request is invalid"
@@ -7154,14 +7105,7 @@
         "operationId": "stopDriveStressTest",
         "responses": {
           "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "null"
-                }
-              }
-            }
+            "description": "no content"
           },
           "400": {
             "description": "Bad Request. The request is invalid"
@@ -7284,14 +7228,7 @@
         "operationId": "stopAllStressTests",
         "responses": {
           "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "null"
-                }
-              }
-            }
+            "description": "no content"
           },
           "400": {
             "description": "Bad Request. The request is invalid"

@@ -101,11 +101,10 @@ pub async fn start_cpu(
         stress_test_handle, ..
     }): State<AppState>,
     Json(request): Json<StartCpuStressRequest>,
-) -> Result<Json<()>, CCError> {
+) -> Result<(), CCError> {
     stress_test_handle
         .start_cpu(request.thread_count, request.duration_secs, request.backend)
         .await
-        .map(Json)
         .map_err(|e| CCError::UserError { msg: e.to_string() })
 }
 
@@ -113,11 +112,10 @@ pub async fn stop_cpu(
     State(AppState {
         stress_test_handle, ..
     }): State<AppState>,
-) -> Result<Json<()>, CCError> {
+) -> Result<(), CCError> {
     stress_test_handle
         .stop_cpu()
         .await
-        .map(Json)
         .map_err(|e| CCError::InternalError { msg: e.to_string() })
 }
 
@@ -126,11 +124,10 @@ pub async fn start_gpu(
         stress_test_handle, ..
     }): State<AppState>,
     Json(request): Json<StartGpuStressRequest>,
-) -> Result<Json<()>, CCError> {
+) -> Result<(), CCError> {
     stress_test_handle
         .start_gpu(request.duration_secs, request.backend, request.gpu_id)
         .await
-        .map(Json)
         .map_err(|e| CCError::UserError { msg: e.to_string() })
 }
 
@@ -156,11 +153,10 @@ pub async fn stop_gpu(
     State(AppState {
         stress_test_handle, ..
     }): State<AppState>,
-) -> Result<Json<()>, CCError> {
+) -> Result<(), CCError> {
     stress_test_handle
         .stop_gpu()
         .await
-        .map(Json)
         .map_err(|e| CCError::InternalError { msg: e.to_string() })
 }
 
@@ -169,11 +165,10 @@ pub async fn start_ram(
         stress_test_handle, ..
     }): State<AppState>,
     Json(request): Json<StartRamStressRequest>,
-) -> Result<Json<()>, CCError> {
+) -> Result<(), CCError> {
     stress_test_handle
         .start_ram(request.duration_secs, request.backend)
         .await
-        .map(Json)
         .map_err(|e| CCError::UserError { msg: e.to_string() })
 }
 
@@ -181,11 +176,10 @@ pub async fn stop_ram(
     State(AppState {
         stress_test_handle, ..
     }): State<AppState>,
-) -> Result<Json<()>, CCError> {
+) -> Result<(), CCError> {
     stress_test_handle
         .stop_ram()
         .await
-        .map(Json)
         .map_err(|e| CCError::InternalError { msg: e.to_string() })
 }
 
@@ -194,7 +188,7 @@ pub async fn start_drive(
         stress_test_handle, ..
     }): State<AppState>,
     Json(request): Json<StartDriveStressRequest>,
-) -> Result<Json<()>, CCError> {
+) -> Result<(), CCError> {
     validate_device_path(&request.device_path)?;
     stress_test_handle
         .start_drive(
@@ -204,7 +198,6 @@ pub async fn start_drive(
             request.backend,
         )
         .await
-        .map(Json)
         .map_err(|e| CCError::UserError { msg: e.to_string() })
 }
 
@@ -231,11 +224,10 @@ pub async fn stop_drive(
     State(AppState {
         stress_test_handle, ..
     }): State<AppState>,
-) -> Result<Json<()>, CCError> {
+) -> Result<(), CCError> {
     stress_test_handle
         .stop_drive()
         .await
-        .map(Json)
         .map_err(|e| CCError::InternalError { msg: e.to_string() })
 }
 
@@ -286,11 +278,10 @@ pub async fn stop_all(
     State(AppState {
         stress_test_handle, ..
     }): State<AppState>,
-) -> Result<Json<()>, CCError> {
+) -> Result<(), CCError> {
     stress_test_handle
         .stop_all()
         .await
-        .map(Json)
         .map_err(|e| CCError::InternalError { msg: e.to_string() })
 }
 
