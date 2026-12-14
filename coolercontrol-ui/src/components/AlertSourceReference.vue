@@ -307,10 +307,12 @@ const columnCount = computed(() => (wide.value ? 8 : 5))
                                 <span class="truncate">{{ row.source.channelFrontendName }}</span>
                             </span>
                         </th>
-                        <td class="whitespace-nowrap px-1.5 py-0.5 text-right font-semibold">
+                        <td
+                            class="font-numeric tabular-nums whitespace-nowrap px-1.5 py-0.5 text-right font-semibold"
+                        >
                             {{ groupDigits(row.source.value) }}
                         </td>
-                        <td class="px-1.5 py-0.5 text-right">
+                        <td class="font-numeric tabular-nums px-1.5 py-0.5 text-right">
                             <AlertReferenceValue
                                 v-if="row.stats != null"
                                 :text="formatNumber(row.stats.min)"
@@ -319,7 +321,7 @@ const columnCount = computed(() => (wide.value ? 8 : 5))
                             />
                             <span v-else>-</span>
                         </td>
-                        <td class="px-1.5 py-0.5 text-right">
+                        <td class="font-numeric tabular-nums px-1.5 py-0.5 text-right">
                             <AlertReferenceValue
                                 v-if="row.stats != null"
                                 :text="formatNumber(row.stats.max)"
@@ -328,24 +330,26 @@ const columnCount = computed(() => (wide.value ? 8 : 5))
                             />
                             <span v-else>-</span>
                         </td>
-                        <td class="whitespace-nowrap py-0.5 pl-1.5 text-right">
+                        <td
+                            class="font-numeric tabular-nums whitespace-nowrap py-0.5 pl-1.5 text-right"
+                        >
                             {{ row.stats != null ? formatNumber(row.stats.avg) : '-' }}
                         </td>
                         <template v-if="wide">
                             <td
-                                class="whitespace-nowrap py-0.5 pl-6 pr-1.5 text-right"
+                                class="font-numeric tabular-nums whitespace-nowrap py-0.5 pl-6 pr-1.5 text-right"
                                 :class="outsideClass(row.outside?.above ?? null)"
                             >
                                 {{ row.outside?.above.text ?? '-' }}
                             </td>
                             <td
-                                class="whitespace-nowrap px-1.5 py-0.5 text-right"
+                                class="font-numeric tabular-nums whitespace-nowrap px-1.5 py-0.5 text-right"
                                 :class="outsideClass(row.outside?.below ?? null)"
                             >
                                 {{ row.outside?.below?.text ?? '-' }}
                             </td>
                             <td
-                                class="whitespace-nowrap py-0.5 pl-1.5 text-right"
+                                class="font-numeric tabular-nums whitespace-nowrap py-0.5 pl-1.5 text-right"
                                 :class="outsideClass(row.outside?.longest ?? null)"
                             >
                                 {{ row.outside?.longest.text ?? '-' }}
@@ -388,7 +392,7 @@ const columnCount = computed(() => (wide.value ? 8 : 5))
                                 >
                                     <span class="text-text-color-secondary"
                                         >{{ item.label }}&nbsp;</span
-                                    >{{ item.text }}
+                                    ><span class="font-numeric tabular-nums">{{ item.text }}</span>
                                 </span>
                             </div>
                         </td>
@@ -400,14 +404,14 @@ const columnCount = computed(() => (wide.value ? 8 : 5))
                             {{ t('views.alerts.allSources') }}
                         </th>
                         <td></td>
-                        <td class="px-1.5 py-1 text-right">
+                        <td class="font-numeric tabular-nums px-1.5 py-1 text-right">
                             <AlertReferenceValue
                                 :text="formatNumber(allSources.min)"
                                 :thresholds="thresholds"
                                 @apply="relayApply"
                             />
                         </td>
-                        <td class="px-1.5 py-1 text-right">
+                        <td class="font-numeric tabular-nums px-1.5 py-1 text-right">
                             <AlertReferenceValue
                                 :text="formatNumber(allSources.max)"
                                 :thresholds="thresholds"

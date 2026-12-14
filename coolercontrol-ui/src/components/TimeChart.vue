@@ -6,6 +6,7 @@
 <script setup lang="ts">
 import { useDeviceStore } from '@/stores/DeviceStore'
 import { useSettingsStore } from '@/stores/SettingsStore'
+import { useRemPx } from '@/composables/useRemPx.ts'
 import { onMounted, onUnmounted, watch } from 'vue'
 import { Device, UID } from '@/models/Device'
 import uPlot from 'uplot'
@@ -19,6 +20,8 @@ import {
     tooltipPlugin,
 } from '@/components/u-plot-plugins.ts'
 import {
+    axisFontOf,
+    CHART_TEXT_REM,
     SCALE_KEY_PERCENT,
     SCALE_KEY_RPM,
     SCALE_KEY_WATTS,
@@ -59,19 +62,20 @@ interface Props {
 }
 
 const props = defineProps<Props>()
-// The chart is built once from the line set at mount; when that set changes the parent
-// remounts this component for a fresh chart.
+// The chart is built once at mount from the line set and the rem size; when either changes
+// the parent remounts this component for a fresh chart.
 const emit = defineEmits<{
-    (e: 'lineSetChanged'): void
+    (e: 'remount'): void
     (e: 'windowStats', payload: WindowStatsPayload): void
 }>()
 let remountRequested: boolean = false
-const requestRemount = (): void => {
+const requestRemount = (reason: string): void => {
     if (remountRequested) return
     remountRequested = true
-    console.info('Chart line set changed, remounting the chart')
-    emit('lineSetChanged')
+    console.info(`${reason}, remounting the chart`)
+    emit('remount')
 }
+watch(useRemPx(), () => requestRemount('Root font size changed'))
 const includesTemps: boolean =
     props.dashboard.dataTypes.length === 0 || props.dashboard.dataTypes.includes(DataType.TEMP)
 const includedDuties: boolean =
@@ -227,7 +231,7 @@ const initUSeriesData = () => {
     if (chart != null && !lineSetMatches(builtLineNames, uLineNames)) {
         uLineNames.length = 0
         uLineNames.push(...builtLineNames)
-        requestRemount()
+        requestRemount('Chart line set changed')
         return
     }
 
@@ -268,7 +272,7 @@ const updateUSeriesData = () => {
     const setLatest = (lineName: string, value: number, valid: boolean): void => {
         const dataIndex = lineDataIndex(uLineNames, lineName)
         if (dataIndex == null) {
-            requestRemount()
+            requestRemount('Chart line set changed')
             return
         }
         uSeriesData[dataIndex][currentStatusLength - 1] = value
@@ -529,9 +533,10 @@ const hourFormat = settingsStore.time24 ? 'HH' : 'h'
 // while full height is unchanged.
 const incrSteps = (base: number): number[] => [base, base * 2, base * 2.5, base * 5, base * 10]
 
+const fontFamily = deviceStore.getFontFamily()
+const axisFont = axisFontOf(deviceStore.getREMSize(CHART_TEXT_REM), fontFamily)
 // The frequency axis is sized for four-digit tick labels; longer labels widen it by the
 // difference.
-const axisFont = `${deviceStore.getREMSize(1)}px sans-serif`
 const frequencyAxisSizeMin = deviceStore.getREMSize(2.5)
 const textMeasure = document.createElement('canvas').getContext('2d')
 const labelWidth = (label: string): number => {
@@ -569,7 +574,7 @@ const uOptions: uPlot.Options = {
             size: deviceStore.isSafariWebKit()
                 ? Math.max(deviceStore.getREMSize(2.0), 38)
                 : deviceStore.getREMSize(2.0),
-            font: `${deviceStore.getREMSize(1)}px sans-serif`,
+            font: axisFont,
             ticks: {
                 show: true,
                 stroke: colors.themeColors.text_color,
@@ -602,10 +607,10 @@ const uOptions: uPlot.Options = {
             label: `${t('common.percentUnit')}  /  ${t('common.tempUnit')}`,
             labelGap: 0,
             labelSize: deviceStore.getREMSize(1.4),
-            labelFont: `sans-serif`,
+            labelFont: axisFont,
             stroke: colors.themeColors.text_color,
             size: deviceStore.getREMSize(2.5),
-            font: `${deviceStore.getREMSize(1)}px sans-serif`,
+            font: axisFont,
             gap: 3,
             ticks: {
                 show: true,
@@ -638,7 +643,7 @@ const uOptions: uPlot.Options = {
             // The band has to hold the gap plus the rotated title, or the title
             // spills into whatever axis comes next (the watts axis, when shown).
             labelSize: deviceStore.getREMSize(2.9),
-            labelFont: `sans-serif`,
+            labelFont: axisFont,
             stroke: colors.themeColors.text_color,
             size: frequencyAxisSizeOf,
             font: axisFont,
@@ -706,10 +711,10 @@ const uOptions: uPlot.Options = {
             label: t('components.axisOptions.watts'),
             labelGap: 0,
             labelSize: deviceStore.getREMSize(1.4),
-            labelFont: `sans-serif`,
+            labelFont: axisFont,
             stroke: colors.themeColors.text_color,
             size: deviceStore.getREMSize(2.5),
-            font: `${deviceStore.getREMSize(1)}px sans-serif`,
+            font: axisFont,
             gap: 3,
             ticks: {
                 show: true,
@@ -847,8 +852,10 @@ const uOptions: uPlot.Options = {
         tooltipPlugin(allDevicesLineProperties, t, settingsStore.frequencyPrecision),
         columnHighlightPlugin(),
         mouseWheelZoomPlugin(),
-        limitLinesPlugin(currentLimitLines, () =>
-            colors.convertColorToRGBA(colors.themeColors.bg_one, 0.85),
+        limitLinesPlugin(
+            currentLimitLines,
+            () => colors.convertColorToRGBA(colors.themeColors.bg_one, 0.85),
+            { family: fontFamily, sizePx: deviceStore.getREMSize(CHART_TEXT_REM) },
         ),
     ],
     hooks: {

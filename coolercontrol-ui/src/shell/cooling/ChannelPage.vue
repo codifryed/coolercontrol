@@ -559,7 +559,7 @@ watch(channelLabel, () => (chartKey.value = uuidV4()))
             <TimeChart
                 :key="chartKey"
                 :dashboard="channelDashboard"
-                @line-set-changed="chartKey = uuidV4()"
+                @remount="chartKey = uuidV4()"
             />
             <div class="mt-1 flex justify-center">
                 <RouterLink

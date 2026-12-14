@@ -129,12 +129,18 @@ const sensorRoute = (line: WindowLineStats): RouteLocationRaw =>
                                 }}</span>
                             </RouterLink>
                         </td>
-                        <td class="legend-cell font-semibold">
+                        <td class="legend-cell font-numeric tabular-nums font-semibold">
                             {{ formatStat(line.latest, line) }}
                         </td>
-                        <td class="legend-cell">{{ formatStat(stats?.min, line) }}</td>
-                        <td class="legend-cell">{{ formatStat(stats?.max, line) }}</td>
-                        <td class="legend-cell">{{ formatStat(stats?.avg, line) }}</td>
+                        <td class="legend-cell font-numeric tabular-nums">
+                            {{ formatStat(stats?.min, line) }}
+                        </td>
+                        <td class="legend-cell font-numeric tabular-nums">
+                            {{ formatStat(stats?.max, line) }}
+                        </td>
+                        <td class="legend-cell font-numeric tabular-nums">
+                            {{ formatStat(stats?.avg, line) }}
+                        </td>
                     </tr>
                 </tbody>
             </table>

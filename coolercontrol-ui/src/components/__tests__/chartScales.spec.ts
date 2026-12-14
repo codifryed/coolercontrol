@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from 'vitest'
-import { sharedAxisUnit, tickSteps, unitTickSteps } from '@/components/chartScales.ts'
+import { axisFontOf, sharedAxisUnit, tickSteps, unitTickSteps } from '@/components/chartScales.ts'
 
 describe('tickSteps', () => {
     it('gives the five steps of one decade for an ordinary fan scale', () => {
@@ -100,5 +100,22 @@ describe('sharedAxisUnit', () => {
 
     it('is none for an axis with no lines', () => {
         expect(sharedAxisUnit([])).toBeUndefined()
+    })
+})
+
+describe('axisFontOf', () => {
+    it('gives a whole pixel size for a fractional rem', () => {
+        // The Qt app's desktop text scale makes 1rem 14.875px for a 17px default font (#660).
+        expect(axisFontOf(14.875, 'sans-serif')).toBe('15px sans-serif')
+        expect(axisFontOf(14, 'sans-serif')).toBe('14px sans-serif')
+    })
+
+    it('keeps the page font stack, which uPlot rescales by its size only', () => {
+        const font = axisFontOf(14.875, '"IBM Plex Sans", -apple-system, sans-serif')
+        expect(font).toBe('15px "IBM Plex Sans", -apple-system, sans-serif')
+        // uPlot's pxRatioFont, applied at a 2x pixel ratio.
+        expect(font.replace(/(\d+)px/, (_, size) => `${size * 2}px`)).toBe(
+            '30px "IBM Plex Sans", -apple-system, sans-serif',
+        )
     })
 })

@@ -7,6 +7,8 @@
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon'
 import VChart from 'vue-echarts'
+import { CHART_TEXT_REM, MARKER_TEXT_REM } from '@/components/chartScales.ts'
+import { useRemSizedOption } from '@/composables/useRemSizedOption.ts'
 import {
     mdiArrowTopRightBottomLeft,
     mdiDeleteOutline,
@@ -193,26 +195,19 @@ const option = {
     },
     grid: {
         show: false,
-        top: deviceStore.getREMSize(0.7),
-        left: deviceStore.getREMSize(1.5),
-        right: deviceStore.getREMSize(1.2),
-        bottom: deviceStore.getREMSize(1.7),
         outerBoundsMode: 'same',
     },
     xAxis: {
         name: t('views.profiles.profileOutputDuty'),
         nameLocation: 'middle',
-        nameGap: deviceStore.getREMSize(1.0),
         nameTextStyle: {
             color: colors.themeColors.text_color_secondary,
-            fontSize: deviceStore.getREMSize(0.85),
         },
         min: dutyMin,
         max: dutyMax,
         type: 'value',
         splitNumber: 10,
         axisLabel: {
-            fontSize: deviceStore.getREMSize(0.95),
             color: colors.themeColors.text_color_secondary,
             formatter: (value: any): string => `${value}${t('common.percentUnit')}`,
         },
@@ -234,10 +229,8 @@ const option = {
     yAxis: {
         name: t('views.profiles.offsetDuty'),
         nameLocation: 'middle',
-        nameGap: deviceStore.getREMSize(2.0),
         nameTextStyle: {
             color: colors.themeColors.text_color_secondary,
-            fontSize: deviceStore.getREMSize(0.85),
         },
         min: offsetMin,
         max: offsetMax,
@@ -245,7 +238,6 @@ const option = {
         splitNumber: 10,
         cursor: 'no-drop',
         axisLabel: {
-            fontSize: deviceStore.getREMSize(0.95),
             color: colors.themeColors.text_color_secondary,
             formatter: (value: any): string => {
                 const prefix = value > 0 ? '+' : ''
@@ -366,6 +358,33 @@ const option = {
     animationDuration: 200,
     animationDurationUpdate: 200,
 }
+useRemSizedOption(
+    option,
+    () => ({
+        textStyle: { fontFamily: deviceStore.getFontFamily() },
+        grid: {
+            top: deviceStore.getREMSize(0.7),
+            left: deviceStore.getREMSize(1.5),
+            right: deviceStore.getREMSize(1.2),
+            bottom: deviceStore.getREMSize(1.7),
+        },
+        xAxis: {
+            nameGap: deviceStore.getREMSize(1.0),
+            nameTextStyle: { fontSize: deviceStore.getREMSize(CHART_TEXT_REM) },
+            axisLabel: { fontSize: deviceStore.getREMSize(CHART_TEXT_REM) },
+        },
+        yAxis: {
+            nameGap: deviceStore.getREMSize(2.0),
+            nameTextStyle: { fontSize: deviceStore.getREMSize(CHART_TEXT_REM) },
+            axisLabel: { fontSize: deviceStore.getREMSize(CHART_TEXT_REM) },
+        },
+        series: ['targetDutyLine', 'actualDutyLine'].map((id) => ({
+            id,
+            markPoint: { label: { fontSize: deviceStore.getREMSize(MARKER_TEXT_REM) } },
+        })),
+    }),
+    () => controlGraph.value,
+)
 
 const controlPointMotionForDutyX = (posX: number, selectedPointIndex: number): void => {
     // Points stay at least 1% duty apart, so the index bounds each point's range.
@@ -480,7 +499,7 @@ const ACTUAL_LABEL_OFFSET = -80
 
 const dutyLabel = (key: string) => ({
     position: 'top' as const,
-    fontSize: deviceStore.getREMSize(1.0),
+    fontSize: deviceStore.getREMSize(MARKER_TEXT_REM),
     rotate: 90,
     offset: [0, -2],
     formatter: (params: any): string =>

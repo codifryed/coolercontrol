@@ -339,7 +339,10 @@ const movePanel = (): void => {
                     >
                         {{ t('components.chartStats.now') }}
                     </th>
-                    <td colspan="2" class="px-3 py-0.5 text-center font-semibold">
+                    <td
+                        colspan="2"
+                        class="px-3 py-0.5 text-center font-numeric tabular-nums font-semibold"
+                    >
                         {{ formatStat(line.latest, line) }}
                     </td>
                 </tr>
@@ -349,10 +352,12 @@ const movePanel = (): void => {
                     >
                         {{ t(row.label) }}
                     </th>
-                    <td class="whitespace-nowrap px-2 py-0.5 text-right">
+                    <td class="whitespace-nowrap px-2 py-0.5 text-right font-numeric tabular-nums">
                         {{ formatStat(line.stats?.[row.key], line) }}
                     </td>
-                    <td class="whitespace-nowrap pl-2 pr-3 py-0.5 text-right">
+                    <td
+                        class="whitespace-nowrap pl-2 pr-3 py-0.5 text-right font-numeric tabular-nums"
+                    >
                         {{ formatStat(displayOf(line)?.[row.key], line) }}
                     </td>
                 </tr>
@@ -366,7 +371,7 @@ const movePanel = (): void => {
                         </span>
                     </th>
                     <td
-                        class="whitespace-nowrap px-2 py-0.5 text-right"
+                        class="whitespace-nowrap px-2 py-0.5 text-right font-numeric tabular-nums"
                         :class="{ 'font-semibold text-warning': row.warn }"
                     >
                         {{ row.value }}
@@ -407,7 +412,10 @@ const movePanel = (): void => {
                             opacity: band.current ? 1 : 0.45,
                         }"
                     ></span>
-                    <span class="text-right" :class="{ 'font-semibold': band.current }">
+                    <span
+                        class="text-right font-numeric tabular-nums"
+                        :class="{ 'font-semibold': band.current }"
+                    >
                         {{ formatShare(band.share) }}
                     </span>
                 </template>
@@ -416,7 +424,7 @@ const movePanel = (): void => {
                         {{ t('components.statsPanel.otherBands') }}
                     </span>
                     <span></span>
-                    <span class="text-right text-text-color-secondary">
+                    <span class="text-right font-numeric tabular-nums text-text-color-secondary">
                         {{ formatShare(activeTimeInRange.rest) }}
                     </span>
                 </template>

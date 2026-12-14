@@ -162,6 +162,19 @@ export const useDeviceStore = defineStore('device', () => {
         return parseFloat(fontSize) * rem
     }
 
+    // Canvas text does not inherit CSS, so charts take the page's resolved font stack.
+    function getFontFamily(): string {
+        return window.getComputedStyle(document.documentElement).fontFamily
+    }
+
+    // The live-reading face, --font-numeric, for readings drawn on a chart.
+    function getNumericFontFamily(): string {
+        return window
+            .getComputedStyle(document.documentElement)
+            .getPropertyValue('--font-numeric')
+            .trim()
+    }
+
     function isQtApp(): boolean {
         return 'ipc' in window
     }
@@ -1210,6 +1223,8 @@ export const useDeviceStore = defineStore('device', () => {
         round,
         sanitizeString,
         getREMSize,
+        getFontFamily,
+        getNumericFontFamily,
         isQtApp,
         isSafariWebKit,
         connectToQtIPC,

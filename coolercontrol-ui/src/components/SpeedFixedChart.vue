@@ -71,6 +71,7 @@ const getFixedDuty = (): number => props.duty ?? 0
 const isDefaultProfile = (): boolean => props.defaultProfile ?? false
 
 const option = {
+    textStyle: { fontFamily: deviceStore.getFontFamily() },
     series: [
         {
             id: 'gaugeChart',

@@ -866,7 +866,7 @@ onMounted(async () => {
                     <TimeChart
                         :key="chartKey"
                         :dashboard="singleDashboard"
-                        @line-set-changed="chartKey = uuidV4()"
+                        @remount="chartKey = uuidV4()"
                     />
                     <div class="mt-1 flex justify-center">
                         <RouterLink
