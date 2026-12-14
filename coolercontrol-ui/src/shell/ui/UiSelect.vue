@@ -123,7 +123,7 @@ defineOptions({ inheritAttrs: false })
                 @pointerdown="notePointer"
                 @keydown="noteKeyboard"
                 @close-auto-focus="onCloseAutoFocus"
-                class="z-[1300] max-h-80 min-w-40 overflow-hidden rounded-lg border border-border-one bg-bg-two shadow-overlay-lg"
+                class="z-[1300] max-h-80 min-w-40 max-w-[var(--reka-select-content-available-width)] overflow-hidden rounded-lg border border-border-one bg-bg-two shadow-overlay-lg"
             >
                 <SelectViewport class="p-1">
                     <SelectGroup
@@ -132,7 +132,7 @@ defineOptions({ inheritAttrs: false })
                     >
                         <SelectLabel
                             v-if="group.label"
-                            class="px-2 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-text-color-secondary"
+                            class="truncate px-2 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-text-color-secondary"
                         >
                             {{ group.label }}
                         </SelectLabel>
@@ -143,10 +143,10 @@ defineOptions({ inheritAttrs: false })
                             :disabled="option.disabled"
                             class="flex cursor-pointer select-none items-center justify-between gap-2 rounded-md px-2 py-1.5 text-base text-text-color outline-none data-[highlighted]:bg-surface-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
                         >
-                            <SelectItemText>
+                            <SelectItemText class="truncate">
                                 <slot name="option" :option="option">{{ option.label }}</slot>
                             </SelectItemText>
-                            <SelectItemIndicator>
+                            <SelectItemIndicator class="shrink-0">
                                 <svg-icon type="mdi" :path="mdiCheck" :size="14" />
                             </SelectItemIndicator>
                         </SelectItem>

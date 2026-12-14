@@ -31,7 +31,7 @@ withDefaults(
                 :side="side"
                 :align="align"
                 :side-offset="sideOffset"
-                class="z-[1300] min-w-44 rounded-lg border border-border-one bg-bg-two p-1 shadow-overlay-lg"
+                class="z-[1300] min-w-44 max-w-[var(--reka-dropdown-menu-content-available-width)] overflow-hidden rounded-lg border border-border-one bg-bg-two p-1 shadow-overlay-lg"
             >
                 <slot />
             </DropdownMenuContent>

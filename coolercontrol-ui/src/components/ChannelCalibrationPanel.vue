@@ -116,6 +116,8 @@ onMounted(() => {
 </script>
 
 <template>
+    <!-- `w-0 min-w-full` on the message lines: they wrap to the panel's width
+         instead of widening the popover to fit one long line. -->
     <div>
         <div class="flex items-center mb-2">
             <HelpIcon
@@ -126,10 +128,10 @@ onMounted(() => {
                 {{ t('components.channelExtensionSettings.calibration.heading') }}
             </span>
         </div>
-        <div :class="['text-sm pb-2', calibrationHasWarnings ? 'text-warning' : '']">
+        <div :class="['w-0 min-w-full text-sm pb-2', calibrationHasWarnings ? 'text-warning' : '']">
             {{ calibrationStatusText }}
         </div>
-        <div v-if="blockingAlert != null" class="text-sm text-warning pb-2">
+        <div v-if="blockingAlert != null" class="w-0 min-w-full text-sm text-warning pb-2">
             {{
                 t('components.channelExtensionSettings.calibration.blockedByAlert', {
                     name: blockingAlert,
@@ -138,7 +140,7 @@ onMounted(() => {
         </div>
         <div
             v-else-if="watchedByAlerts && calibrationPhase !== 'in_progress'"
-            class="text-xs text-text-color-secondary pb-2"
+            class="w-0 min-w-full text-xs text-text-color-secondary pb-2"
         >
             {{ t('components.channelExtensionSettings.calibration.alertsPausedNote') }}
         </div>

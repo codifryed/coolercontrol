@@ -7,7 +7,7 @@
 use super::curve::{
     classify_curve, derive_scalars, Calibration, CurveKind, DerivedScalars, DutySample,
     DUTY_STEP_DENSE, DUTY_STEP_SPARSE, KICK_ZONE_BUFFER_PERCENT, MAX_SAMPLES_PER_CURVE,
-    UNRESPONSIVE_ABORT_DUTY, UP_SWEEP_DENSE_RANGE_END_DUTY,
+    UP_SWEEP_DENSE_RANGE_END_DUTY,
 };
 use super::state::FanStateMap;
 use super::store::CalibrationStore;
@@ -109,6 +109,12 @@ pub struct SettingsSnapshot {
     pub device_uid: DeviceUID,
     pub channel_name: ChannelName,
     pub kind: SnapshotKind,
+    /// Device duty before the sweep, `None` for a manual channel. A
+    /// reset hands control back but leaves the duty where the sweep put
+    /// it, so a restore that ends in a reset writes this first.
+    /// Approximate on a smooth-calibrated channel: mapped back from
+    /// true-duty, it may land higher, at the sustain floor.
+    pub prior_device_duty: Option<Duty>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -241,11 +247,6 @@ pub async fn run_diagnosis<H: DiagnosisHost + ?Sized>(
         return Err(DiagnosisFailure::WriteFailed(err.to_string()));
     }
 
-    // 0% baseline: let prior momentum or a pending firmware kick decay.
-    // Write failures here are not fatal; perform_sweep surfaces its own.
-    let _ = host.write_raw_duty(&device_uid, &channel_name, 0).await;
-    host.sleep_millis(settings.kick_duration_default_ms).await;
-
     let measured =
         sweep_and_measure_kick(host, settings, &device_uid, &channel_name, &cancellation).await;
     let (sweep_data, scalars, kick_duration_ms) = match measured {
@@ -299,18 +300,8 @@ async fn sweep_and_measure_kick<H: DiagnosisHost + ?Sized>(
     channel_name: &str,
     cancellation: &CancellationToken,
 ) -> Result<(SweepData, Option<DerivedScalars>, u32), DiagnosisFailure> {
-    // Resolved once: the floor is a property of the driver, not of the
-    // sweep's position in the range.
-    let duty_floor = host.duty_floor(device_uid, channel_name).min(100);
-    let sweep_data = perform_sweep(
-        host,
-        settings,
-        device_uid,
-        channel_name,
-        cancellation,
-        duty_floor,
-    )
-    .await?;
+    let sweep_data =
+        probe_and_sweep(host, settings, device_uid, channel_name, cancellation).await?;
     debug_assert!(sweep_data.0.is_empty().not());
     debug_assert_eq!(sweep_data.1.len(), sweep_data.2.len());
     let scalars = derive_scalars(&sweep_data.0, &sweep_data.1);
@@ -605,6 +596,106 @@ where
     Ok(cap_ms)
 }
 
+/// The one duty every working fan starts at, whatever its start
+/// threshold.
+const TACH_PROBE_DUTY: Duty = 100;
+const _: () = assert!(TACH_PROBE_DUTY <= 100);
+
+/// A fan that reports no RPM at full duty cannot be measured at any
+/// duty, so the sweep is skipped and the lone probe sample becomes the
+/// `NoTachometer` record.
+async fn probe_and_sweep<H>(
+    host: &H,
+    settings: &DiagnosisSettings,
+    device_uid: &UID,
+    channel_name: &str,
+    cancellation: &CancellationToken,
+) -> Result<SweepData, DiagnosisFailure>
+where
+    H: DiagnosisHost + ?Sized,
+{
+    if tach_responds(host, settings, device_uid, channel_name, cancellation)
+        .await?
+        .not()
+    {
+        let probe_sample = DutySample {
+            duty: TACH_PROBE_DUTY,
+            rpm: 0,
+        };
+        return Ok((vec![probe_sample], Vec::new(), Vec::new()));
+    }
+    // 0% baseline: let prior momentum or a pending firmware kick decay.
+    // Write failures here are not fatal; perform_sweep surfaces its own.
+    let _ = host.write_raw_duty(device_uid, channel_name, 0).await;
+    host.sleep_millis(settings.kick_duration_default_ms).await;
+
+    // Resolved once: the floor is a property of the driver, not of the
+    // sweep's position in the range.
+    let duty_floor = host.duty_floor(device_uid, channel_name).min(100);
+    perform_sweep(
+        host,
+        settings,
+        device_uid,
+        channel_name,
+        cancellation,
+        duty_floor,
+    )
+    .await
+}
+
+/// A fan already at `start_rpm_min` proves it with no write. Probing
+/// here, not by position in the up-sweep, lets a fan with a high start
+/// duty calibrate and reports a disconnected fan after one step.
+async fn tach_responds<H>(
+    host: &H,
+    settings: &DiagnosisSettings,
+    device_uid: &UID,
+    channel_name: &str,
+    cancellation: &CancellationToken,
+) -> Result<bool, DiagnosisFailure>
+where
+    H: DiagnosisHost + ?Sized,
+{
+    // Each pass of the loop below must consume time to stay bounded.
+    assert!(settings.status_poll_interval_ms > 0);
+    // A zero cap would drive full duty and give up without one read.
+    let cap_ms = host.step_settle_cap_ms(device_uid);
+    assert!(cap_ms > 0, "the settle cap must leave time for a read");
+    let rpm_before = host
+        .current_rpm(device_uid, channel_name)
+        .await
+        .unwrap_or(0);
+    if rpm_before >= settings.start_rpm_min {
+        return Ok(true);
+    }
+    host.write_raw_duty(device_uid, channel_name, TACH_PROBE_DUTY)
+        .await
+        .map_err(|err| DiagnosisFailure::WriteFailed(err.to_string()))?;
+
+    let mut waited_ms: u32 = 0;
+    let mut last_seen_ts = host.latest_status_timestamp_ms(device_uid).await;
+    while waited_ms < cap_ms {
+        wait_for_fresh_status(
+            host,
+            settings,
+            device_uid,
+            cancellation,
+            &mut last_seen_ts,
+            &mut waited_ms,
+            cap_ms,
+        )
+        .await?;
+        let rpm = host
+            .current_rpm(device_uid, channel_name)
+            .await
+            .unwrap_or(0);
+        if rpm >= settings.start_rpm_min {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The down-sweep is skipped when the up-curve never crossed `start_rpm_min`
 /// (the passthrough + `NoTachometer` path).
 async fn perform_sweep<H>(
@@ -667,9 +758,8 @@ fn next_up_duty(duty: Duty, duty_floor: Duty) -> Option<Duty> {
     Some(duty.saturating_add(step).min(100))
 }
 
-/// Aborts once duty reaches `UNRESPONSIVE_ABORT_DUTY` with no sample crossing
-/// `start_rpm_min`; the partial list tells `perform_sweep` to skip the
-/// down-sweep.
+/// Always runs to 100: the tachometer probe has already ruled out an
+/// unresponsive fan, and a fan may not start until well past mid-range.
 async fn perform_up_sweep<H>(
     host: &H,
     settings: &DiagnosisSettings,
@@ -684,7 +774,6 @@ where
     let mut samples = Vec::with_capacity(64);
     let mut duty: Duty = 0;
     let first_non_zero_duty = next_up_duty(0, duty_floor);
-    let mut kicked_in = false;
     loop {
         assert!(
             samples.len() < MAX_SAMPLES_PER_CURVE,
@@ -712,12 +801,6 @@ where
         )
         .await?;
         samples.push(DutySample { duty, rpm });
-        if kicked_in.not() && rpm >= settings.start_rpm_min {
-            kicked_in = true;
-        }
-        if kicked_in.not() && duty >= UNRESPONSIVE_ABORT_DUTY {
-            return Ok(samples);
-        }
         let Some(next) = next_up_duty(duty, duty_floor) else {
             break;
         };
@@ -1088,7 +1171,9 @@ mod tests {
             Self {
                 rpm_for_duty: RefCell::new(std::collections::HashMap::new()),
                 duty_writes: RefCell::new(Vec::new()),
-                last_written_duty: Cell::new(0),
+                // The channel runs at its snapshotted `Manual(50)` when
+                // a diagnosis starts, so a live fan is already spinning.
+                last_written_duty: Cell::new(50),
                 temp: Cell::new(30.0),
                 temp_after_step: Cell::new(None),
                 step_counter: Cell::new(0),
@@ -1161,6 +1246,14 @@ mod tests {
         fn with_unstable_reads_below(self, below_duty: Duty, swing_rpm: RPM) -> Self {
             self.unstable_below_duty.set(below_duty);
             self.unstable_swing_rpm.set(swing_rpm);
+            self
+        }
+
+        fn with_high_start_fan(self) -> Self {
+            for duty in 0u8..=100 {
+                let rpm = if duty < 65 { 0 } else { 20 * u32::from(duty) };
+                self.rpm_for_duty.borrow_mut().insert(duty, rpm);
+            }
             self
         }
 
@@ -1259,6 +1352,7 @@ mod tests {
                 device_uid: device_uid.clone(),
                 channel_name: channel_name.to_string(),
                 kind: SnapshotKind::Manual(50),
+                prior_device_duty: None,
             };
             self.snapshots_taken.borrow_mut().push(snapshot.clone());
             snapshot
@@ -1549,9 +1643,8 @@ mod tests {
     }
 
     #[test]
-    fn dead_fan_aborts_at_unresponsive_threshold_and_skips_down_sweep() {
+    fn dead_fan_is_reported_from_the_probe_alone() {
         crate::rt::test_runtime(async {
-            use crate::calibration::curve::UNRESPONSIVE_ABORT_DUTY;
             use crate::calibration::CalibrationWarning;
             let state = FanStateMap::new();
             let store = CalibrationStore::empty();
@@ -1569,16 +1662,16 @@ mod tests {
                 cancellation,
             )
             .await
-            .expect("dead fan still persists passthrough on early abort");
+            .expect("dead fan still persists passthrough");
 
-            let max_up_duty = calibration
-                .up_curve
-                .iter()
-                .map(|s| s.duty)
-                .max()
-                .expect("up-curve has at least one sample");
-            assert_eq!(max_up_duty, UNRESPONSIVE_ABORT_DUTY);
-
+            assert_eq!(*host.duty_writes.borrow(), vec![TACH_PROBE_DUTY]);
+            assert_eq!(
+                calibration.up_curve,
+                vec![DutySample {
+                    duty: TACH_PROBE_DUTY,
+                    rpm: 0
+                }]
+            );
             assert!(calibration.down_curve.is_empty());
 
             assert!(
@@ -1591,17 +1684,165 @@ mod tests {
             assert_eq!(calibration.curve_kind, CurveKind::Stepped);
             assert_eq!(calibration.rpm_max, 0);
 
-            // 26 up-sweep steps (0, 2, ..., 50); a bound of 32 leaves room for
-            // restore-path writes.
-            assert!(
-                host.step_counter.get() <= 32,
-                "early abort should bound step_counter, got {}",
-                host.step_counter.get()
-            );
-
             assert!(store.has(&key("dev-a", "fan1")));
             assert_eq!(host.restores_applied.borrow().len(), 1);
             assert!(state.is_under_diagnosis(&key("dev-a", "fan1")).not());
+        });
+    }
+
+    async fn calibrate_high_start_fan(duty_before: Duty) -> (Calibration, Vec<Duty>) {
+        let state = FanStateMap::new();
+        let store = CalibrationStore::empty();
+        let host = MockHost::new().with_high_start_fan();
+        host.last_written_duty.set(duty_before);
+        let calibration = run_diagnosis(
+            &state,
+            &store,
+            &host,
+            &DiagnosisSettings::default(),
+            "dev-a".to_string(),
+            "fan1".to_string(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("a high start duty is not a failure");
+        (calibration, host.duty_writes.take())
+    }
+
+    #[test]
+    fn stopped_fan_with_high_start_duty_calibrates_after_the_probe() {
+        crate::rt::test_runtime(async {
+            // Issue 656.
+            use crate::calibration::CalibrationWarning;
+            let (calibration, duty_writes) = calibrate_high_start_fan(0).await;
+
+            assert_eq!(duty_writes[0], TACH_PROBE_DUTY);
+            assert_eq!(duty_writes[1], 0);
+            assert_eq!(calibration.min_start_duty, 65);
+            assert_eq!(calibration.curve_kind, CurveKind::Smooth);
+            assert!(calibration
+                .warnings
+                .contains(&CalibrationWarning::NoTachometer)
+                .not());
+        });
+    }
+
+    #[test]
+    fn spinning_fan_skips_the_full_duty_probe() {
+        crate::rt::test_runtime(async {
+            let (calibration, duty_writes) = calibrate_high_start_fan(80).await;
+
+            assert_eq!(duty_writes[0], 0);
+            assert_eq!(calibration.min_start_duty, 65);
+            assert_eq!(calibration.up_curve.last().map(|s| s.duty), Some(100));
+        });
+    }
+
+    #[test]
+    fn probe_holds_full_duty_until_a_slow_fan_reports_rpm() {
+        crate::rt::test_runtime(async {
+            use crate::calibration::CalibrationWarning;
+            let state = FanStateMap::new();
+            let store = CalibrationStore::empty();
+            // One stale read for the pre-check, then five fresh statuses
+            // taken before the fan has spun up.
+            let host = MockHost::new().with_high_start_fan().with_stale_reads(6, 0);
+            host.last_written_duty.set(0);
+
+            let calibration = run_diagnosis(
+                &state,
+                &store,
+                &host,
+                &DiagnosisSettings::default(),
+                "dev-a".to_string(),
+                "fan1".to_string(),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("a slow start is not a failure");
+
+            assert_eq!(host.stale_reads_remaining.get(), 0);
+            assert_eq!(host.duty_writes.borrow()[..2], [TACH_PROBE_DUTY, 0]);
+            assert_eq!(calibration.min_start_duty, 65);
+            assert!(calibration
+                .warnings
+                .contains(&CalibrationWarning::NoTachometer)
+                .not());
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "the settle cap must leave time for a read")]
+    fn probe_rejects_a_zero_settle_cap() {
+        crate::rt::test_runtime(async {
+            let host = MockHost::new().with_dead_fan();
+            host.step_cap_ms.set(0);
+
+            let _ = run_diagnosis(
+                &FanStateMap::new(),
+                &CalibrationStore::empty(),
+                &host,
+                &DiagnosisSettings::default(),
+                "dev-a".to_string(),
+                "fan1".to_string(),
+                CancellationToken::new(),
+            )
+            .await;
+        });
+    }
+
+    #[test]
+    fn cancel_during_the_probe_is_not_persisted() {
+        crate::rt::test_runtime(async {
+            let state = FanStateMap::new();
+            let store = CalibrationStore::empty();
+            let host = MockHost::new().with_smooth_fan();
+            host.last_written_duty.set(0);
+            let cancellation = CancellationToken::new();
+            *host.cancel_at_step.borrow_mut() = Some((0, cancellation.clone()));
+
+            let err = run_diagnosis(
+                &state,
+                &store,
+                &host,
+                &DiagnosisSettings::default(),
+                "dev-a".to_string(),
+                "fan1".to_string(),
+                cancellation,
+            )
+            .await
+            .expect_err("cancellation propagates");
+
+            assert_eq!(err, DiagnosisFailure::Cancelled);
+            assert_eq!(*host.duty_writes.borrow(), vec![TACH_PROBE_DUTY]);
+            assert_aborted_cleanly(&state, &store, &host);
+        });
+    }
+
+    #[test]
+    fn write_failure_during_the_probe_is_not_persisted() {
+        crate::rt::test_runtime(async {
+            let state = FanStateMap::new();
+            let store = CalibrationStore::empty();
+            let host = MockHost::new().with_smooth_fan();
+            host.last_written_duty.set(0);
+            host.fail_write_at_step.set(Some(0));
+
+            let err = run_diagnosis(
+                &state,
+                &store,
+                &host,
+                &DiagnosisSettings::default(),
+                "dev-a".to_string(),
+                "fan1".to_string(),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("probe write failure surfaces");
+
+            assert!(matches!(err, DiagnosisFailure::WriteFailed(_)));
+            assert_eq!(host.step_counter.get(), 1);
+            assert_aborted_cleanly(&state, &store, &host);
         });
     }
 

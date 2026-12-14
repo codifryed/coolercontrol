@@ -2179,6 +2179,47 @@ fn build_duty_writers_by_type(repos_by_type: &ReposByType) -> DutyWritersByType 
     writers
 }
 
+impl Engine {
+    /// The status holds true-duty on a channel with a smooth calibration,
+    /// so that is mapped back to device duty.
+    fn device_duty_now(&self, device_uid: &UID, channel_name: &str) -> Option<Duty> {
+        let reported = self
+            .all_devices
+            .get(device_uid)?
+            .borrow()
+            .latest_channel(channel_name)?
+            .duty?;
+        if reported.is_finite().not() {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let duty = reported.round().clamp(0.0, 100.0) as Duty;
+        let mapped = self
+            .calibration_store
+            .dispatch_plan(&ChannelRef::new(device_uid, channel_name), duty)
+            .map_or(duty, |plan| plan.mapped.sustain);
+        debug_assert!(mapped <= 100);
+        Some(mapped)
+    }
+
+    /// Decided by profile type, as `set_profile` does: a Default-type
+    /// profile can have any uid.
+    async fn restore_is_reset(&self, kind: &SnapshotKind) -> bool {
+        match kind {
+            SnapshotKind::None => true,
+            SnapshotKind::Manual(_) => false,
+            SnapshotKind::Profile(profile_uid) => {
+                self.config.get_profiles().await.is_ok_and(|profiles| {
+                    profiles
+                        .iter()
+                        .find(|profile| &profile.uid == profile_uid)
+                        .is_some_and(|profile| profile.p_type() == ProfileType::Default)
+                })
+            }
+        }
+    }
+}
+
 #[async_trait::async_trait(?Send)]
 impl DiagnosisHost for Engine {
     async fn current_rpm(&self, device_uid: &UID, channel_name: &str) -> Option<RPM> {
@@ -2316,14 +2357,41 @@ impl DiagnosisHost for Engine {
             },
             Err(_) => SnapshotKind::None,
         };
+        // Whether a Profile restore is a reset depends on its type, which
+        // needs the async profile lookup: `restore_setting` decides.
+        let prior_device_duty = match &kind {
+            SnapshotKind::Manual(_) => None,
+            SnapshotKind::None | SnapshotKind::Profile(_) => {
+                self.device_duty_now(device_uid, channel_name)
+            }
+        };
         SettingsSnapshot {
             device_uid: device_uid.clone(),
             channel_name: channel_name.to_string(),
             kind,
+            prior_device_duty,
         }
     }
 
     async fn restore_setting(&self, snapshot: &SettingsSnapshot) -> Result<()> {
+        let prior_device_duty = if self.restore_is_reset(&snapshot.kind).await {
+            snapshot.prior_device_duty
+        } else {
+            None
+        };
+        if let Some(duty) = prior_device_duty {
+            // Before the reset below, which hands control back. A failure
+            // here must not skip that reset.
+            if let Err(err) = self
+                .write_raw_duty(&snapshot.device_uid, &snapshot.channel_name, duty)
+                .await
+            {
+                debug!(
+                    "Restoring the duty from before calibration failed:: {} | {err}",
+                    self.log_device_channel(&snapshot.device_uid, &snapshot.channel_name)
+                );
+            }
+        }
         match &snapshot.kind {
             SnapshotKind::None => {
                 self.set_reset(&snapshot.device_uid, &snapshot.channel_name)

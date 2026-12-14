@@ -46,7 +46,15 @@ export function useCalibrationCurve(deviceUID: UID, channelName: string) {
                 position: 'center',
                 modal: true,
                 dismissableMask: true,
-                style: { width: '80vw', maxWidth: '60rem' },
+                // Full modal height as a flex column, so the chart takes
+                // whatever the rest of the dialog leaves over.
+                style: {
+                    width: '80vw',
+                    maxWidth: '60rem',
+                    height: '92vh',
+                    display: 'flex',
+                    flexDirection: 'column',
+                },
                 breakpoints: { '1199px': '90vw', '767px': '95vw' },
             },
             data: { deviceUID, channelName, calibration: calibration.value },
