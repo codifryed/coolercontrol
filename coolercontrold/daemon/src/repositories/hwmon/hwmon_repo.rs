@@ -1930,12 +1930,16 @@ async fn run_writer_task(task: WriterTask) {
     let mut last_processed: Vec<u64> = vec![0; channel_count];
     let mut process_counter: u64 = 0;
     loop {
+        // The biased select in `acquire_write_permit` is what stops a write after the shutdown
+        // reset. Cancelling first here keeps a cancelled writer from consuming force flags and
+        // pending writes it will never apply.
         tokio::select! {
-            () = task.mailbox.notify.notified() => {}
+            biased;
             () = task.shutdown.cancelled() => {
                 cancel_remaining_waiters(&task.mailbox);
                 return;
             }
+            () = task.mailbox.notify.notified() => {}
         }
         debug_assert!(
             buffer.iter().all(Option::is_none),
@@ -2168,7 +2172,10 @@ async fn acquire_write_permit<'t>(
     channel_name: &str,
 ) -> Result<SemaphorePermit<'t>, String> {
     let driver_name = task.driver.name.as_str();
+    // Cancel first, for the same reason as the writer loop: a free permit after the shutdown
+    // reset must not win.
     tokio::select! {
+        biased;
         () = task.shutdown.cancelled() => Err(format!(
             "HWMon write cancelled for {driver_name}:{channel_name}: daemon shutting down"
         )),
@@ -4379,6 +4386,13 @@ mod coalescer_tests {
     }
 
     async fn install_writer(repo: &mut HwmonRepo, writer: TestWriter<'_>) -> UID {
+        let (uid, task) = install_device(repo, writer).await;
+        crate::rt::spawn(run_writer_task(task));
+        uid
+    }
+
+    /// Returns the writer task unspawned, so a test decides when it is first polled.
+    async fn install_device(repo: &mut HwmonRepo, writer: TestWriter<'_>) -> (UID, WriterTask) {
         let TestWriter {
             type_index,
             name,
@@ -4438,8 +4452,7 @@ mod coalescer_tests {
             write_permit_timeout: repo.device_write_permit_timeout,
             delay_millis,
         };
-        crate::rt::spawn(run_writer_task(task));
-        uid
+        (uid, task)
     }
 
     /// Spawned so the write is enqueued before the test inspects state: an async fn does nothing
@@ -5141,6 +5154,86 @@ mod coalescer_tests {
             assert!(h3.await.unwrap().is_ok(), "shutdown waiter must resolve Ok");
 
             drop(permit_hold);
+        });
+    }
+
+    /// An unbiased select! picks among ready branches at random, so each race runs this often.
+    const RACE_ROUNDS: usize = 64;
+
+    fn single_fan_writer(dir: &Path) -> TestWriter<'static> {
+        TestWriter {
+            type_index: 1,
+            name: "dev",
+            path: dir.to_path_buf(),
+            channels: vec![fan_channel(1, "fan1", dir)],
+            delay_millis: 0,
+            io: DeviceIo::default(),
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn a_writer_woken_by_both_a_write_and_shutdown_writes_nothing() {
+        // The writer is first polled with a stored notify, the shutdown cancel and a free
+        // permit all ready, as when the shutdown reset runs before the writer is scheduled.
+        // A write now would land after the fan was handed back to firmware.
+        cc_fs::test_runtime(async {
+            for _ in 0..RACE_ROUNDS {
+                let tmp = tempfile::tempdir().unwrap();
+                let dir = tmp.path().join("dev");
+                seed_fan_files(&dir, &[1]).await;
+                let mut repo = empty_repo();
+                let (_uid, task) = install_device(&mut repo, single_fan_writer(&dir)).await;
+                let mailbox = Rc::clone(&task.mailbox);
+                let reply = enqueue_pending_write(&mailbox, 0, 90).unwrap();
+                mailbox
+                    .force_next_write
+                    .borrow_mut()
+                    .insert("fan1".to_string());
+                mailbox.notify.notify_one();
+                repo.shutdown_token.cancel();
+                assert_eq!(task.semaphore.available_permits(), 1);
+
+                run_writer_task(task).await;
+
+                assert!(
+                    mailbox.force_next_write.borrow().contains("fan1"),
+                    "a cancelled writer must not drain the mailbox"
+                );
+
+                assert!(
+                    matches!(reply.await, Ok(Err(_))),
+                    "the pending write must be cancelled, not applied"
+                );
+                let pwm = cc_fs::read_sysfs(&dir.join("pwm1")).await.unwrap();
+                assert_eq!(pwm.trim(), "128", "no duty may be written after shutdown");
+            }
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_free_write_permit_is_refused_once_shutdown_starts() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("dev");
+            seed_fan_files(&dir, &[1]).await;
+            let mut repo = empty_repo();
+            let (_uid, task) = install_device(&mut repo, single_fan_writer(&dir)).await;
+            let permit = acquire_write_permit(&task, "fan1").await;
+            assert!(permit.is_ok(), "a free permit is granted before shutdown");
+            drop(permit);
+
+            repo.shutdown_token.cancel();
+
+            for _ in 0..RACE_ROUNDS {
+                let permit = acquire_write_permit(&task, "fan1").await;
+                assert!(
+                    permit.is_err(),
+                    "a write must not start once shutdown has begun"
+                );
+                assert_eq!(task.semaphore.available_permits(), 1);
+            }
         });
     }
 
