@@ -16,6 +16,8 @@ import {
 import { LineChart } from 'echarts/charts'
 import { UniversalTransition } from 'echarts/features'
 import VChart from 'vue-echarts'
+import { CHART_TEXT_REM, MARKER_TEXT_REM, readingLabelFont } from '@/components/chartScales.ts'
+import { useRemSizedOption } from '@/composables/useRemSizedOption.ts'
 import { CanvasRenderer } from 'echarts/renderers'
 import { useDeviceStore } from '@/stores/DeviceStore'
 import { useSettingsStore } from '@/stores/SettingsStore'
@@ -154,9 +156,7 @@ const calcLineShadowSize = (profileIndex: number): number => {
 const option = {
     grid: {
         show: false,
-        top: deviceStore.getREMSize(0.75),
         left: 0,
-        right: deviceStore.getREMSize(1.2),
         bottom: 0,
         outerBoundsMode: 'same',
     },
@@ -166,7 +166,6 @@ const option = {
         type: 'value',
         splitNumber: 10,
         axisLabel: {
-            fontSize: deviceStore.getREMSize(0.95),
             color: colors.themeColors.text_color_secondary,
             formatter: (value: any): string => `${value}${t('common.tempUnit')} `,
         },
@@ -190,7 +189,6 @@ const option = {
         type: 'value',
         splitNumber: 10,
         axisLabel: {
-            fontSize: deviceStore.getREMSize(0.95),
             color: colors.themeColors.text_color_secondary,
             formatter: (value: any): string => `${value}${t('common.percentUnit')}`,
         },
@@ -224,6 +222,26 @@ const option = {
     animationDuration: 300,
     animationDurationUpdate: 300,
 }
+useRemSizedOption(
+    option,
+    () => ({
+        textStyle: { fontFamily: deviceStore.getFontFamily() },
+        grid: { top: deviceStore.getREMSize(0.75), right: deviceStore.getREMSize(1.2) },
+        xAxis: { axisLabel: { fontSize: deviceStore.getREMSize(CHART_TEXT_REM) } },
+        yAxis: { axisLabel: { fontSize: deviceStore.getREMSize(CHART_TEXT_REM) } },
+        series: [
+            ...graphProfiles.map((_profile, i) => ({
+                id: 'tempLine' + i,
+                markPoint: { label: readingLabelFont(deviceStore) },
+            })),
+            ...['calculatedDutyLine', 'actualDutyLine'].map((id) => ({
+                id,
+                markPoint: { label: { fontSize: deviceStore.getREMSize(MARKER_TEXT_REM) } },
+            })),
+        ],
+    }),
+    () => mixGraph.value,
+)
 
 const getTemp = (profileIndex: number): number => {
     const profile = graphProfiles[profileIndex]
@@ -362,7 +380,7 @@ for (let i = 0; i < graphProfiles.length; i++) {
                 symbolSize: 0,
                 label: {
                     position: 'top',
-                    fontSize: deviceStore.getREMSize(1.0),
+                    ...readingLabelFont(deviceStore),
                     color: getTempLineColor(i),
                     rotate: 90,
                     offset: [0, -2],
@@ -443,7 +461,7 @@ option.series.push({
         label: {
             position: getDutyPosition(calculateDuty()),
             align: 'left',
-            fontSize: deviceStore.getREMSize(1.0),
+            fontSize: deviceStore.getREMSize(MARKER_TEXT_REM),
             color: colors.themeColors.accent,
             formatter: (params: any): string => {
                 if (params.value == null) return ''
@@ -532,7 +550,7 @@ if (hasChannelContext) {
             label: {
                 position: getDutyPosition(initialActualDuty ?? 0),
                 align: 'right',
-                fontSize: deviceStore.getREMSize(1.0),
+                fontSize: deviceStore.getREMSize(MARKER_TEXT_REM),
                 color: actualDutyColor(),
                 formatter: (params: any): string => {
                     if (params.value == null) return ''

@@ -32,6 +32,8 @@ import { LineChart } from 'echarts/charts'
 import { UniversalTransition } from 'echarts/features'
 import { CanvasRenderer } from 'echarts/renderers'
 import VChart from 'vue-echarts'
+import { CHART_TEXT_REM } from '@/components/chartScales.ts'
+import { useRemSizedOption } from '@/composables/useRemSizedOption.ts'
 import { wizardGraphHeight } from '@/components/wizards/fan-control/graphHeight.ts'
 import type { GraphicComponentLooseOption } from 'echarts/types/dist/shared.d.ts'
 import { useThemeColorsStore } from '@/stores/ThemeColorsStore.ts'
@@ -191,26 +193,19 @@ const option = {
     },
     grid: {
         show: false,
-        top: deviceStore.getREMSize(0.7),
-        left: deviceStore.getREMSize(1.5),
-        right: deviceStore.getREMSize(1.2),
-        bottom: deviceStore.getREMSize(1.7),
         outerBoundsMode: 'same',
     },
     xAxis: {
         name: t('views.profiles.profileOutputDuty'),
         nameLocation: 'middle',
-        nameGap: deviceStore.getREMSize(2.0),
         nameTextStyle: {
             color: colors.themeColors.text_color,
-            fontSize: deviceStore.getREMSize(1.25),
         },
         min: dutyMin,
         max: dutyMax,
         type: 'value',
         splitNumber: 10,
         axisLabel: {
-            fontSize: deviceStore.getREMSize(0.95),
             formatter: (value: any): string => `${value}${t('common.percentUnit')}`,
         },
         axisLine: {
@@ -231,10 +226,8 @@ const option = {
     yAxis: {
         name: t('views.profiles.offsetDuty'),
         nameLocation: 'middle',
-        nameGap: deviceStore.getREMSize(3.25),
         nameTextStyle: {
             color: colors.themeColors.text_color,
-            fontSize: deviceStore.getREMSize(1.25),
         },
         min: offsetMin,
         max: offsetMax,
@@ -242,7 +235,6 @@ const option = {
         splitNumber: 10,
         cursor: 'no-drop',
         axisLabel: {
-            fontSize: deviceStore.getREMSize(0.95),
             formatter: (value: any): string => {
                 const prefix = value > 0 ? '+' : ''
                 return `${prefix}${value}${t('common.percentUnit')}`
@@ -361,6 +353,29 @@ const option = {
     animationDuration: 200,
     animationDurationUpdate: 200,
 }
+useRemSizedOption(
+    option,
+    () => ({
+        textStyle: { fontFamily: deviceStore.getFontFamily() },
+        grid: {
+            top: deviceStore.getREMSize(0.7),
+            left: deviceStore.getREMSize(1.5),
+            right: deviceStore.getREMSize(1.2),
+            bottom: deviceStore.getREMSize(1.7),
+        },
+        xAxis: {
+            nameGap: deviceStore.getREMSize(2.0),
+            nameTextStyle: { fontSize: deviceStore.getREMSize(CHART_TEXT_REM) },
+            axisLabel: { fontSize: deviceStore.getREMSize(CHART_TEXT_REM) },
+        },
+        yAxis: {
+            nameGap: deviceStore.getREMSize(3.25),
+            nameTextStyle: { fontSize: deviceStore.getREMSize(CHART_TEXT_REM) },
+            axisLabel: { fontSize: deviceStore.getREMSize(CHART_TEXT_REM) },
+        },
+    }),
+    () => controlGraph.value,
+)
 
 const controlPointMotionForDutyX = (posX: number, selectedPointIndex: number): void => {
     // Points stay at least 1% duty apart, so a point's index bounds its duty range.

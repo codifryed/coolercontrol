@@ -60,7 +60,7 @@ describe('chart line set wiring', () => {
             .filter(
                 ([path, source]) => !path.includes('__tests__') && source.includes('<TimeChart'),
             )
-            .filter(([, source]) => !source.includes('line-set-changed'))
+            .filter(([, source]) => !source.includes('@remount='))
             .map(([path]) => path)
         expect(offenders, 'renders a TimeChart but never remounts it').toEqual([])
     })

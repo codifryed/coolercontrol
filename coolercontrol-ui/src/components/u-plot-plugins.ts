@@ -495,6 +495,7 @@ interface LabelBox {
 export const limitLinesPlugin = (
     getLines: () => Array<DrawnLimitLine>,
     getLabelBackground: () => string,
+    labelFont: { family: string; sizePx: number },
 ) => {
     const drawLabels = (
         u: uPlot,
@@ -503,9 +504,9 @@ export const limitLinesPlugin = (
     ): void => {
         const ctx = u.ctx
         const { left, top, width } = u.bbox
-        const lineHeight = 13 * pxRatio
+        const lineHeight = (labelFont.sizePx + 2) * pxRatio
         const pad = 4 * pxRatio
-        ctx.font = `${11 * pxRatio}px sans-serif`
+        ctx.font = `${labelFont.sizePx * pxRatio}px ${labelFont.family}`
         ctx.textAlign = 'right'
         ctx.textBaseline = 'bottom'
         const background = getLabelBackground()

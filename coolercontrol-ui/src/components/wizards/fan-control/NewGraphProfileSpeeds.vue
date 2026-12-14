@@ -39,6 +39,8 @@ import { LineChart } from 'echarts/charts'
 import { UniversalTransition } from 'echarts/features'
 import { CanvasRenderer } from 'echarts/renderers'
 import VChart from 'vue-echarts'
+import { CHART_TEXT_REM, readingLabelFont } from '@/components/chartScales.ts'
+import { useRemSizedOption } from '@/composables/useRemSizedOption.ts'
 import { wizardGraphHeight } from '@/components/wizards/fan-control/graphHeight.ts'
 import type { GraphicComponentLooseOption } from 'echarts/types/dist/shared.d.ts'
 import { useThemeColorsStore } from '@/stores/ThemeColorsStore.ts'
@@ -358,9 +360,7 @@ const option = {
     },
     grid: {
         show: false,
-        top: deviceStore.getREMSize(0.7),
         left: 0,
-        right: deviceStore.getREMSize(1.2),
         bottom: 0,
         outerBoundsMode: 'same',
     },
@@ -370,7 +370,6 @@ const option = {
         type: 'value',
         splitNumber: 10,
         axisLabel: {
-            fontSize: deviceStore.getREMSize(0.95),
             formatter: (value: any): string => `${value}${t('common.tempUnit')} `,
         },
         axisLine: {
@@ -394,7 +393,6 @@ const option = {
         splitNumber: 10,
         cursor: 'no-drop',
         axisLabel: {
-            fontSize: deviceStore.getREMSize(0.95),
             formatter: (value: any): string => `${value}${t('common.percentUnit')}`,
         },
         axisLine: {
@@ -506,7 +504,7 @@ const option = {
                 symbolSize: 0,
                 label: {
                     position: 'top',
-                    fontSize: deviceStore.getREMSize(1.0),
+                    ...readingLabelFont(deviceStore),
                     color: selectedTempSource?.color,
                     rotate: 90,
                     offset: [0, -2],
@@ -559,6 +557,17 @@ const option = {
     animationDuration: 200,
     animationDurationUpdate: 200,
 }
+useRemSizedOption(
+    option,
+    () => ({
+        textStyle: { fontFamily: deviceStore.getFontFamily() },
+        grid: { top: deviceStore.getREMSize(0.7), right: deviceStore.getREMSize(1.2) },
+        xAxis: { axisLabel: { fontSize: deviceStore.getREMSize(CHART_TEXT_REM) } },
+        yAxis: { axisLabel: { fontSize: deviceStore.getREMSize(CHART_TEXT_REM) } },
+        series: [{ id: 'tempLine', markPoint: { label: readingLabelFont(deviceStore) } }],
+    }),
+    () => controlGraph.value,
+)
 
 const setGraphData = () => {
     if (selectedTempSource == null) {

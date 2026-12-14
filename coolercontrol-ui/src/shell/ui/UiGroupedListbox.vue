@@ -14,6 +14,7 @@ export interface UiGroupedOption {
     value: string
     color?: string
     dot?: boolean
+    // The option's live reading, drawn in the numeric face.
     rightText?: string
     disabled?: boolean
 }
@@ -162,7 +163,7 @@ onMounted(async () => {
                     <span class="truncate">{{ option.label }}</span>
                     <span
                         v-if="option.rightText"
-                        class="ml-auto shrink-0 pl-2 text-text-color-secondary"
+                        class="ml-auto shrink-0 pl-2 font-numeric tabular-nums text-text-color-secondary"
                     >
                         {{ option.rightText }}
                     </span>

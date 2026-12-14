@@ -40,3 +40,23 @@ export const sharedAxisUnit = (units: Array<string | undefined>): string | undef
     const first = units[0]
     return units.every((unit) => unit === first) ? first : undefined
 }
+
+// Tailwind's text-sm, matching the stats legend, so every chart's axis text agrees.
+export const CHART_TEXT_REM = 0.875
+
+// Chart markers show live readings, read often, so they keep the 1rem of the points tables.
+export const MARKER_TEXT_REM = 1.0
+
+// A marker that shows only a reading takes the numeric face, like every other live value.
+export const readingLabelFont = (fonts: {
+    getREMSize(rem: number): number
+    getNumericFontFamily(): string
+}): { fontSize: number; fontFamily: string } => ({
+    fontSize: fonts.getREMSize(MARKER_TEXT_REM),
+    fontFamily: fonts.getNumericFontFamily(),
+})
+
+// uPlot scales axis fonts by matching /(\d+)px/, so a fractional size such as 14.875px
+// would scale only its digits after the point and the text would ignore zoom.
+export const axisFontOf = (sizePx: number, fontFamily: string): string =>
+    `${Math.round(sizePx)}px ${fontFamily}`

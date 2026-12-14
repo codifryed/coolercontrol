@@ -12,6 +12,8 @@ import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/compon
 import { LineChart } from 'echarts/charts'
 import { CanvasRenderer } from 'echarts/renderers'
 import VChart from 'vue-echarts'
+import { CHART_TEXT_REM } from '@/components/chartScales.ts'
+import { useRemPx } from '@/composables/useRemPx.ts'
 import { computed, inject, onMounted, ref, watch, type Ref } from 'vue'
 import type { DynamicDialogInstance } from '@/shell/dialog'
 import UiButton from '@/shell/ui/UiButton.vue'
@@ -248,6 +250,10 @@ const curveKindLabel = (kind: 'Smooth' | 'Stepped'): string => {
         : t('components.calibrationCurve.curveKindStepped')
 }
 
+// Read in the render, so the chart rebuilds when the root font size changes.
+const remPx = useRemPx()
+const rem = (size: number): number => remPx.value * size
+
 const chartOption = (cal: Calibration) => {
     const upData = cal.up_curve.map((s) => ({ value: [s.duty, s.rpm] }))
     const downData = cal.down_curve.map((s) => ({ value: [s.duty, s.rpm] }))
@@ -264,12 +270,13 @@ const chartOption = (cal: Calibration) => {
     const downColor = colors.themeColors.text_color_secondary
     return {
         backgroundColor: colors.themeColors.bg_one,
+        textStyle: { fontFamily: deviceStore.getFontFamily() },
         grid: {
             show: false,
-            top: deviceStore.getREMSize(2.5),
-            left: deviceStore.getREMSize(2.0),
-            right: deviceStore.getREMSize(1.5),
-            bottom: deviceStore.getREMSize(2.5),
+            top: rem(2.5),
+            left: rem(2.0),
+            right: rem(1.5),
+            bottom: rem(2.5),
             outerBoundsMode: 'same',
         },
         tooltip: {
@@ -296,13 +303,13 @@ const chartOption = (cal: Calibration) => {
             splitNumber: 10,
             name: t('components.calibrationCurve.axisDuty'),
             nameLocation: 'middle',
-            nameGap: deviceStore.getREMSize(2.0),
+            nameGap: rem(2.0),
             nameTextStyle: {
                 color: colors.themeColors.text_color_secondary,
-                fontSize: deviceStore.getREMSize(0.9),
+                fontSize: rem(CHART_TEXT_REM),
             },
             axisLabel: {
-                fontSize: deviceStore.getREMSize(0.85),
+                fontSize: rem(CHART_TEXT_REM),
                 color: colors.themeColors.text_color_secondary,
                 formatter: (value: any): string => `${value}${t('common.percentUnit')}`,
             },
@@ -317,13 +324,13 @@ const chartOption = (cal: Calibration) => {
             type: 'value',
             name: t('components.calibrationCurve.axisRpm'),
             nameLocation: 'middle',
-            nameGap: deviceStore.getREMSize(3.2),
+            nameGap: rem(3.2),
             nameTextStyle: {
                 color: colors.themeColors.text_color_secondary,
-                fontSize: deviceStore.getREMSize(0.9),
+                fontSize: rem(CHART_TEXT_REM),
             },
             axisLabel: {
-                fontSize: deviceStore.getREMSize(0.85),
+                fontSize: rem(CHART_TEXT_REM),
                 color: colors.themeColors.text_color_secondary,
             },
             axisLine: { lineStyle: { color: colors.themeColors.text_color, width: 1 } },
@@ -365,7 +372,7 @@ const chartOption = (cal: Calibration) => {
                               symbol: 'none',
                               label: {
                                   color: colors.themeColors.yellow,
-                                  fontSize: deviceStore.getREMSize(0.8),
+                                  fontSize: rem(0.8),
                                   formatter: t('components.calibrationCurve.markerStable'),
                                   position: 'insideEndTop',
                               },

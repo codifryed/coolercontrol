@@ -859,7 +859,7 @@ onUnmounted(() => {
                             :key="chartKey"
                             :emit-window-stats="showLegend || showPanel"
                             :limit-lines="limitLines"
-                            @line-set-changed="chartKey = uuidV4()"
+                            @remount="chartKey = uuidV4()"
                             @window-stats="(payload: WindowStatsPayload) => (windowStats = payload)"
                         />
                         <SensorStatsPanel
