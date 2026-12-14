@@ -63,9 +63,11 @@ const targets = computed(() =>
             :class="[dropdownItemClass, 'data-[disabled]:cursor-default']"
             @select="emit('apply', item.target, value)"
         >
-            <span class="flex flex-col">
-                <span :class="{ 'opacity-50': item.block != null }">{{ item.label }}</span>
-                <span v-if="item.block != null" class="text-sm text-text-color-secondary">
+            <span class="flex min-w-0 flex-col">
+                <span class="truncate" :class="{ 'opacity-50': item.block != null }">{{
+                    item.label
+                }}</span>
+                <span v-if="item.block != null" class="truncate text-sm text-text-color-secondary">
                     {{ t(BLOCK_KEYS[item.block]) }}
                 </span>
             </span>

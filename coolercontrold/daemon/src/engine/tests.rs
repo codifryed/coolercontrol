@@ -2273,6 +2273,234 @@ mod engine_tests {
 
     #[test]
     #[serial]
+    fn unmanaged_channel_gets_its_duty_from_before_calibration_back() {
+        // A reset leaves the duty where the sweep put it.
+        use crate::calibration::DiagnosisHost;
+        use crate::setting::{Setting, SettingKind};
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let device_uid = h.device.borrow().uid.clone();
+            push_channel_status(&h.device, "fan2".to_string(), Some(800), 40.0);
+
+            let snapshot = h.engine.snapshot_setting(&device_uid, "fan2");
+            assert_eq!(snapshot.prior_device_duty, Some(40));
+            h.engine
+                .restore_setting(&snapshot)
+                .await
+                .expect("restore unset channel");
+            assert_eq!(*h.set_speeds.borrow(), vec![40]);
+
+            h.config.set_device_setting(
+                &device_uid,
+                &Setting {
+                    channel_name: "fan2".to_string(),
+                    kind: SettingKind::SpeedFixed { speed_fixed: 60 },
+                },
+            );
+            let manual = h.engine.snapshot_setting(&device_uid, "fan2");
+            assert_eq!(manual.prior_device_duty, None);
+        });
+    }
+
+    fn create_profile_of_kind(config: &Config, kind: ProfileKind) -> ProfileUID {
+        let profile_uid = Uuid::new_v4().to_string();
+        config
+            .set_profile(Profile {
+                uid: profile_uid.clone(),
+                name: "Test Profile".to_string(),
+                kind,
+                ..Default::default()
+            })
+            .unwrap();
+        profile_uid
+    }
+
+    fn set_channel_profile(h: &MockHarness, channel_name: &str, profile_uid: &ProfileUID) {
+        let device_uid = h.device.borrow().uid.clone();
+        h.config.set_device_setting(
+            &device_uid,
+            &Setting {
+                channel_name: channel_name.to_string(),
+                kind: SettingKind::Profile {
+                    profile_uid: profile_uid.clone(),
+                },
+            },
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn default_type_profile_with_any_uid_gets_its_prior_duty_back() {
+        // A Default-type profile is not only uid "0": the UI creates more
+        // of them, and each restores by a reset.
+        use crate::calibration::DiagnosisHost;
+        use crate::setting::DEFAULT_PROFILE_UID;
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let device_uid = h.device.borrow().uid.clone();
+            let profile_uid = create_profile_of_kind(&h.config, ProfileKind::Default);
+            assert_ne!(profile_uid, DEFAULT_PROFILE_UID);
+            set_channel_profile(&h, "fan2", &profile_uid);
+            push_channel_status(&h.device, "fan2".to_string(), Some(800), 40.0);
+
+            let snapshot = h.engine.snapshot_setting(&device_uid, "fan2");
+            h.engine
+                .restore_setting(&snapshot)
+                .await
+                .expect("restore default-type profile");
+
+            assert_eq!(*h.set_speeds.borrow(), vec![40]);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn managed_profile_restore_does_not_write_the_prior_duty() {
+        // Only the profile's own duty (60) may be written: the prior duty
+        // (40) ahead of it would be a stray write on a managed channel.
+        use crate::calibration::DiagnosisHost;
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let device_uid = h.device.borrow().uid.clone();
+            let profile_uid = create_profile_of_kind(
+                &h.config,
+                ProfileKind::Fixed {
+                    speed_fixed: Some(60),
+                },
+            );
+            set_channel_profile(&h, "fan2", &profile_uid);
+            push_channel_status(&h.device, "fan2".to_string(), Some(800), 40.0);
+
+            let snapshot = h.engine.snapshot_setting(&device_uid, "fan2");
+            h.engine
+                .restore_setting(&snapshot)
+                .await
+                .expect("restore fixed profile");
+
+            assert_eq!(*h.set_speeds.borrow(), vec![60]);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn default_profile_channel_gets_its_prior_duty_back() {
+        use crate::calibration::DiagnosisHost;
+        use crate::setting::DEFAULT_PROFILE_UID;
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let device_uid = h.device.borrow().uid.clone();
+            set_channel_profile(&h, "fan2", &DEFAULT_PROFILE_UID.to_string());
+            push_channel_status(&h.device, "fan2".to_string(), Some(800), 40.0);
+
+            let snapshot = h.engine.snapshot_setting(&device_uid, "fan2");
+            assert_eq!(snapshot.prior_device_duty, Some(40));
+            h.engine
+                .restore_setting(&snapshot)
+                .await
+                .expect("restore default profile");
+
+            assert_eq!(*h.set_speeds.borrow(), vec![40]);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn smooth_calibrated_channel_snapshots_device_duty_not_true_duty() {
+        // The status holds true-duty on this channel and the restore
+        // writes raw, so the snapshot must hold the device duty.
+        use crate::calibration::DiagnosisHost;
+        cc_fs::test_runtime(async {
+            let (device, engine, calibration_store) = setup_calibrated_device();
+            let device_uid = device.borrow().uid.clone();
+            let channel = "fan1".to_string();
+            device
+                .borrow_mut()
+                .initialize_status_history_with(Status::default(), 1.0);
+            let calibration = sample_smooth_calibration();
+            calibration_store
+                .insert_unsaved((device_uid.clone(), channel.clone()), calibration.clone());
+            push_channel_status(&device, channel.clone(), Some(400), 20.0);
+            // 400 RPM between the 100 RPM floor and 2000 RPM max:
+            // (400 - 100) / (2000 - 100) * 100 = 15.8, shown as 16%.
+            let reported = device
+                .borrow()
+                .latest_channel(&channel)
+                .and_then(|sample| sample.duty);
+            assert_eq!(reported, Some(16.0));
+            let device_duty = calibration
+                .true_to_device(16)
+                .expect("smooth calibration maps")
+                .sustain;
+            assert_ne!(device_duty, 16);
+
+            let snapshot = engine.snapshot_setting(&device_uid, &channel);
+
+            assert_eq!(snapshot.prior_device_duty, Some(device_duty));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn failed_prior_duty_write_does_not_skip_the_reset() {
+        // Both writes fail, so the reset's error coming back shows the
+        // reset ran after the failed duty write.
+        use crate::calibration::DiagnosisHost;
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let device_uid = h.device.borrow().uid.clone();
+            push_channel_status(&h.device, "fan2".to_string(), Some(800), 40.0);
+            let snapshot = h.engine.snapshot_setting(&device_uid, "fan2");
+            assert_eq!(snapshot.prior_device_duty, Some(40));
+            h.should_fail.set(true);
+            h.reset_should_fail.set(true);
+
+            let restore = h.engine.restore_setting(&snapshot).await;
+
+            assert!(matches!(
+                CCError::from(restore.unwrap_err()),
+                CCError::ExternalError { msg } if msg == "Simulated failure to reset"
+            ));
+            assert!(h.set_speeds.borrow().is_empty());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn channel_without_a_usable_duty_snapshots_no_prior_duty() {
+        use crate::calibration::DiagnosisHost;
+        use crate::device::ChannelStatus;
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let device_uid = h.device.borrow().uid.clone();
+
+            let no_status = h.engine.snapshot_setting(&device_uid, "fan2");
+            assert_eq!(no_status.prior_device_duty, None);
+
+            let mut status = Status::default();
+            status.channels.push(ChannelStatus {
+                name: "fan2".to_string(),
+                rpm: Some(800),
+                duty: None,
+                ..Default::default()
+            });
+            h.device.borrow_mut().set_status(status);
+            let no_duty = h.engine.snapshot_setting(&device_uid, "fan2");
+            assert_eq!(no_duty.prior_device_duty, None);
+
+            push_channel_status(&h.device, "fan2".to_string(), Some(800), f64::NAN);
+            let non_finite = h.engine.snapshot_setting(&device_uid, "fan2");
+            assert_eq!(non_finite.prior_device_duty, None);
+
+            h.engine
+                .restore_setting(&non_finite)
+                .await
+                .expect("restore unset channel");
+            assert!(h.set_speeds.borrow().is_empty());
+        });
+    }
+
+    #[test]
+    #[serial]
     fn apply_true_duty_rewrites_calibrated_smooth_channel() {
         // The rewrite runs inside Device::set_status via the engine-installed
         // augmenter, so the calibration must be in the store before the status

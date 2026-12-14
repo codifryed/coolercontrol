@@ -417,7 +417,7 @@ const chartOption = (cal: Calibration) => {
 </script>
 
 <template>
-    <div class="flex flex-col gap-3 text-text-color">
+    <div class="flex grow shrink-0 flex-col gap-3 text-text-color">
         <div v-if="loading" class="py-10 text-center text-text-color-secondary">
             {{ t('components.calibrationCurve.loading') }}
         </div>
@@ -650,7 +650,8 @@ const chartOption = (cal: Calibration) => {
 <style scoped lang="scss">
 .calibration-curve-chart {
     width: 100%;
-    height: max(calc(80vh - 14rem), 20rem);
+    flex: 1 1 20rem;
+    min-height: 20rem;
 }
 .duration-input::-webkit-outer-spin-button,
 .duration-input::-webkit-inner-spin-button {

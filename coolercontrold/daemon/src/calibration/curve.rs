@@ -25,10 +25,6 @@ pub const KICK_ZONE_BUFFER_PERCENT: u8 = 10;
 /// real start-of-response can sit at ~20-25% on those.
 pub const UP_SWEEP_DENSE_RANGE_END_DUTY: Duty = 30;
 
-/// Up-sweep duty at which a non-spinning fan is declared unresponsive
-/// and the sweep is aborted. 50% is well above any real PWM fan's start.
-pub const UNRESPONSIVE_ABORT_DUTY: Duty = 50;
-
 /// Sample cap enforced at deserialization to guard against pathological data.
 pub const MAX_SAMPLES_PER_CURVE: usize = 128;
 
@@ -786,10 +782,10 @@ fn highest_floor_duty(scalars: DerivedScalars, min_stable_duty: Duty) -> Duty {
 /// region. Zero when the region falls or holds flat, since the fan is
 /// then not tracking duty at all across the range we would map over.
 ///
-/// The last sample is the top of the range: an up-sweep that aborts at
-/// `UNRESPONSIVE_ABORT_DUTY` saw nothing reach `start_rpm_min`, which is
-/// also the floor of `start_threshold`, so `derive_scalars` answers
-/// `None` for it and this is never reached with a partial curve.
+/// The last sample is the top of the range: the up-sweep always runs to
+/// 100, and the lone probe sample of an unresponsive fan has no
+/// `rpm_max`, so `derive_scalars` answers `None` for it and this is
+/// never reached with a partial curve.
 fn responsive_rpm_rise(up_curve: &[DutySample], min_start_duty: Duty) -> RPM {
     let responsive = curve_above(up_curve, min_start_duty);
     let Some(bottom) = responsive.first() else {

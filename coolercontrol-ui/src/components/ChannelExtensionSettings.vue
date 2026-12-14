@@ -171,7 +171,10 @@ defineExpose({
                 <span>{{ t('layout.topbar.settings') }}</span>
             </popover-trigger>
             <popover-portal>
-                <popover-content side="bottom" class="z-[1300]">
+                <popover-content
+                    side="bottom"
+                    class="z-[1300] max-w-[var(--reka-popover-content-available-width)]"
+                >
                     <div
                         class="w-full bg-bg-two border border-border-one p-2 rounded-lg text-text-color pb-4 shadow-overlay-lg"
                     >
