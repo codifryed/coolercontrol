@@ -11172,6 +11172,22 @@
                 "format": "uint8",
                 "maximum": 255,
                 "minimum": 0
+              },
+              "stabilization_window_down": {
+                "description": "Seconds a drop in the target duty must persist before the fan follows it: the duty\n never drops below the highest target seen in this window. `0` disables it. Exclusive\n with `deviance`, `response_delay` and `only_downward`, which must then be off.",
+                "type": "integer",
+                "format": "uint16",
+                "default": 0,
+                "maximum": 300,
+                "minimum": 0
+              },
+              "stabilization_window_up": {
+                "description": "Seconds a rise in the target duty must persist before the fan follows it: the duty\n never rises above the lowest target seen in this window. `0` disables it. Exclusive\n with `deviance`, `response_delay` and `only_downward`, which must then be off.",
+                "type": "integer",
+                "format": "uint8",
+                "default": 0,
+                "maximum": 30,
+                "minimum": 0
               }
             },
             "required": [
@@ -11287,13 +11303,31 @@
                 "format": "uint8",
                 "maximum": 255,
                 "minimum": 0
+              },
+              "stabilization_window_down": {
+                "description": "Seconds a drop in the target duty must persist before the fan follows it: the duty\n never drops below the highest target seen in this window. `0` disables it. Exclusive\n with `deviance`, `response_delay` and `only_downward`, which must then be off.",
+                "type": "integer",
+                "format": "uint16",
+                "default": 0,
+                "maximum": 300,
+                "minimum": 0
+              },
+              "stabilization_window_up": {
+                "description": "Seconds a rise in the target duty must persist before the fan follows it: the duty\n never rises above the lowest target seen in this window. `0` disables it. Exclusive\n with `deviance`, `response_delay` and `only_downward`, which must then be off.",
+                "type": "integer",
+                "format": "uint8",
+                "default": 0,
+                "maximum": 30,
+                "minimum": 0
               }
             },
             "required": [
               "f_type",
               "deviance",
               "only_downward",
-              "response_delay"
+              "response_delay",
+              "stabilization_window_up",
+              "stabilization_window_down"
             ]
           }
         ],

@@ -954,7 +954,6 @@ export default {
             stepSizeMaxDecreasing: '最大減少',
             stepSizeMaxDecreasingTooltip:
                 '風扇速度減少時的最大步長。\n限制風扇每次更新可以減速的速度。',
-            hysteresis: '進階遲滯',
             hysteresisThreshold: '閾值',
             hysteresisThresholdTooltip:
                 '調整風扇速度前所需的最小溫度變化（°C）。\n有助於防止小溫度變化引起的風扇速度快速波動。',
@@ -963,6 +962,18 @@ export default {
                 '套用風扇速度變化前的回應延遲（秒）。\n此延遲內的暫時溫度峰值將被忽略，從而平滑波動。',
             onlyDownward: '僅下降時',
             onlyDownwardTooltip: '僅在溫度下降時套用遲滯設定。',
+            responseTiming: '回應時序',
+            timingMode: '方式',
+            timingModeTooltip:
+                '風扇速度變化如何被延緩。遲滯等待溫度變化。穩定視窗等待目標速度的變化。\n一個函式只使用其中一種。',
+            timingHysteresis: '遲滯',
+            timingStabilizationWindow: '穩定視窗',
+            windowUp: '上升視窗',
+            windowUpTooltip:
+                '更高的目標速度需要持續多少秒，風扇才會加速。\n風扇跟隨此期間內最低的目標，因此更短的尖峰會被忽略。0 表示關閉。',
+            windowDown: '下降視窗',
+            windowDownTooltip:
+                '目標速度下降後，風扇保持目前速度的秒數。\n風扇跟隨此期間內最高的目標，因此短暫的下降不會讓風扇減速。0 表示關閉。',
             stepOverrides: '步長覆寫',
             thresholdHopping: '閾值跳躍',
             thresholdHoppingTooltip:

@@ -879,6 +879,7 @@ async fn run_sensors_detection(_config: &Rc<Config>) -> Option<cc_detect::Detect
 async fn prepare_config_file(config: &Rc<Config>) -> Result<()> {
     config.verify_writeability()?;
     config.log_converted_function_warnings();
+    config.log_stabilization_window_conflicts();
     let moved_lcd_images = config.migrate_lcd_images_to_per_channel().await;
     if moved_lcd_images > 0 {
         info!("Moved {moved_lcd_images} LCD image setting(s) onto per-channel files");

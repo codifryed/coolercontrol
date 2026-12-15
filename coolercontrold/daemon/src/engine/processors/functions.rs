@@ -10,7 +10,10 @@ use std::rc::Rc;
 use crate::device::{Duty, Temp};
 use crate::engine::{utils, NormalizedGraphProfile, Processor, SpeedProfileData};
 use crate::repositories::repository::DeviceLock;
-use crate::setting::{Function, FunctionType, ProfileUID};
+use crate::setting::{
+    Function, FunctionType, ProfileUID, POLL_RATE_SECONDS_MIN,
+    STABILIZATION_WINDOW_DOWN_SECONDS_MAX, STABILIZATION_WINDOW_UP_SECONDS_MAX,
+};
 use crate::AllDevices;
 use log::{error, trace};
 use serde::{Deserialize, Serialize};
@@ -22,6 +25,16 @@ const MIN_NO_DUTY_SET_SECONDS: f64 = 30.;
 const MAX_NO_DUTY_SET_SECONDS: f64 = 60.;
 const EMERGENCY_MISSING_TEMP: Temp = 100.;
 const MAX_DUTY: Duty = 100;
+/// The longest window at the poll rate floor, plus the current sample.
+#[allow(
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+const STABILIZATION_WINDOW_SAMPLES_MAX: usize =
+    (STABILIZATION_WINDOW_DOWN_SECONDS_MAX as f64 / POLL_RATE_SECONDS_MIN).ceil() as usize + 1;
+const _: () =
+    assert!(STABILIZATION_WINDOW_UP_SECONDS_MAX as u16 <= STABILIZATION_WINDOW_DOWN_SECONDS_MAX);
 
 /// The depth of the hysteresis temp stack that holds a Function's response delay,
 /// in poll cycles. Derived once per schedule into `NormalizedGraphProfile` so that a
@@ -37,6 +50,20 @@ pub fn calc_ideal_stack_size(function: &Function, poll_rate: f64) -> usize {
     );
     let stack_size = (response_delay_secs / poll_rate).ceil() as u8;
     MIN_TEMP_HIST_STACK_SIZE.max(stack_size) as usize
+}
+
+/// The target duties a stabilization window covers: the current one plus those of the last
+/// `window_seconds`. A target that changes at t0 and holds is then applied on the first tick at
+/// or after t0 plus the window. A window of 0 covers only the current target.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn calc_stabilization_window_samples(window_seconds: u16, poll_rate: f64) -> usize {
+    debug_assert!(
+        poll_rate >= POLL_RATE_SECONDS_MIN,
+        "poll_rate is clamped to its floor"
+    );
+    debug_assert!(window_seconds <= STABILIZATION_WINDOW_DOWN_SECONDS_MAX);
+    let samples = (f64::from(window_seconds) / poll_rate).ceil() as usize + 1;
+    samples.min(STABILIZATION_WINDOW_SAMPLES_MAX)
 }
 
 pub struct FunctionIdentityPreProcessor {
@@ -103,6 +130,14 @@ impl FunctionStandardPreProcessor {
         }
     }
 
+    /// Returns the stabilization window processor, which shares metadata with this
+    /// pre-processor for the last applied duty.
+    pub fn create_stabilization_window_processor(&self) -> FunctionStabilizationWindowProcessor {
+        FunctionStabilizationWindowProcessor {
+            channel_settings_metadata: Rc::clone(&self.channel_settings_metadata),
+        }
+    }
+
     fn data_is_sane(data: &SpeedProfileData) -> bool {
         if data.profile.function.response_delay().is_none()
             || data.profile.function.deviance().is_none()
@@ -126,15 +161,14 @@ impl FunctionStandardPreProcessor {
     ) {
         let Some(temp_source_device_lock) = temp_source_device_option else {
             log_missing_temp_device(data);
-            if metadata.last_applied_temp == 0. {
+            if metadata.last_applied_temp.is_none() {
                 metadata.temp_hist_stack.clear();
             }
             metadata.temp_hist_stack.push_back(EMERGENCY_MISSING_TEMP);
             return;
         };
         let temp_source_device = temp_source_device_lock.borrow();
-        if metadata.last_applied_temp == 0. {
-            // this is needed for the first application
+        if metadata.last_applied_temp.is_none() {
             metadata.temp_hist_stack.clear();
             metadata
                 .temp_hist_stack
@@ -182,12 +216,17 @@ impl FunctionStandardPreProcessor {
         let Some(&oldest_temp_celsius) = metadata.temp_hist_stack.front() else {
             return data;
         };
+        let Some(last_applied_temp) = metadata.last_applied_temp else {
+            debug_assert!(false, "hysteresis runs only after the first application");
+            return data;
+        };
         let oldest_temp_within_tolerance =
-            Self::temp_within_tolerance(oldest_temp_celsius, metadata.last_applied_temp, deviance);
+            Self::temp_within_tolerance(oldest_temp_celsius, last_applied_temp, deviance);
         if metadata.temp_hist_stack.len() > MIN_TEMP_HIST_STACK_SIZE as usize {
-            let newest_temp_within_tolerance = metadata.temp_hist_stack.back().is_some_and(|&t| {
-                Self::temp_within_tolerance(t, metadata.last_applied_temp, deviance)
-            });
+            let newest_temp_within_tolerance = metadata
+                .temp_hist_stack
+                .back()
+                .is_some_and(|&t| Self::temp_within_tolerance(t, last_applied_temp, deviance));
             if oldest_temp_within_tolerance && newest_temp_within_tolerance {
                 // Normalize the stack to skip spikes within the delay period.
                 let adjust_count = metadata.temp_hist_stack.len() - 1;
@@ -201,12 +240,12 @@ impl FunctionStandardPreProcessor {
         if data.safety_latch_triggered {
             if data.profile.function.threshold_hopping {
                 data.temp = Some(oldest_temp_celsius);
-                metadata.last_applied_temp = oldest_temp_celsius;
+                metadata.last_applied_temp = Some(oldest_temp_celsius);
                 data
             } else {
                 // Re-apply the last applied temp, not the oldest temp,
                 // which would bypass the hysteresis thresholds.
-                data.temp = Some(metadata.last_applied_temp);
+                data.temp = Some(last_applied_temp);
                 data
             }
         } else if oldest_temp_within_tolerance {
@@ -214,12 +253,12 @@ impl FunctionStandardPreProcessor {
                 // Replay the accepted temp so the step limiter can take its
                 // next step. The stack and last_applied_temp stay untouched,
                 // so the hysteresis deadband is unaffected.
-                data.temp = Some(metadata.last_applied_temp);
+                data.temp = Some(last_applied_temp);
             }
             data
         } else {
             data.temp = Some(oldest_temp_celsius);
-            metadata.last_applied_temp = oldest_temp_celsius;
+            metadata.last_applied_temp = Some(oldest_temp_celsius);
             data
         }
     }
@@ -244,7 +283,10 @@ impl FunctionStandardPreProcessor {
             return false;
         };
         debug_assert!(last_applied_duty <= 100, "duty must be in valid range");
-        let temp_rising = newest_temp_celsius > metadata.last_applied_temp;
+        let Some(last_applied_temp) = metadata.last_applied_temp else {
+            return false;
+        };
+        let temp_rising = newest_temp_celsius > last_applied_temp;
         let duty_not_dropping = || {
             let target_duty =
                 utils::interpolate_profile(&data.profile.speed_profile, newest_temp_celsius);
@@ -258,7 +300,7 @@ impl FunctionStandardPreProcessor {
         if temp_rising || duty_not_dropping() {
             metadata.temp_hist_stack.clear();
             metadata.temp_hist_stack.push_back(newest_temp_celsius);
-            metadata.last_applied_temp = newest_temp_celsius;
+            metadata.last_applied_temp = Some(newest_temp_celsius);
             data.temp = Some(newest_temp_celsius);
             return true;
         }
@@ -283,6 +325,9 @@ impl FunctionStandardPreProcessor {
             return false;
         };
         debug_assert!(last_applied_duty <= MAX_DUTY, "duty must be in valid range");
+        let Some(last_applied_temp) = metadata.last_applied_temp else {
+            return false;
+        };
         if data.profile.speed_profile.is_empty() {
             return false;
         }
@@ -297,7 +342,7 @@ impl FunctionStandardPreProcessor {
             }
         }
         let target_duty =
-            utils::interpolate_profile(&data.profile.speed_profile, metadata.last_applied_temp);
+            utils::interpolate_profile(&data.profile.speed_profile, last_applied_temp);
         debug_assert!(
             target_duty <= MAX_DUTY,
             "interpolated duty must be in valid range"
@@ -386,17 +431,17 @@ impl Processor for FunctionStandardPreProcessor {
         Self::sync_ideal_stack_size(metadata, &data.profile);
         Self::fill_temp_stack(metadata, data, temp_source_device_option);
 
-        if metadata.temp_hist_stack.len() > metadata.ideal_stack_size {
-            metadata.temp_hist_stack.pop_front();
-        } else if metadata.last_applied_temp == 0.
-            && metadata.temp_hist_stack.len() < metadata.ideal_stack_size
-        {
-            // Very first run after boot/wakeup, let's apply something right away
+        if metadata.last_applied_temp.is_none() {
+            // The first run applies right away, also with a full stack, as hysteresis has no
+            // applied temp to compare against.
             if let Some(&temp_to_apply) = metadata.temp_hist_stack.front() {
                 data.temp = Some(temp_to_apply);
-                metadata.last_applied_temp = temp_to_apply;
+                metadata.last_applied_temp = Some(temp_to_apply);
             }
             return data;
+        }
+        if metadata.temp_hist_stack.len() > metadata.ideal_stack_size {
+            metadata.temp_hist_stack.pop_front();
         }
 
         Self::apply_hysteresis(metadata, data)
@@ -407,8 +452,11 @@ impl Processor for FunctionStandardPreProcessor {
 pub struct ChannelSettingMetadata {
     pub temp_hist_stack: VecDeque<f64>,
     pub ideal_stack_size: usize,
-    pub last_applied_temp: f64,
+    /// None until the first application.
+    pub last_applied_temp: Option<f64>,
     pub last_applied_duty: Option<Duty>,
+    /// The curve's recent target duties, newest last, for the stabilization windows.
+    pub target_duty_window: VecDeque<Duty>,
 }
 
 impl ChannelSettingMetadata {
@@ -416,10 +464,132 @@ impl ChannelSettingMetadata {
         Self {
             temp_hist_stack: VecDeque::new(),
             ideal_stack_size: 0,
-            last_applied_temp: 0.,
+            last_applied_temp: None,
             last_applied_duty: None,
+            target_duty_window: VecDeque::with_capacity(STABILIZATION_WINDOW_SAMPLES_MAX),
         }
     }
+}
+
+/// Holds the curve's target duty back the way a Kubernetes HPA stabilization window does: the
+/// duty never drops below the highest target of the down window, nor rises above the lowest
+/// target of the up window. It runs on duties, after the curve, so a temp that dips and comes
+/// back part way moves the fan straight to the later target instead of undershooting.
+///
+/// A windowed Function is a Standard one with its hysteresis zeroed, so it keeps the Standard
+/// gate. That gate is silent only on a tick whose temp equals the last applied temp, where the
+/// target is unchanged, so this repeats the last target on such a tick. Without the repeat a
+/// window that expires on a flat temp waits for the safety latch, as the ramp in issue #602 did.
+pub struct FunctionStabilizationWindowProcessor {
+    channel_settings_metadata: Rc<RefCell<HashMap<ProfileUID, ChannelSettingMetadata>>>,
+}
+
+impl Processor for FunctionStabilizationWindowProcessor {
+    fn is_applicable(&self, data: &SpeedProfileData) -> bool {
+        data.profile.function.f_type() == FunctionType::Standard
+            && data.profile.function.has_stabilization_window()
+    }
+
+    /// Restarts the windows. The pre-processor creates the metadata, and a Profile that stays
+    /// scheduled keeps it across a reschedule, so this is what lets a reschedule start over.
+    fn init_state(&self, profile_uid: &ProfileUID) {
+        if let Some(metadata) = self
+            .channel_settings_metadata
+            .borrow_mut()
+            .get_mut(profile_uid)
+        {
+            metadata.target_duty_window.clear();
+        }
+    }
+
+    fn clear_state(&self, _profile_uid: &ProfileUID) {
+        // State is managed by the pre-processor.
+    }
+
+    fn process<'a>(&'a self, data: &'a mut SpeedProfileData) -> &'a mut SpeedProfileData {
+        let mut metadata_lock = self.channel_settings_metadata.borrow_mut();
+        let Some(metadata) = metadata_lock.get_mut(&data.profile.profile_uid) else {
+            error!("Missing metadata for profile: {}", data.profile.profile_uid);
+            return data;
+        };
+        let Some(target_duty) = data
+            .duty
+            .or_else(|| metadata.target_duty_window.back().copied())
+        else {
+            return data;
+        };
+        let duty = stabilize_target_duty(
+            &mut metadata.target_duty_window,
+            metadata.last_applied_duty,
+            target_duty,
+            data.profile.stabilization_window_up_samples,
+            data.profile.stabilization_window_down_samples,
+        );
+        // A hold leaves the duty to the safety latch. Passing it on would write it again on
+        // every tick at 0% or 100%, where bypass_min_at_extremes skips the min step.
+        if data.safety_latch_triggered.not() {
+            if metadata.last_applied_duty == Some(duty) {
+                data.duty = None;
+                return data;
+            }
+        }
+        data.duty = Some(duty);
+        data
+    }
+}
+
+/// Pushes the target into the window and returns the duty to apply: the last applied duty,
+/// raised to the up window's lowest target or lowered to the down window's highest target.
+fn stabilize_target_duty(
+    target_duty_window: &mut VecDeque<Duty>,
+    last_applied_duty: Option<Duty>,
+    target_duty: Duty,
+    up_samples: usize,
+    down_samples: usize,
+) -> Duty {
+    debug_assert!(target_duty <= MAX_DUTY, "duty must be in valid range");
+    debug_assert!(
+        up_samples >= 1,
+        "a window covers at least the current target"
+    );
+    debug_assert!(
+        down_samples >= 1,
+        "a window covers at least the current target"
+    );
+    let samples_kept = up_samples.max(down_samples);
+    assert!(samples_kept <= STABILIZATION_WINDOW_SAMPLES_MAX);
+    // Trimming before the push keeps the length within the preallocated capacity.
+    while target_duty_window.len() >= samples_kept {
+        target_duty_window.pop_front();
+    }
+    target_duty_window.push_back(target_duty);
+    let up_min = target_duty_window
+        .iter()
+        .rev()
+        .take(up_samples)
+        .min()
+        .copied()
+        .unwrap_or(target_duty);
+    let down_max = target_duty_window
+        .iter()
+        .rev()
+        .take(down_samples)
+        .max()
+        .copied()
+        .unwrap_or(target_duty);
+    debug_assert!(up_min <= target_duty);
+    debug_assert!(target_duty <= down_max);
+    let current_duty = last_applied_duty.unwrap_or(target_duty);
+    let duty = if up_min > current_duty {
+        up_min
+    } else if down_max < current_duty {
+        down_max
+    } else {
+        current_duty
+    };
+    debug_assert!(up_min <= duty);
+    debug_assert!(duty <= down_max);
+    duty
 }
 
 /// Records the applied duty back into the Standard function's metadata
@@ -744,12 +914,18 @@ fn log_missing_temp_sensor(data: &SpeedProfileData) {
 
 #[cfg(test)]
 mod tests {
+    use crate::device::Duty;
     use crate::engine::processors::functions::MIN_TEMP_HIST_STACK_SIZE;
     use crate::engine::processors::functions::{
-        calc_ideal_stack_size, FunctionDutyThresholdPostProcessor, FunctionStandardPreProcessor,
+        calc_ideal_stack_size, calc_stabilization_window_samples, stabilize_target_duty,
+        FunctionDutyThresholdPostProcessor, FunctionStabilizationWindowProcessor,
+        FunctionStandardPreProcessor, MAX_DUTY, STABILIZATION_WINDOW_SAMPLES_MAX,
     };
     use crate::engine::{NormalizedGraphProfile, SpeedProfileData, TempSource};
-    use crate::setting::{Function, FunctionKind};
+    use crate::setting::{
+        Function, FunctionKind, POLL_RATE_SECONDS_MIN, STABILIZATION_WINDOW_DOWN_SECONDS_MAX,
+    };
+    use std::collections::{HashMap, VecDeque};
     use std::ops::Not;
 
     fn create_test_function(
@@ -782,6 +958,7 @@ mod tests {
             function,
             poll_rate: 1.0,
             ideal_stack_size,
+            ..Default::default()
         })
     }
 
@@ -1286,6 +1463,8 @@ mod tests {
                 deviance: Some(2.0),
                 only_downward: Some(true),
                 response_delay: Some(5),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
             },
             ..Default::default()
         };
@@ -1302,6 +1481,7 @@ mod tests {
                 function,
                 poll_rate: 1.0,
                 ideal_stack_size,
+                ..Default::default()
             }),
             temp: None,
             duty: None,
@@ -1313,7 +1493,7 @@ mod tests {
     #[test]
     fn bypass_returns_false_when_temp_steady_and_duty_dropping_beyond_step() {
         let mut metadata = super::ChannelSettingMetadata::new();
-        metadata.last_applied_temp = 50.0;
+        metadata.last_applied_temp = Some(50.0);
         metadata.last_applied_duty = Some(80);
         metadata.temp_hist_stack.push_back(50.0);
         // At 50C with profile (20,20)-(80,100), target duty = 60.
@@ -1330,7 +1510,7 @@ mod tests {
     #[test]
     fn bypass_returns_true_when_temp_steady_and_duty_within_step() {
         let mut metadata = super::ChannelSettingMetadata::new();
-        metadata.last_applied_temp = 50.0;
+        metadata.last_applied_temp = Some(50.0);
         metadata.last_applied_duty = Some(62);
         metadata.temp_hist_stack.push_back(50.0);
         // At 50C with profile (20,20)-(80,100), target duty = 60.
@@ -1347,7 +1527,7 @@ mod tests {
     #[test]
     fn bypass_returns_true_when_temp_steady_and_duty_equal() {
         let mut metadata = super::ChannelSettingMetadata::new();
-        metadata.last_applied_temp = 50.0;
+        metadata.last_applied_temp = Some(50.0);
         metadata.last_applied_duty = Some(60);
         metadata.temp_hist_stack.push_back(50.0);
         // At 50C with profile (20,20)-(80,100), target duty = 60.
@@ -1363,7 +1543,7 @@ mod tests {
     #[test]
     fn bypass_returns_false_when_temp_decreasing_and_duty_dropping_beyond_step() {
         let mut metadata = super::ChannelSettingMetadata::new();
-        metadata.last_applied_temp = 50.0;
+        metadata.last_applied_temp = Some(50.0);
         metadata.last_applied_duty = Some(80);
         metadata.temp_hist_stack.push_back(45.0);
         // At 45C with profile (20,20)-(80,100), target duty = 53.
@@ -1380,7 +1560,7 @@ mod tests {
     #[test]
     fn bypass_returns_true_when_temp_rising_even_if_duty_dropping() {
         let mut metadata = super::ChannelSettingMetadata::new();
-        metadata.last_applied_temp = 49.0;
+        metadata.last_applied_temp = Some(49.0);
         metadata.last_applied_duty = Some(80);
         metadata.temp_hist_stack.push_back(50.0);
         // At 50C with profile (20,20)-(80,100), target duty = 60.
@@ -1397,7 +1577,7 @@ mod tests {
     #[test]
     fn bypass_returns_true_when_duty_above_last_even_if_temp_steady() {
         let mut metadata = super::ChannelSettingMetadata::new();
-        metadata.last_applied_temp = 50.0;
+        metadata.last_applied_temp = Some(50.0);
         metadata.last_applied_duty = Some(20);
         metadata.temp_hist_stack.push_back(50.0);
         // At 50C with profile (20,20)-(80,100), target duty = 60.
@@ -1413,7 +1593,7 @@ mod tests {
     #[test]
     fn bypass_uses_asymmetric_step_decrease_min() {
         let mut metadata = super::ChannelSettingMetadata::new();
-        metadata.last_applied_temp = 50.0;
+        metadata.last_applied_temp = Some(50.0);
         metadata.last_applied_duty = Some(65);
         metadata.temp_hist_stack.push_back(50.0);
         // At 50C with profile (20,20)-(80,100), target duty = 60.
@@ -1426,6 +1606,8 @@ mod tests {
                 deviance: Some(2.0),
                 only_downward: Some(true),
                 response_delay: Some(5),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
             },
             ..Default::default()
         };
@@ -1442,6 +1624,7 @@ mod tests {
                 function,
                 poll_rate: 1.0,
                 ideal_stack_size,
+                ..Default::default()
             }),
             temp: None,
             duty: None,
@@ -1458,7 +1641,7 @@ mod tests {
     #[test]
     fn bypass_returns_false_when_no_duty_history() {
         let mut metadata = super::ChannelSettingMetadata::new();
-        metadata.last_applied_temp = 30.0;
+        metadata.last_applied_temp = Some(30.0);
         metadata.temp_hist_stack.push_back(50.0);
         let mut data = create_bypass_test_data(vec![(20.0, 20), (80.0, 100)], 2);
 
@@ -1471,7 +1654,7 @@ mod tests {
     #[test]
     fn bypass_returns_false_when_no_temp_history() {
         let mut metadata = super::ChannelSettingMetadata::new();
-        metadata.last_applied_temp = 30.0;
+        metadata.last_applied_temp = Some(30.0);
         metadata.last_applied_duty = Some(20);
         let mut data = create_bypass_test_data(vec![(20.0, 20), (80.0, 100)], 2);
 
@@ -1501,7 +1684,7 @@ mod tests {
         last_applied_duty: Option<u8>,
     ) -> super::ChannelSettingMetadata {
         let mut metadata = super::ChannelSettingMetadata::new();
-        metadata.last_applied_temp = last_applied_temp;
+        metadata.last_applied_temp = Some(last_applied_temp);
         metadata.last_applied_duty = last_applied_duty;
         metadata
     }
@@ -1685,6 +1868,8 @@ mod tests {
                 deviance: None,
                 only_downward: None,
                 response_delay: Some(0),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
             },
             ..Default::default()
         };
@@ -1701,6 +1886,8 @@ mod tests {
                 deviance: None,
                 only_downward: None,
                 response_delay: Some(5),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
             },
             ..Default::default()
         };
@@ -1716,10 +1903,336 @@ mod tests {
                 deviance: None,
                 only_downward: None,
                 response_delay: Some(3),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
             },
             ..Default::default()
         };
         let size = calc_ideal_stack_size(&function, 0.5);
         assert_eq!(size, 6);
+    }
+
+    #[test]
+    fn stabilization_window_samples_cover_the_window_plus_the_current_target() {
+        assert_eq!(calc_stabilization_window_samples(0, 1.0), 1);
+        assert_eq!(calc_stabilization_window_samples(0, 0.5), 1);
+        assert_eq!(calc_stabilization_window_samples(3, 1.0), 4);
+        assert_eq!(calc_stabilization_window_samples(3, 0.5), 7);
+        assert_eq!(calc_stabilization_window_samples(3, 1.5), 3);
+        assert_eq!(calc_stabilization_window_samples(3, 2.5), 3);
+        assert_eq!(calc_stabilization_window_samples(300, 5.0), 61);
+        assert_eq!(calc_stabilization_window_samples(300, 0.5), 601);
+        assert_eq!(
+            calc_stabilization_window_samples(
+                STABILIZATION_WINDOW_DOWN_SECONDS_MAX,
+                POLL_RATE_SECONDS_MIN
+            ),
+            STABILIZATION_WINDOW_SAMPLES_MAX,
+            "the longest window at the fastest poll rate must fit uncut"
+        );
+    }
+
+    /// Feeds `targets` one tick each, applying every output, and returns the outputs.
+    fn stabilized_outputs(
+        targets: &[Duty],
+        up_samples: usize,
+        down_samples: usize,
+        start_duty: Duty,
+    ) -> Vec<Duty> {
+        let mut window = VecDeque::with_capacity(STABILIZATION_WINDOW_SAMPLES_MAX);
+        let mut last_applied_duty = start_duty;
+        targets
+            .iter()
+            .map(|&target_duty| {
+                last_applied_duty = stabilize_target_duty(
+                    &mut window,
+                    Some(last_applied_duty),
+                    target_duty,
+                    up_samples,
+                    down_samples,
+                );
+                last_applied_duty
+            })
+            .collect()
+    }
+
+    /// Ticks after a step from 75 to 50 until the output follows, with only a down window.
+    fn ticks_to_follow_a_drop(window_seconds: u16, poll_rate: f64) -> usize {
+        let down_samples = calc_stabilization_window_samples(window_seconds, poll_rate);
+        let mut targets = vec![75; down_samples];
+        targets.extend([50].repeat(down_samples + 1));
+        let outputs = stabilized_outputs(&targets, 1, down_samples, 75);
+        outputs.iter().position(|&duty| duty == 50).unwrap() - down_samples
+    }
+
+    #[test]
+    fn a_drop_lands_on_the_first_tick_at_or_after_the_window() {
+        assert_eq!(ticks_to_follow_a_drop(0, 1.0), 0);
+        assert_eq!(ticks_to_follow_a_drop(3, 1.0), 3);
+        // 3s at 0.5s and 1.5s ticks is exactly 6 and 2 ticks.
+        assert_eq!(ticks_to_follow_a_drop(3, 0.5), 6);
+        assert_eq!(ticks_to_follow_a_drop(3, 1.5), 2);
+        // 3s at 2.5s ticks is 1.2 ticks, so the drop lands at 5s.
+        assert_eq!(ticks_to_follow_a_drop(3, 2.5), 2);
+    }
+
+    #[test]
+    fn an_up_window_ignores_a_spike_shorter_than_itself() {
+        let outputs = stabilized_outputs(&[50, 80, 80, 50, 50], 4, 1, 50);
+        assert_eq!(outputs, vec![50, 50, 50, 50, 50]);
+    }
+
+    #[test]
+    fn an_up_window_follows_a_sustained_rise_at_its_lowest_target() {
+        let outputs = stabilized_outputs(&[50, 60, 70, 80, 80, 80], 4, 1, 50);
+        assert_eq!(outputs, vec![50, 50, 50, 50, 60, 70]);
+    }
+
+    #[test]
+    fn a_down_window_goes_from_a_dip_straight_to_the_later_target() {
+        // The 75C, 50C, 62C path from the stabilization window design, on a duty = temp curve.
+        let outputs = stabilized_outputs(&[75, 50, 50, 62, 62, 62, 62, 62], 1, 4, 75);
+        assert_eq!(outputs, vec![75, 75, 75, 75, 62, 62, 62, 62]);
+    }
+
+    #[test]
+    fn a_down_window_follows_a_rise_at_once() {
+        let outputs = stabilized_outputs(&[50, 80], 1, 61, 50);
+        assert_eq!(outputs, vec![50, 80]);
+    }
+
+    #[test]
+    fn a_window_starts_from_the_last_applied_duty() {
+        // The step limiter left the fan at 60 or 90, short of an 80 target the windows agree on.
+        let mut window = VecDeque::from([80, 80]);
+        let duty = stabilize_target_duty(&mut window, Some(60), 80, 1, 4);
+        assert_eq!(duty, 80);
+        let duty = stabilize_target_duty(&mut window, Some(90), 80, 4, 1);
+        assert_eq!(duty, 80);
+    }
+
+    #[test]
+    fn a_window_never_grows_past_its_longest_span() {
+        let mut window = VecDeque::with_capacity(STABILIZATION_WINDOW_SAMPLES_MAX);
+        let capacity = window.capacity();
+        for target_duty in 0..=MAX_DUTY {
+            stabilize_target_duty(&mut window, None, target_duty, 3, 5);
+            assert!(window.len() <= 5);
+        }
+        assert_eq!(window, VecDeque::from([96, 97, 98, 99, 100]));
+        assert_eq!(window.capacity(), capacity);
+    }
+
+    fn windowed_profile(up_seconds: u8, down_seconds: u16) -> std::rc::Rc<NormalizedGraphProfile> {
+        let function = Function {
+            kind: FunctionKind::Standard {
+                deviance: Some(0.0),
+                only_downward: Some(false),
+                response_delay: Some(0),
+                stabilization_window_up: up_seconds,
+                stabilization_window_down: down_seconds,
+            },
+            ..Default::default()
+        };
+        std::rc::Rc::new(NormalizedGraphProfile {
+            profile_uid: "test-profile".to_string(),
+            ideal_stack_size: calc_ideal_stack_size(&function, 1.0),
+            stabilization_window_up_samples: calc_stabilization_window_samples(
+                u16::from(up_seconds),
+                1.0,
+            ),
+            stabilization_window_down_samples: calc_stabilization_window_samples(down_seconds, 1.0),
+            function,
+            ..Default::default()
+        })
+    }
+
+    fn window_processor_with_last_duty(
+        last_applied_duty: Duty,
+    ) -> FunctionStabilizationWindowProcessor {
+        use crate::engine::Processor;
+        let pre_processor = FunctionStandardPreProcessor::new(std::rc::Rc::new(HashMap::new()));
+        pre_processor.init_state(&"test-profile".to_string());
+        pre_processor
+            .channel_settings_metadata
+            .borrow_mut()
+            .get_mut("test-profile")
+            .unwrap()
+            .last_applied_duty = Some(last_applied_duty);
+        pre_processor.create_stabilization_window_processor()
+    }
+
+    fn window_tick(
+        processor: &FunctionStabilizationWindowProcessor,
+        profile: &std::rc::Rc<NormalizedGraphProfile>,
+        target_duty: Option<Duty>,
+    ) -> Option<Duty> {
+        window_tick_with_latch(processor, profile, target_duty, false)
+    }
+
+    fn window_tick_with_latch(
+        processor: &FunctionStabilizationWindowProcessor,
+        profile: &std::rc::Rc<NormalizedGraphProfile>,
+        target_duty: Option<Duty>,
+        safety_latch_triggered: bool,
+    ) -> Option<Duty> {
+        use crate::engine::Processor;
+        let mut data = SpeedProfileData {
+            profile: std::rc::Rc::clone(profile),
+            temp: None,
+            duty: target_duty,
+            processing_started: true,
+            safety_latch_triggered,
+        };
+        processor.process(&mut data).duty
+    }
+
+    #[test]
+    fn a_held_tick_repeats_the_last_target_and_sets_only_a_change() {
+        let profile = windowed_profile(0, 2);
+        let processor = window_processor_with_last_duty(75);
+        assert_eq!(window_tick(&processor, &profile, Some(75)), None);
+        assert_eq!(window_tick(&processor, &profile, Some(50)), None);
+        assert_eq!(window_tick(&processor, &profile, None), None);
+        assert_eq!(window_tick(&processor, &profile, None), Some(50));
+    }
+
+    #[test]
+    fn a_hold_sets_a_duty_only_for_the_safety_latch() {
+        let profile = windowed_profile(0, 60);
+        let processor = window_processor_with_last_duty(100);
+        assert_eq!(window_tick(&processor, &profile, Some(100)), None);
+        assert_eq!(window_tick(&processor, &profile, Some(80)), None);
+        assert_eq!(
+            window_tick_with_latch(&processor, &profile, Some(80), true),
+            Some(100)
+        );
+    }
+
+    #[test]
+    fn a_held_tick_with_no_target_yet_sets_nothing() {
+        let profile = windowed_profile(3, 3);
+        let processor = window_processor_with_last_duty(75);
+        assert_eq!(window_tick(&processor, &profile, None), None);
+    }
+
+    #[test]
+    fn a_restarted_window_passes_the_next_target_straight_through() {
+        use crate::engine::Processor;
+        let profile = windowed_profile(0, 60);
+        let processor = window_processor_with_last_duty(75);
+        assert_eq!(window_tick(&processor, &profile, Some(75)), None);
+        assert_eq!(window_tick(&processor, &profile, Some(50)), None);
+        processor.init_state(&"test-profile".to_string());
+        assert_eq!(window_tick(&processor, &profile, Some(50)), Some(50));
+    }
+
+    #[test]
+    fn the_window_applies_only_to_a_windowed_standard_function() {
+        use crate::engine::Processor;
+        let processor = window_processor_with_last_duty(50);
+        let data = |profile| SpeedProfileData {
+            profile,
+            temp: None,
+            duty: Some(50),
+            processing_started: true,
+            safety_latch_triggered: false,
+        };
+        assert!(processor.is_applicable(&data(windowed_profile(3, 0))));
+        assert!(processor.is_applicable(&data(windowed_profile(0, 3))));
+        assert!(processor.is_applicable(&data(windowed_profile(0, 0))).not());
+        let identity = std::rc::Rc::new(NormalizedGraphProfile::default());
+        assert!(processor.is_applicable(&data(identity)).not());
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_window_tick_allocates_nothing() {
+        let profile = windowed_profile(30, 300);
+        let processor = window_processor_with_last_duty(50);
+        for target_duty in 0..=MAX_DUTY {
+            window_tick(&processor, &profile, Some(target_duty));
+        }
+
+        let (_, allocations) = crate::alloc_count::count_allocations(|| {
+            for target_duty in 0..=MAX_DUTY {
+                window_tick(&processor, &profile, Some(target_duty));
+                window_tick(&processor, &profile, None);
+            }
+        });
+
+        assert_eq!(allocations, 0);
+    }
+
+    // Random inputs differ per run, so these run in CI only, not in distro builds.
+    #[cfg(feature = "gated-tests")]
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn any_targets() -> impl Strategy<Value = Vec<Duty>> {
+            prop::collection::vec(0..=MAX_DUTY, 1..200)
+        }
+
+        proptest! {
+            #![proptest_config(crate::property::config())]
+
+            #[test]
+            fn windows_of_zero_seconds_pass_every_target_through(
+                targets in any_targets(),
+                start_duty in 0..=MAX_DUTY,
+            ) {
+                let outputs = stabilized_outputs(&targets, 1, 1, start_duty);
+                prop_assert_eq!(outputs, targets);
+            }
+
+            #[test]
+            fn a_down_window_never_drops_below_the_current_target(
+                targets in any_targets(),
+                last_applied_duties in prop::collection::vec(
+                    prop::option::of(0..=MAX_DUTY),
+                    200,
+                ),
+                down_samples in 1..=STABILIZATION_WINDOW_SAMPLES_MAX,
+            ) {
+                let mut window = VecDeque::with_capacity(STABILIZATION_WINDOW_SAMPLES_MAX);
+                for (&target_duty, &last_applied_duty) in
+                    targets.iter().zip(&last_applied_duties)
+                {
+                    let duty = stabilize_target_duty(
+                        &mut window,
+                        last_applied_duty,
+                        target_duty,
+                        1,
+                        down_samples,
+                    );
+                    prop_assert!(duty >= target_duty);
+                }
+            }
+
+            #[test]
+            fn an_up_window_never_rises_above_the_current_target(
+                targets in any_targets(),
+                last_applied_duties in prop::collection::vec(
+                    prop::option::of(0..=MAX_DUTY),
+                    200,
+                ),
+                up_samples in 1..=calc_stabilization_window_samples(30, 0.5),
+            ) {
+                let mut window = VecDeque::with_capacity(STABILIZATION_WINDOW_SAMPLES_MAX);
+                for (&target_duty, &last_applied_duty) in
+                    targets.iter().zip(&last_applied_duties)
+                {
+                    let duty = stabilize_target_duty(
+                        &mut window,
+                        last_applied_duty,
+                        target_duty,
+                        up_samples,
+                        1,
+                    );
+                    prop_assert!(duty <= target_duty);
+                }
+            }
+        }
     }
 }

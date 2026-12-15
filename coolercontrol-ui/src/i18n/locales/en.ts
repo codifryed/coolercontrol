@@ -995,7 +995,6 @@ export default {
             stepSizeMaxDecreasing: 'Maximum Decreasing',
             stepSizeMaxDecreasingTooltip:
                 'Maximum step size when fan speed is decreasing.\nLimits how quickly fans can slow down per update.',
-            hysteresis: 'Advanced Hysteresis',
             hysteresisThreshold: 'Threshold',
             hysteresisThresholdTooltip:
                 'Minimum temperature change (°C) required before adjusting fan speed.\nHelps prevent rapid fan speed fluctuations from small temperature variations.',
@@ -1004,6 +1003,18 @@ export default {
                 'Response delay (seconds) before applying fan speed changes.\nTemporary temperature spikes within this delay are ignored, smoothing out fluctuations.',
             onlyDownward: 'Only Downward',
             onlyDownwardTooltip: 'Only apply hysteresis settings when temperature is decreasing.',
+            responseTiming: 'Response Timing',
+            timingMode: 'Method',
+            timingModeTooltip:
+                'How fan speed changes are held back. Hysteresis waits on temperature changes. A stabilization window waits on changes in the target speed.\nA Function uses one of the two.',
+            timingHysteresis: 'Hysteresis',
+            timingStabilizationWindow: 'Stabilization Window',
+            windowUp: 'Increase Window',
+            windowUpTooltip:
+                'Seconds a higher target speed must last before fans speed up.\nFans follow the lowest target of this period, so shorter spikes are ignored. 0 turns it off.',
+            windowDown: 'Decrease Window',
+            windowDownTooltip:
+                'Seconds fans keep their speed after the target speed drops.\nFans follow the highest target of this period, so a short dip does not slow them down. 0 turns it off.',
             stepOverrides: 'Step Overrides',
             thresholdHopping: 'Threshold Hopping',
             thresholdHoppingTooltip:

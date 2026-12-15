@@ -6,7 +6,14 @@
 <script setup lang="ts">
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon'
-import { Function, FunctionType } from '@/models/Profile'
+import {
+    applyFunctionTiming,
+    Function,
+    functionTimingMode,
+    FunctionTimingMode,
+    STABILIZATION_WINDOW_DOWN_SECONDS_MAX,
+    STABILIZATION_WINDOW_UP_SECONDS_MAX,
+} from '@/models/Profile'
 import { type UID } from '@/models/Device.ts'
 import { useSettingsStore } from '@/stores/SettingsStore.ts'
 import { computed, inject, onMounted, ref, type Ref, watch } from 'vue'
@@ -32,6 +39,7 @@ import { useI18n } from 'vue-i18n'
 import EntityTitleRename from '@/components/EntityTitleRename.vue'
 import EntityPageHeader from '@/components/EntityPageHeader.vue'
 import UiSwitch from '@/shell/ui/UiSwitch.vue'
+import UiToggleGroup from '@/shell/ui/UiToggleGroup.vue'
 import { Emitter, EventType } from 'mitt'
 
 interface Props {
@@ -72,6 +80,16 @@ const chosenStepSizeMaxDecreasing: Ref<number> = ref(currentFunction.value.step_
 const chosenDelay: Ref<number> = ref(startingDelay)
 const chosenDeviance: Ref<number> = ref(startingDeviance)
 const chosenOnlyDownward: Ref<boolean> = ref(startingOnlyDownward)
+const chosenTimingMode: Ref<FunctionTimingMode> = ref(functionTimingMode(currentFunction.value))
+const chosenWindowUp: Ref<number> = ref(currentFunction.value.stabilization_window_up ?? 0)
+const chosenWindowDown: Ref<number> = ref(currentFunction.value.stabilization_window_down ?? 0)
+const timingModeOptions = computed(() => [
+    { label: t('views.functions.timingHysteresis'), value: FunctionTimingMode.Hysteresis },
+    {
+        label: t('views.functions.timingStabilizationWindow'),
+        value: FunctionTimingMode.StabilizationWindow,
+    },
+])
 const chosenThresholdHopping: Ref<boolean> = ref(currentFunction.value.threshold_hopping)
 const chosenBypassMinAtExtremes: Ref<boolean> = ref(currentFunction.value.bypass_min_at_extremes)
 
@@ -94,14 +112,14 @@ const saveFunctionState = async () => {
         currentFunction.value.duty_maximum = 0
         currentFunction.value.step_size_max_decreasing = 0
     }
-    // Identity is the engine's no-op fast path. The type is a wire encoding;
-    // the UI presents a single Function concept.
-    const hysteresisOff =
-        chosenDelay.value === 0 && chosenDeviance.value === 0 && !chosenOnlyDownward.value
-    currentFunction.value.f_type = hysteresisOff ? FunctionType.Identity : FunctionType.Standard
-    currentFunction.value.response_delay = hysteresisOff ? undefined : chosenDelay.value
-    currentFunction.value.deviance = hysteresisOff ? undefined : chosenDeviance.value
-    currentFunction.value.only_downward = hysteresisOff ? undefined : chosenOnlyDownward.value
+    applyFunctionTiming(currentFunction.value, {
+        mode: chosenTimingMode.value,
+        responseDelay: chosenDelay.value,
+        deviance: chosenDeviance.value,
+        onlyDownward: chosenOnlyDownward.value,
+        windowUp: chosenWindowUp.value,
+        windowDown: chosenWindowDown.value,
+    })
     currentFunction.value.threshold_hopping = chosenThresholdHopping.value
     currentFunction.value.bypass_min_at_extremes = chosenBypassMinAtExtremes.value
     const successful = await settingsStore.updateFunction(currentFunction.value.uid)
@@ -199,6 +217,8 @@ const duplicateFunction = async (): Promise<void> => {
     // silently reverts to the defaults (threshold_hopping back on, steps symmetric).
     newFunction.step_size_min_decreasing = source.step_size_min_decreasing
     newFunction.step_size_max_decreasing = source.step_size_max_decreasing
+    newFunction.stabilization_window_up = source.stabilization_window_up
+    newFunction.stabilization_window_down = source.stabilization_window_down
     newFunction.threshold_hopping = source.threshold_hopping
     newFunction.bypass_min_at_extremes = source.bypass_min_at_extremes
     // saveFunction looks its subject up in the store, so the copy has to be pushed before
@@ -280,6 +300,9 @@ onMounted(async () => {
             chosenDeviance,
             chosenDelay,
             chosenOnlyDownward,
+            chosenTimingMode,
+            chosenWindowUp,
+            chosenWindowDown,
             chosenThresholdHopping,
             chosenBypassMinAtExtremes,
         ],
@@ -497,36 +520,74 @@ onMounted(async () => {
                             <UiSwitch v-model="chosenBypassMinAtExtremes" />
                         </UiSettingRow>
                     </UiSettingsCard>
-                    <UiSettingsCard :title="t('views.functions.hysteresis')">
+                    <UiSettingsCard :title="t('views.functions.responseTiming')">
                         <UiSettingRow
-                            v-tooltip.top="t('views.functions.hysteresisThresholdTooltip')"
-                            :label="t('views.functions.hysteresisThreshold')"
+                            v-tooltip.top="t('views.functions.timingModeTooltip')"
+                            :label="t('views.functions.timingMode')"
                         >
-                            <UiNumberInput
-                                v-model="chosenDeviance"
-                                :min="devianceMin"
-                                :max="devianceMax"
-                                :step="0.1"
-                                :suffix="t('common.tempUnit')"
+                            <UiToggleGroup
+                                v-model="chosenTimingMode"
+                                :options="timingModeOptions"
+                                size="sm"
                             />
                         </UiSettingRow>
-                        <UiSettingRow
-                            v-tooltip.top="t('views.functions.hysteresisDelayTooltip')"
-                            :label="t('views.functions.hysteresisDelay')"
+                        <template
+                            v-if="chosenTimingMode === FunctionTimingMode.StabilizationWindow"
                         >
-                            <UiNumberInput
-                                v-model="chosenDelay"
-                                :min="delayMin"
-                                :max="delayMax"
-                                :suffix="t('common.secondAbbr')"
-                            />
-                        </UiSettingRow>
-                        <UiSettingRow
-                            v-tooltip.top="t('views.functions.onlyDownwardTooltip')"
-                            :label="t('views.functions.onlyDownward')"
-                        >
-                            <UiSwitch v-model="chosenOnlyDownward" />
-                        </UiSettingRow>
+                            <UiSettingRow
+                                v-tooltip.top="t('views.functions.windowUpTooltip')"
+                                :label="t('views.functions.windowUp')"
+                            >
+                                <UiNumberInput
+                                    v-model="chosenWindowUp"
+                                    :min="0"
+                                    :max="STABILIZATION_WINDOW_UP_SECONDS_MAX"
+                                    :suffix="t('common.secondAbbr')"
+                                />
+                            </UiSettingRow>
+                            <UiSettingRow
+                                v-tooltip.top="t('views.functions.windowDownTooltip')"
+                                :label="t('views.functions.windowDown')"
+                            >
+                                <UiNumberInput
+                                    v-model="chosenWindowDown"
+                                    :min="0"
+                                    :max="STABILIZATION_WINDOW_DOWN_SECONDS_MAX"
+                                    :suffix="t('common.secondAbbr')"
+                                />
+                            </UiSettingRow>
+                        </template>
+                        <template v-if="chosenTimingMode === FunctionTimingMode.Hysteresis">
+                            <UiSettingRow
+                                v-tooltip.top="t('views.functions.hysteresisThresholdTooltip')"
+                                :label="t('views.functions.hysteresisThreshold')"
+                            >
+                                <UiNumberInput
+                                    v-model="chosenDeviance"
+                                    :min="devianceMin"
+                                    :max="devianceMax"
+                                    :step="0.1"
+                                    :suffix="t('common.tempUnit')"
+                                />
+                            </UiSettingRow>
+                            <UiSettingRow
+                                v-tooltip.top="t('views.functions.hysteresisDelayTooltip')"
+                                :label="t('views.functions.hysteresisDelay')"
+                            >
+                                <UiNumberInput
+                                    v-model="chosenDelay"
+                                    :min="delayMin"
+                                    :max="delayMax"
+                                    :suffix="t('common.secondAbbr')"
+                                />
+                            </UiSettingRow>
+                            <UiSettingRow
+                                v-tooltip.top="t('views.functions.onlyDownwardTooltip')"
+                                :label="t('views.functions.onlyDownward')"
+                            >
+                                <UiSwitch v-model="chosenOnlyDownward" />
+                            </UiSettingRow>
+                        </template>
                     </UiSettingsCard>
                 </div>
             </ScrollAreaViewport>

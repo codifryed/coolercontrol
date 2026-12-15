@@ -1023,7 +1023,6 @@ export default {
             stepSizeMaxDecreasing: 'Maximum Fallend',
             stepSizeMaxDecreasingTooltip:
                 'Maximale Schrittgröße bei fallender Lüftergeschwindigkeit.\nBegrenzt, wie schnell Lüfter pro Aktualisierung herunterfahren können.',
-            hysteresis: 'Erweiterte Hysterese',
             hysteresisThreshold: 'Schwellenwert',
             hysteresisThresholdTooltip:
                 'Minimale Temperaturänderung (°C), die erforderlich ist, bevor die Lüftergeschwindigkeit angepasst wird.\nHilft, schnelle Lüftergeschwindigkeitsschwankungen durch kleine Temperaturvariationen zu verhindern.',
@@ -1032,6 +1031,18 @@ export default {
                 'Reaktionsverzögerung (Sekunden) vor der Anwendung von Lüftergeschwindigkeitsänderungen.\nTemporäre Temperaturspitzen innerhalb dieser Verzögerung werden ignoriert, um Schwankungen zu glätten.',
             onlyDownward: 'Nur Abwärts',
             onlyDownwardTooltip: 'Hysterese-Einstellungen nur anwenden, wenn die Temperatur sinkt.',
+            responseTiming: 'Reaktionszeit',
+            timingMode: 'Methode',
+            timingModeTooltip:
+                'Wie Änderungen der Lüftergeschwindigkeit zurückgehalten werden. Hysterese wartet auf Temperaturänderungen. Ein Stabilisierungsfenster wartet auf Änderungen der Zielgeschwindigkeit.\nEine Funktion verwendet eines von beiden.',
+            timingHysteresis: 'Hysterese',
+            timingStabilizationWindow: 'Stabilisierungsfenster',
+            windowUp: 'Anstiegsfenster',
+            windowUpTooltip:
+                'Sekunden, die eine höhere Zielgeschwindigkeit anhalten muss, bevor die Lüfter schneller drehen.\nDie Lüfter folgen dem niedrigsten Ziel in diesem Zeitraum, kürzere Spitzen werden also ignoriert. 0 schaltet es aus.',
+            windowDown: 'Abfallfenster',
+            windowDownTooltip:
+                'Sekunden, die die Lüfter ihre Geschwindigkeit halten, nachdem die Zielgeschwindigkeit sinkt.\nDie Lüfter folgen dem höchsten Ziel in diesem Zeitraum, ein kurzer Einbruch bremst sie also nicht. 0 schaltet es aus.',
             stepOverrides: 'Schritt-Überschreibungen',
             thresholdHopping: 'Schwellenwert-Überspringen',
             thresholdHoppingTooltip:

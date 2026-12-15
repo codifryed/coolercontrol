@@ -353,6 +353,8 @@ mod engine_tests {
                 deviance: Some(deviance),
                 only_downward: Some(only_downward),
                 response_delay: Some(response_delay),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
             },
             ..Default::default()
         };
@@ -375,6 +377,8 @@ mod engine_tests {
                     deviance: Some(2.0),
                     only_downward: Some(false),
                     response_delay: Some(response_delay),
+                    stabilization_window_up: 0,
+                    stabilization_window_down: 0,
                 },
                 ..Default::default()
             })
@@ -399,6 +403,8 @@ mod engine_tests {
                 deviance: Some(deviance),
                 only_downward: Some(only_downward),
                 response_delay: Some(response_delay),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
             },
             ..Default::default()
         };
@@ -428,6 +434,8 @@ mod engine_tests {
                 deviance: Some(deviance),
                 only_downward: Some(only_downward),
                 response_delay: Some(response_delay),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
             },
             ..Default::default()
         };
@@ -2069,6 +2077,427 @@ mod engine_tests {
                 "drift inside the deviance band must not apply anything: {:?}",
                 &speeds[settled_count..]
             );
+        });
+    }
+
+    fn create_windowed_function(
+        config: &Config,
+        stabilization_window_up: u8,
+        stabilization_window_down: u16,
+        step_size_min: Duty,
+        step_size_max: Duty,
+        threshold_hopping: bool,
+    ) -> FunctionUID {
+        let function_uid = Uuid::new_v4().to_string();
+        config
+            .set_function(windowed_function(
+                &function_uid,
+                stabilization_window_up,
+                stabilization_window_down,
+                step_size_min,
+                step_size_max,
+                threshold_hopping,
+            ))
+            .unwrap();
+        function_uid
+    }
+
+    fn windowed_function(
+        function_uid: &FunctionUID,
+        stabilization_window_up: u8,
+        stabilization_window_down: u16,
+        step_size_min: Duty,
+        step_size_max: Duty,
+        threshold_hopping: bool,
+    ) -> Function {
+        Function {
+            uid: function_uid.clone(),
+            name: "WindowedFunction".to_string(),
+            step_size_min,
+            step_size_max,
+            threshold_hopping,
+            kind: FunctionKind::Standard {
+                deviance: Some(0.0),
+                only_downward: Some(false),
+                response_delay: Some(0),
+                stabilization_window_up,
+                stabilization_window_down,
+            },
+            ..Default::default()
+        }
+    }
+
+    /// 40C interpolates to 50%, 60C to 75%.
+    fn window_test_curve() -> Vec<(Temp, Duty)> {
+        vec![(20.0, 25), (40.0, 50), (60.0, 75), (80.0, 100)]
+    }
+
+    struct WindowTest {
+        device: DeviceLock,
+        engine: Engine,
+        config: Rc<Config>,
+        temp_name: TempName,
+        set_speeds: Rc<RefCell<Vec<Duty>>>,
+        function_uid: FunctionUID,
+    }
+
+    impl WindowTest {
+        /// Runs one tick at `temp_celsius` and returns the duties written in it.
+        async fn tick(&self, temp_celsius: Temp) -> Vec<Duty> {
+            set_temp_status(&self.device, &self.temp_name, temp_celsius);
+            tick(&self.engine, &self.set_speeds).await
+        }
+
+        /// Runs `tick_count` ticks at `temp_celsius` and returns each tick's writes.
+        async fn ticks(&self, temp_celsius: Temp, tick_count: usize) -> Vec<Vec<Duty>> {
+            let mut writes = Vec::with_capacity(tick_count);
+            for _ in 0..tick_count {
+                writes.push(self.tick(temp_celsius).await);
+            }
+            writes
+        }
+    }
+
+    /// The Profile goes on `channel_count` fans, each set from the device settings so a
+    /// Function edit re-applies it.
+    async fn setup_window_test(
+        curve: Vec<(Temp, Duty)>,
+        channel_count: usize,
+        create_function: impl FnOnce(&Config) -> FunctionUID,
+    ) -> WindowTest {
+        let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
+        let temp_name = create_temp(&device, "temp1");
+        let device_uid = device.borrow().uid.clone();
+        let function_uid = create_function(&config);
+        let profile_uid = create_graph_profile_with_temp_source_and_function(
+            &config,
+            curve,
+            TempSource {
+                device_uid: device_uid.clone(),
+                temp_name: temp_name.clone(),
+            },
+            &function_uid,
+        );
+        for fan_index in 1..=channel_count {
+            let setting = Setting {
+                channel_name: create_controllable_fan(&device, &format!("fan{fan_index}")),
+                kind: SettingKind::Profile {
+                    profile_uid: profile_uid.clone(),
+                },
+            };
+            config.set_device_setting(&device_uid, &setting);
+            engine
+                .set_config_setting(&device_uid, &setting)
+                .await
+                .unwrap();
+        }
+        WindowTest {
+            device,
+            engine,
+            config,
+            temp_name,
+            set_speeds,
+            function_uid,
+        }
+    }
+
+    fn no_writes(writes: &[Vec<Duty>]) -> bool {
+        writes.iter().all(Vec::is_empty)
+    }
+
+    #[test]
+    #[serial]
+    fn stabilization_windows_ignore_a_spike_and_hold_after_load() {
+        cc_fs::test_runtime(async {
+            // "Ignore spikes shorter than 3s, hold speed for 60s after load."
+            let t = setup_window_test(window_test_curve(), 1, |config| {
+                create_windowed_function(config, 3, 60, 2, 100, true)
+            })
+            .await;
+            assert_eq!(t.tick(40.).await, vec![50]);
+            assert!(no_writes(&t.ticks(40., 3).await));
+
+            let spike = [t.ticks(60., 2).await, t.ticks(40., 3).await].concat();
+            assert!(
+                no_writes(&spike),
+                "a 2s spike must not move the fan: {spike:?}"
+            );
+
+            let rise = t.ticks(60., 3).await;
+            assert!(no_writes(&rise), "the rise is held for 3s: {rise:?}");
+            assert_eq!(t.tick(60.).await, vec![75], "applied 3s after the rise");
+
+            let hold = t.ticks(40., 60).await;
+            assert!(
+                hold.concat().iter().all(|&duty| duty == 75),
+                "only the safety latch re-applies the held duty: {hold:?}"
+            );
+            assert_eq!(
+                hold.concat().len(),
+                1,
+                "one latch re-apply in 60s: {hold:?}"
+            );
+            assert_eq!(t.tick(40.).await, vec![50], "applied 60s after the drop");
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_down_window_goes_from_a_dip_straight_to_the_later_target() {
+        cc_fs::test_runtime(async {
+            // With only downward hysteresis the fan drops to the 50C duty when the delay
+            // expires and then climbs to the 62C duty. The window skips the undershoot.
+            let t = setup_window_test(vec![(20.0, 20), (80.0, 80)], 1, |config| {
+                create_windowed_function(config, 0, 10, 2, 100, true)
+            })
+            .await;
+            assert_eq!(t.tick(75.).await, vec![75]);
+
+            let writes = [t.ticks(50., 3).await, t.ticks(62., 15).await].concat();
+
+            assert_eq!(writes.concat(), vec![62], "{writes:?}");
+            assert_eq!(
+                writes.iter().position(|w| w.is_empty().not()),
+                Some(10),
+                "the 75C target leaves the 10s window on the 10th tick after it: {writes:?}"
+            );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_window_expiring_on_a_flat_temp_releases_without_the_safety_latch() {
+        cc_fs::test_runtime(async {
+            // The hysteresis gate is silent on a flat temp, so nothing new reaches the window
+            // after the drop. The held target has to release it, well before the 30s latch.
+            let t = setup_window_test(window_test_curve(), 1, |config| {
+                create_windowed_function(config, 0, 10, 2, 100, true)
+            })
+            .await;
+            assert_eq!(t.tick(60.).await, vec![75]);
+
+            let hold = t.ticks(40., 10).await;
+            assert!(no_writes(&hold), "{hold:?}");
+            assert_eq!(t.tick(40.).await, vec![50]);
+            assert!(no_writes(&t.ticks(40., 5).await));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_hold_at_full_speed_writes_nothing_while_the_temp_moves() {
+        cc_fs::test_runtime(async {
+            // Every temp change reaches the window, and bypass_min_at_extremes lets a 100%
+            // duty through the min step even when it is already applied.
+            let t = setup_window_test(window_test_curve(), 1, |config| {
+                let function_uid = Uuid::new_v4().to_string();
+                config
+                    .set_function(Function {
+                        bypass_min_at_extremes: true,
+                        ..windowed_function(&function_uid, 0, 10, 2, 100, true)
+                    })
+                    .unwrap();
+                function_uid
+            })
+            .await;
+            assert_eq!(t.tick(80.).await, vec![100]);
+
+            let mut hold = Vec::with_capacity(10);
+            for temp_celsius in [60., 61., 60., 61., 60., 61., 60., 61., 60., 61.] {
+                hold.push(t.tick(temp_celsius).await);
+            }
+
+            assert!(no_writes(&hold), "{hold:?}");
+            assert_eq!(
+                t.tick(60.).await,
+                vec![76],
+                "the release goes to the highest target left in the window, 61C's"
+            );
+        });
+    }
+
+    fn hysteresis_function_without_hopping(
+        function_uid: &FunctionUID,
+        response_delay: u8,
+    ) -> Function {
+        Function {
+            uid: function_uid.clone(),
+            name: "HysteresisFunction".to_string(),
+            step_size_min: 2,
+            step_size_max: 100,
+            threshold_hopping: false,
+            kind: FunctionKind::Standard {
+                deviance: Some(2.0),
+                only_downward: Some(false),
+                response_delay: Some(response_delay),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn the_first_tick_without_hopping_applies_the_current_temp() {
+        cc_fs::test_runtime(async {
+            let t = setup_window_test(window_test_curve(), 1, |config| {
+                let function_uid = Uuid::new_v4().to_string();
+                config
+                    .set_function(hysteresis_function_without_hopping(&function_uid, 0))
+                    .unwrap();
+                function_uid
+            })
+            .await;
+            assert_eq!(t.tick(60.).await, vec![75]);
+            assert!(no_writes(&t.ticks(60., 3).await));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_source_at_0c_writes_its_extreme_duty_once() {
+        cc_fs::test_runtime(async {
+            let curve = vec![(0.0, 0), (40.0, 50), (80.0, 100)];
+            let t = setup_window_test(curve, 1, |config| {
+                let function_uid = Uuid::new_v4().to_string();
+                let function = Function {
+                    bypass_min_at_extremes: true,
+                    ..hysteresis_function_without_hopping(&function_uid, 0)
+                };
+                config.set_function(function).unwrap();
+                function_uid
+            })
+            .await;
+            assert_eq!(t.tick(0.).await, vec![0]);
+            let after = t.ticks(0., 5).await;
+            assert!(no_writes(&after), "{after:?}");
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_function_edit_without_hopping_keeps_the_fan_on_its_target() {
+        cc_fs::test_runtime(async {
+            let t = setup_window_test(window_test_curve(), 1, |config| {
+                let function_uid = Uuid::new_v4().to_string();
+                config
+                    .set_function(hysteresis_function_without_hopping(&function_uid, 3))
+                    .unwrap();
+                function_uid
+            })
+            .await;
+            let settle = t.ticks(60., 6).await;
+            assert_eq!(settle.concat().last(), Some(&75), "{settle:?}");
+
+            t.config
+                .update_function(hysteresis_function_without_hopping(&t.function_uid, 3))
+                .unwrap();
+            t.engine.function_updated(&t.function_uid).await;
+
+            let after_edit = t.ticks(60., 3).await;
+            assert!(
+                after_edit.concat().iter().all(|&duty| duty == 75),
+                "{after_edit:?}"
+            );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_window_change_to_0_or_100_skips_the_min_step() {
+        cc_fs::test_runtime(async {
+            let t = setup_window_test(
+                vec![(20.0, 0), (30.0, 4), (70.0, 96), (80.0, 100)],
+                1,
+                |config| {
+                    let function_uid = Uuid::new_v4().to_string();
+                    config
+                        .set_function(Function {
+                            bypass_min_at_extremes: true,
+                            ..windowed_function(&function_uid, 0, 3, 10, 100, true)
+                        })
+                        .unwrap();
+                    function_uid
+                },
+            )
+            .await;
+            assert_eq!(t.tick(70.).await, vec![96]);
+            assert_eq!(t.tick(80.).await, vec![100]);
+            assert!(no_writes(&t.ticks(80., 3).await));
+
+            assert_eq!(t.ticks(30., 4).await.concat(), vec![4]);
+            assert!(no_writes(&t.ticks(30., 3).await));
+            assert_eq!(
+                t.ticks(20., 4).await,
+                vec![vec![], vec![], vec![], vec![0]],
+                "0% is written once the window holding 4% expires"
+            );
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn the_step_limiter_still_bounds_a_window_release() {
+        cc_fs::test_runtime(async {
+            // With a max step below 100 the issue #602 continuation replays the temp on every
+            // tick of the hold. The window receives the target it would have repeated anyway.
+            let t = setup_window_test(window_test_curve(), 1, |config| {
+                create_windowed_function(config, 0, 5, 1, 5, true)
+            })
+            .await;
+            assert_eq!(t.tick(60.).await, vec![75]);
+
+            let hold = t.ticks(40., 5).await;
+            assert!(no_writes(&hold), "{hold:?}");
+            let release = t.ticks(40., 8).await;
+            assert_eq!(release.concat(), vec![70, 65, 60, 55, 50], "{release:?}");
+            assert!(no_writes(&release[5..]));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_latch_tick_without_hopping_gives_the_window_one_stale_target() {
+        cc_fs::test_runtime(async {
+            // Without hopping the latch tick replays the last applied temp, so a drop that
+            // starts on it reaches the window one tick late.
+            let t = setup_window_test(window_test_curve(), 1, |config| {
+                create_windowed_function(config, 0, 3, 2, 100, false)
+            })
+            .await;
+            assert_eq!(t.tick(60.).await, vec![75]);
+            assert!(no_writes(&t.ticks(60., 30).await));
+
+            assert_eq!(
+                t.tick(40.).await,
+                vec![75],
+                "the latch re-applies the held duty"
+            );
+            assert!(no_writes(&t.ticks(40., 3).await));
+            assert_eq!(t.tick(40.).await, vec![50]);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_function_edit_restarts_the_window_of_a_multi_channel_profile() {
+        cc_fs::test_runtime(async {
+            // Two channels keep the Profile scheduled, and its processor metadata alive,
+            // through the re-apply.
+            let t = setup_window_test(window_test_curve(), 2, |config| {
+                create_windowed_function(config, 0, 60, 2, 100, true)
+            })
+            .await;
+            assert_eq!(t.tick(60.).await, vec![75, 75]);
+            assert!(no_writes(&t.ticks(40., 5).await));
+
+            t.config
+                .update_function(windowed_function(&t.function_uid, 0, 60, 2, 100, true))
+                .unwrap();
+            t.engine.function_updated(&t.function_uid).await;
+
+            assert_eq!(t.tick(40.).await, vec![50, 50]);
         });
     }
 

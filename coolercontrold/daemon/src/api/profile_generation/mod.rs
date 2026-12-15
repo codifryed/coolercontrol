@@ -925,6 +925,8 @@ fn build_function(name: &str) -> Function {
             deviance: spec.deviance,
             only_downward: spec.only_downward,
             response_delay: spec.response_delay,
+            stabilization_window_up: 0,
+            stabilization_window_down: 0,
         }
     } else {
         FunctionKind::Identity

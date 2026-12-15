@@ -986,7 +986,6 @@ export default {
             stepSizeMaxDecreasing: '최대 감소',
             stepSizeMaxDecreasingTooltip:
                 '팬 속도가 감소할 때의 최대 단계 크기입니다.\n업데이트당 팬 속도가 느려지는 속도를 제한합니다.',
-            hysteresis: '고급 이력 현상',
             hysteresisThreshold: '임계값',
             hysteresisThresholdTooltip:
                 '팬 속도 조절 전 필요한 최소 온도 변화(°C)입니다.\n작은 온도 변화로 인한 급격한 팬 속도 변동을 방지하는 데 도움이 됩니다.',
@@ -995,6 +994,18 @@ export default {
                 '팬 속도 변경을 적용하기 전 응답 지연 시간(초)입니다.\n이 지연 시간 내의 일시적인 온도 급변은 무시되어 변동이 완화됩니다.',
             onlyDownward: '하향할 때만',
             onlyDownwardTooltip: '온도가 감소할 때만 이력 현상 설정을 적용합니다.',
+            responseTiming: '응답 타이밍',
+            timingMode: '방식',
+            timingModeTooltip:
+                '팬 속도 변화를 억제하는 방식입니다. 이력 현상은 온도 변화를 기다립니다. 안정화 창은 목표 속도의 변화를 기다립니다.\n함수는 둘 중 하나를 사용합니다.',
+            timingHysteresis: '이력 현상',
+            timingStabilizationWindow: '안정화 창',
+            windowUp: '상승 창',
+            windowUpTooltip:
+                '팬이 빨라지기 전에 더 높은 목표 속도가 유지되어야 하는 시간(초)입니다.\n팬은 이 기간의 가장 낮은 목표를 따르므로 더 짧은 급상승은 무시됩니다. 0이면 꺼집니다.',
+            windowDown: '하강 창',
+            windowDownTooltip:
+                '목표 속도가 떨어진 뒤 팬이 속도를 유지하는 시간(초)입니다.\n팬은 이 기간의 가장 높은 목표를 따르므로 짧은 하락으로는 느려지지 않습니다. 0이면 꺼집니다.',
             stepOverrides: '단계 재정의',
             thresholdHopping: '임계값 도약',
             thresholdHoppingTooltip:

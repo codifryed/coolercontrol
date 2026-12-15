@@ -8,8 +8,8 @@ use crate::api::{handle_error, AppState, CCError};
 use crate::device::{ChannelName, UID};
 use crate::overrides::OverridesDocument;
 use crate::setting::{
-    CCChannelSettings, CCDeviceSettingsUpdate, CoolerControlSettings, DeviceExtensions,
-    STARTUP_DELAY_SECONDS_MAX,
+    clamp_poll_rate, CCChannelSettings, CCDeviceSettingsUpdate, CoolerControlSettings,
+    DeviceExtensions, STARTUP_DELAY_SECONDS_MAX,
 };
 use aide::generate::GenContext;
 use aide::openapi::{MediaType, Operation, RequestBody, SchemaObject};
@@ -240,7 +240,7 @@ impl CoolerControlSettingsDto {
             ipv4_address: current.ipv4_address,
             ipv6_address: current.ipv6_address,
             compress: self.compress.unwrap_or(current.compress),
-            poll_rate: self.poll_rate.map_or(current.poll_rate, clamped_poll_rate),
+            poll_rate: self.poll_rate.map_or(current.poll_rate, clamp_poll_rate),
             drivetemp_suspend: self.drivetemp_suspend.unwrap_or(current.drivetemp_suspend),
             tls_enabled: current.tls_enabled,
             tls_cert_path: current.tls_cert_path,
@@ -274,10 +274,6 @@ impl CoolerControlSettingsDto {
 
 fn clamped_startup_delay(delay_seconds: u16) -> Duration {
     Duration::from_secs(u64::from(delay_seconds.clamp(0, STARTUP_DELAY_SECONDS_MAX)))
-}
-
-fn clamped_poll_rate(poll_rate: f64) -> f64 {
-    (poll_rate.clamp(0.5, 5.0) * 2.).round() / 2.
 }
 
 /// An empty header name clears the setting.

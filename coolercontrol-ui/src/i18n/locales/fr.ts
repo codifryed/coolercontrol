@@ -1024,7 +1024,6 @@ export default {
             stepSizeMaxDecreasing: 'Maximum Décroissant',
             stepSizeMaxDecreasingTooltip:
                 'Taille de pas maximale lorsque la vitesse du ventilateur diminue.\nLimite la rapidité avec laquelle les ventilateurs peuvent ralentir par mise à jour.',
-            hysteresis: 'Hystérésis Avancée',
             hysteresisThreshold: 'Seuil',
             hysteresisThresholdTooltip:
                 "Changement de température minimum (°C) requis avant d'ajuster la vitesse du ventilateur.\nAide à prévenir les fluctuations rapides de vitesse du ventilateur dues aux petites variations de température.",
@@ -1034,6 +1033,18 @@ export default {
             onlyDownward: 'Seulement Descendant',
             onlyDownwardTooltip:
                 "Appliquer les paramètres d'hystérésis uniquement lorsque la température diminue.",
+            responseTiming: 'Temps de Réponse',
+            timingMode: 'Méthode',
+            timingModeTooltip:
+                "Comment les changements de vitesse des ventilateurs sont retenus. L'hystérésis attend les changements de température. Une fenêtre de stabilisation attend les changements de la vitesse cible.\nUne Fonction utilise l'une des deux.",
+            timingHysteresis: 'Hystérésis',
+            timingStabilizationWindow: 'Fenêtre de Stabilisation',
+            windowUp: 'Fenêtre de Hausse',
+            windowUpTooltip:
+                'Secondes pendant lesquelles une vitesse cible plus élevée doit durer avant que les ventilateurs accélèrent.\nLes ventilateurs suivent la cible la plus basse de cette période, les pics plus courts sont donc ignorés. 0 la désactive.',
+            windowDown: 'Fenêtre de Baisse',
+            windowDownTooltip:
+                'Secondes pendant lesquelles les ventilateurs gardent leur vitesse après une baisse de la vitesse cible.\nLes ventilateurs suivent la cible la plus haute de cette période, une brève baisse ne les ralentit donc pas. 0 la désactive.',
             stepOverrides: 'Dérogations de pas',
             thresholdHopping: 'Saut de Seuil',
             thresholdHoppingTooltip:

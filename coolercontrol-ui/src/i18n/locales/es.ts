@@ -1011,7 +1011,6 @@ export default {
             stepSizeMaxDecreasing: 'Máximo Disminuyendo',
             stepSizeMaxDecreasingTooltip:
                 'Tamaño de paso máximo cuando la velocidad del ventilador está disminuyendo.\nLimita la rapidez con la que los ventiladores pueden desacelerar por actualización.',
-            hysteresis: 'Histéresis Avanzada',
             hysteresisThreshold: 'Umbral',
             hysteresisThresholdTooltip:
                 'Cambio mínimo de temperatura (°C) requerido antes de ajustar la velocidad del ventilador.\nAyuda a prevenir fluctuaciones rápidas de velocidad del ventilador por pequeñas variaciones de temperatura.',
@@ -1021,6 +1020,18 @@ export default {
             onlyDownward: 'Solo Descendente',
             onlyDownwardTooltip:
                 'Solo aplicar configuración de histéresis cuando la temperatura está disminuyendo.',
+            responseTiming: 'Tiempo de Respuesta',
+            timingMode: 'Método',
+            timingModeTooltip:
+                'Cómo se retienen los cambios de velocidad del ventilador. La histéresis espera cambios de temperatura. Una ventana de estabilización espera cambios en la velocidad objetivo.\nUna Función usa uno de los dos.',
+            timingHysteresis: 'Histéresis',
+            timingStabilizationWindow: 'Ventana de Estabilización',
+            windowUp: 'Ventana de Subida',
+            windowUpTooltip:
+                'Segundos que debe durar una velocidad objetivo más alta antes de que los ventiladores aceleren.\nLos ventiladores siguen el objetivo más bajo de este periodo, así que se ignoran los picos más cortos. 0 lo desactiva.',
+            windowDown: 'Ventana de Bajada',
+            windowDownTooltip:
+                'Segundos que los ventiladores mantienen su velocidad después de que baje la velocidad objetivo.\nLos ventiladores siguen el objetivo más alto de este periodo, así que una caída breve no los frena. 0 lo desactiva.',
             stepOverrides: 'Anulaciones de paso',
             thresholdHopping: 'Salto de Umbral',
             thresholdHoppingTooltip:

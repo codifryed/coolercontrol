@@ -1004,7 +1004,6 @@ export default {
             stepSizeMaxDecreasing: '最大減少',
             stepSizeMaxDecreasingTooltip:
                 'ファン速度が減少しているときの最大ステップサイズ。\n更新ごとにファンがどれだけ速く減速できるかを制限します。',
-            hysteresis: '高度なヒステリシス',
             hysteresisThreshold: 'しきい値',
             hysteresisThresholdTooltip:
                 'ファン速度を調整する前に必要な最小温度変化（°C）。\n小さな温度変動による急速なファン速度変動を防ぐのに役立ちます。',
@@ -1013,6 +1012,18 @@ export default {
                 'ファン速度変更を適用する前の応答遅延（秒）。\nこの遅延内の一時的な温度スパイクは無視され、変動が平滑化されます。',
             onlyDownward: '下降時のみ',
             onlyDownwardTooltip: '温度が下降しているときのみヒステリシス設定を適用します。',
+            responseTiming: '応答タイミング',
+            timingMode: '方式',
+            timingModeTooltip:
+                'ファン速度の変化をどのように抑えるか。ヒステリシスは温度の変化を待ちます。安定化ウィンドウは目標速度の変化を待ちます。\n関数はどちらか一方を使います。',
+            timingHysteresis: 'ヒステリシス',
+            timingStabilizationWindow: '安定化ウィンドウ',
+            windowUp: '上昇ウィンドウ',
+            windowUpTooltip:
+                'ファンが加速する前に、より高い目標速度が続く必要がある秒数。\nファンはこの期間の最も低い目標に従うため、短いスパイクは無視されます。0 で無効。',
+            windowDown: '下降ウィンドウ',
+            windowDownTooltip:
+                '目標速度が下がった後、ファンが速度を維持する秒数。\nファンはこの期間の最も高い目標に従うため、短い低下では減速しません。0 で無効。',
             stepOverrides: 'ステップオーバーライド',
             thresholdHopping: 'しきい値ホッピング',
             thresholdHoppingTooltip:

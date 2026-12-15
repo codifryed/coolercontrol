@@ -8,13 +8,21 @@
 import SvgIcon from '@jamescoyle/vue-icon'
 import { mdiArrowLeft } from '@mdi/js'
 import UiButton from '@/shell/ui/UiButton.vue'
-import { Function, FunctionType } from '@/models/Profile.ts'
+import {
+    applyFunctionTiming,
+    Function,
+    functionTimingMode,
+    FunctionTimingMode,
+    STABILIZATION_WINDOW_DOWN_SECONDS_MAX,
+    STABILIZATION_WINDOW_UP_SECONDS_MAX,
+} from '@/models/Profile.ts'
 import { useI18n } from 'vue-i18n'
 import { DEFAULT_NAME_STRING_LENGTH, useDeviceStore } from '@/stores/DeviceStore.ts'
 import UiSwitch from '@/shell/ui/UiSwitch.vue'
 import { computed, ref, type Ref } from 'vue'
 import UiInput from '@/shell/ui/UiInput.vue'
 import UiNumberInput from '@/shell/ui/UiNumberInput.vue'
+import UiToggleGroup from '@/shell/ui/UiToggleGroup.vue'
 
 interface Props {
     profileName?: string
@@ -51,11 +59,6 @@ const newFunction =
         : props.newFunction
 const currentFunction: Ref<Function> = ref(newFunction)
 
-// All-off hysteresis values (0/0/false) are the Identity type on the wire.
-let startingDelay = currentFunction.value.response_delay ?? 0
-let startingDeviance = currentFunction.value.deviance ?? 0
-let startingOnlyDownward = currentFunction.value.only_downward ?? false
-
 const nameInput: Ref<string> = ref(newFunction.name)
 const nameInvalid = computed(() => {
     return nameInput.value.length < 1 || nameInput.value.length > DEFAULT_NAME_STRING_LENGTH
@@ -66,9 +69,19 @@ const chosenStepDutyMinimum: Ref<number> = ref(currentFunction.value.duty_minimu
 const chosenStepDutyMaximum: Ref<number> = ref(currentFunction.value.duty_maximum)
 const chosenStepSizeMinDecreasing: Ref<number> = ref(currentFunction.value.step_size_min_decreasing)
 const chosenStepSizeMaxDecreasing: Ref<number> = ref(currentFunction.value.step_size_max_decreasing)
-const chosenDelay: Ref<number> = ref(startingDelay)
-const chosenDeviance: Ref<number> = ref(startingDeviance)
-const chosenOnlyDownward: Ref<boolean> = ref(startingOnlyDownward)
+const chosenTimingMode: Ref<FunctionTimingMode> = ref(functionTimingMode(currentFunction.value))
+const chosenWindowUp: Ref<number> = ref(currentFunction.value.stabilization_window_up ?? 0)
+const chosenWindowDown: Ref<number> = ref(currentFunction.value.stabilization_window_down ?? 0)
+const chosenDelay: Ref<number> = ref(currentFunction.value.response_delay ?? 0)
+const chosenDeviance: Ref<number> = ref(currentFunction.value.deviance ?? 0)
+const chosenOnlyDownward: Ref<boolean> = ref(currentFunction.value.only_downward ?? false)
+const timingModeOptions = computed(() => [
+    { label: t('views.functions.timingHysteresis'), value: FunctionTimingMode.Hysteresis },
+    {
+        label: t('views.functions.timingStabilizationWindow'),
+        value: FunctionTimingMode.StabilizationWindow,
+    },
+])
 const chosenThresholdHopping: Ref<boolean> = ref(currentFunction.value.threshold_hopping)
 const chosenBypassMinAtExtremes: Ref<boolean> = ref(currentFunction.value.bypass_min_at_extremes)
 
@@ -92,14 +105,14 @@ const nextStep = async (): Promise<void> => {
         currentFunction.value.duty_maximum = 0
         currentFunction.value.step_size_max_decreasing = 0
     }
-    // Identity is the engine's no-op fast path. The type is a wire encoding,
-    // the UI presents a single Function concept.
-    const hysteresisOff =
-        chosenDelay.value === 0 && chosenDeviance.value === 0 && !chosenOnlyDownward.value
-    currentFunction.value.f_type = hysteresisOff ? FunctionType.Identity : FunctionType.Standard
-    currentFunction.value.response_delay = hysteresisOff ? undefined : chosenDelay.value
-    currentFunction.value.deviance = hysteresisOff ? undefined : chosenDeviance.value
-    currentFunction.value.only_downward = hysteresisOff ? undefined : chosenOnlyDownward.value
+    applyFunctionTiming(currentFunction.value, {
+        mode: chosenTimingMode.value,
+        responseDelay: chosenDelay.value,
+        deviance: chosenDeviance.value,
+        onlyDownward: chosenOnlyDownward.value,
+        windowUp: chosenWindowUp.value,
+        windowDown: chosenWindowDown.value,
+    })
     currentFunction.value.threshold_hopping = chosenThresholdHopping.value
     currentFunction.value.bypass_min_at_extremes = chosenBypassMinAtExtremes.value
 
@@ -333,56 +346,112 @@ const updateSymmetricStepSize = () => {
                                 colspan="2"
                                 class="pt-4 pb-2 px-4 w-48 text-center items-center border-border-one border-t-2"
                             >
-                                {{ t('views.functions.hysteresis') }}
+                                {{ t('views.functions.responseTiming') }}
                             </th>
                         </tr>
-                        <tr v-tooltip.top="t('views.functions.hysteresisThresholdTooltip')">
+                        <tr v-tooltip.top="t('views.functions.timingModeTooltip')">
                             <td
                                 class="py-4 px-4 w-px whitespace-nowrap text-right items-center border-border-one border-r-2 border-t-2"
                             >
-                                {{ t('views.functions.hysteresisThreshold') }}
+                                {{ t('views.functions.timingMode') }}
                             </td>
                             <td
                                 class="py-0 px-2 text-center items-center border-border-one border-l-2 border-t-2"
                             >
-                                <UiNumberInput
-                                    v-model="chosenDeviance"
-                                    :suffix="` ${t('common.tempUnit')}`"
-                                    :step="0.1"
-                                    :min="devianceMin"
-                                    :max="devianceMax"
+                                <UiToggleGroup
+                                    v-model="chosenTimingMode"
+                                    :options="timingModeOptions"
+                                    size="sm"
                                 />
                             </td>
                         </tr>
-                        <tr v-tooltip.top="t('views.functions.hysteresisDelayTooltip')">
-                            <td
-                                class="py-4 px-4 w-px whitespace-nowrap text-right items-center border-border-one border-r-2 border-t"
-                            >
-                                {{ t('views.functions.hysteresisDelay') }}
-                            </td>
-                            <td
-                                class="py-0 px-2 text-center items-center border-border-one border-l-2 border-t"
-                            >
-                                <UiNumberInput
-                                    v-model="chosenDelay"
-                                    :suffix="` ${t('common.secondAbbr')}`"
-                                    :min="delayMin"
-                                    :max="delayMax"
-                                />
-                            </td>
-                        </tr>
-                        <tr v-tooltip.top="t('views.functions.onlyDownwardTooltip')">
-                            <td
-                                class="py-4 px-4 w-px whitespace-nowrap text-right items-center border-border-one border-r-2 border-t"
-                            >
-                                {{ t('views.functions.onlyDownward') }}
-                            </td>
-                            <td
-                                class="py-0 px-2 text-center items-center border-border-one border-l-2 border-t"
-                            >
-                                <UiSwitch v-model="chosenOnlyDownward" />
-                            </td>
-                        </tr>
+                        <template
+                            v-if="chosenTimingMode === FunctionTimingMode.StabilizationWindow"
+                        >
+                            <tr v-tooltip.top="t('views.functions.windowUpTooltip')">
+                                <td
+                                    class="py-4 px-4 w-px whitespace-nowrap text-right items-center border-border-one border-r-2 border-t"
+                                >
+                                    {{ t('views.functions.windowUp') }}
+                                </td>
+                                <td
+                                    class="py-0 px-2 text-center items-center border-border-one border-l-2 border-t"
+                                >
+                                    <UiNumberInput
+                                        v-model="chosenWindowUp"
+                                        :suffix="` ${t('common.secondAbbr')}`"
+                                        :min="0"
+                                        :max="STABILIZATION_WINDOW_UP_SECONDS_MAX"
+                                    />
+                                </td>
+                            </tr>
+                            <tr v-tooltip.top="t('views.functions.windowDownTooltip')">
+                                <td
+                                    class="py-4 px-4 w-px whitespace-nowrap text-right items-center border-border-one border-r-2 border-t"
+                                >
+                                    {{ t('views.functions.windowDown') }}
+                                </td>
+                                <td
+                                    class="py-0 px-2 text-center items-center border-border-one border-l-2 border-t"
+                                >
+                                    <UiNumberInput
+                                        v-model="chosenWindowDown"
+                                        :suffix="` ${t('common.secondAbbr')}`"
+                                        :min="0"
+                                        :max="STABILIZATION_WINDOW_DOWN_SECONDS_MAX"
+                                    />
+                                </td>
+                            </tr>
+                        </template>
+                        <template v-else>
+                            <tr v-tooltip.top="t('views.functions.hysteresisThresholdTooltip')">
+                                <td
+                                    class="py-4 px-4 w-px whitespace-nowrap text-right items-center border-border-one border-r-2 border-t"
+                                >
+                                    {{ t('views.functions.hysteresisThreshold') }}
+                                </td>
+                                <td
+                                    class="py-0 px-2 text-center items-center border-border-one border-l-2 border-t"
+                                >
+                                    <UiNumberInput
+                                        v-model="chosenDeviance"
+                                        :suffix="` ${t('common.tempUnit')}`"
+                                        :step="0.1"
+                                        :min="devianceMin"
+                                        :max="devianceMax"
+                                    />
+                                </td>
+                            </tr>
+                            <tr v-tooltip.top="t('views.functions.hysteresisDelayTooltip')">
+                                <td
+                                    class="py-4 px-4 w-px whitespace-nowrap text-right items-center border-border-one border-r-2 border-t"
+                                >
+                                    {{ t('views.functions.hysteresisDelay') }}
+                                </td>
+                                <td
+                                    class="py-0 px-2 text-center items-center border-border-one border-l-2 border-t"
+                                >
+                                    <UiNumberInput
+                                        v-model="chosenDelay"
+                                        :suffix="` ${t('common.secondAbbr')}`"
+                                        :min="delayMin"
+                                        :max="delayMax"
+                                    />
+                                </td>
+                            </tr>
+                            <tr v-tooltip.top="t('views.functions.onlyDownwardTooltip')">
+                                <td
+                                    class="py-4 px-4 w-px whitespace-nowrap text-right items-center border-border-one border-r-2 border-t"
+                                >
+                                    {{ t('views.functions.onlyDownward') }}
+                                </td>
+                                <td
+                                    class="py-0 px-2 text-center items-center border-border-one border-l-2 border-t"
+                                >
+                                    <UiSwitch v-model="chosenOnlyDownward" />
+                                </td>
+                            </tr>
+                        </template>
                     </tbody>
                 </table>
             </div>

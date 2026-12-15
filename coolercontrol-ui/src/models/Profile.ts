@@ -159,6 +159,12 @@ export class Function {
 
     only_downward?: boolean
 
+    /** Seconds; 0 is off. Exclusive with the hysteresis fields, which must then be off. */
+    stabilization_window_up?: number
+
+    /** Seconds; 0 is off. Exclusive with the hysteresis fields, which must then be off. */
+    stabilization_window_down?: number
+
     /** Bypasses thresholds after 30+ seconds without a speed change, to reach the curve target. */
     threshold_hopping: boolean = true
 
@@ -185,6 +191,65 @@ export class Function {
     static createDefault(): Function {
         return new Function('Identity')
     }
+}
+
+export const STABILIZATION_WINDOW_UP_SECONDS_MAX = 30
+export const STABILIZATION_WINDOW_DOWN_SECONDS_MAX = 300
+
+export enum FunctionTimingMode {
+    Hysteresis = 'hysteresis',
+    StabilizationWindow = 'stabilizationWindow',
+}
+
+export interface FunctionTiming {
+    mode: FunctionTimingMode
+    responseDelay: number
+    deviance: number
+    onlyDownward: boolean
+    windowUp: number
+    windowDown: number
+}
+
+/**
+ * A Function without timing opens on the window side: it is the recommended method, and
+ * hysteresis stays one click away for those who know it.
+ */
+export function functionTimingMode(fun: Function): FunctionTimingMode {
+    const hasHysteresis =
+        (fun.response_delay ?? 0) > 0 || (fun.deviance ?? 0) > 0 || fun.only_downward === true
+    return hasHysteresis ? FunctionTimingMode.Hysteresis : FunctionTimingMode.StabilizationWindow
+}
+
+/**
+ * Writes the timing onto the Function as the daemon expects it. Only the selected mode is kept:
+ * the daemon rejects hysteresis and a window together. All off is Identity, the engine's no-op
+ * fast path; the type is a wire encoding and the UI presents a single Function concept. A window
+ * rides on Standard, whose hysteresis fields the engine requires to be present.
+ */
+export function applyFunctionTiming(fun: Function, timing: FunctionTiming): void {
+    const windowSelected = timing.mode === FunctionTimingMode.StabilizationWindow
+    const windowUp = windowSelected ? timing.windowUp : 0
+    const windowDown = windowSelected ? timing.windowDown : 0
+    const responseDelay = windowSelected ? 0 : timing.responseDelay
+    const deviance = windowSelected ? 0 : timing.deviance
+    const onlyDownward = windowSelected ? false : timing.onlyDownward
+    const windowOn = windowUp > 0 || windowDown > 0
+    const hysteresisOn = responseDelay > 0 || deviance > 0 || onlyDownward
+    if (!windowOn && !hysteresisOn) {
+        fun.f_type = FunctionType.Identity
+        fun.response_delay = undefined
+        fun.deviance = undefined
+        fun.only_downward = undefined
+        fun.stabilization_window_up = undefined
+        fun.stabilization_window_down = undefined
+        return
+    }
+    fun.f_type = FunctionType.Standard
+    fun.response_delay = responseDelay
+    fun.deviance = deviance
+    fun.only_downward = onlyDownward
+    fun.stabilization_window_up = windowUp
+    fun.stabilization_window_down = windowDown
 }
 
 export class FunctionsDTO {
