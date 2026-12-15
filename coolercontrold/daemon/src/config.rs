@@ -21,13 +21,14 @@ use crate::device::{ChannelName, DeviceUID, Duty, Temp, UID};
 use crate::paths;
 use crate::repositories::repository::DeviceLock;
 use crate::setting::{
-    CCChannelSettings, CCDeviceSettings, ChannelExtensions, CoolerControlSettings, CustomSensor,
-    CustomSensorError, CustomSensorKind, CustomSensorMetric, CustomSensorMixFunctionType,
-    CustomSensorType, DeviceExtensions, Function, FunctionKind, FunctionType, FunctionUID,
-    LcdCarouselSettings, LcdModeKind, LcdModeName, LcdSettings, LightingSettings, Offset, Profile,
-    ProfileKind, ProfileMixFunctionType, ProfileType, ProfileUID, Scale, SensorSource, Setting,
-    SettingKind, TempSource, DEFAULT_FUNCTION_UID, DEFAULT_PROFILE_UID,
-    DEVICE_LISTENER_ENABLED_DEFAULT, STARTUP_DELAY_SECONDS_MAX,
+    clamp_poll_rate, CCChannelSettings, CCDeviceSettings, ChannelExtensions, CoolerControlSettings,
+    CustomSensor, CustomSensorError, CustomSensorKind, CustomSensorMetric,
+    CustomSensorMixFunctionType, CustomSensorType, DeviceExtensions, Function, FunctionKind,
+    FunctionType, FunctionUID, LcdCarouselSettings, LcdModeKind, LcdModeName, LcdSettings,
+    LightingSettings, Offset, Profile, ProfileKind, ProfileMixFunctionType, ProfileType,
+    ProfileUID, Scale, SensorSource, Setting, SettingKind, TempSource, DEFAULT_FUNCTION_UID,
+    DEFAULT_PROFILE_UID, DEVICE_LISTENER_ENABLED_DEFAULT, STABILIZATION_WINDOW_DOWN_SECONDS_MAX,
+    STABILIZATION_WINDOW_UP_SECONDS_MAX, STARTUP_DELAY_SECONDS_MAX,
 };
 
 const DEFAULT_CONFIG_FILE_BYTES: &[u8] = include_bytes!("../resources/config-default.toml");
@@ -1386,16 +1387,13 @@ impl Config {
                 .unwrap_or(&Item::Value(Value::Boolean(Formatted::new(true))))
                 .as_bool()
                 .with_context(|| "compress_payload should be a boolean value")?;
-            let poll_rate = (settings
-                .get("poll_rate")
-                .unwrap_or(&Item::Value(Value::Float(Formatted::new(1.0))))
-                .as_float()
-                .with_context(|| "poll_rate should be an float value")?
-                // clamps and rounds to the nearest half-second.
-                .clamp(0.5, 5.0)
-                * 2.)
-                .round()
-                / 2.;
+            let poll_rate = clamp_poll_rate(
+                settings
+                    .get("poll_rate")
+                    .unwrap_or(&Item::Value(Value::Float(Formatted::new(1.0))))
+                    .as_float()
+                    .with_context(|| "poll_rate should be an float value")?,
+            );
             let drivetemp_suspend = settings
                 .get("drivetemp_suspend")
                 .unwrap_or(&Item::Value(Value::Boolean(Formatted::new(false))))
@@ -2330,6 +2328,66 @@ impl Config {
         }
     }
 
+    /// Called once at startup, like `log_converted_function_warnings`. Inspects the raw document
+    /// because parsed Functions already have the conflicting window dropped.
+    pub fn log_stabilization_window_conflicts(&self) {
+        let document = self.document.borrow();
+        let Some(functions_array) = document.get("functions").and_then(Item::as_array_of_tables)
+        else {
+            return;
+        };
+        for function_table in functions_array {
+            if Self::stabilization_window_conflicts(function_table).not() {
+                continue;
+            }
+            let name = function_table
+                .get("name")
+                .and_then(Item::as_str)
+                .unwrap_or("unknown");
+            let uid = function_table
+                .get("uid")
+                .and_then(Item::as_str)
+                .unwrap_or("unknown");
+            warn!(
+                "Function '{name}' ({uid}) sets both hysteresis and a stabilization window. \
+                 The stabilization window is ignored. Turn hysteresis off in the Function to \
+                 use the window."
+            );
+        }
+    }
+
+    fn stabilization_window_conflicts(function_table: &Table) -> bool {
+        let f_type = function_table.get("f_type").and_then(Item::as_str);
+        if f_type != Some(FunctionType::Standard.to_string().as_str()) {
+            return false;
+        }
+        let window_is_set = |key: &str| {
+            function_table
+                .get(key)
+                .and_then(Item::as_integer)
+                .is_some_and(|s| s > 0)
+        };
+        let any_window_set =
+            window_is_set("stabilization_window_up") || window_is_set("stabilization_window_down");
+        if any_window_set.not() {
+            return false;
+        }
+        let hysteresis_only = Function {
+            kind: FunctionKind::Standard {
+                deviance: function_table.get("deviance").and_then(Item::as_float),
+                only_downward: function_table.get("only_downward").and_then(Item::as_bool),
+                response_delay: function_table
+                    .get("response_delay")
+                    .and_then(Item::as_integer)
+                    .and_then(|delay| u8::try_from(delay).ok()),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
+            },
+            ..Default::default()
+        };
+        hysteresis_only.has_hysteresis()
+    }
+
     #[allow(clippy::too_many_lines)]
     fn get_current_functions(&self) -> Result<Vec<Function>> {
         let mut functions = Vec::new();
@@ -2484,9 +2542,15 @@ impl Config {
                         deviance,
                         only_downward,
                         response_delay,
+                        stabilization_window_up: Self::parse_stabilization_window_up(
+                            function_table,
+                        )?,
+                        stabilization_window_down: Self::parse_stabilization_window_down(
+                            function_table,
+                        )?,
                     },
                 };
-                let function = Function {
+                let mut function = Function {
                     uid,
                     name,
                     step_size_min: duty_minimum,
@@ -2497,10 +2561,67 @@ impl Config {
                     bypass_min_at_extremes,
                     kind,
                 };
+                Self::drop_windows_under_hysteresis(&mut function);
                 functions.push(function);
             }
         }
         Ok(functions)
+    }
+
+    fn parse_stabilization_window_up(function_table: &Table) -> Result<u8> {
+        let seconds = Self::parse_stabilization_window(
+            function_table,
+            "stabilization_window_up",
+            u16::from(STABILIZATION_WINDOW_UP_SECONDS_MAX),
+        )?;
+        u8::try_from(seconds).context("stabilization_window_up is clamped to fit a u8")
+    }
+
+    fn parse_stabilization_window_down(function_table: &Table) -> Result<u16> {
+        Self::parse_stabilization_window(
+            function_table,
+            "stabilization_window_down",
+            STABILIZATION_WINDOW_DOWN_SECONDS_MAX,
+        )
+    }
+
+    fn parse_stabilization_window(
+        function_table: &Table,
+        key: &str,
+        seconds_max: u16,
+    ) -> Result<u16> {
+        debug_assert!(seconds_max <= STABILIZATION_WINDOW_DOWN_SECONDS_MAX);
+        let Some(window_value) = function_table.get(key) else {
+            return Ok(0);
+        };
+        let seconds: u16 = window_value
+            .as_integer()
+            .with_context(|| format!("{key} should be an integer"))?
+            .try_into()
+            .ok()
+            .with_context(|| format!("{key} should be an integer between 0 and {seconds_max}"))?;
+        let seconds_clamped = seconds.min(seconds_max);
+        debug_assert!(seconds_clamped <= seconds_max);
+        Ok(seconds_clamped)
+    }
+
+    /// A hand-edited config can set both. Hysteresis wins because a daemon that predates
+    /// stabilization windows reads the same file that way. The API rejects the combination, and
+    /// `log_stabilization_window_conflicts` reports it once at startup.
+    fn drop_windows_under_hysteresis(function: &mut Function) {
+        if function.has_hysteresis().not() {
+            return;
+        }
+        if let FunctionKind::Standard {
+            stabilization_window_up,
+            stabilization_window_down,
+            ..
+        } = &mut function.kind
+        {
+            *stabilization_window_up = 0;
+            *stabilization_window_down = 0;
+        }
+        debug_assert!(function.has_stabilization_window().not());
     }
 
     pub fn set_functions_order(&self, functions_ordered: &[Function]) -> Result<()> {
@@ -2627,6 +2748,8 @@ impl Config {
         let response_delay = function.response_delay();
         let deviance = function.deviance();
         let only_downward = function.only_downward();
+        let stabilization_window_up = function.stabilization_window_up();
+        let stabilization_window_down = function.stabilization_window_down();
         function_table["uid"] = Item::Value(Value::String(Formatted::new(function.uid)));
         function_table["name"] = Item::Value(Value::String(Formatted::new(function.name)));
         function_table["f_type"] = Item::Value(Value::String(Formatted::new(f_type.to_string())));
@@ -2658,6 +2781,20 @@ impl Config {
                 Item::Value(Value::Boolean(Formatted::new(only_downward)));
         } else {
             function_table["only_downward"] = Item::None;
+        }
+        if stabilization_window_up > 0 {
+            function_table["stabilization_window_up"] = Item::Value(Value::Integer(
+                Formatted::new(i64::from(stabilization_window_up)),
+            ));
+        } else {
+            function_table["stabilization_window_up"] = Item::None;
+        }
+        if stabilization_window_down > 0 {
+            function_table["stabilization_window_down"] = Item::Value(Value::Integer(
+                Formatted::new(i64::from(stabilization_window_down)),
+            ));
+        } else {
+            function_table["stabilization_window_down"] = Item::None;
         }
         // The removed EMA type leaves a stale sample_window key in tables converted to
         // Identity; clearing it on every write completes the migration.
@@ -5076,6 +5213,8 @@ offset = 5
                     deviance: Some(3.0),
                     only_downward: Some(true),
                     response_delay: Some(4),
+                    stabilization_window_up: 0,
+                    stabilization_window_down: 0,
                 },
             ))
             .unwrap();
@@ -5089,6 +5228,8 @@ offset = 5
                 deviance: Some(3.0),
                 only_downward: Some(true),
                 response_delay: Some(4),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
             }
         );
     }
@@ -5168,6 +5309,8 @@ sample_window = 10
                     deviance: Some(3.0),
                     only_downward: Some(true),
                     response_delay: Some(4),
+                    stabilization_window_up: 0,
+                    stabilization_window_down: 0,
                 },
                 ..Default::default()
             })
@@ -5194,6 +5337,133 @@ sample_window = 10
         assert!(table.contains_key("deviance").not());
         assert!(table.contains_key("only_downward").not());
         assert!(table.contains_key("response_delay").not());
+    }
+
+    fn standard_kind(response_delay: u8, up: u8, down: u16) -> crate::setting::FunctionKind {
+        crate::setting::FunctionKind::Standard {
+            deviance: Some(0.0),
+            only_downward: Some(false),
+            response_delay: Some(response_delay),
+            stabilization_window_up: up,
+            stabilization_window_down: down,
+        }
+    }
+
+    #[test]
+    fn stabilization_windows_toml_round_trip_and_scrub() {
+        let config = config_from("");
+        let function = |kind| Function {
+            uid: "f1".to_string(),
+            name: "f1".to_string(),
+            kind,
+            ..Default::default()
+        };
+        config
+            .set_function(function(standard_kind(0, 3, 60)))
+            .unwrap();
+        let functions = config.get_current_functions().unwrap();
+        assert_eq!(functions[0].kind, standard_kind(0, 3, 60));
+
+        config
+            .update_function(function(standard_kind(5, 0, 0)))
+            .unwrap();
+        let functions = config.get_current_functions().unwrap();
+        assert_eq!(functions[0].kind, standard_kind(5, 0, 0));
+        let doc = config.document.borrow();
+        let table = doc["functions"]
+            .as_array_of_tables()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        assert!(table.contains_key("stabilization_window_up").not());
+        assert!(table.contains_key("stabilization_window_down").not());
+    }
+
+    #[test]
+    fn a_config_window_beside_hysteresis_is_dropped() {
+        let config = config_from(
+            r#"
+[[functions]]
+uid = "both"
+name = "Both"
+f_type = "Standard"
+duty_minimum = 2
+duty_maximum = 100
+response_delay = 4
+deviance = 2.0
+only_downward = false
+stabilization_window_up = 3
+stabilization_window_down = 60
+
+[[functions]]
+uid = "window"
+name = "Window"
+f_type = "Standard"
+duty_minimum = 2
+duty_maximum = 100
+response_delay = 0
+deviance = 0.0
+only_downward = false
+stabilization_window_down = 60
+"#,
+        );
+
+        let functions = config.get_current_functions().unwrap();
+        assert_eq!(
+            functions[0].kind,
+            crate::setting::FunctionKind::Standard {
+                deviance: Some(2.0),
+                only_downward: Some(false),
+                response_delay: Some(4),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
+            }
+        );
+        assert_eq!(functions[1].kind, standard_kind(0, 0, 60));
+
+        let doc = config.document.borrow();
+        let tables = doc["functions"].as_array_of_tables().unwrap();
+        assert!(Config::stabilization_window_conflicts(
+            tables.get(0).unwrap()
+        ));
+        assert!(Config::stabilization_window_conflicts(tables.get(1).unwrap()).not());
+    }
+
+    #[test]
+    fn config_stabilization_windows_clamp_to_their_maximums() {
+        let config = config_from(
+            r#"
+[[functions]]
+uid = "long"
+name = "Long"
+f_type = "Standard"
+duty_minimum = 2
+duty_maximum = 100
+response_delay = 0
+deviance = 0.0
+only_downward = false
+stabilization_window_up = 200
+stabilization_window_down = 9000
+"#,
+        );
+
+        let functions = config.get_current_functions().unwrap();
+        assert_eq!(functions[0].kind, standard_kind(0, 30, 300));
+    }
+
+    #[test]
+    fn a_negative_config_stabilization_window_fails_the_load() {
+        let config = config_from(
+            r#"
+[[functions]]
+uid = "neg"
+name = "Neg"
+f_type = "Standard"
+stabilization_window_down = -1
+"#,
+        );
+
+        assert!(config.get_current_functions().is_err());
     }
 
     async fn make_test_config() -> (Config, tempfile::TempDir) {
@@ -5574,7 +5844,10 @@ sample_window = 10
     #[cfg(feature = "gated-tests")]
     mod properties {
         use super::*;
-        use crate::setting::{FunctionKind, ProfileKind, ProfileMixFunctionType};
+        use crate::setting::{
+            FunctionKind, ProfileKind, ProfileMixFunctionType,
+            STABILIZATION_WINDOW_DOWN_SECONDS_MAX, STABILIZATION_WINDOW_UP_SECONDS_MAX,
+        };
         use proptest::prelude::*;
 
         /// Any number JSON can carry, plus the everyday temperature range.
@@ -5689,8 +5962,28 @@ sample_window = 10
                             deviance,
                             only_downward,
                             response_delay,
+                            stabilization_window_up: 0,
+                            stabilization_window_down: 0,
                         }
                     }),
+                (
+                    prop::option::of(Just(0.0)),
+                    prop::option::of(Just(false)),
+                    prop::option::of(Just(0_u8)),
+                    0..=STABILIZATION_WINDOW_UP_SECONDS_MAX,
+                    0..=STABILIZATION_WINDOW_DOWN_SECONDS_MAX,
+                )
+                    .prop_map(
+                        |(deviance, only_downward, response_delay, up, down)| {
+                            FunctionKind::Standard {
+                                deviance,
+                                only_downward,
+                                response_delay,
+                                stabilization_window_up: up,
+                                stabilization_window_down: down,
+                            }
+                        }
+                    ),
             ];
             (
                 any_uid(),

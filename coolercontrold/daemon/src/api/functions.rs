@@ -3,7 +3,10 @@
 
 use crate::api::Json;
 use crate::api::{handle_error, AppState, CCError};
-use crate::setting::{Function, FunctionUID};
+use crate::setting::{
+    Function, FunctionUID, STABILIZATION_WINDOW_DOWN_SECONDS_MAX,
+    STABILIZATION_WINDOW_UP_SECONDS_MAX,
+};
 use axum::extract::{Path, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -97,6 +100,22 @@ pub fn validate_function(function: &Function) -> Result<(), CCError> {
             when using a non-fixed step size"
                 .to_string(),
         );
+    } else if function.stabilization_window_up() > STABILIZATION_WINDOW_UP_SECONDS_MAX {
+        invalid_msg = Some(format!(
+            "stabilization_window_up must be at most {STABILIZATION_WINDOW_UP_SECONDS_MAX}"
+        ));
+    } else if function.stabilization_window_down() > STABILIZATION_WINDOW_DOWN_SECONDS_MAX {
+        invalid_msg = Some(format!(
+            "stabilization_window_down must be at most {STABILIZATION_WINDOW_DOWN_SECONDS_MAX}"
+        ));
+    } else if function.has_stabilization_window() {
+        if function.has_hysteresis() {
+            invalid_msg = Some(
+                "stabilization windows cannot be combined with hysteresis: deviance and \
+                response_delay must be 0 and only_downward false"
+                    .to_string(),
+            );
+        }
     }
     if let Some(msg) = invalid_msg {
         Err(CCError::UserError { msg })
@@ -134,6 +153,8 @@ mod tests {
                 deviance: None,
                 only_downward: None,
                 response_delay: None,
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
             },
         }
     }
@@ -271,6 +292,64 @@ mod tests {
         func.step_size_min = 100;
         func.step_size_max = 100;
         assert!(validate_function(&func).is_ok());
+    }
+
+    fn windowed_function(
+        deviance: f64,
+        only_downward: bool,
+        response_delay: u8,
+        stabilization_window_up: u8,
+        stabilization_window_down: u16,
+    ) -> Function {
+        Function {
+            kind: FunctionKind::Standard {
+                deviance: Some(deviance),
+                only_downward: Some(only_downward),
+                response_delay: Some(response_delay),
+                stabilization_window_up,
+                stabilization_window_down,
+            },
+            ..valid_function()
+        }
+    }
+
+    fn user_error_msg(function: &Function) -> String {
+        let Err(CCError::UserError { msg }) = validate_function(function) else {
+            panic!("expected a user error");
+        };
+        msg
+    }
+
+    #[test]
+    fn stabilization_windows_at_their_maximums_are_valid() {
+        let function = windowed_function(0.0, false, 0, 30, 300);
+        assert!(validate_function(&function).is_ok());
+    }
+
+    #[test]
+    fn stabilization_windows_beyond_their_maximums_are_rejected() {
+        let msg = user_error_msg(&windowed_function(0.0, false, 0, 31, 0));
+        assert!(msg.starts_with("stabilization_window_up "), "{msg}");
+        let msg = user_error_msg(&windowed_function(0.0, false, 0, 0, 301));
+        assert!(msg.starts_with("stabilization_window_down "), "{msg}");
+    }
+
+    #[test]
+    fn a_stabilization_window_with_any_hysteresis_is_rejected() {
+        for function in [
+            windowed_function(0.5, false, 0, 3, 0),
+            windowed_function(0.0, true, 0, 0, 60),
+            windowed_function(0.0, false, 1, 3, 60),
+        ] {
+            let msg = user_error_msg(&function);
+            assert!(msg.contains("cannot be combined with hysteresis"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn hysteresis_without_a_window_is_valid() {
+        let function = windowed_function(2.0, true, 5, 0, 0);
+        assert!(validate_function(&function).is_ok());
     }
 
     #[test]

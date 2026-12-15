@@ -1009,7 +1009,6 @@ export default {
             stepSizeMaxDecreasing: 'Máximo Diminuindo',
             stepSizeMaxDecreasingTooltip:
                 'Tamanho de passo máximo quando a velocidade do ventilador está diminuindo.\nLimita a rapidez com que os ventiladores podem desacelerar por atualização.',
-            hysteresis: 'Histerese Avançada',
             hysteresisThreshold: 'Limite',
             hysteresisThresholdTooltip:
                 'Mudança mínima de temperatura (°C) necessária antes de ajustar a velocidade do ventilador.\nAjuda a prevenir flutuações rápidas de velocidade do ventilador devido a pequenas variações de temperatura.',
@@ -1019,6 +1018,18 @@ export default {
             onlyDownward: 'Apenas Descendente',
             onlyDownwardTooltip:
                 'Aplicar configurações de histerese apenas quando a temperatura estiver diminuindo.',
+            responseTiming: 'Tempo de Resposta',
+            timingMode: 'Método',
+            timingModeTooltip:
+                'Como as mudanças de velocidade do ventilador são retidas. A histerese espera mudanças de temperatura. Uma janela de estabilização espera mudanças na velocidade alvo.\nUma Função usa uma das duas.',
+            timingHysteresis: 'Histerese',
+            timingStabilizationWindow: 'Janela de Estabilização',
+            windowUp: 'Janela de Subida',
+            windowUpTooltip:
+                'Segundos que uma velocidade alvo mais alta deve durar antes que os ventiladores acelerem.\nOs ventiladores seguem o alvo mais baixo deste período, então picos mais curtos são ignorados. 0 desativa.',
+            windowDown: 'Janela de Descida',
+            windowDownTooltip:
+                'Segundos que os ventiladores mantêm a velocidade depois que a velocidade alvo cai.\nOs ventiladores seguem o alvo mais alto deste período, então uma queda breve não os desacelera. 0 desativa.',
             stepOverrides: 'Substituições de passo',
             thresholdHopping: 'Salto de Limite',
             thresholdHoppingTooltip:

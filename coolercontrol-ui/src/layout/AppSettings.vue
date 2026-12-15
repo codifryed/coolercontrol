@@ -415,7 +415,7 @@ const debugLoggingDescription = computed((): string => {
     }
 })
 
-// The FULL bounds are the daemon's clamps (STARTUP_DELAY_SECONDS_MAX, poll_rate in config.rs).
+// The FULL bounds are the daemon's clamps (STARTUP_DELAY_SECONDS_MAX, POLL_RATE_SECONDS_MIN/MAX).
 // Below 2 s the hardware is often not ready; above 20 s nobody needs it.
 const STARTUP_DELAY_SAFE = { min: 2, max: 20 }
 const STARTUP_DELAY_FULL = { min: 0, max: 120 }

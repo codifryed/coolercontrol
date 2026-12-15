@@ -256,6 +256,15 @@ impl Default for LcdCarouselSettings {
 /// Generous: some systems need a long wait before their hardware answers.
 pub const STARTUP_DELAY_SECONDS_MAX: u16 = 120;
 
+/// The engine sizes its stabilization window buffer from this floor.
+pub const POLL_RATE_SECONDS_MIN: f64 = 0.5;
+pub const POLL_RATE_SECONDS_MAX: f64 = 5.0;
+
+/// Clamps to the supported range and rounds to the nearest half second.
+pub fn clamp_poll_rate(poll_rate: f64) -> f64 {
+    (poll_rate.clamp(POLL_RATE_SECONDS_MIN, POLL_RATE_SECONDS_MAX) * 2.).round() / 2.
+}
+
 /// Opt-in: each event triggers liquidctl scans, extra load on systems with frequent USB plug
 /// events, for a small benefit.
 pub const DEVICE_LISTENER_ENABLED_DEFAULT: bool = false;
@@ -676,6 +685,38 @@ impl Function {
             FunctionKind::Identity => None,
         }
     }
+
+    pub fn stabilization_window_up(&self) -> u8 {
+        match &self.kind {
+            FunctionKind::Standard {
+                stabilization_window_up,
+                ..
+            } => *stabilization_window_up,
+            FunctionKind::Identity => 0,
+        }
+    }
+
+    pub fn stabilization_window_down(&self) -> u16 {
+        match &self.kind {
+            FunctionKind::Standard {
+                stabilization_window_down,
+                ..
+            } => *stabilization_window_down,
+            FunctionKind::Identity => 0,
+        }
+    }
+
+    pub fn has_stabilization_window(&self) -> bool {
+        self.stabilization_window_up() > 0 || self.stabilization_window_down() > 0
+    }
+
+    /// True when any hysteresis setting would hold the duty back. Hysteresis and stabilization
+    /// windows are exclusive, so a Function may have this or a window, never both.
+    pub fn has_hysteresis(&self) -> bool {
+        self.deviance().is_some_and(|deviance| deviance > 0.0)
+            || self.response_delay().is_some_and(|delay| delay > 0)
+            || self.only_downward().unwrap_or(false)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Display, EnumString, Serialize, Deserialize, JsonSchema)]
@@ -701,8 +742,25 @@ pub enum FunctionKind {
 
         /// The response delay in seconds
         response_delay: Option<u8>,
+
+        /// Seconds a rise in the target duty must persist before the fan follows it: the duty
+        /// never rises above the lowest target seen in this window. `0` disables it. Exclusive
+        /// with `deviance`, `response_delay` and `only_downward`, which must then be off.
+        #[serde(default)]
+        #[schemars(range(max = STABILIZATION_WINDOW_UP_SECONDS_MAX))]
+        stabilization_window_up: u8,
+
+        /// Seconds a drop in the target duty must persist before the fan follows it: the duty
+        /// never drops below the highest target seen in this window. `0` disables it. Exclusive
+        /// with `deviance`, `response_delay` and `only_downward`, which must then be off.
+        #[serde(default)]
+        #[schemars(range(max = STABILIZATION_WINDOW_DOWN_SECONDS_MAX))]
+        stabilization_window_down: u16,
     },
 }
+
+pub const STABILIZATION_WINDOW_UP_SECONDS_MAX: u8 = 30;
+pub const STABILIZATION_WINDOW_DOWN_SECONDS_MAX: u16 = 300;
 
 #[derive(
     Debug,
@@ -1221,6 +1279,14 @@ mod tests {
     use serde_json::{json, Value};
 
     #[test]
+    fn poll_rate_clamps_to_its_range_in_half_seconds() {
+        assert_eq!(clamp_poll_rate(0.1), POLL_RATE_SECONDS_MIN);
+        assert_eq!(clamp_poll_rate(9.0), POLL_RATE_SECONDS_MAX);
+        assert_eq!(clamp_poll_rate(1.2), 1.0);
+        assert_eq!(clamp_poll_rate(1.3), 1.5);
+    }
+
+    #[test]
     fn device_extensions_without_per_thread_freq_deserialize() {
         let mut settings = json!({
             "name": "CPU",
@@ -1627,6 +1693,8 @@ mod tests {
             deviance: Some(2.0),
             only_downward: Some(true),
             response_delay: Some(5),
+            stabilization_window_up: 0,
+            stabilization_window_down: 0,
         });
         let v = serde_json::to_value(&f).unwrap();
         assert_eq!(v["f_type"], json!("Standard"));
@@ -1693,6 +1761,8 @@ mod tests {
                 deviance: Some(2.0),
                 only_downward: Some(false),
                 response_delay: Some(5),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
             }
         );
     }
@@ -1715,10 +1785,81 @@ mod tests {
                 deviance: None,
                 only_downward: None,
                 response_delay: None,
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
             })
             .f_type(),
             FunctionType::Standard
         );
+    }
+
+    fn windowed(up: u8, down: u16) -> Function {
+        function(FunctionKind::Standard {
+            deviance: Some(0.0),
+            only_downward: Some(false),
+            response_delay: Some(0),
+            stabilization_window_up: up,
+            stabilization_window_down: down,
+        })
+    }
+
+    #[test]
+    fn function_stabilization_windows_are_top_level_keys() {
+        let f = windowed(3, 300);
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(v["f_type"], json!("Standard"));
+        assert_eq!(v["stabilization_window_up"], json!(3));
+        assert_eq!(v["stabilization_window_down"], json!(300));
+
+        let parsed: Function = serde_json::from_value(v).unwrap();
+        assert_eq!(parsed.kind, f.kind);
+        assert_eq!(parsed.stabilization_window_up(), 3);
+        assert_eq!(parsed.stabilization_window_down(), 300);
+    }
+
+    #[test]
+    fn function_identity_never_carries_a_window() {
+        let v = serde_json::to_value(function(FunctionKind::Identity)).unwrap();
+        assert!(v.get("stabilization_window_up").is_none());
+        assert!(v.get("stabilization_window_down").is_none());
+
+        let with_window_keys = json!({
+            "uid": "fn-1",
+            "name": "Test",
+            "f_type": "Identity",
+            "duty_minimum": 2,
+            "duty_maximum": 100,
+            "step_size_min_decreasing": 0,
+            "step_size_max_decreasing": 0,
+            "threshold_hopping": true,
+            "stabilization_window_down": 60
+        });
+        let parsed: Function = serde_json::from_value(with_window_keys).unwrap();
+        assert!(matches!(parsed.kind, FunctionKind::Identity));
+        assert!(parsed.has_stabilization_window().not());
+    }
+
+    #[test]
+    fn function_hysteresis_and_window_flags() {
+        assert!(windowed(0, 0).has_stabilization_window().not());
+        assert!(windowed(0, 0).has_hysteresis().not());
+        assert!(windowed(1, 0).has_stabilization_window());
+        assert!(windowed(0, 1).has_stabilization_window());
+        assert!(function(FunctionKind::Identity).has_hysteresis().not());
+        let hysteresis = |deviance, only_downward, response_delay| {
+            function(FunctionKind::Standard {
+                deviance,
+                only_downward,
+                response_delay,
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
+            })
+            .has_hysteresis()
+        };
+        assert!(hysteresis(Some(0.5), Some(false), Some(0)));
+        assert!(hysteresis(Some(0.0), Some(true), Some(0)));
+        assert!(hysteresis(Some(0.0), Some(false), Some(1)));
+        assert!(hysteresis(None, None, None).not());
     }
 
     // Service plugins and older clients emit this shape.

@@ -12,8 +12,10 @@ use crate::device::{ChannelName, DeviceUID, Duty, UID};
 use crate::engine::commanders::{spawn_duty_writes, DutyBuffer};
 use crate::engine::main::DutyWritersByType;
 use crate::engine::processors::functions::{
-    calc_ideal_stack_size, FunctionDutyThresholdPostProcessor, FunctionIdentityPreProcessor,
-    FunctionSafetyLatchProcessor, FunctionStandardPostProcessor, FunctionStandardPreProcessor,
+    calc_ideal_stack_size, calc_stabilization_window_samples, FunctionDutyThresholdPostProcessor,
+    FunctionIdentityPreProcessor, FunctionSafetyLatchProcessor,
+    FunctionStabilizationWindowProcessor, FunctionStandardPostProcessor,
+    FunctionStandardPreProcessor,
 };
 use crate::engine::processors::profiles::GraphProcessor;
 use crate::engine::{
@@ -80,6 +82,7 @@ struct ProcessorCollection {
     fun_identity_pre: FunctionIdentityPreProcessor,
     fun_std_pre: FunctionStandardPreProcessor,
     graph_proc: GraphProcessor,
+    fun_stabilization_window: FunctionStabilizationWindowProcessor,
     fun_duty_thresh_post: FunctionDutyThresholdPostProcessor,
     fun_std_post: FunctionStandardPostProcessor,
 }
@@ -116,11 +119,13 @@ impl GraphProfileCommander {
             processors: {
                 let fun_std_pre = FunctionStandardPreProcessor::new(all_devices.clone());
                 let fun_std_post = fun_std_pre.create_post_processor();
+                let fun_stabilization_window = fun_std_pre.create_stabilization_window_processor();
                 ProcessorCollection {
                     fun_safety_latch: FunctionSafetyLatchProcessor::new(),
                     fun_identity_pre: FunctionIdentityPreProcessor::new(all_devices.clone()),
                     fun_std_pre,
                     graph_proc: GraphProcessor::new(),
+                    fun_stabilization_window,
                     fun_duty_thresh_post: FunctionDutyThresholdPostProcessor::new(),
                     fun_std_post,
                 }
@@ -164,6 +169,12 @@ impl GraphProfileCommander {
             // When applying a profile to an additional device_channel, we re-init the safety
             // latch so that the setting is applied right away.
             self.processors.fun_safety_latch.init_state(&profile.uid);
+            // Any reschedule restarts the windows, so an edit takes effect at once. The windows
+            // are kept per Profile, not per channel, so this also releases a hold on the
+            // Profile's other channels.
+            self.processors
+                .fun_stabilization_window
+                .init_state(&profile.uid);
         } else {
             let mut new_device_channels = HashSet::new();
             new_device_channels.insert(Rc::new(device_channel));
@@ -293,6 +304,7 @@ impl GraphProfileCommander {
         .apply(&self.processors.fun_identity_pre)
         .apply(&self.processors.fun_std_pre)
         .apply(&self.processors.graph_proc)
+        .apply(&self.processors.fun_stabilization_window)
         .apply(&self.processors.fun_duty_thresh_post)
         .apply(&self.processors.fun_std_post)
         .apply(&self.processors.fun_safety_latch)
@@ -398,6 +410,12 @@ impl GraphProfileCommander {
         let normalized_speed_profile = utils::normalize_profile(speed_profile, max_temp, max_duty);
         let poll_rate = self.config.get_settings()?.poll_rate;
         let ideal_stack_size = calc_ideal_stack_size(&function, poll_rate);
+        let stabilization_window_up_samples = calc_stabilization_window_samples(
+            u16::from(function.stabilization_window_up()),
+            poll_rate,
+        );
+        let stabilization_window_down_samples =
+            calc_stabilization_window_samples(function.stabilization_window_down(), poll_rate);
         Ok(NormalizedGraphProfile {
             profile_uid: profile.uid.clone(),
             profile_name: profile.name.clone(),
@@ -406,6 +424,8 @@ impl GraphProfileCommander {
             function,
             poll_rate,
             ideal_stack_size,
+            stabilization_window_up_samples,
+            stabilization_window_down_samples,
         })
     }
 

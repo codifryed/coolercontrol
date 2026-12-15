@@ -6,7 +6,9 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::device::{ChannelName, DeviceUID, Duty, Temp};
-use crate::engine::processors::functions::calc_ideal_stack_size;
+use crate::engine::processors::functions::{
+    calc_ideal_stack_size, calc_stabilization_window_samples,
+};
 use crate::setting::{Function, ProfileUID, TempSource};
 
 mod commanders;
@@ -83,6 +85,9 @@ pub struct NormalizedGraphProfile {
     /// The depth of the Function's hysteresis temp stack, in poll cycles. Derived
     /// here so it is rebuilt with the rest of the Profile on every schedule.
     ideal_stack_size: usize,
+    /// The target duties each stabilization window covers, derived like `ideal_stack_size`.
+    stabilization_window_up_samples: usize,
+    stabilization_window_down_samples: usize,
 }
 
 impl Default for NormalizedGraphProfile {
@@ -98,6 +103,8 @@ impl Default for NormalizedGraphProfile {
             function: Function::default(),
             poll_rate: 1.0,
             ideal_stack_size: calc_ideal_stack_size(&Function::default(), 1.0),
+            stabilization_window_up_samples: calc_stabilization_window_samples(0, 1.0),
+            stabilization_window_down_samples: calc_stabilization_window_samples(0, 1.0),
         }
     }
 }
