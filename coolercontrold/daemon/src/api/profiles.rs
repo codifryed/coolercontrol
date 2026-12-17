@@ -7,6 +7,7 @@ use crate::setting::{Profile, ProfileKind, ProfileType, ProfileUID};
 use axum::extract::{Path, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::ops::Not;
 
 pub async fn get_all(
@@ -79,6 +80,13 @@ pub fn validate_profile(profile: &Profile) -> Result<(), CCError> {
                 msg: "A Mix profile must have at least one member profile".to_string(),
             });
         }
+        if let Some(repeated_uid) = first_repeat(profile.member_profile_uids()) {
+            return Err(CCError::UserError {
+                msg: format!(
+                    "A Mix profile lists the member profile {repeated_uid} more than once"
+                ),
+            });
+        }
         if profile.mix_function_type().is_none() {
             return Err(CCError::UserError {
                 msg: "A Mix profile must have a mix function set".to_string(),
@@ -90,6 +98,15 @@ pub fn validate_profile(profile: &Profile) -> Result<(), CCError> {
         validate_overlay(profile)?;
     }
     Ok(())
+}
+
+/// The engine resolves each listed member once, so a repeat is reported missing when the Mix is
+/// applied.
+fn first_repeat(member_profile_uids: &[ProfileUID]) -> Option<&ProfileUID> {
+    let mut seen = HashSet::with_capacity(member_profile_uids.len());
+    member_profile_uids
+        .iter()
+        .find(|member_uid| seen.insert(*member_uid).not())
 }
 
 fn validate_graph(profile: &Profile) -> Result<(), CCError> {
@@ -313,5 +330,31 @@ mod tests {
         assert!(with_offsets(vec![(0, -101)]).is_err());
         assert!(with_offsets(vec![(50, 101)]).is_err());
         assert!(with_offsets(vec![(101, 0)]).is_err());
+    }
+
+    #[test]
+    fn a_mix_listing_a_member_twice_is_refused() {
+        let mix = |member_profile_uids: &[&str]| Profile {
+            uid: "prof-1".to_string(),
+            name: "Case Airflow (Silent)".to_string(),
+            function_uid: "fn-1".to_string(),
+            kind: ProfileKind::Mix {
+                member_profile_uids: member_profile_uids
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                mix_function_type: Some(crate::setting::ProfileMixFunctionType::Max),
+            },
+        };
+        assert!(validate_profile(&mix(&["prof-2"])).is_ok());
+        assert!(validate_profile(&mix(&["prof-2", "prof-3"])).is_ok());
+        assert!(matches!(
+            validate_profile(&mix(&["prof-2", "prof-2"])),
+            Err(CCError::UserError { .. })
+        ));
+        assert!(matches!(
+            validate_profile(&mix(&["prof-2", "prof-3", "prof-2"])),
+            Err(CCError::UserError { .. })
+        ));
     }
 }

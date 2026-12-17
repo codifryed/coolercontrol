@@ -964,14 +964,18 @@ export default class DaemonClient {
     }
 
     /** The daemon also updates any settings that used it. */
-    async deleteProfile(profileUID: UID): Promise<boolean> {
+    async deleteProfile(profileUID: UID): Promise<undefined | ErrorResponse> {
         try {
             const response = await this.getClient().delete(`/profiles/${profileUID}`)
             this.logDaemonResponse(response, 'Delete Profile')
-            return true
-        } catch (err) {
+            return
+        } catch (err: any) {
             this.logError(err)
-            return false
+            if (err.response) {
+                return plainToInstance(ErrorResponse, err.response.data as object)
+            } else {
+                return new ErrorResponse('Unknown Cause')
+            }
         }
     }
 

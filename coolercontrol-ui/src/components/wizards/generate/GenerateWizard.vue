@@ -391,31 +391,12 @@ const createAndApply = async (): Promise<void> => {
             if (index >= 0) settingsStore.functions.splice(index, 1)
         }
         applyError()
-        // Closed, not left open to retry: the proposal's names and custom-sensor ids
-        // were already rewritten in place, so a second run would build on them.
+        // Closed, not left open to retry: the proposal's function and profile names were
+        // already rewritten in place, so a second run would build on them.
         closeDialog()
     }
     try {
-        // Custom sensor ids are the key, so rename on collision and rewire references.
-        const existingSensorIds = new Set(
-            (await settingsStore.getCustomSensors()).map((sensor) => sensor.id),
-        )
-        const sensorIdRename = new Map<string, string>()
-        for (const sensor of proposal.value.custom_sensors) {
-            const newId = uniqueName(sensor.id, existingSensorIds)
-            existingSensorIds.add(newId)
-            if (newId !== sensor.id) sensorIdRename.set(sensor.id, newId)
-            sensor.id = newId
-        }
-        for (const profile of proposal.value.profiles) {
-            const source = profile.temp_source
-            if (source != null && sensorIdRename.has(source.temp_name)) {
-                profile.temp_source = new ProfileTempSource(
-                    sensorIdRename.get(source.temp_name)!,
-                    source.device_uid,
-                )
-            }
-        }
+        // Profiles reference a sensor by its id, so a taken id fails the apply, never a rename.
         for (const sensor of proposal.value.custom_sensors) {
             // Use the daemon client directly to avoid a success toast per sensor.
             if ((await deviceStore.daemonClient.saveCustomSensor(sensor)) != null) {
