@@ -465,12 +465,11 @@ fn build_case_base(
         return Ok(cpu_member_uid);
     };
     let gpu_member_uid = build_case_member(proposal, context, gpu_temp, preset, "GPU", duty)?;
-    let mix = build_mix_profile(
+    Ok(intern_max_mix(
+        proposal,
         &profile_name("Case Airflow", preset, duty),
-        vec![cpu_member_uid, gpu_member_uid],
-        ProfileMixFunctionType::Max,
-    );
-    Ok(proposal.intern_profile(mix))
+        [cpu_member_uid, gpu_member_uid],
+    ))
 }
 
 fn build_case_member(
@@ -522,22 +521,26 @@ fn bias_offset_profile(bias: Duty) -> Vec<(Duty, Offset)> {
 
 const SLOWED_DUTY_MIN: Duty = 1;
 
-/// Its own function is the default identity: the members already carry their curves and
+/// Identical members intern to one UID, as when one temp is picked for both CPU and GPU. The
+/// engine cannot apply a Mix that lists a profile twice, and the Max of a profile with itself is
+/// that profile, so the member stands in for the Mix.
+///
+/// The Mix's own function is the default identity: the members already carry their curves and
 /// smoothing.
-fn build_mix_profile(
-    name: &str,
-    member_profile_uids: Vec<ProfileUID>,
-    mix_function_type: ProfileMixFunctionType,
-) -> Profile {
-    Profile {
+fn intern_max_mix(proposal: &mut Proposal, name: &str, member_uids: [ProfileUID; 2]) -> ProfileUID {
+    let [first_uid, second_uid] = member_uids;
+    if first_uid == second_uid {
+        return first_uid;
+    }
+    proposal.intern_profile(Profile {
         uid: Uuid::new_v4().to_string(),
         name: name.to_string(),
         function_uid: DEFAULT_FUNCTION_UID.to_string(),
         kind: ProfileKind::Mix {
-            member_profile_uids,
-            mix_function_type: Some(mix_function_type),
+            member_profile_uids: vec![first_uid, second_uid],
+            mix_function_type: Some(ProfileMixFunctionType::Max),
         },
-    }
+    })
 }
 
 /// Its own function is the default identity: the offset is the transform.
@@ -688,12 +691,11 @@ fn build_radiator_mix(
         &profile_name("AIO Radiator GPU", preset, member_duty),
         member_duty,
     )?;
-    let mix = build_mix_profile(
+    Ok(intern_max_mix(
+        proposal,
         &profile_name("AIO Radiator", preset, duty),
-        vec![loop_uid, gpu_uid],
-        ProfileMixFunctionType::Max,
-    );
-    Ok(proposal.intern_profile(mix))
+        [loop_uid, gpu_uid],
+    ))
 }
 
 fn resolve_radiator_source(
@@ -826,12 +828,11 @@ fn build_laptop_mix(
     })?;
     let cpu_member = build_laptop_member(proposal, context, cpu, preset, duty)?;
     let gpu_member = build_laptop_member(proposal, context, gpu, preset, duty)?;
-    let mix = build_mix_profile(
+    Ok(intern_max_mix(
+        proposal,
         &profile_name("Laptop Mix", preset, duty),
-        vec![cpu_member, gpu_member],
-        ProfileMixFunctionType::Max,
-    );
-    Ok(proposal.intern_profile(mix))
+        [cpu_member, gpu_member],
+    ))
 }
 
 fn build_laptop_member(
@@ -2154,6 +2155,33 @@ mod tests {
             .map(|sensor| sensor.sources()[0].device_uid.as_str())
             .collect();
         assert_eq!(devices.len(), 2, "each sensor reads its own device");
+        let mix = response
+            .profiles
+            .iter()
+            .find(|p| p.p_type() == ProfileType::Mix)
+            .expect("has the case mix");
+        let [cpu_member_uid, gpu_member_uid] = mix.member_profile_uids() else {
+            panic!("the case mix has two members");
+        };
+        assert_ne!(cpu_member_uid, gpu_member_uid);
+    }
+
+    #[test]
+    fn one_temp_picked_for_cpu_and_gpu_gives_the_case_fans_its_member() {
+        for preset in [Preset::Silent, Preset::Balanced] {
+            let mut request = case_request(preset, true);
+            request.key_temps.gpu = request.key_temps.cpu.clone();
+            let response = propose(&request, &test_context()).expect("generates");
+            assert_eq!(count_p_type(&response.profiles, &ProfileType::Mix), 0);
+            let intake = find_profile(&response.profiles, assigned_uid(&response, "fan2"));
+            assert_eq!(intake.p_type(), ProfileType::Graph, "{preset}");
+            let exhaust = find_profile(&response.profiles, assigned_uid(&response, "fan3"));
+            assert_eq!(exhaust.p_type(), ProfileType::Overlay, "{preset}");
+            assert_eq!(
+                exhaust.member_profile_uids(),
+                [intake.uid.clone()].as_slice()
+            );
+        }
     }
 
     #[test]
@@ -2570,6 +2598,28 @@ mod tests {
         assert_eq!(count_p_type(&response.profiles, &ProfileType::Mix), 1);
         assert_eq!(count_p_type(&response.profiles, &ProfileType::Graph), 2);
         assert_eq!(response.custom_sensors.len(), 2);
+    }
+
+    #[test]
+    fn laptop_mix_strategy_with_one_temp_for_cpu_and_gpu_assigns_its_member() {
+        let key_temps = KeyTemps {
+            cpu: Some(cpu_temp()),
+            gpu: Some(cpu_temp()),
+            liquid: None,
+            ambient: None,
+        };
+        let response = propose(
+            &laptop_request(
+                Preset::Balanced,
+                Some(LaptopTempStrategy::MixCpuGpu),
+                key_temps,
+            ),
+            &test_context(),
+        )
+        .expect("generates");
+        assert_eq!(count_p_type(&response.profiles, &ProfileType::Mix), 0);
+        let assigned = find_profile(&response.profiles, assigned_uid(&response, "fan1"));
+        assert_eq!(assigned.p_type(), ProfileType::Graph);
     }
 
     #[test]

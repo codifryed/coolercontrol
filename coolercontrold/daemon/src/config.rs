@@ -121,6 +121,9 @@ impl Config {
         if let Err(err) = config.convert_disable_channels().await {
             warn!("Converting the pre-3.0.0 disable_channels key failed: {err}");
         }
+        if let Err(err) = config.drop_repeated_mix_members().await {
+            warn!("Dropping repeated Mix profile members failed: {err}");
+        }
         config.record_ui_file().await;
         Ok(config)
     }
@@ -927,6 +930,79 @@ impl Config {
             })
             .map(|(device_uid, _)| device_uid.to_string())
             .collect()
+    }
+
+    /// Auto-created profiles from 5.0.0 to 5.1.2 could list one member twice. The engine
+    /// resolves each member once, so such a Mix never applied, and keeping the first of each
+    /// member loses no output that worked. Saved at load so the file is fixed without waiting
+    /// for a later save.
+    async fn drop_repeated_mix_members(&self) -> Result<()> {
+        if self.file.is_usable().not() {
+            return Ok(());
+        }
+        let repaired_profiles = self.mixes_with_repeats_dropped()?;
+        if repaired_profiles.is_empty() {
+            return Ok(());
+        }
+        // update_profile writes the first table of a uid, so a hand-edited config holding
+        // duplicate profile uids would have one profile overwritten by another's repair.
+        let profile_uids: Vec<ProfileUID> = self
+            .get_current_profiles()?
+            .into_iter()
+            .map(|profile| profile.uid)
+            .collect();
+        let shared_uid_profile = repaired_profiles.iter().find(|repaired| {
+            profile_uids
+                .iter()
+                .filter(|uid| **uid == repaired.uid)
+                .count()
+                > 1
+        });
+        if let Some(profile) = shared_uid_profile {
+            bail!(
+                "The Mix profile {} ({}) repeats a member, but its uid is shared with another \
+                profile. Give each profile a unique uid.",
+                profile.name,
+                profile.uid
+            );
+        }
+        for profile in &repaired_profiles {
+            self.update_profile(profile.clone())?;
+        }
+        self.save_config_file().await?;
+        for profile in &repaired_profiles {
+            warn!(
+                "The Mix profile {} ({}) listed a member profile more than once, so it could not \
+                be applied. The repeated member was dropped. Edit or recreate the profile if it \
+                should follow other members.",
+                profile.name, profile.uid
+            );
+        }
+        assert!(self.mixes_with_repeats_dropped()?.is_empty());
+        Ok(())
+    }
+
+    fn mixes_with_repeats_dropped(&self) -> Result<Vec<Profile>> {
+        let mut repaired_profiles = self.get_current_profiles()?;
+        repaired_profiles.retain_mut(|profile| {
+            let ProfileKind::Mix {
+                member_profile_uids,
+                ..
+            } = &mut profile.kind
+            else {
+                return false;
+            };
+            let member_count = member_profile_uids.len();
+            let mut kept_uids: Vec<ProfileUID> = Vec::with_capacity(member_count);
+            for member_uid in member_profile_uids.drain(..) {
+                if kept_uids.contains(&member_uid).not() {
+                    kept_uids.push(member_uid);
+                }
+            }
+            *member_profile_uids = kept_uids;
+            member_profile_uids.len() < member_count
+        });
+        Ok(repaired_profiles)
     }
 
     fn get_speed_fixed(setting_table: &Table) -> Result<Option<u8>> {
@@ -4143,6 +4219,145 @@ mod tests {
                 .channel_settings
                 .values()
                 .all(|channel| channel.disabled.not()));
+        });
+    }
+
+    fn config_with_case_mix(member_profile_uids: &str) -> String {
+        format!(
+            "{}\n\
+             [[profiles]]\n\
+             uid = \"graph-a\"\n\
+             name = \"Case CPU (Silent)\"\n\
+             p_type = \"Graph\"\n\
+             function_uid = \"0\"\n\
+             speed_profile = [[20.0, 30], [60.0, 100]]\n\
+             temp_source = {{ temp_name = \"temp1\", device_uid = \"dev-cpu\" }}\n\
+             [[profiles]]\n\
+             uid = \"graph-b\"\n\
+             name = \"Case GPU (Silent)\"\n\
+             p_type = \"Graph\"\n\
+             function_uid = \"0\"\n\
+             speed_profile = [[20.0, 30], [60.0, 100]]\n\
+             temp_source = {{ temp_name = \"temp1\", device_uid = \"dev-gpu\" }}\n\
+             [[profiles]]\n\
+             uid = \"mix\"\n\
+             name = \"Case Airflow (Silent)\"\n\
+             p_type = \"Mix\"\n\
+             function_uid = \"0\"\n\
+             member_profile_uids = {member_profile_uids}\n\
+             mix_function_type = \"Max\"\n",
+            String::from_utf8(super::DEFAULT_CONFIG_FILE_BYTES.to_vec()).unwrap()
+        )
+    }
+
+    async fn mix_members_after_load(path: &std::path::Path) -> Vec<String> {
+        let path_ui = path.with_file_name("config-ui.json");
+        let config = Config::load_at(path.to_path_buf(), path_ui, Rc::default(), None)
+            .await
+            .unwrap();
+        let profiles = config.get_profiles().await.unwrap();
+        let mix = profiles.iter().find(|p| p.uid == "mix").unwrap();
+        mix.member_profile_uids().to_vec()
+    }
+
+    #[test]
+    fn load_drops_a_repeated_mix_member() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("config.toml");
+            std::fs::write(&path, config_with_case_mix("[\"graph-a\", \"graph-a\"]")).unwrap();
+
+            assert_eq!(mix_members_after_load(&path).await, ["graph-a"]);
+
+            let saved = std::fs::read_to_string(&path)
+                .unwrap()
+                .parse::<DocumentMut>()
+                .unwrap();
+            let saved_mix = saved["profiles"]
+                .as_array_of_tables()
+                .unwrap()
+                .iter()
+                .find(|profile| profile["uid"].as_str() == Some("mix"))
+                .unwrap();
+            let saved_members: Vec<&str> = saved_mix["member_profile_uids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|member_uid| member_uid.as_str())
+                .collect();
+            assert_eq!(saved_members, ["graph-a"]);
+            assert_eq!(mix_members_after_load(&path).await, ["graph-a"]);
+        });
+    }
+
+    #[test]
+    fn load_survives_two_repeating_mixes_sharing_a_uid() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("config.toml");
+            let contents = format!(
+                "{}\
+                 [[profiles]]\n\
+                 uid = \"mix\"\n\
+                 name = \"Case Airflow (Loud)\"\n\
+                 p_type = \"Mix\"\n\
+                 function_uid = \"0\"\n\
+                 member_profile_uids = [\"graph-b\", \"graph-b\"]\n\
+                 mix_function_type = \"Max\"\n",
+                config_with_case_mix("[\"graph-a\", \"graph-a\"]")
+            );
+            std::fs::write(&path, &contents).unwrap();
+            let path_ui = tmp.path().join("config-ui.json");
+
+            let config = Config::load_at(path.clone(), path_ui, Rc::default(), None).await;
+
+            assert!(config.is_ok());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        });
+    }
+
+    #[test]
+    fn load_leaves_a_repeating_mix_sharing_a_uid_with_a_graph_untouched() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("config.toml");
+            let contents = format!(
+                "{}\
+                 [[profiles]]\n\
+                 uid = \"graph-a\"\n\
+                 name = \"Case Airflow (Loud)\"\n\
+                 p_type = \"Mix\"\n\
+                 function_uid = \"0\"\n\
+                 member_profile_uids = [\"graph-b\", \"graph-b\"]\n\
+                 mix_function_type = \"Max\"\n",
+                config_with_case_mix("[\"graph-a\", \"graph-b\"]")
+            );
+            std::fs::write(&path, &contents).unwrap();
+            let path_ui = tmp.path().join("config-ui.json");
+
+            let config = Config::load_at(path.clone(), path_ui, Rc::default(), None)
+                .await
+                .unwrap();
+
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+            let repair_error = config.drop_repeated_mix_members().await.unwrap_err();
+            assert!(repair_error
+                .to_string()
+                .contains("Case Airflow (Loud) (graph-a)"));
+        });
+    }
+
+    #[test]
+    fn load_keeps_a_mix_of_distinct_members_untouched() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("config.toml");
+            let contents = config_with_case_mix("[\"graph-a\", \"graph-b\"]");
+            std::fs::write(&path, &contents).unwrap();
+
+            assert_eq!(mix_members_after_load(&path).await, ["graph-a", "graph-b"]);
+
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
         });
     }
 

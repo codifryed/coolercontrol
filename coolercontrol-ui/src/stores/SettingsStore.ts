@@ -827,7 +827,22 @@ export const useSettingsStore = defineStore('settings', () => {
 
     async function deleteProfile(profileUID: UID): Promise<void> {
         console.debug('Deleting Profile')
-        await deviceStore.daemonClient.deleteProfile(profileUID)
+        const response = await deviceStore.daemonClient.deleteProfile(profileUID)
+        if (response != null) {
+            toast.add({
+                severity: 'error',
+                summary: t('common.error'),
+                detail: response.error,
+                life: 4000,
+            })
+            return
+        }
+        toast.add({
+            severity: 'success',
+            summary: t('common.success'),
+            detail: t('views.profiles.profileDeleted'),
+            life: 3000,
+        })
         await loadProfiles() // reload any changes to MixProfiles where this Profile was a member
         await loadModes() // reload Modes in case they contained this deleted Profile and changed
         await loadDaemonDeviceSettings()

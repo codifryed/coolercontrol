@@ -2054,12 +2054,6 @@ const deleteProfile = (): void => {
             const deletedUID = currentProfile.value.uid
             await router.push({ name: 'section-cooling' })
             await settingsStore.deleteProfile(deletedUID)
-            toast.add({
-                severity: 'success',
-                summary: t('common.success'),
-                detail: t('views.profiles.profileDeleted'),
-                life: 3000,
-            })
         },
     })
 }
