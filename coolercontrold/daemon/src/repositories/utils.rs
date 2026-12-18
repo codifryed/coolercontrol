@@ -233,6 +233,7 @@ pub struct DirectCommand {
     binary: String,
     args: Vec<String>,
     timeout: Duration,
+    unblock_termination_signals_in_child: bool,
 }
 
 impl DirectCommand {
@@ -241,7 +242,15 @@ impl DirectCommand {
             binary: binary.to_owned(),
             args: Vec::new(),
             timeout,
+            unblock_termination_signals_in_child: false,
         }
+    }
+
+    /// For a command that starts a process meant to outlive it. See
+    /// [`crate::rt::unblock_termination_signals_in_child`].
+    pub fn unblock_termination_signals_in_child(mut self) -> Self {
+        self.unblock_termination_signals_in_child = true;
+        self
     }
 
     pub fn arg(mut self, arg: impl Into<String>) -> Self {
@@ -264,7 +273,14 @@ impl DirectCommand {
 
     async fn execute(self) -> Result<(i32, String, String)> {
         crate::sidecar::handle()
-            .run(move || run_direct_command(self.binary, self.args, self.timeout))
+            .run(move || {
+                run_direct_command(
+                    self.binary,
+                    self.args,
+                    self.timeout,
+                    self.unblock_termination_signals_in_child,
+                )
+            })
             .await?
     }
 }
@@ -283,12 +299,17 @@ async fn run_direct_command(
     binary: String,
     args: Vec<String>,
     timeout: Duration,
+    unblock_termination_signals_in_child: bool,
 ) -> Result<(i32, String, String)> {
     let mut cmd = Command::new(&binary);
     cmd.args(&args)
         .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if unblock_termination_signals_in_child {
+        // SAFETY: the hook only calls sigprocmask, which is async-signal-safe.
+        unsafe { cmd.pre_exec(crate::rt::unblock_termination_signals_in_child) };
+    }
 
     let mut child = cmd
         .spawn()
@@ -571,6 +592,36 @@ mod command_tests {
             tokio::time::sleep(POLL_INTERVAL).await;
         }
         false
+    }
+
+    /// Calls `run_direct_command` on the test thread: the sidecar thread's mask depends on which
+    /// test first started it.
+    #[test]
+    fn only_an_opted_in_direct_command_drops_the_termination_mask() {
+        use crate::rt::test_support::{
+            blocked_termination_signals, TerminationSignalsBlocked, SIGBLK_COMMAND,
+        };
+        use nix::sys::signal::Signal;
+
+        let _blocked = TerminationSignalsBlocked::on_this_thread();
+        for unblock in [false, true] {
+            let args = SIGBLK_COMMAND.map(str::to_owned).to_vec();
+            let (code, stdout, stderr) = crate::rt::test_runtime(run_direct_command(
+                "grep".to_owned(),
+                args,
+                TIMEOUT_GENEROUS,
+                unblock,
+            ))
+            .unwrap();
+            assert_eq!(code, 0, "{stderr}");
+
+            let blocked = blocked_termination_signals(&stdout);
+            if unblock {
+                assert!(blocked.is_empty(), "{blocked:?}");
+            } else {
+                assert_eq!(blocked, [Signal::SIGINT, Signal::SIGQUIT, Signal::SIGTERM]);
+            }
+        }
     }
 
     #[tokio::test]

@@ -8,7 +8,7 @@ use std::ops::Not;
 use std::time::{Duration, Instant};
 
 use log::info;
-use nix::sys::signal::{SigSet, Signal};
+use nix::sys::signal::{sigprocmask, SigSet, SigmaskHow, Signal};
 use tokio::runtime::{Builder, Runtime};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::task::LocalSet;
@@ -170,7 +170,8 @@ fn termination_signals() -> SigSet {
 }
 
 /// Called on the main thread before the runtime and the tokio sidecar spawn their threads, so
-/// every thread, and every process spawned later, inherits the mask. That buys two things:
+/// every thread, and every process spawned later, inherits the mask unless it opts out with
+/// `unblock_termination_signals_in_child`. That buys two things:
 ///
 /// - A signal arriving before the listeners exist stays pending instead of taking the default
 ///   action and killing the daemon part-way through startup.
@@ -202,6 +203,17 @@ fn unblock_termination_signals() {
     }
 }
 
+/// For a child that outlives the request that started it, such as a plugin service started
+/// through `rc-service`: `supervise-daemon` passes the mask on, so the plugin ignores the
+/// `SIGTERM` that stops it and every stop or restart leaves it running.
+///
+/// Meant for `pre_exec`: it only fills a set on the stack and calls `sigprocmask`, both
+/// async-signal-safe.
+pub fn unblock_termination_signals_in_child() -> std::io::Result<()> {
+    sigprocmask(SigmaskHow::SIG_UNBLOCK, Some(&termination_signals()), None)
+        .map_err(std::io::Error::from)
+}
+
 /// Lifts the startup mask from `block_termination_signals` once the listeners exist, and puts it
 /// back before returning.
 pub async fn shutdown_signal() {
@@ -225,14 +237,80 @@ pub async fn shutdown_signal() {
     block_termination_signals();
 }
 
+#[cfg(all(test, feature = "gated-tests"))]
+pub mod test_support {
+    use super::{block_termination_signals, termination_signals};
+    use nix::sys::signal::{pthread_sigmask, SigSet, SigmaskHow, Signal};
+
+    /// Puts the previous mask back on drop, so the shared test-runner thread is left as found.
+    pub struct TerminationSignalsBlocked(SigSet);
+
+    impl TerminationSignalsBlocked {
+        pub fn on_this_thread() -> Self {
+            let mut original = SigSet::empty();
+            pthread_sigmask(SigmaskHow::SIG_SETMASK, None, Some(&mut original))
+                .expect("read current signal mask");
+            block_termination_signals();
+            Self(original)
+        }
+    }
+
+    impl Drop for TerminationSignalsBlocked {
+        fn drop(&mut self) {
+            pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&self.0), None)
+                .expect("restore original signal mask");
+        }
+    }
+
+    pub const SIGBLK_COMMAND: [&str; 2] = ["SigBlk", "/proc/self/status"];
+
+    /// Reads the output of `grep` run with [`SIGBLK_COMMAND`].
+    pub fn blocked_termination_signals(sigblk_line: &str) -> Vec<Signal> {
+        let hex = sigblk_line.trim().trim_start_matches("SigBlk:").trim();
+        let blocked = u64::from_str_radix(hex, 16).expect("hex mask");
+        termination_signals()
+            .iter()
+            // SigBlk puts signal N at bit N-1.
+            .filter(|&signal| blocked & (1_u64 << (signal as i32 - 1)) != 0)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nix::sys::signal::{pthread_sigmask, raise, SigmaskHow};
+    use nix::sys::signal::{pthread_sigmask, raise};
     use std::future::poll_fn;
     use std::ops::Not;
+    #[cfg(feature = "gated-tests")]
+    use std::os::unix::process::CommandExt;
     use std::pin::pin;
     use std::task::Poll;
+
+    #[cfg(feature = "gated-tests")]
+    fn blocked_in_child(unblock: bool) -> Vec<Signal> {
+        let mut cmd = std::process::Command::new("grep");
+        cmd.args(test_support::SIGBLK_COMMAND);
+        if unblock {
+            // SAFETY: the hook only calls sigprocmask, which is async-signal-safe.
+            unsafe { cmd.pre_exec(unblock_termination_signals_in_child) };
+        }
+        let output = cmd.output().expect("grep runs");
+        let line = String::from_utf8(output.stdout).expect("utf8 status");
+        test_support::blocked_termination_signals(&line)
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_child_can_drop_the_termination_mask() {
+        let blocked = test_support::TerminationSignalsBlocked::on_this_thread();
+        let kept = blocked_in_child(false);
+        let dropped = blocked_in_child(true);
+        drop(blocked);
+
+        assert_eq!(kept, [Signal::SIGINT, Signal::SIGQUIT, Signal::SIGTERM]);
+        assert!(dropped.is_empty(), "{dropped:?}");
+    }
 
     /// Restores the snapshot so the shared test-runner thread is left as found.
     #[test]

@@ -60,6 +60,7 @@ RUN apt update && apt install -y --no-install-recommends \
     libusb-1.0-0 \
     libdrm-amdgpu1 \
     pci.ids \
+    tini \
     openrc \
     kmod && \
     sed -i 's/#rc_sys=""/rc_sys="docker"/' /etc/rc.conf && \
@@ -76,5 +77,7 @@ RUN coolercontrold --version
 EXPOSE 11987
 EXPOSE 11988
 
-ENTRYPOINT ["/entrypoint.sh"]
+# supervise-daemon orphans reparent to PID 1, which has to reap them, or a plugin stop waits
+# on a zombie supervisor. -s keeps reaping when docker --init already runs as PID 1.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/entrypoint.sh"]
 

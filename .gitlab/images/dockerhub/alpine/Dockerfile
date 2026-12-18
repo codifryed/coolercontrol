@@ -37,7 +37,7 @@ ENV CC_DEVICE_EVENTS=OFF
 ENV CC_TLS=OFF
 ENV CC_DATA_DIR=/etc/coolercontrol
 
-RUN apk add --update python3 libusb libgcc libdrm openrc kmod hwdata-pci && \
+RUN apk add --update python3 libusb libgcc libdrm openrc kmod hwdata-pci tini && \
     sed -i 's/#rc_sys=""/rc_sys="docker"/' /etc/rc.conf && \
     sed -i 's/#rc_depend_strict="YES"/rc_depend_strict="NO"/' /etc/rc.conf
 
@@ -51,5 +51,7 @@ RUN coolercontrold --version
 EXPOSE 11987
 EXPOSE 11988
 
-ENTRYPOINT ["/entrypoint.sh"]
+# supervise-daemon orphans reparent to PID 1, which has to reap them, or a plugin stop waits
+# on a zombie supervisor. -s keeps reaping when docker --init already runs as PID 1.
+ENTRYPOINT ["/sbin/tini", "-s", "--", "/entrypoint.sh"]
 
