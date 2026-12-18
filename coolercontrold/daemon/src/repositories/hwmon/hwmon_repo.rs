@@ -470,6 +470,9 @@ pub struct HwmonDriverInfo {
     /// display name afterwards, so whatever depends on the kind of device asks this one.
     #[serde(skip)]
     pub hwmon_name: String,
+    /// One kernel driver serves chips of many hwmon names.
+    #[serde(skip)]
+    pub kernel_driver: Option<String>,
 }
 
 /// Sized to fit a typical hwmon fan-channel set (1-8) without growth.
@@ -822,7 +825,7 @@ impl HwmonRepo {
                 thinkpad_fan_control,
                 driver_info: DriverInfo {
                     drv_type: DriverType::Kernel,
-                    name: devices::get_device_driver_name(&driver.path),
+                    name: driver.kernel_driver.clone(),
                     version: sysinfo::System::kernel_version().ok(),
                     locations: Self::get_driver_locations(&driver.path, identity).await,
                 },
@@ -1047,6 +1050,7 @@ impl HwmonRepo {
                 None => fans::set_pwm_enable_to_default_or_auto(
                     &hwmon_driver.path,
                     channel_info,
+                    fans::pwm_enable_fallback(hwmon_driver.kernel_driver.as_deref(), channel_info),
                     &hwmon_driver.io,
                 )
                 .await
@@ -2431,9 +2435,10 @@ impl Repository for HwmonRepo {
             let io = DeviceIo::isolated_or_inline(&device_name, self.device_io_reply_timeout);
             let mut channels = vec![];
             let apple_driver = apple::detect(&device_name, &path);
+            let kernel_driver = devices::get_device_driver_name(&path);
             let detected_fans = match apple_driver {
                 Some(apple_driver) => apple_driver.init_fans(&path, &io).await,
-                None => fans::init_fans(&path, &device_name, &io).await,
+                None => fans::init_fans(&path, &device_name, kernel_driver.as_deref(), &io).await,
             };
             let fans = detected_fans.unwrap_or_else(|err| {
                 error!("Error initializing Hwmon Fans: {err}");
@@ -2526,6 +2531,7 @@ impl Repository for HwmonRepo {
             let taken_channels = TakenChannels::with_capacity(channels.len());
             let hwmon_driver_info = HwmonDriverInfo {
                 hwmon_name: device_name.clone(),
+                kernel_driver,
                 name: device_name,
                 path,
                 model: hardware.model,
@@ -2699,6 +2705,7 @@ impl Repository for HwmonRepo {
             None => fans::set_pwm_enable_to_default_or_auto(
                 &hwmon_driver.path,
                 channel_info,
+                fans::pwm_enable_fallback(hwmon_driver.kernel_driver.as_deref(), channel_info),
                 &hwmon_driver.io,
             )
             .await
