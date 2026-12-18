@@ -43,6 +43,7 @@ impl OpenRcManager {
     /// Returns `(exit_code, stdout, stderr)`. `Err` only on spawn failure or timeout.
     async fn rc_service(cmd: &str, service_id: &ServiceId) -> Result<(i32, String, String)> {
         DirectCommand::new(RC_SERVICE, RC_SERVICE_TIMEOUT)
+            .unblock_termination_signals_in_child()
             .arg(service_id.to_service_name())
             .arg(cmd)
             .run_with_code()
