@@ -125,7 +125,7 @@ impl GpuAMD {
             let disabled_channels =
                 cc_device_setting.map_or_else(Vec::new, |setting| setting.get_disabled_channels());
             let mut channels = vec![];
-            match fans::init_fans(&path, &device_name, &io).await {
+            match fans::init_fans(&path, &device_name, None, &io).await {
                 Ok(fans) => channels.extend(
                     fans.into_iter()
                         .filter(|fan| disabled_channels.contains(&fan.name).not())
@@ -1053,6 +1053,7 @@ impl GpuAMD {
             fans::set_pwm_enable_to_default_or_auto(
                 &amd_hwmon_info.hwmon.path,
                 channel_info,
+                None,
                 &amd_hwmon_info.hwmon.io,
             )
             .await

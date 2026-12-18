@@ -40,7 +40,23 @@ pub const HWMON_DEVICE_NAME_BLACKLIST: [&str; 1] = [
 // The hardware report names the GPU repository as this list's reason, which is
 // only true while the GPU repository is the only thing in it.
 const _: () = assert!(HWMON_DEVICE_NAME_BLACKLIST.len() == 1);
-const LAPTOP_DEVICE_NAMES: [&str; 3] = ["thinkpad", "asus-nb-wmi", "asus_fan"];
+/// hwmon names of laptop drivers whose `pwm_enable` 2 hands the fan to the EC, each checked
+/// against the driver's source, except `asus-nb-wmi` and `asus_fan`, which mainline does not use.
+///
+/// `dell_smm` reads back manual whenever the fan state is not its auto state, and some BIOSes
+/// drive the fan without ever reporting that state, so the value found at startup is not usable.
+const LAPTOP_DEVICE_NAMES: [&str; 10] = [
+    "thinkpad",
+    "asus",
+    "asus-nb-wmi",
+    "asus_fan",
+    "dell_smm",
+    "hp",
+    "acer",
+    "gpdfan",
+    "oxp_ec",
+    "cros_ec",
+];
 pub const DEVICE_NAME_THINK_PAD: &str = "thinkpad";
 pub const DEVICE_NAME_APPLE_SMC: &str = "applesmc";
 /// The hwmon name. `macsmc-hwmon`, with a hyphen, is only the platform driver's name.
@@ -155,7 +171,7 @@ pub async fn get_device_name(base_path: &Path, reader: &IdentityReader) -> Resul
 }
 
 /// The EC must regain control on these laptops, or they can overheat once the daemon stops.
-pub fn device_needs_pwm_fallback(device_name: &str) -> bool {
+pub fn device_always_restores_auto(device_name: &str) -> bool {
     LAPTOP_DEVICE_NAMES.contains(&device_name)
 }
 

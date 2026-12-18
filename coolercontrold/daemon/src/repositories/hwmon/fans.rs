@@ -25,6 +25,26 @@ const PATTERN_FAN_INPUT_FILE_NUMBER: &str = r"^fan(?P<number>\d+)_input$";
 pub const PWM_ENABLE_MANUAL_VALUE: u8 = 1;
 pub const PWM_ENABLE_AUTO_VALUE: u8 = 2;
 pub const PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE: u8 = 5;
+/// Kernel drivers, not hwmon names, which differ per chip. Each has the driver's firmware mode
+/// and the one to try if the driver refuses it. The kernel cannot list them, and writing to find
+/// out is not safe: a driver can accept 2 and mean a curve nothing has set, as `nzxt-kraken3`
+/// does.
+///
+/// `nct6775` refuses `SmartFan` IV when the trip points are inconsistent; its auto value is
+/// Thermal Cruise.
+const BOARD_FIRMWARE_MODES: [(&str, u8, Option<u8>); 3] = [
+    (
+        "nct6775",
+        PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE,
+        Some(PWM_ENABLE_AUTO_VALUE),
+    ),
+    (
+        "nct6775-i2c",
+        PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE,
+        Some(PWM_ENABLE_AUTO_VALUE),
+    ),
+    ("it87", PWM_ENABLE_AUTO_VALUE, None),
+];
 /// Fan channels one batched pass can decide for. Channel numbers are `u8` and unique per device.
 const FAN_CHANNELS_MAX: usize = u8::MAX as usize + 1;
 const _: () = assert!(FAN_CHANNELS_MAX * 2 <= READ_BATCH_MAX);
@@ -38,6 +58,7 @@ macro_rules! format_pwm_enable { ($($arg:tt)*) => {{ format!("pwm{}_enable", $($
 pub async fn init_fans(
     base_path: &Path,
     device_name: &str,
+    kernel_driver: Option<&str>,
     io: &DeviceIo,
 ) -> Result<Vec<HwmonChannelInfo>> {
     let dir_entries = cc_fs::read_dir(base_path)?;
@@ -48,7 +69,7 @@ pub async fn init_fans(
         detect_pwm(base_path, file_name, &mut fan_caps, io).await?;
         detect_rpm(base_path, file_name, &mut fan_caps, io).await?;
     }
-    let mut fans = caps_to_hwmon_fans(base_path, device_name, fan_caps, io).await?;
+    let mut fans = caps_to_hwmon_fans(base_path, device_name, kernel_driver, fan_caps, io).await?;
     fans.sort_by_key(|c| c.number);
     auto_curve::init_auto_curve_fans(base_path, &mut fans, device_name, io).await?;
     trace!(
@@ -245,13 +266,15 @@ pub async fn detect_rpm(
 async fn caps_to_hwmon_fans(
     base_path: &Path,
     device_name: &str,
+    kernel_driver: Option<&str>,
     fan_caps: HashMap<u8, HwmonChannelCapabilities>,
     io: &DeviceIo,
 ) -> Result<Vec<HwmonChannelInfo>> {
     let mut fans = vec![];
     for (channel_number, mut fan_cap) in fan_caps {
         let pwm_enable_at_init = current_pwm_enable(io, base_path, channel_number, None).await;
-        let pwm_enable_default = adjusted_pwm_default(pwm_enable_at_init, device_name);
+        let pwm_enable_default =
+            restored_pwm_enable(pwm_enable_at_init, device_name, kernel_driver);
         let channel_name = get_fan_channel_name(channel_number);
         let label = get_fan_channel_label(base_path, &channel_number, io).await;
         // The raw driver label, so neither sensors.conf nor a user label can lift the rpm guard.
@@ -842,20 +865,45 @@ fn determine_pwm_writable(base_path: &Path, channel_number: u8) -> bool {
     pwm_writable
 }
 
-/// The `pwm_enable` found at startup is what Unmanaged and shutdown restore. It is usually the
-/// BIOS's auto mode, but not always, and not every driver has one, so auto cannot be applied
-/// indiscriminately.
+fn board_firmware_modes(driver_name: &str) -> Option<(u8, Option<u8>)> {
+    BOARD_FIRMWARE_MODES
+        .iter()
+        .find(|(name, _, _)| *name == driver_name)
+        .map(|(_, mode, fallback)| (*mode, *fallback))
+}
+
+/// Only a firmware mode has a fallback, whether it was found at startup or stands in for manual.
+pub fn pwm_enable_fallback(
+    kernel_driver: Option<&str>,
+    channel_info: &HwmonChannelInfo,
+) -> Option<u8> {
+    let (mode, fallback) = kernel_driver.and_then(board_firmware_modes)?;
+    (channel_info.pwm_enable_default == Some(mode))
+        .then_some(fallback)
+        .flatten()
+}
+
+/// The value found at startup is usually the BIOS's auto mode, but not always, and not every
+/// driver has one, so auto cannot be applied indiscriminately.
 ///
-/// Laptop drivers always restore auto: the EC must regain control or the laptop can overheat
-/// once the daemon stops.
-fn adjusted_pwm_default(current_pwm_enable: Option<u8>, device_name: &str) -> Option<u8> {
-    current_pwm_enable.map(|original_value| {
-        if devices::device_needs_pwm_fallback(device_name) {
-            2
-        } else {
-            original_value
-        }
-    })
+/// A board driver found in manual restores its firmware mode: manual at startup is a leftover,
+/// of a killed daemon for one, and nothing drives the fan once it is restored.
+fn restored_pwm_enable(
+    pwm_enable_at_startup: Option<u8>,
+    device_name: &str,
+    driver_name: Option<&str>,
+) -> Option<u8> {
+    let at_startup = pwm_enable_at_startup?;
+    if devices::device_always_restores_auto(device_name) {
+        return Some(PWM_ENABLE_AUTO_VALUE);
+    }
+    if at_startup != PWM_ENABLE_MANUAL_VALUE {
+        return Some(at_startup);
+    }
+    match driver_name.and_then(board_firmware_modes) {
+        Some((mode, _)) => Some(mode),
+        None => Some(at_startup),
+    }
 }
 
 pub async fn get_fan_channel_label(
@@ -890,6 +938,7 @@ pub fn get_fan_channel_name(channel_number: u8) -> String {
 pub async fn set_pwm_enable_to_default_or_auto(
     base_path: &Path,
     channel_info: &HwmonChannelInfo,
+    fallback: Option<u8>,
     io: &DeviceIo,
 ) -> Result<()> {
     let Some(default_value) = channel_info.pwm_enable_default else {
@@ -902,7 +951,10 @@ pub async fn set_pwm_enable_to_default_or_auto(
         .await
         .and_then(check_parsing_8)?;
     if current_pwm_enable < PWM_ENABLE_AUTO_VALUE && current_pwm_enable != default_value {
-        write_pwm_enable(&path_pwm_enable, default_value, io).await?;
+        write_with_refusal_fallback(default_value, fallback, async |value| {
+            write_pwm_enable(&path_pwm_enable, value, io).await
+        })
+        .await?;
     }
     debug!(
         "Reset Hwmon value at {}/pwm{}_enable to default/auto value",
@@ -910,6 +962,32 @@ pub async fn set_pwm_enable_to_default_or_auto(
         channel_info.number
     );
     Ok(())
+}
+
+/// `nct6775` refuses a mode with `EINVAL` alone. Its other errnos come from the register write,
+/// after it has stored the mode, and a write that got no answer can still land: a fallback
+/// behind either would override a mode the driver never refused.
+async fn write_with_refusal_fallback(
+    default_value: u8,
+    fallback: Option<u8>,
+    mut write: impl AsyncFnMut(u8) -> Result<()>,
+) -> Result<()> {
+    let Err(refused) = write(default_value).await else {
+        return Ok(());
+    };
+    let Some(fallback) = fallback else {
+        return Err(refused);
+    };
+    let is_refusal = refused
+        .downcast_ref::<Error>()
+        .is_some_and(|io_err| io_err.raw_os_error() == Some(nix::libc::EINVAL));
+    if is_refusal.not() {
+        return Err(refused);
+    }
+    write(fallback).await.map_err(|err| {
+        let message = format!("{err}; tried after: {refused}");
+        err.context(message)
+    })
 }
 
 /// Always writes, unlike `set_pwm_enable_if_not_already`: firmware curves need the enable
@@ -971,12 +1049,14 @@ async fn write_pwm_enable(
             );
         })
         .map_err(|err| {
-            anyhow!(
+            let message = format!(
                 "Unable to set pwm_enable for {} to {pwm_enable_value}. \
                     Most likely because of a limitation set by the driver or a BIOS setting; \
                     Error: {err}",
                 path_pwm_enable.display()
-            )
+            );
+            // The errno stays in the chain: the restore falls back only on a driver's refusal.
+            err.context(message)
         })
 }
 
@@ -1046,7 +1126,8 @@ mod tests {
             let test_base_path = Path::new("/tmp/does_not_exist").to_path_buf();
             let device_name = "Test Driver".to_string();
 
-            let fans_result = init_fans(&test_base_path, &device_name, &DeviceIo::default()).await;
+            let fans_result =
+                init_fans(&test_base_path, &device_name, None, &DeviceIo::default()).await;
 
             assert!(fans_result.is_err());
             assert!(fans_result
@@ -1069,7 +1150,8 @@ mod tests {
                 .unwrap();
             let device_name = "Test Driver".to_string();
 
-            let fans_result = init_fans(test_base_path, &device_name, &DeviceIo::default()).await;
+            let fans_result =
+                init_fans(test_base_path, &device_name, None, &DeviceIo::default()).await;
 
             assert!(fans_result.is_ok());
             let fans = fans_result.unwrap();
@@ -1094,7 +1176,8 @@ mod tests {
                 .unwrap();
             let device_name = "Test Driver".to_string();
 
-            let fans_result = init_fans(test_base_path, &device_name, &DeviceIo::default()).await;
+            let fans_result =
+                init_fans(test_base_path, &device_name, None, &DeviceIo::default()).await;
 
             assert!(fans_result.is_ok());
             let fans = fans_result.unwrap();
@@ -1130,7 +1213,7 @@ mod tests {
                     .unwrap();
             }
 
-            let fans = init_fans(dir, "Test Driver", &DeviceIo::default())
+            let fans = init_fans(dir, "Test Driver", None, &DeviceIo::default())
                 .await
                 .unwrap();
             let unread = unread_fan_inputs(dir, &fans);
@@ -1173,7 +1256,8 @@ mod tests {
                 .unwrap();
             let device_name = "Test Driver".to_string();
 
-            let fans_result = init_fans(test_base_path, &device_name, &DeviceIo::default()).await;
+            let fans_result =
+                init_fans(test_base_path, &device_name, None, &DeviceIo::default()).await;
 
             assert!(fans_result.is_ok());
             let fans = fans_result.unwrap();
@@ -1213,6 +1297,7 @@ mod tests {
             let result = set_pwm_enable_to_default_or_auto(
                 test_base_path,
                 &channel_info,
+                None,
                 &DeviceIo::default(),
             )
             .await;
@@ -1248,6 +1333,7 @@ mod tests {
             let result = set_pwm_enable_to_default_or_auto(
                 test_base_path,
                 &channel_info,
+                None,
                 &DeviceIo::default(),
             )
             .await;
@@ -1286,6 +1372,7 @@ mod tests {
             let result = set_pwm_enable_to_default_or_auto(
                 test_base_path,
                 &channel_info,
+                None,
                 &DeviceIo::default(),
             )
             .await;
@@ -1997,7 +2084,7 @@ mod tests {
                 .await
                 .unwrap();
 
-            let fans = init_fans(base, "leakshield", &DeviceIo::default()).await;
+            let fans = init_fans(base, "leakshield", None, &DeviceIo::default()).await;
 
             let fans = fans.unwrap();
             assert_eq!(fans.len(), 2);
@@ -2279,5 +2366,214 @@ mod tests {
                 readings[2].1
             );
         });
+    }
+
+    async fn write_with_fallback_recorded(
+        answer: impl Fn(u8) -> Result<()>,
+    ) -> (Result<()>, Vec<u8>) {
+        let mut written = Vec::new();
+        let result = write_with_refusal_fallback(
+            PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE,
+            Some(PWM_ENABLE_AUTO_VALUE),
+            async |value| {
+                written.push(value);
+                answer(value)
+            },
+        )
+        .await;
+        (result, written)
+    }
+
+    fn refusal(value: u8) -> anyhow::Error {
+        anyhow::Error::new(Error::from_raw_os_error(nix::libc::EINVAL))
+            .context(format!("refused {value}"))
+    }
+
+    #[test]
+    fn a_refused_firmware_mode_is_followed_by_the_fallback() {
+        cc_fs::test_runtime(async {
+            let (result, written) = write_with_fallback_recorded(|value| {
+                if value == PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE {
+                    return Err(refusal(value));
+                }
+                Ok(())
+            })
+            .await;
+
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(
+                written,
+                [PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE, PWM_ENABLE_AUTO_VALUE]
+            );
+        });
+    }
+
+    #[test]
+    fn an_accepted_firmware_mode_is_the_only_write() {
+        cc_fs::test_runtime(async {
+            let (result, written) = write_with_fallback_recorded(|_| Ok(())).await;
+
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(written, [PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE]);
+        });
+    }
+
+    #[test]
+    fn a_write_that_was_not_refused_is_not_followed_by_the_fallback() {
+        cc_fs::test_runtime(async {
+            let failures: [fn() -> anyhow::Error; 5] = [
+                || Error::new(ErrorKind::TimedOut, "no answer").into(),
+                || Error::from_raw_os_error(nix::libc::ENOENT).into(),
+                || Error::from_raw_os_error(nix::libc::EBUSY).into(),
+                || Error::from_raw_os_error(nix::libc::EIO).into(),
+                || Error::from_raw_os_error(nix::libc::ENXIO).into(),
+            ];
+            for failure in failures {
+                let (result, written) = write_with_fallback_recorded(|_| Err(failure())).await;
+
+                assert!(result.is_err());
+                assert_eq!(written, [PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE]);
+            }
+        });
+    }
+
+    #[test]
+    fn a_refused_fallback_reports_both_refusals() {
+        cc_fs::test_runtime(async {
+            let (result, written) = write_with_fallback_recorded(|value| Err(refusal(value))).await;
+
+            let message = result.unwrap_err().to_string();
+            assert_eq!(
+                written,
+                [PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE, PWM_ENABLE_AUTO_VALUE]
+            );
+            assert!(message.contains("refused 5"), "{message}");
+            assert!(message.contains("refused 2"), "{message}");
+        });
+    }
+
+    #[test]
+    fn a_refusal_without_a_fallback_is_returned() {
+        cc_fs::test_runtime(async {
+            let mut written = Vec::new();
+            let result = write_with_refusal_fallback(PWM_ENABLE_AUTO_VALUE, None, async |value| {
+                written.push(value);
+                Err(refusal(value))
+            })
+            .await;
+
+            assert!(result.is_err());
+            assert_eq!(written, [PWM_ENABLE_AUTO_VALUE]);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_failed_pwm_enable_write_keeps_its_errno() {
+        cc_fs::test_runtime(async {
+            let ctx = setup();
+            let refusing = ctx.test_base_path.join("pwm1_enable");
+            std::fs::create_dir(&refusing).unwrap();
+            let io = DeviceIo::default();
+
+            let refused = write_pwm_enable(&refusing, 5, &io).await.unwrap_err();
+
+            let errno = refused
+                .downcast_ref::<Error>()
+                .and_then(Error::raw_os_error);
+            assert_eq!(errno, Some(nix::libc::EISDIR), "{refused:#}");
+            assert!(refused.to_string().contains("Unable to set pwm_enable"));
+        });
+    }
+
+    #[test]
+    fn a_laptop_fan_is_handed_back_to_auto_whatever_it_started_in() {
+        for name in [
+            "dell_smm",
+            "thinkpad",
+            "asus",
+            "asus-nb-wmi",
+            "asus_fan",
+            "hp",
+            "acer",
+            "gpdfan",
+            "oxp_ec",
+            "cros_ec",
+        ] {
+            for at_startup in [0, 1, 2] {
+                assert_eq!(
+                    restored_pwm_enable(Some(at_startup), name, None),
+                    Some(PWM_ENABLE_AUTO_VALUE),
+                    "{name} started at {at_startup}"
+                );
+            }
+        }
+    }
+
+    fn fan_restoring(pwm_enable_default: Option<u8>) -> HwmonChannelInfo {
+        HwmonChannelInfo {
+            pwm_enable_default,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_board_fan_found_in_manual_restores_its_firmware_mode() {
+        for driver in ["nct6775", "nct6775-i2c"] {
+            let restored = restored_pwm_enable(Some(1), "nct6798", Some(driver));
+
+            assert_eq!(restored, Some(5), "{driver}");
+            assert_eq!(
+                pwm_enable_fallback(Some(driver), &fan_restoring(restored)),
+                Some(2),
+                "{driver}"
+            );
+        }
+        let restored = restored_pwm_enable(Some(1), "it8689", Some("it87"));
+
+        assert_eq!(restored, Some(2));
+        assert_eq!(
+            pwm_enable_fallback(Some("it87"), &fan_restoring(restored)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_board_fan_not_found_in_manual_keeps_its_startup_mode() {
+        for at_startup in [0, 2, 3, 4, 5] {
+            assert_eq!(
+                restored_pwm_enable(Some(at_startup), "nct6798", Some("nct6775")),
+                Some(at_startup)
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_firmware_mode_has_a_fallback() {
+        let nct = Some("nct6775");
+        assert_eq!(pwm_enable_fallback(nct, &fan_restoring(Some(5))), Some(2));
+        for restored in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
+            assert_eq!(pwm_enable_fallback(nct, &fan_restoring(restored)), None);
+        }
+        assert_eq!(pwm_enable_fallback(None, &fan_restoring(Some(5))), None);
+        assert_eq!(
+            pwm_enable_fallback(Some("nzxt-kraken3"), &fan_restoring(Some(5))),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unlisted_driver_keeps_the_pwm_enable_found_at_startup() {
+        assert_eq!(
+            restored_pwm_enable(Some(1), "z53", Some("nzxt-kraken3")),
+            Some(1)
+        );
+        assert_eq!(restored_pwm_enable(Some(1), "nzxtsmart2", None), Some(1));
+    }
+
+    #[test]
+    fn a_fan_without_pwm_enable_restores_nothing() {
+        assert_eq!(restored_pwm_enable(None, "dell_smm", None), None);
+        assert_eq!(restored_pwm_enable(None, "nct6798", Some("nct6775")), None);
     }
 }

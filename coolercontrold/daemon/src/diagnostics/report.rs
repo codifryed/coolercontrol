@@ -818,9 +818,10 @@ async fn collect_retained(
 /// Through `io`, a device worker: inline, a stalled driver would hold the main thread, and with it
 /// every tick, until it answered.
 async fn read_fans(path: &Path, name: &str, io: &DeviceIo) -> Vec<HwmonChannelInfo> {
+    let kernel_driver = devices::get_device_driver_name(path);
     let fans = match apple::detect(name, path) {
         Some(apple_driver) => apple_driver.init_fans(path, io).await,
-        None => fans::init_fans(path, name, io).await,
+        None => fans::init_fans(path, name, kernel_driver.as_deref(), io).await,
     };
     // Quiet on an error: the daemon logged it when it started.
     fans.unwrap_or_default()
