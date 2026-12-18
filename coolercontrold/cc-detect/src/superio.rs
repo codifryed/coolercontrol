@@ -90,8 +90,8 @@ pub fn detect_superio(port_io: &mut dyn PortIo, db: &ChipDatabase) -> Vec<Detect
         // Single consolidated log per address for any unrecognized device ID.
         if let Some(id) = unknown_id {
             info!(
-                "Unrecognized Super-I/O chip at 0x{addr_reg:02X} id:0x{id:04X} \
-                 - please report for database inclusion"
+                "Unrecognized Super-I/O chip at 0x{addr_reg:02X} id:0x{id:04X}, \
+                 no known driver to load"
             );
         }
     }
