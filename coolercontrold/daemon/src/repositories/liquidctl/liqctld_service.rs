@@ -7,11 +7,10 @@ use log::{debug, info, log, warn};
 use nix::sys::signal::{kill, Signal};
 use nix::unistd::Pid;
 use std::collections::HashMap;
-use std::ops::Not;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 use tokio::task::JoinHandle;
@@ -24,6 +23,10 @@ use tokio_util::sync::CancellationToken;
 const MAX_RETRIES: u32 = 3;
 const SHUTDOWN_TIMEOUT_SECS: u64 = 10;
 const RESTART_PAUSE: Duration = Duration::from_secs(2);
+/// A service that ran this long before exiting gets its restart budget back, so only one that keeps
+/// failing soon after it starts, such as one with a broken Python setup, is given up on. Crashes and
+/// hang kills days apart must not add up to a liqctld that stays down.
+const HEALTHY_RUN: Duration = Duration::from_secs(60);
 
 /// 0 when no child is running. Recorded so shutdown and the sidecar force-exit backstop can SIGKILL
 /// the process group: `std::process::exit` runs no destructors, so the child's `kill_on_drop` would
@@ -37,8 +40,33 @@ static LIQCTLD_PID: AtomicI32 = AtomicI32::new(0);
 pub fn force_kill_liqctld() {
     let pid = LIQCTLD_PID.swap(0, Ordering::AcqRel);
     if pid > 0 {
-        let _ = kill(Pid::from_raw(-pid), Signal::SIGKILL);
+        let _ = kill_process_group(pid);
     }
+}
+
+#[must_use]
+pub fn liqctld_pid() -> Option<i32> {
+    let pid = LIQCTLD_PID.load(Ordering::Acquire);
+    (pid > 0).then_some(pid)
+}
+
+/// Kills liqctld only while `pid` is still the running child, so a caller that read it before a
+/// slow check never kills the replacement the supervisor started meanwhile. Returns whether the
+/// signal was sent. The supervisor sees the child exit as a crash and restarts it.
+pub fn kill_liqctld_if_current(pid: i32) -> bool {
+    debug_assert!(pid > 0);
+    if LIQCTLD_PID
+        .compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    kill_process_group(pid)
+}
+
+fn kill_process_group(pid: i32) -> bool {
+    debug_assert!(pid > 0);
+    kill(Pid::from_raw(-pid), Signal::SIGKILL).is_ok()
 }
 
 const PY_VERIFY: &[u8] = include_bytes!(concat!(
@@ -64,7 +92,15 @@ pub async fn run(
 ) -> Result<()> {
     debug!("Starting...");
     let start = || run_python(PY_SERVICE, run_token.clone());
-    supervise(start, RESTART_PAUSE, &run_token, &stop_token, &restarts).await
+    supervise(
+        start,
+        RESTART_PAUSE,
+        HEALTHY_RUN,
+        &run_token,
+        &stop_token,
+        &restarts,
+    )
+    .await
 }
 
 /// Each restart is counted before the new service starts. A fresh service has lost what the
@@ -72,6 +108,7 @@ pub async fn run(
 async fn supervise<F, Fut>(
     mut start: F,
     pause: Duration,
+    healthy_run: Duration,
     run_token: &CancellationToken,
     stop_token: &CancellationToken,
     restarts: &AtomicU32,
@@ -81,17 +118,28 @@ where
     Fut: Future<Output = Result<()>>,
 {
     let mut tries = 0;
-    let mut result = start().await;
-    while run_token.is_cancelled().not() && stop_token.is_cancelled().not() && tries < MAX_RETRIES {
+    loop {
+        let started = Instant::now();
+        let result = start().await;
+        if started.elapsed() >= healthy_run {
+            tries = 0;
+        }
+        if run_token.is_cancelled() {
+            return result;
+        }
+        if stop_token.is_cancelled() {
+            return result;
+        }
+        if tries >= MAX_RETRIES {
+            debug_assert!(tries <= MAX_RETRIES);
+            return result;
+        }
         warn!("liqctld exited prematurely! Restarting...");
         debug!("liqctld run result: {result:?}");
         sleep(pause).await;
         restarts.fetch_add(1, Ordering::AcqRel);
-        result = start().await;
         tries += 1;
     }
-    debug_assert!(tries <= MAX_RETRIES);
-    result
 }
 
 #[allow(unused_assignments)]
@@ -263,10 +311,13 @@ mod tests {
     use crate::cc_fs::sidecar_fs;
     use serial_test::serial;
     use std::cell::RefCell;
+    use std::ops::Not;
     #[cfg(feature = "gated-tests")]
     use std::os::unix::process::CommandExt;
     #[cfg(feature = "gated-tests")]
     use std::process::Command as StdCommand;
+
+    const NEVER_HEALTHY: Duration = Duration::MAX;
 
     #[test]
     fn each_in_place_restart_is_counted_before_its_start() {
@@ -280,11 +331,53 @@ mod tests {
                 async { anyhow::Ok(()) }
             };
             let (run_token, stop_token) = (CancellationToken::new(), CancellationToken::new());
-            supervise(start, Duration::ZERO, &run_token, &stop_token, &restarts)
-                .await
-                .expect("the last start succeeds");
+            supervise(
+                start,
+                Duration::ZERO,
+                NEVER_HEALTHY,
+                &run_token,
+                &stop_token,
+                &restarts,
+            )
+            .await
+            .expect("the last start succeeds");
             assert_eq!(*counts_at_start.borrow(), [0, 1, 2, 3]);
             assert_eq!(restarts.load(Ordering::Acquire), MAX_RETRIES);
+        });
+    }
+
+    #[cfg(feature = "gated-tests")]
+    #[test]
+    fn a_service_that_ran_healthy_gets_its_restart_budget_back() {
+        const HEALTHY: Duration = Duration::from_millis(20);
+        const HEALTHY_RUNS: usize = 5;
+        sidecar_fs::test_runtime(async {
+            let restarts = AtomicU32::new(0);
+            let mut starts = 0;
+            let start = || {
+                starts += 1;
+                let healthy = starts <= HEALTHY_RUNS;
+                async move {
+                    if healthy {
+                        sleep(HEALTHY * 2).await;
+                    }
+                    Err(anyhow!("exited"))
+                }
+            };
+            let (run_token, stop_token) = (CancellationToken::new(), CancellationToken::new());
+            supervise(
+                start,
+                Duration::ZERO,
+                HEALTHY,
+                &run_token,
+                &stop_token,
+                &restarts,
+            )
+            .await
+            .expect_err("the last start fails");
+            // The restart after the last healthy run is the first of the crash loop's budget.
+            assert_eq!(starts, HEALTHY_RUNS + MAX_RETRIES as usize);
+            assert_eq!(restarts.load(Ordering::Acquire) as usize, starts - 1);
         });
     }
 
@@ -301,9 +394,16 @@ mod tests {
                 async { anyhow::Ok(()) }
             };
             let run_token = CancellationToken::new();
-            supervise(start, Duration::ZERO, &run_token, &stop_token, &restarts)
-                .await
-                .expect("the only start succeeds");
+            supervise(
+                start,
+                Duration::ZERO,
+                NEVER_HEALTHY,
+                &run_token,
+                &stop_token,
+                &restarts,
+            )
+            .await
+            .expect("the only start succeeds");
             assert_eq!(starts, 1);
             assert_eq!(restarts.load(Ordering::Acquire), 0);
         });
@@ -344,5 +444,38 @@ mod tests {
             "child must have been killed, not exited cleanly"
         );
         force_kill_liqctld();
+    }
+
+    #[test]
+    #[serial]
+    fn a_kill_for_a_replaced_child_is_not_sent() {
+        let (checked_pid, current_pid) = (i32::MAX - 1, i32::MAX);
+        LIQCTLD_PID.store(current_pid, Ordering::Release);
+
+        let killed = kill_liqctld_if_current(checked_pid);
+
+        assert!(killed.not());
+        assert_eq!(LIQCTLD_PID.load(Ordering::Acquire), current_pid);
+        LIQCTLD_PID.store(0, Ordering::Release);
+    }
+
+    #[test]
+    #[serial]
+    #[cfg(feature = "gated-tests")]
+    fn a_kill_for_the_current_child_terminates_it_and_clears_pid() {
+        let mut child = StdCommand::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .expect("spawn sleep child");
+        let pid = i32::try_from(child.id()).expect("PID fits in i32");
+        LIQCTLD_PID.store(pid, Ordering::Release);
+
+        let killed = kill_liqctld_if_current(pid);
+
+        assert!(killed);
+        assert_eq!(liqctld_pid(), None);
+        let status = child.wait().expect("reap the killed child");
+        assert!(status.success().not());
     }
 }

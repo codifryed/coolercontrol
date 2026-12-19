@@ -28,7 +28,7 @@ use crate::device::TimeStats;
 use crate::repositories::hwmon::device_io::DeviceHealth;
 use crate::repositories::hwmon::device_io::{HealthState, QUEUE_DEPTH};
 use crate::repositories::liquidctl::liqctld_http::{
-    Endpoint, LiqctldHttp, Method, LIQCTLD_RESPONSE_TIMEOUT,
+    Endpoint, HttpError, LiqctldHttp, Method, LIQCTLD_RESPONSE_TIMEOUT,
 };
 use crate::repositories::liquidctl::liqctld_schema::{
     parse_status_into, ColorRequest, ControlModeRequest, DeviceResponse, DevicesResponse,
@@ -673,6 +673,19 @@ fn control_call<T: DeserializeOwned>(
     Ok(serde_json::from_slice(reply_body)?)
 }
 
+/// True when liqctld did not answer in time, whether the caller's budget or the socket timeout ran
+/// out first. Any other error means liqctld answered, or was not listening at all.
+#[must_use]
+pub fn is_unanswered(err: &anyhow::Error) -> bool {
+    if let Some(io_err) = err.downcast_ref::<Error>() {
+        return io_err.kind() == ErrorKind::TimedOut;
+    }
+    matches!(
+        err.downcast_ref::<HttpError>(),
+        Some(HttpError::TimedOut(_))
+    )
+}
+
 fn timed_out(device_name: &str, what: &str, budget: Duration) -> anyhow::Error {
     Error::new(
         ErrorKind::TimedOut,
@@ -698,6 +711,35 @@ fn worker_gone(device_name: &str) -> anyhow::Error {
         format!("liqctld worker for liquidctl device {device_name} is gone"),
     )
     .into()
+}
+
+#[cfg(test)]
+mod unanswered_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_timeout_counts_as_unanswered() {
+        let socket_timeout = HttpError::TimedOut(Duration::from_secs(15));
+        let device_error = HttpError::Status {
+            status: 502,
+            body: "Device communication error".to_owned(),
+        };
+        let not_listening = HttpError::Connect {
+            tries: 1,
+            source: Error::from(ErrorKind::ConnectionRefused),
+        };
+
+        assert!(is_unanswered(&timed_out(
+            "Test Cooler",
+            "status",
+            Duration::from_secs(8)
+        )));
+        assert!(is_unanswered(&socket_timeout.into()));
+        assert!(is_unanswered(&device_error.into()).not());
+        assert!(is_unanswered(&not_listening.into()).not());
+        assert!(is_unanswered(&unreachable("Test Cooler", "status")).not());
+        assert!(is_unanswered(&worker_gone("Test Cooler")).not());
+    }
 }
 
 #[cfg(all(test, feature = "gated-tests"))]

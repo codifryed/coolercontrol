@@ -27,7 +27,7 @@ use crate::repositories::hwmon::devices;
 use crate::repositories::liquidctl::base_driver::BaseDriver;
 use crate::repositories::liquidctl::device_mapper::DeviceMapper;
 use crate::repositories::liquidctl::liqctld_http::{Endpoint, LIQCTLD_CONNECTION_TRIES};
-use crate::repositories::liquidctl::liqctld_io::{LiqctldControl, LiqctldIo};
+use crate::repositories::liquidctl::liqctld_io::{is_unanswered, LiqctldControl, LiqctldIo};
 use crate::repositories::liquidctl::liqctld_schema::{
     ColorRequest, DeviceResponse, DevicesResponse, LCStatus, StatusResponse,
 };
@@ -64,6 +64,9 @@ const LIQCTLD_QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// keeping total shutdown well under systemd's `TimeoutStopSec`.
 const LIQCTLD_GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_secs(4);
 const LIQCTLD_REAP_TIMEOUT: Duration = Duration::from_secs(1);
+/// liqctld answers a handshake from a thread of its own at once, even while a device call is stuck,
+/// so this only has to cover a loaded host.
+const LIQCTLD_HANG_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Total initialization attempts, the first plus its retries. Kept low: a failure escalates to
 /// reconnecting the device, which reopens it. Retrying a dead handle only delays that.
 const LIQCTLD_INIT_ATTEMPTS_MAX: usize = 2;
@@ -229,6 +232,12 @@ pub struct LiquidctlRepo {
     overrides: Rc<OverridesController>,
     /// Serves the liqctld calls that belong to no device.
     liqctld_control: LiqctldControl,
+    /// Apart from `liqctld_control` so the hang check never queues behind a control call, and with
+    /// one connect try so a liqctld that is not listening, starting or gone, is never taken for one
+    /// that hangs.
+    liqctld_probe: LiqctldControl,
+    /// At most one hang check runs at a time. Status reads from overlapping ticks time out together.
+    hang_check_active: Cell<bool>,
     /// One worker per device, by liqctld id, so this thread does no socket IO.
     liqctld_devices: HashMap<TypeIndex, LiqctldIo>,
     /// Set true when the supervisor task is spawned, false when it exits. The sidecar `JoinHandle`
@@ -411,10 +420,20 @@ impl LiquidctlRepo {
             let err_msg = Self::service_exit_message(&running, done_rx, &err).await;
             return Err(InitError::Connection { msg: err_msg }.into());
         }
+        let probe_endpoint = Endpoint {
+            io_timeout: LIQCTLD_HANG_CHECK_TIMEOUT,
+            ..Endpoint::liqctld(1)
+        };
+        let liqctld_probe =
+            LiqctldControl::spawn(probe_endpoint).map_err(|err| InitError::Connection {
+                msg: err.to_string(),
+            })?;
         Ok(LiquidctlRepo {
             config,
             overrides,
             liqctld_control,
+            liqctld_probe,
+            hang_check_active: Cell::new(false),
             liqctld_devices: HashMap::new(),
             liqctld_service_running: running,
             liqctld_service_done: RefCell::new(Some(done_rx)),
@@ -1836,6 +1855,142 @@ impl LiquidctlRepo {
         })
     }
 
+    /// Returns true when any device's read went unanswered, the one failure that can mean
+    /// liqctld itself is stuck rather than a device.
+    async fn read_statuses(&self) -> bool {
+        let status_unanswered = Cell::new(false);
+        let overrides = &self.overrides;
+        join_all(self.devices.iter().map(|(uid, device_lock)| {
+            let device_id = device_lock.borrow().type_index;
+            // Formatting the name allocates, so it waits for a line that logs it.
+            let device_name = || overrides.log_device_name(uid, &device_lock.borrow().name);
+            let delay = self.device_delay(uid);
+            let status_unanswered = &status_unanswered;
+            async move {
+                let (status, elapsed) = self.call_status(&device_id, delay).await;
+                // A failed poll counts too: a timeout is the cost this device had this tick.
+                device_lock.borrow().poll_time.record_some(elapsed);
+                match status {
+                    Ok(status) => self.store_status(device_id, status, device_name),
+                    Err(err) => {
+                        if is_unanswered(&err) {
+                            status_unanswered.set(true);
+                        }
+                        self.log_status_failure(device_id, &err, device_name);
+                    }
+                }
+            }
+        }))
+        .await;
+        status_unanswered.get()
+    }
+
+    async fn read_statuses_then_check_liqctld(
+        &self,
+        liqctld_pid: impl FnOnce() -> Option<i32>,
+        kill: impl FnOnce(i32) -> bool,
+    ) {
+        let start_update = Instant::now();
+        let status_unanswered = self.read_statuses().await;
+        trace!(
+            "STATUS PRELOAD Time taken for all LIQUIDCTL devices: {:?}",
+            start_update.elapsed()
+        );
+        if status_unanswered {
+            self.restart_liqctld_if_stuck(liqctld_pid(), kill).await;
+        }
+    }
+
+    fn log_status_failure(
+        &self,
+        device_id: TypeIndex,
+        err: &anyhow::Error,
+        device_name: impl Fn() -> String,
+    ) {
+        let mut fsd_map = self.failsafe_statuses.borrow_mut();
+        let Some(fsd) = fsd_map.get_mut(&device_id) else {
+            // No failsafe data means no latch to gate on.
+            error!("Error getting status from device #{device_id}: {err}");
+            return;
+        };
+        match fsd.record_failure_log_action() {
+            FailureLogAction::PerPollError => {
+                error!("Error getting status from device #{device_id}: {err}");
+            }
+            FailureLogAction::FailsafeLatch => {
+                error!(
+                    "Significant issue retrieving status for liquidctl device: {}. Setting \
+                     failsafe values. Suppressing further status errors until recovery.",
+                    device_name()
+                );
+            }
+            FailureLogAction::Silent => {}
+        }
+    }
+
+    /// An unanswered status read is either one wedged device or the whole service. liqctld serves
+    /// every request on a thread of its own, so only a stuck service leaves a handshake unanswered
+    /// too. A stuck service never exits by itself, so it is killed: the supervisor restarts it as
+    /// it would a crashed one, and the restart catch-up rebinds the devices.
+    ///
+    /// `liqctld_pid` is read before the handshake, so only the child that failed it is killed.
+    async fn restart_liqctld_if_stuck(
+        &self,
+        liqctld_pid: Option<i32>,
+        kill: impl FnOnce(i32) -> bool,
+    ) {
+        let Some(pid) = liqctld_pid else {
+            return;
+        };
+        debug_assert!(pid > 0);
+        if self.hang_check_active.get() {
+            return;
+        }
+        self.hang_check_active.set(true);
+        let handshake = self.liqctld_probe.handshake().await;
+        debug_assert!(self.hang_check_active.get());
+        // liqctld keeps a thread per open connection, and checks are rare.
+        self.liqctld_probe.disconnect();
+        self.hang_check_active.set(false);
+        let Err(err) = handshake else {
+            debug!(
+                "coolercontrol-liqctld answered a handshake, so only a device is not answering."
+            );
+            return;
+        };
+        if is_unanswered(&err).not() {
+            debug!("coolercontrol-liqctld hang check found no hang: {err}");
+            return;
+        }
+        // Checked after the handshake, with no await before the kill, as the service may have been
+        // stopped on purpose meanwhile. The repository is then already stopping or replacing it,
+        // and the supervisor restarts nothing.
+        if self.liqctld_stopping_or_restarting() {
+            return;
+        }
+        if kill(pid) {
+            warn!(
+                "coolercontrol-liqctld stopped answering, not even a handshake within \
+                 {LIQCTLD_HANG_CHECK_TIMEOUT:?}. Killed it so that it is restarted."
+            );
+        }
+    }
+
+    /// Stopped on purpose for shutdown, a recovery restart or an on-demand scan, or a restart is
+    /// being caught up with.
+    fn liqctld_stopping_or_restarting(&self) -> bool {
+        if self.run_token.is_cancelled() {
+            return true;
+        }
+        if self.liqctld_stop_token.borrow().is_cancelled() {
+            return true;
+        }
+        if self.restart_in_progress.get() {
+            return true;
+        }
+        self.catch_up_active.get()
+    }
+
     /// Bounded and best-effort, so a wedged Python service cannot stall the daemon past systemd's
     /// `TimeoutStopSec`. The process group gets `SIGKILL` as a fallback so the child is never left
     /// for systemd to reap.
@@ -2022,54 +2177,11 @@ impl Repository for LiquidctlRepo {
             trace!("Skipping liquidctl status preload while the service is restarting.");
             return;
         }
-        let start_update = Instant::now();
-        let overrides = &self.overrides;
-        join_all(self.devices.iter().map(|(uid, device_lock)| {
-            let device_id = device_lock.borrow().type_index;
-            // Formatting the name allocates, so it waits for a line that logs it.
-            let device_name = || overrides.log_device_name(uid, &device_lock.borrow().name);
-            let delay = self.device_delay(uid);
-            let self = &self;
-            async move {
-                let (status, elapsed) = self.call_status(&device_id, delay).await;
-                // A failed poll counts too: a timeout is the cost this device had this tick.
-                device_lock.borrow().poll_time.record_some(elapsed);
-                match status {
-                    Ok(status) => self.store_status(device_id, status, device_name),
-                    Err(err) => {
-                        let mut fsd_map = self.failsafe_statuses.borrow_mut();
-                        let Some(fsd) = fsd_map.get_mut(&device_id) else {
-                            // No failsafe data means no latch to gate on.
-                            error!("Error getting status from device #{device_id}: {err}");
-                            return;
-                        };
-                        match fsd.record_failure_log_action() {
-                            FailureLogAction::PerPollError => {
-                                error!(
-                                    "Error getting status from device \
-                                     #{device_id}: {err}"
-                                );
-                            }
-                            FailureLogAction::FailsafeLatch => {
-                                error!(
-                                    "Significant issue retrieving status for \
-                                     liquidctl device: {}. \
-                                     Setting failsafe values. Suppressing further \
-                                     status errors until recovery.",
-                                    device_name()
-                                );
-                            }
-                            FailureLogAction::Silent => {}
-                        }
-                    }
-                }
-            }
-        }))
+        self.read_statuses_then_check_liqctld(
+            liqctld_service::liqctld_pid,
+            liqctld_service::kill_liqctld_if_current,
+        )
         .await;
-        trace!(
-            "STATUS PRELOAD Time taken for all LIQUIDCTL devices: {:?}",
-            start_update.elapsed()
-        );
     }
 
     fn update_statuses(&self, timestamp: DateTime<Local>) -> Result<()> {
@@ -2705,6 +2817,8 @@ mod tests {
             config: Rc::new(Config::init_default_config().unwrap()),
             overrides: Rc::new(OverridesController::empty()),
             liqctld_control: LiqctldControl::spawn(Endpoint::liqctld(1)).unwrap(),
+            liqctld_probe: LiqctldControl::spawn(Endpoint::liqctld(1)).unwrap(),
+            hang_check_active: Cell::new(false),
             liqctld_devices: HashMap::new(),
             liqctld_service_running: Arc::default(),
             liqctld_service_done: RefCell::new(None),
@@ -4221,6 +4335,180 @@ mod tests {
             device_info.channels["pump"].kind,
             ChannelKind::InfoOnly
         ));
+    }
+
+    #[cfg(feature = "gated-tests")]
+    mod hang_check {
+        use super::*;
+        use crate::repositories::liquidctl::liqctld_fake::{
+            socket_in, test_endpoint, Action, Event, FakeLiqctld,
+        };
+        use futures_util::future::join;
+
+        const PID: i32 = 4242;
+        const CHECK_TIMEOUT: Duration = Duration::from_millis(100);
+
+        fn repo_with_probe(
+            probe_endpoint: Endpoint,
+            run_token: CancellationToken,
+        ) -> LiquidctlRepo {
+            let mut repo = repo_without_service(run_token);
+            repo.liqctld_probe = LiqctldControl::spawn(probe_endpoint).unwrap();
+            repo
+        }
+
+        fn add_device_behind(repo: &mut LiquidctlRepo, server: &FakeLiqctld) {
+            let io = LiqctldIo::spawn(
+                1,
+                test_name(),
+                server.endpoint(Duration::from_secs(1)),
+                Duration::from_millis(50),
+            )
+            .unwrap();
+            add_device(repo, 1, io);
+        }
+
+        async fn check(repo: &LiquidctlRepo, kills: &RefCell<Vec<i32>>) {
+            repo.restart_liqctld_if_stuck(Some(PID), |pid| {
+                kills.borrow_mut().push(pid);
+                true
+            })
+            .await;
+        }
+
+        fn handshakes() -> Vec<Event> {
+            vec![Event::request("GET /handshake HTTP/1.1", "")]
+        }
+
+        #[test]
+        fn a_status_timeout_with_an_unanswered_handshake_kills_liqctld_once() {
+            crate::rt::test_runtime(async {
+                let device = FakeLiqctld::start(|_| Action::Hold);
+                let probe = FakeLiqctld::start(|_| Action::Hold);
+                let mut repo =
+                    repo_with_probe(probe.endpoint(CHECK_TIMEOUT), CancellationToken::new());
+                add_device_behind(&mut repo, &device);
+                let kills = RefCell::new(Vec::new());
+
+                assert!(
+                    repo.read_statuses().await,
+                    "the held status read is unanswered"
+                );
+                check(&repo, &kills).await;
+
+                assert_eq!(*kills.borrow(), [PID]);
+                assert_eq!(probe.requests(), handshakes());
+            });
+        }
+
+        #[test]
+        fn an_unanswered_status_read_runs_the_hang_check() {
+            crate::rt::test_runtime(async {
+                let device = FakeLiqctld::start(|_| Action::Hold);
+                let probe = FakeLiqctld::start(|_| Action::Hold);
+                let mut repo =
+                    repo_with_probe(probe.endpoint(CHECK_TIMEOUT), CancellationToken::new());
+                add_device_behind(&mut repo, &device);
+                let kills = RefCell::new(Vec::new());
+
+                repo.read_statuses_then_check_liqctld(
+                    || Some(PID),
+                    |pid| {
+                        kills.borrow_mut().push(pid);
+                        true
+                    },
+                )
+                .await;
+
+                assert_eq!(*kills.borrow(), [PID]);
+                assert_eq!(probe.requests(), handshakes());
+            });
+        }
+
+        /// liqctld answers a handshake from its own thread, so one wedged device leaves the
+        /// service alone.
+        #[test]
+        fn a_status_timeout_with_an_answered_handshake_kills_nothing() {
+            crate::rt::test_runtime(async {
+                let device = FakeLiqctld::start(|_| Action::Hold);
+                let probe = FakeLiqctld::start(|_| Action::Reply);
+                let mut repo =
+                    repo_with_probe(probe.endpoint(CHECK_TIMEOUT), CancellationToken::new());
+                add_device_behind(&mut repo, &device);
+                let kills = RefCell::new(Vec::new());
+
+                assert!(repo.read_statuses().await);
+                check(&repo, &kills).await;
+
+                assert!(kills.borrow().is_empty());
+                assert_eq!(probe.requests(), handshakes());
+            });
+        }
+
+        #[test]
+        fn a_device_error_reply_runs_no_hang_check() {
+            crate::rt::test_runtime(async {
+                let device = FakeLiqctld::start(|_| Action::Fail);
+                let mut repo = repo_without_service(CancellationToken::new());
+                add_device_behind(&mut repo, &device);
+
+                let status_unanswered = repo.read_statuses().await;
+
+                assert!(status_unanswered.not());
+                assert_eq!(device.requests().len(), 1, "liqctld answered the read");
+            });
+        }
+
+        /// Reads from overlapping ticks time out together, and each must not add a handshake.
+        #[test]
+        fn no_second_hang_check_starts_while_one_runs() {
+            crate::rt::test_runtime(async {
+                let probe = FakeLiqctld::start(|_| Action::Hold);
+                let repo = repo_with_probe(probe.endpoint(CHECK_TIMEOUT), CancellationToken::new());
+                let kills = RefCell::new(Vec::new());
+
+                join(check(&repo, &kills), check(&repo, &kills)).await;
+
+                assert_eq!(*kills.borrow(), [PID]);
+                assert_eq!(probe.requests(), handshakes());
+            });
+        }
+
+        /// A liqctld that is starting up is not listening yet, and killing it would restart it
+        /// again and again.
+        #[test]
+        fn a_liqctld_that_is_not_listening_is_not_killed() {
+            crate::rt::test_runtime(async {
+                let dir = tempfile::tempdir().unwrap();
+                let endpoint = test_endpoint(socket_in(dir.path()), 1, CHECK_TIMEOUT);
+                let repo = repo_with_probe(endpoint, CancellationToken::new());
+                let kills = RefCell::new(Vec::new());
+
+                check(&repo, &kills).await;
+
+                assert!(kills.borrow().is_empty());
+            });
+        }
+
+        /// The supervisor restarts nothing once shutdown began, and the stop is the daemon's own.
+        #[test]
+        fn a_stuck_liqctld_is_not_killed_once_shutdown_began() {
+            crate::rt::test_runtime(async {
+                let probe = FakeLiqctld::start(|_| Action::Hold);
+                let run_token = CancellationToken::new();
+                let repo = repo_with_probe(probe.endpoint(CHECK_TIMEOUT), run_token.clone());
+                let kills = RefCell::new(Vec::new());
+                let shut_down = async {
+                    sleep(Duration::from_millis(20)).await;
+                    run_token.cancel();
+                };
+
+                join(check(&repo, &kills), shut_down).await;
+
+                assert!(kills.borrow().is_empty());
+                assert_eq!(probe.requests(), handshakes(), "shutdown began mid-check");
+            });
+        }
     }
 }
 
