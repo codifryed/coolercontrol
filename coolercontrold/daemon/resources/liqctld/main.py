@@ -80,7 +80,10 @@ WEDGE_THRESHOLD_SECS: float = DEVICE_TIMEOUT_SECS * 2
 # Past this the read fails instead, so the daemon sees a missing status and its failsafe can latch.
 # Generous against the ~1-2s refresh interval of a device that is merely slow.
 STALE_STATUS_BUDGET_SECS: float = 10.0
-MAX_CONNECT_LIQUIDCTL_RETRIES: int = 5
+# Every other device the daemon controls waits on this service's startup, and the daemon gives it
+# about 10s to listen. So a failed connect gets one retry, and then the service starts without the
+# devices that failed again. In #608 a wedged Asetek 690LC failed every connect within 1s.
+CONNECT_RETRY_PAUSE_SECS: float = 1.0
 # Hard cap from the first shutdown signal to os._exit(). Best-effort device reset (which can include
 # an in-flight LCD write of 2+ seconds) runs within this window, then the process exits
 # unconditionally so a device wedged in an uninterruptible USB read can never stall systemd past its
@@ -1309,15 +1312,22 @@ class DeviceService:
         # Parallel to device_status_cache: when each entry was written and whether the device has
         # since failed a background refresh. See `_StatusCacheHealth`.
         self.device_status_health: Dict[int, _StatusCacheHealth] = {}
+        # Counts devices left out for failing to connect too. The daemon compares it across a
+        # restart to tell a device left out from one that was unplugged, which shifts the ids.
+        self.found_count: Optional[int] = None
         self.liquidctl_version: str = get_liquidctl_version()
         # Guards shutdown(): the /quit handler and the signal handler can both call it, so the
         # actual device teardown must run at most once. Only the check-and-set is under the lock.
         self._shutdown_lock: threading.Lock = threading.Lock()
         self._shutdown_started: bool = False
 
-    def get_devices(self) -> List[Device]:
+    def get_devices(self, skip_failed: bool = False) -> List[Device]:
+        """A device skipped for failing to connect keeps its id unused, so the ids of the others
+        still follow enumeration order."""
         log.debug("Getting device list")
-        if self.devices:
+        # Not on self.devices: when every device was skipped, a second discovery would retry them
+        # all on the daemon's first request, with no skipping.
+        if self.found_count is not None:
             devices = [
                 Device(
                     id=index_id,
@@ -1342,11 +1352,28 @@ class DeviceService:
             log.info("Searching for liquidctl devices...")
             log.debug("liquidctl.find_liquidctl_devices()")
             devices: List[Device] = []
-            found_devices = list(liquidctl.find_liquidctl_devices())
+            try:
+                found_devices = list(liquidctl.find_liquidctl_devices())
+            except ValueError as ve:  # ValueError can happen when no devices were found
+                log.debug(f"ValueError when trying to find all devices: {ve}")
+                log.info("No Liquidctl devices detected")
+                self.found_count = 0
+                return []
+            self.found_count = len(found_devices)
             self.device_executor.set_number_of_devices(len(found_devices))
             for index, lc_device in enumerate(found_devices):
                 index_id = index + 1
-                self._connect_device(index_id, lc_device)
+                try:
+                    self._connect_device(index_id, lc_device)
+                except Exception as err:
+                    if not skip_failed:
+                        raise
+                    log.warning(
+                        f"LC #{index_id} {getattr(lc_device, 'description', '')} did not "
+                        f"connect and is left out until coolercontrold restarts. Check its "
+                        f"power and USB connection. - {err}"
+                    )
+                    continue
                 self.devices[index_id] = lc_device
                 description: str = getattr(lc_device, "description", "")
                 serial_number: Optional[str] = getattr(
@@ -1377,10 +1404,6 @@ class DeviceService:
             device_names = [device.description for device in devices]
             log.info(f"liquidctl devices found: {device_names}")
             return devices
-        except ValueError as ve:  # ValueError can happen when no devices were found
-            log.debug(f"ValueError when trying to find all devices: {ve}")
-            log.info("No Liquidctl devices detected")
-            return []
         except BaseException as e:
             self._abandon_failed_connect()
             raise e  # try_connect_to_liquidctl_devices retries on startup
@@ -1396,6 +1419,7 @@ class DeviceService:
             except BaseException as err:
                 log.debug(f"LC #{device_id} disconnect after a failed connect: {err}")
         self.devices.clear()
+        self.found_count = None
         self.device_executor.shutdown(wait=False)
 
     def scan_devices(self) -> List[Device]:
@@ -1668,8 +1692,7 @@ class DeviceService:
         still has to re-initialize afterwards, as it would for a device that had just been found.
 
         A device whose worker is wedged cannot be reconnected this way: the disconnect is refused
-        like any other submission, and the error sends the caller on to restarting the service,
-        which does not need the device to cooperate.
+        like any other submission, and the caller retries it on its backoff.
         """
         if self.devices.get(device_id) is None:
             raise LiqctldException(
@@ -2094,14 +2117,23 @@ class HTTPHandler(BaseHTTPRequestHandler):
     def get_devices(self):
         devices: List[Device] = self.device_service.get_devices()
         self._send(
-            HTTPStatus.OK, json.dumps({"devices": [d.to_dict() for d in devices]})
+            HTTPStatus.OK,
+            json.dumps(
+                {
+                    "devices": [d.to_dict() for d in devices],
+                    "found": self.device_service.found_count,
+                }
+            ),
         )
 
     # get("/devices/scan")
     def scan_devices(self):
         devices: List[Device] = self.device_service.scan_devices()
         self._send(
-            HTTPStatus.OK, json.dumps({"devices": [d.to_dict() for d in devices]})
+            HTTPStatus.OK,
+            json.dumps(
+                {"devices": [d.to_dict() for d in devices], "found": len(devices)}
+            ),
         )
 
     # put("/devices/{device_id}/legacy690")
@@ -2402,23 +2434,20 @@ def setup_logging() -> None:
 
 
 def try_connect_to_liquidctl_devices(device_service: DeviceService) -> None:
-    for attempt in range(MAX_CONNECT_LIQUIDCTL_RETRIES):
-        try:
-            device_service.get_devices()
-            return
-        except BaseException as e:
-            if attempt < MAX_CONNECT_LIQUIDCTL_RETRIES - 1:
-                log.info(
-                    "Exception when trying to connect to liquidctl devices "
-                    f"(attempt {attempt + 1}/{MAX_CONNECT_LIQUIDCTL_RETRIES}): {e}"
-                )
-                time.sleep(1)
-            else:
-                log.error(
-                    f"Failed to connect to liquidctl devices after {MAX_CONNECT_LIQUIDCTL_RETRIES} "
-                    f"attempts. Shutting down liqctld: {traceback.format_exc()}"
-                )
-                raise e
+    """The retry reopens every device, which is what restarting the service would do for them."""
+    try:
+        device_service.get_devices()
+        return
+    except Exception as err:
+        log.info(f"Connecting to liquidctl devices failed, retrying: {err}")
+    time.sleep(CONNECT_RETRY_PAUSE_SECS)
+    try:
+        device_service.get_devices(skip_failed=True)
+    except BaseException:
+        log.error(
+            f"Failed to find liquidctl devices. Shutting down liqctld: {traceback.format_exc()}"
+        )
+        raise
 
 
 def main() -> None:

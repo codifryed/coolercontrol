@@ -33,6 +33,9 @@ impl Serialize for SkippedUnit {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DevicesResponse {
     pub devices: Vec<DeviceResponse>,
+    /// Devices liqctld enumerated, including any it left out for failing to connect.
+    #[serde(rename = "found")]
+    pub found_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
