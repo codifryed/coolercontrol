@@ -56,16 +56,6 @@ pub struct FailsafeStatusData {
 const MAX_FAILURE_COUNT: usize = MISSING_STATUS_THRESHOLD + 1;
 const _: () = assert!(MAX_FAILURE_COUNT > MISSING_STATUS_THRESHOLD);
 
-/// Gates a dead device's endless per-poll errors to one episode: each
-/// failure logs until the failsafe latch, the latch itself logs once,
-/// then silence until recovery resets the episode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FailureLogAction {
-    PerPollError,
-    FailsafeLatch,
-    Silent,
-}
-
 impl FailsafeStatusData {
     /// `None` when both maps are empty: the device has no status data
     /// to protect (e.g. read paths not yet available).
@@ -153,23 +143,16 @@ impl FailsafeStatusData {
         true
     }
 
-    pub fn record_failure_log_action(&mut self) -> FailureLogAction {
-        let action = if self.record_failure() {
-            if self.log_once() {
-                FailureLogAction::FailsafeLatch
-            } else {
-                FailureLogAction::Silent
-            }
-        } else {
-            FailureLogAction::PerPollError
-        };
-        match action {
-            FailureLogAction::PerPollError => assert!(self.threshold_exceeded().not()),
-            FailureLogAction::FailsafeLatch | FailureLogAction::Silent => {
-                assert!(self.threshold_exceeded());
-            }
+    /// True only for the failure that latches failsafe, so a device that stays dead logs once
+    /// until recovery starts a new episode.
+    pub fn record_failure_latches(&mut self) -> bool {
+        if self.record_failure().not() {
+            debug_assert!(self.threshold_exceeded().not());
+            return false;
         }
-        action
+        let latches = self.log_once();
+        debug_assert!(self.logged);
+        latches
     }
 
     /// Returns `(newly_failsafing, just_recovered)` so the caller can
@@ -509,60 +492,43 @@ mod tests {
     }
 
     #[test]
-    fn failure_log_action_gates_episode() {
+    fn a_failure_latches_once_per_episode() {
         let (ch, te) = create_failsafe_data(&sample_channels(), &sample_temps());
         let mut fsd = FailsafeStatusData::new(ch, te).unwrap();
         for _ in 0..MISSING_STATUS_THRESHOLD {
-            assert_eq!(
-                fsd.record_failure_log_action(),
-                FailureLogAction::PerPollError
-            );
+            assert!(fsd.record_failure_latches().not());
         }
-        assert_eq!(
-            fsd.record_failure_log_action(),
-            FailureLogAction::FailsafeLatch
-        );
+        assert!(fsd.record_failure_latches());
         for _ in 0..(MISSING_STATUS_THRESHOLD * 2) {
-            assert_eq!(fsd.record_failure_log_action(), FailureLogAction::Silent);
+            assert!(fsd.record_failure_latches().not());
         }
     }
 
     #[test]
-    fn failure_log_action_new_episode_logs_again_after_recovery() {
+    fn a_failure_latches_again_after_recovery() {
         let (ch, te) = create_failsafe_data(&sample_channels(), &sample_temps());
         let mut fsd = FailsafeStatusData::new(ch, te).unwrap();
         for _ in 0..=MISSING_STATUS_THRESHOLD {
-            fsd.record_failure_log_action();
+            fsd.record_failure_latches();
         }
-        assert_eq!(fsd.record_failure_log_action(), FailureLogAction::Silent);
         assert!(fsd.record_success());
         for _ in 0..MISSING_STATUS_THRESHOLD {
-            assert_eq!(
-                fsd.record_failure_log_action(),
-                FailureLogAction::PerPollError
-            );
+            assert!(fsd.record_failure_latches().not());
         }
-        assert_eq!(
-            fsd.record_failure_log_action(),
-            FailureLogAction::FailsafeLatch
-        );
+        assert!(fsd.record_failure_latches());
     }
 
     #[test]
-    fn failure_log_action_transient_blip_keeps_logging() {
+    fn a_success_below_the_threshold_restarts_the_count() {
         let (ch, te) = create_failsafe_data(&sample_channels(), &sample_temps());
         let mut fsd = FailsafeStatusData::new(ch, te).unwrap();
-        for _ in 0..3 {
-            assert_eq!(
-                fsd.record_failure_log_action(),
-                FailureLogAction::PerPollError
-            );
+        for _ in 0..MISSING_STATUS_THRESHOLD {
+            fsd.record_failure_latches();
         }
         assert!(fsd.record_success().not());
-        assert_eq!(
-            fsd.record_failure_log_action(),
-            FailureLogAction::PerPollError
-        );
+        for _ in 0..MISSING_STATUS_THRESHOLD {
+            assert!(fsd.record_failure_latches().not());
+        }
     }
 
     #[test]

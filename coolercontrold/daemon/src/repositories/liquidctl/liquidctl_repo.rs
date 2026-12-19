@@ -21,7 +21,7 @@ use crate::device::{
 use crate::diagnostics::support::HardwareSupportController;
 use crate::overrides::OverridesController;
 use crate::repositories::device_summary;
-use crate::repositories::failsafe::{self, FailsafeStatusData, FailureLogAction};
+use crate::repositories::failsafe::{self, FailsafeStatusData};
 use crate::repositories::hwmon::device_io::reply_timeout_for;
 use crate::repositories::hwmon::devices;
 use crate::repositories::liquidctl::base_driver::BaseDriver;
@@ -227,6 +227,35 @@ impl ServiceRestarts {
     }
 }
 
+/// Clears the flag when dropped, so a read cancelled midway leaves its device readable.
+struct StatusReadClaim<'f>(&'f Cell<bool>);
+
+impl<'f> StatusReadClaim<'f> {
+    fn take(in_flight: &'f Cell<bool>) -> Option<Self> {
+        if in_flight.replace(true) {
+            return None;
+        }
+        Some(Self(in_flight))
+    }
+}
+
+impl Drop for StatusReadClaim<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+struct DeviceGate {
+    /// A `Semaphore(1)` serializes the daemon's liqctld requests for the device, so it never opens
+    /// more concurrent connections to one device than liqctld (which processes each device
+    /// serially) can use.
+    permit: Semaphore,
+    /// A tick that finds a status read still running skips the device instead of queueing behind
+    /// the permit, so an unanswering device builds no backlog of reads and every tick it misses
+    /// counts toward failsafe.
+    status_read_in_flight: Cell<bool>,
+}
+
 pub struct LiquidctlRepo {
     config: Rc<Config>,
     overrides: Rc<OverridesController>,
@@ -265,10 +294,7 @@ pub struct LiquidctlRepo {
     disabled_channels: RefCell<HashMap<UID, Vec<ChannelName>>>,
     /// In milliseconds. Loaded once at startup from config.
     device_delays: HashMap<UID, u16>,
-    /// One `Semaphore(1)` per device serializes the daemon's liqctld requests for that device, so it
-    /// never opens more concurrent connections to one device than liqctld (which processes each
-    /// device serially) can use.
-    device_permits: HashMap<u8, Semaphore>,
+    device_gates: HashMap<TypeIndex, DeviceGate>,
     /// What each device reported at discovery, before any legacy690 flip rewrote its name and
     /// driver class. A fresh liqctld reports these pre-flip values again, so they are what a
     /// post-restart device list has to be compared against; comparing against the current, flipped
@@ -449,7 +475,7 @@ impl LiquidctlRepo {
             failsafe_statuses: RefCell::new(HashMap::new()),
             disabled_channels: RefCell::new(HashMap::new()),
             device_delays: HashMap::new(),
-            device_permits: HashMap::new(),
+            device_gates: HashMap::new(),
             initial_descriptors: HashMap::new(),
             initial_found_count: 0,
             unreadable_locations: Vec::new(),
@@ -549,10 +575,14 @@ impl LiquidctlRepo {
         self.device_delays.get(device_uid).copied().unwrap_or(0)
     }
 
-    fn device_permit(&self, device_id: u8) -> &Semaphore {
-        self.device_permits
+    fn device_gate(&self, device_id: TypeIndex) -> &DeviceGate {
+        self.device_gates
             .get(&device_id)
-            .expect("device_permits has an entry for every registered device")
+            .expect("device_gates has an entry for every registered device")
+    }
+
+    fn device_permit(&self, device_id: TypeIndex) -> &Semaphore {
+        &self.device_gate(device_id).permit
     }
 
     fn device_io(&self, device_id: TypeIndex) -> Result<&LiqctldIo> {
@@ -701,10 +731,7 @@ impl LiquidctlRepo {
             {
                 continue;
             }
-            self.device_permits
-                .insert(device.type_index, Semaphore::new(1));
-            self.devices
-                .insert(device.uid.clone(), Rc::new(RefCell::new(device)));
+            self.register_device(Rc::new(RefCell::new(device)));
         }
         if self.devices.is_empty() {
             info!(
@@ -718,6 +745,21 @@ impl LiquidctlRepo {
             self.devices.len()
         );
         Ok(())
+    }
+
+    fn register_device(&mut self, device_lock: DeviceLock) {
+        let (type_index, uid) = {
+            let device = device_lock.borrow();
+            (device.type_index, device.uid.clone())
+        };
+        self.device_gates.insert(
+            type_index,
+            DeviceGate {
+                permit: Semaphore::new(1),
+                status_read_in_flight: Cell::new(false),
+            },
+        );
+        self.devices.insert(uid, device_lock);
     }
 
     /// Modifies no cached state: used for device change detection. Devices with empty
@@ -1867,6 +1909,12 @@ impl LiquidctlRepo {
             let delay = self.device_delay(uid);
             let status_unanswered = &status_unanswered;
             async move {
+                let Some(_claim) =
+                    StatusReadClaim::take(&self.device_gate(device_id).status_read_in_flight)
+                else {
+                    self.record_missed_status(device_id, None, device_name);
+                    return;
+                };
                 let (status, elapsed) = self.call_status(&device_id, delay).await;
                 // A failed poll counts too: a timeout is the cost this device had this tick.
                 device_lock.borrow().poll_time.record_some(elapsed);
@@ -1876,7 +1924,8 @@ impl LiquidctlRepo {
                         if is_unanswered(&err) {
                             status_unanswered.set(true);
                         }
-                        self.log_status_failure(device_id, &err, device_name);
+                        debug!("Error getting status from device #{device_id}: {err}");
+                        self.record_missed_status(device_id, Some(&err), device_name);
                     }
                 }
             }
@@ -1901,30 +1950,33 @@ impl LiquidctlRepo {
         }
     }
 
-    fn log_status_failure(
+    /// Logged only when failsafe takes over: a device that is not answering would otherwise log on
+    /// every tick. The latching failure's error goes with it, so a driver error that fails every
+    /// read is told apart from a device that stopped answering.
+    fn record_missed_status(
         &self,
         device_id: TypeIndex,
-        err: &anyhow::Error,
-        device_name: impl Fn() -> String,
+        cause: Option<&anyhow::Error>,
+        device_name: impl FnOnce() -> String,
     ) {
         let mut fsd_map = self.failsafe_statuses.borrow_mut();
         let Some(fsd) = fsd_map.get_mut(&device_id) else {
-            // No failsafe data means no latch to gate on.
-            error!("Error getting status from device #{device_id}: {err}");
             return;
         };
-        match fsd.record_failure_log_action() {
-            FailureLogAction::PerPollError => {
-                error!("Error getting status from device #{device_id}: {err}");
-            }
-            FailureLogAction::FailsafeLatch => {
-                error!(
-                    "Significant issue retrieving status for liquidctl device: {}. Setting \
-                     failsafe values. Suppressing further status errors until recovery.",
-                    device_name()
-                );
-            }
-            FailureLogAction::Silent => {}
+        if fsd.record_failure_latches().not() {
+            return;
+        }
+        match cause {
+            Some(err) => error!(
+                "Significant issue retrieving status for liquidctl device: {}. Setting failsafe \
+                 values. Last error: {err}",
+                device_name()
+            ),
+            None => error!(
+                "Significant issue retrieving status for liquidctl device: {}. Setting failsafe \
+                 values.",
+                device_name()
+            ),
         }
     }
 
@@ -2834,7 +2886,7 @@ mod tests {
             failsafe_statuses: RefCell::default(),
             disabled_channels: RefCell::default(),
             device_delays: HashMap::new(),
-            device_permits: HashMap::new(),
+            device_gates: HashMap::new(),
             initial_descriptors: HashMap::new(),
             initial_found_count: 0,
             unreadable_locations: Vec::new(),
@@ -2848,10 +2900,8 @@ mod tests {
 
     fn add_device(repo: &mut LiquidctlRepo, type_index: TypeIndex, io: LiqctldIo) -> DeviceLock {
         let device = device_lock(type_index);
-        let uid = device.borrow().uid.clone();
         repo.liqctld_devices.insert(type_index, io);
-        repo.device_permits.insert(type_index, Semaphore::new(1));
-        repo.devices.insert(uid, Rc::clone(&device));
+        repo.register_device(Rc::clone(&device));
         device
     }
 
@@ -4176,6 +4226,64 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_status_read_claim_frees_the_device() {
+        let in_flight = Cell::new(false);
+        let claim = StatusReadClaim::take(&in_flight);
+        assert!(claim.is_some());
+        assert!(StatusReadClaim::take(&in_flight).is_none());
+
+        drop(claim);
+
+        assert!(in_flight.get().not());
+        assert!(StatusReadClaim::take(&in_flight).is_some());
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_missed_status_allocates_nothing_below_or_past_the_latch() {
+        fn unformatted_name() -> String {
+            panic!("a missed status that does not latch formatted the device name");
+        }
+        crate::rt::test_runtime(async {
+            let repo = repo_without_service(CancellationToken::new());
+            let temp_failsafes = HashMap::from([(
+                "liquid".to_string(),
+                TempStatus {
+                    name: "liquid".to_string(),
+                    temp: failsafe::MISSING_TEMP_FAILSAFE,
+                },
+            )]);
+            let fsd = FailsafeStatusData::new(HashMap::new(), temp_failsafes).unwrap();
+            repo.failsafe_statuses.borrow_mut().insert(1, fsd);
+            let err = anyhow!("USB I/O error");
+            let in_flight = Cell::new(true);
+            repo.record_missed_status(1, None, unformatted_name);
+
+            let ((), below_latch) = crate::alloc_count::count_allocations(|| {
+                assert!(StatusReadClaim::take(&in_flight).is_none());
+                for _ in 1..failsafe::MISSING_STATUS_THRESHOLD {
+                    repo.record_missed_status(1, Some(&err), unformatted_name);
+                }
+            });
+            assert!(repo.failsafe_statuses.borrow()[&1]
+                .threshold_exceeded()
+                .not());
+            repo.record_missed_status(1, Some(&err), test_name);
+            assert!(repo.failsafe_statuses.borrow()[&1].threshold_exceeded());
+            let ((), past_latch) = crate::alloc_count::count_allocations(|| {
+                assert!(StatusReadClaim::take(&in_flight).is_none());
+                for _ in 0..failsafe::MISSING_STATUS_THRESHOLD {
+                    repo.record_missed_status(1, None, unformatted_name);
+                    repo.record_missed_status(1, Some(&err), unformatted_name);
+                }
+            });
+
+            assert_eq!(below_latch, 0);
+            assert_eq!(past_latch, 0);
+        });
+    }
+
+    #[test]
     #[cfg(feature = "gated-tests")]
     fn a_driver_status_is_written_without_its_disabled_channels() {
         let channels = vec![
@@ -4507,6 +4615,138 @@ mod tests {
 
                 assert!(kills.borrow().is_empty());
                 assert_eq!(probe.requests(), handshakes(), "shutdown began mid-check");
+            });
+        }
+    }
+
+    #[cfg(feature = "gated-tests")]
+    mod status_failsafe {
+        use super::*;
+        use crate::repositories::failsafe::{MISSING_STATUS_THRESHOLD, MISSING_TEMP_FAILSAFE};
+        use crate::repositories::liquidctl::liqctld_fake::{Action, FakeLiqctld};
+
+        const TICK: Duration = Duration::from_millis(40);
+        const LIQUID: &str = "liquid";
+        const LIQUID_READING: Temp = 31.5;
+
+        struct Liqctld {
+            server: FakeLiqctld,
+            wedged: Arc<AtomicBool>,
+        }
+
+        impl Liqctld {
+            fn start() -> Self {
+                let wedged = Arc::new(AtomicBool::new(false));
+                let server = FakeLiqctld::start({
+                    let wedged = Arc::clone(&wedged);
+                    move |_| {
+                        if wedged.load(Ordering::SeqCst) {
+                            Action::Hold
+                        } else {
+                            Action::Reply
+                        }
+                    }
+                });
+                Self { server, wedged }
+            }
+
+            fn wedge(&self, wedged: bool) {
+                self.wedged.store(wedged, Ordering::SeqCst);
+            }
+        }
+
+        /// Started as the daemon starts a device: a first status, then failsafe values built
+        /// from it. The status timeout is the threshold in ticks, as `reply_timeout_for` sets it.
+        async fn started_repo(liqctld: &Liqctld) -> (Rc<LiquidctlRepo>, DeviceLock) {
+            let status_timeout = TICK * u32::try_from(MISSING_STATUS_THRESHOLD).unwrap();
+            let io = LiqctldIo::spawn(
+                1,
+                test_name(),
+                liqctld.server.endpoint(status_timeout),
+                status_timeout,
+            )
+            .unwrap();
+            let mut repo = repo_without_service(CancellationToken::new());
+            let device = add_device(&mut repo, 1, io);
+            device.borrow_mut().lc_info = Some(LcInfo {
+                driver_type: BaseDriver::Legacy690Lc,
+                firmware_version: None,
+                unknown_asetek: false,
+            });
+            repo.read_statuses().await;
+            repo.update_statuses(Local::now()).unwrap();
+            repo.initialize_all_device_status_histories_with_current_status()
+                .unwrap();
+            assert_eq!(device.borrow().latest_temp(LIQUID), Some(LIQUID_READING));
+            (Rc::new(repo), device)
+        }
+
+        /// As the main loop runs them: a read that outlasts its tick carries on in the background
+        /// while the next tick starts.
+        async fn run_ticks(repo: &Rc<LiquidctlRepo>, ticks: usize) {
+            for _ in 0..ticks {
+                let reading = Rc::clone(repo);
+                tokio::task::spawn_local(async move {
+                    reading.read_statuses().await;
+                });
+                crate::rt::sleep(TICK).await;
+                repo.update_statuses(Local::now()).unwrap();
+            }
+        }
+
+        #[test]
+        fn an_unanswering_device_reads_failsafe_after_the_threshold() {
+            crate::rt::test_runtime(async {
+                let liqctld = Liqctld::start();
+                let (repo, device) = started_repo(&liqctld).await;
+                liqctld.wedge(true);
+
+                run_ticks(&repo, MISSING_STATUS_THRESHOLD + 3).await;
+
+                assert_eq!(
+                    device.borrow().latest_temp(LIQUID),
+                    Some(MISSING_TEMP_FAILSAFE)
+                );
+            });
+        }
+
+        #[test]
+        fn a_device_answering_again_reads_normally() {
+            crate::rt::test_runtime(async {
+                let liqctld = Liqctld::start();
+                let (repo, device) = started_repo(&liqctld).await;
+                liqctld.wedge(true);
+                run_ticks(&repo, MISSING_STATUS_THRESHOLD + 3).await;
+                assert_eq!(
+                    device.borrow().latest_temp(LIQUID),
+                    Some(MISSING_TEMP_FAILSAFE)
+                );
+
+                liqctld.wedge(false);
+                // The request held when the device stopped answering ties up its worker until
+                // the request times out.
+                run_ticks(&repo, 2 * MISSING_STATUS_THRESHOLD + 2).await;
+
+                assert_eq!(device.borrow().latest_temp(LIQUID), Some(LIQUID_READING));
+            });
+        }
+
+        /// Reads queued behind an unanswered one would all reach the device once it answers.
+        #[test]
+        fn a_device_answering_again_gets_no_backlog_of_reads() {
+            crate::rt::test_runtime(async {
+                let liqctld = Liqctld::start();
+                let (repo, _device) = started_repo(&liqctld).await;
+                liqctld.wedge(true);
+                run_ticks(&repo, 3 * MISSING_STATUS_THRESHOLD).await;
+
+                liqctld.wedge(false);
+                liqctld.server.requests();
+                let ticks = 2 * MISSING_STATUS_THRESHOLD;
+                run_ticks(&repo, ticks).await;
+
+                let sent = liqctld.server.requests().len();
+                assert!(sent <= ticks + 1, "{sent} reads in {ticks} ticks");
             });
         }
     }
