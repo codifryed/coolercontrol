@@ -1,0 +1,123 @@
+# systemd-sysext images for atomic distros, published to sysext.coolercontrol.org.
+# Independent of the AppImage and package builds, and not needed by release_create, so a
+# failure here never holds up a release. See packaging/sysext/README.md.
+#
+# A release tag publishes its version. A rebuild of a released tag, for a Qt WebEngine or
+# Python fix, runs from a pipeline schedule targeting that tag with SYSEXT_REVISION=N and
+# publishes <tag>-rN. Schedule-only jobs exclude $SYSEXT_REVISION, so only these run.
+#
+# arm64 publishes the daemon image only.
+
+variables:
+  SYSEXT_IMAGE_VERSION: v2
+
+.sysext_build:
+  stage: build
+  image: registry.gitlab.com/coolercontrol/coolercontrol/sysext:${SYSEXT_IMAGE_VERSION}
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SYSEXT_REVISION && $CI_COMMIT_TAG
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - if: $CI_COMMIT_TAG =~ /^[0-9]+\.[0-9]+\.[0-9]+$/
+    - if: $RELEASE_REHEARSAL == "true"
+    - when: manual
+      allow_failure: true
+  cache:
+    - key:
+        files:
+          - coolercontrol-ui/package-lock.json
+      paths:
+        - .npm
+    - key:
+        files:
+          - coolercontrold/Cargo.lock
+      paths:
+        - .cargo
+    - key: rust-release-${CI_JOB_NAME}-${SYSEXT_IMAGE_VERSION}
+      paths:
+        - coolercontrold/target/release/deps
+        - coolercontrold/target/release/.fingerprint
+        - coolercontrold/target/release/build
+  artifacts:
+    paths:
+      - sysext-build/*.raw
+    expire_in: 5 days
+
+.sysext_smoke:
+  stage: smoke
+  image: registry.gitlab.com/coolercontrol/coolercontrol/sysext:${SYSEXT_IMAGE_VERSION}
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SYSEXT_REVISION && $CI_COMMIT_TAG
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - when: on_success
+  script:
+    - packaging/sysext/smoke.sh sysext-build
+
+.sysext_upload:
+  stage: upload
+  image: registry.gitlab.com/coolercontrol/coolercontrol/apt-publish:${APT_PUBLISH_IMAGE_VERSION}
+  # Each publish rewrites the shared manifest.
+  resource_group: sysext-publish
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SYSEXT_REVISION && $CI_COMMIT_TAG
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - if: $CI_COMMIT_TAG =~ /^[0-9]+\.[0-9]+\.[0-9]+$/
+  script:
+    - |
+      version=${CI_COMMIT_TAG:?}
+      if [ -n "${SYSEXT_REVISION-}" ]; then
+        case ${SYSEXT_REVISION} in
+        *[!0-9]*) echo "SYSEXT_REVISION must be a number" >&2; exit 1 ;;
+        esac
+        version="${version}-r${SYSEXT_REVISION}"
+      fi
+      # Unquoted: SYSEXT_IMAGES is a list.
+      packaging/sysext/publish.sh "${version}" "${SYSEXT_ARCH}" ${SYSEXT_IMAGES}
+
+build_sysext_x86_64:
+  extends: .sysext_build
+  tags:
+    - saas-linux-xlarge-amd64
+  script:
+    - make sysext
+
+build_sysext_aarch64:
+  extends: .sysext_build
+  tags:
+    - saas-linux-large-arm64
+  script:
+    - make sysext-daemon
+
+smoke_sysext_x86_64:
+  extends: .sysext_smoke
+  needs:
+    - build_sysext_x86_64
+
+smoke_sysext_aarch64:
+  extends: .sysext_smoke
+  tags:
+    - saas-linux-large-arm64
+  needs:
+    - build_sysext_aarch64
+
+upload_sysext_x86_64:
+  extends: .sysext_upload
+  variables:
+    SYSEXT_ARCH: x86-64
+    SYSEXT_IMAGES: sysext-build/coolercontrold.raw sysext-build/coolercontrol.raw
+  needs:
+    - build_sysext_x86_64
+    - smoke_sysext_x86_64
+
+# Runs on the default amd64 runner: publishing only copies files.
+upload_sysext_aarch64:
+  extends: .sysext_upload
+  variables:
+    SYSEXT_ARCH: arm64
+    SYSEXT_IMAGES: sysext-build/coolercontrold.raw
+  needs:
+    - build_sysext_aarch64
+    - smoke_sysext_aarch64
