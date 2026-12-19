@@ -2087,6 +2087,20 @@ class DeviceService:
         self.device_executor.shutdown()
 
 
+def dropped_reply_log(
+    status: HTTPStatus, command: str, path: str, took: float, reply: str
+) -> Tuple[int, str]:
+    # A dropped success is INFO since coolercontrold already logged its timeout, but a
+    # dropped error is the only record of the device fault.
+    dropped = (
+        f"coolercontrold stopped waiting for {command} {path}, so liqctld's "
+        f"reply was dropped. liqctld answered {took:.1f}s after reading the request."
+    )
+    if status < HTTPStatus.BAD_REQUEST:
+        return logging.INFO, dropped
+    return logging.WARNING, f"{dropped} It was error {status.value}: {reply}"
+
+
 class HTTPHandler(BaseHTTPRequestHandler):
     server_version = "BasicHTTP/1.0"
     protocol_version = "HTTP/1.1"
@@ -2265,6 +2279,10 @@ class HTTPHandler(BaseHTTPRequestHandler):
         else:
             raise LiqctldException(HTTPStatus.NOT_FOUND, f"Path: {path} Not Found")
 
+    def parse_request(self) -> bool:
+        self.received_at = time.monotonic()
+        return super().parse_request()
+
     def _send(self, status: HTTPStatus, reply: str) -> None:
         # avoid exception in server.py address_string()
         self.client_address = ("",)
@@ -2273,8 +2291,13 @@ class HTTPHandler(BaseHTTPRequestHandler):
         self.send_header("Content-type", "application/json")
         self.send_header("Content-Length", str(len(reply_bytes)))
         self.send_header("Connection", "keep-alive")
-        self.end_headers()
-        self.wfile.write(reply_bytes)
+        try:
+            self.end_headers()
+            self.wfile.write(reply_bytes)
+        except BrokenPipeError:
+            # Handled here, not raised: the do_* catch-all would retry a 500 on the dead socket.
+            took = time.monotonic() - self.received_at
+            log.log(*dropped_reply_log(status, self.command, self.path, took, reply))
 
     def _parse_path(self) -> List[str]:
         return [x for x in self.path.strip().split("/") if x]
