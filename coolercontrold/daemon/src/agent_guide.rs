@@ -127,6 +127,47 @@ mod tests {
         }
     }
 
+    /// The fewest field names the guide uses. Guards the parser as `ENDPOINT_COUNT_MIN` does.
+    const FIELD_COUNT_MIN: usize = 15;
+
+    /// Code spans that are a snake_case name, or a dotted path of them. Every other span is a
+    /// value, a command or a constant.
+    fn named_fields(guide: &str) -> Vec<&str> {
+        let mut fields = Vec::new();
+        for span in guide.split('`').skip(1).step_by(2) {
+            let is_path = span
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.');
+            if is_path.not() || span.contains('_').not() {
+                continue;
+            }
+            fields.extend(span.split('.').filter(|segment| segment.contains('_')));
+        }
+        fields
+    }
+
+    #[test]
+    fn named_fields_reads_only_snake_case_spans() {
+        let sample = "Read `speed_options.min_duty`, `info.channels`, `stress-ng`, `CC_TOKEN`, \
+                      `{\"speed_fixed\": 50}` and `GET /devices/{device_uid}`.";
+        assert_eq!(named_fields(sample), ["speed_options", "min_duty"]);
+    }
+
+    /// The guide tells the agent to take field names from the spec, so a renamed field must
+    /// fail here rather than mislead the agent.
+    #[test]
+    fn every_named_field_is_in_the_spec() {
+        let spec = serde_json::to_string(&crate::api::openapi_spec()).expect("the spec serializes");
+        let fields = named_fields(GUIDE);
+        assert!(fields.len() >= FIELD_COUNT_MIN);
+        for field in fields {
+            assert!(
+                spec.contains(&format!("\"{field}\"")),
+                "the guide names the field {field}, which the API spec lacks"
+            );
+        }
+    }
+
     #[test]
     fn guide_names_the_spec_command_and_generate_values() {
         assert!(GUIDE.contains("coolercontrold openapi"));
