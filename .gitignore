@@ -34,6 +34,8 @@ appimage-build-daemon/
 
 appimage-build-gui/
 
+sysext-build/
+
 packaging/debian/coolercontrol/
 packaging/debian/.debhelper/
 packaging/debian/coolercontrol.debhelper.log

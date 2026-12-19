@@ -38,7 +38,8 @@ variables:
 
 # The daily schedule runs only the dependency audits, dependabot and the newest-toolchain check.
 # Our jobs skip it in their rules; the included security templates are switched off through their
-# own variables. A "Release X.Y.Z" commit on the default branch is a release rehearsal.
+# own variables. A schedule with SYSEXT_REVISION is a sysext rebuild and runs only the sysext jobs.
+# A "Release X.Y.Z" commit on the default branch is a release rehearsal.
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
@@ -161,6 +162,7 @@ image: registry.gitlab.com/coolercontrol/coolercontrol/pipeline:${IMAGE_VERSION}
       PACKAGE_REGISTRY_URL="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/coolercontrol/${SAFE_REF}"
 
 include:
+- local: .gitlab/ci/sysext.yml
 - template: Security/SAST.gitlab-ci.yml
 - template: Security/Secret-Detection.gitlab-ci.yml
 # Pinned exactly: the project is alpha and has broken setups between releases.
@@ -344,6 +346,8 @@ test_rust_latest:
   image: rust:latest
   <<: [*cache_template]
   rules:
+    - if: $SYSEXT_REVISION
+      when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
   needs: []
   before_script:
@@ -368,6 +372,8 @@ test_cargo_audit:
         - .cargo
       policy: pull
   rules:
+    - if: $SYSEXT_REVISION
+      when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
     - .gitlab/scripts/cargo-audit.sh
@@ -381,6 +387,8 @@ test_npm_audit:
     entrypoint: ['']
   needs: []
   rules:
+    - if: $SYSEXT_REVISION
+      when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
     - /osv-scanner scan source --config coolercontrol-ui/osv-scanner.toml
@@ -395,6 +403,8 @@ npm:
     DIRECTORY: /coolercontrol-ui
   allow_failure: true
   rules:
+    - if: $SYSEXT_REVISION
+      when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
 
 prerelease_source:

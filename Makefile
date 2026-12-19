@@ -54,7 +54,7 @@ help:
 	@printf '    make dev-shell        Shell into the dev container\n'
 	@printf '    make dev-gui          Build + run the desktop app in the dev container\n'
 	@printf '    make dev-purge        Remove ccont symlinks, the dev image and its caches\n\n'
-	@printf '  Maintainer targets (appimages, docker-*, prerelease-local, bump, release, vendor, assets)\n'
+	@printf '  Maintainer targets (appimages, sysext, docker-*, prerelease-local, bump, release, vendor, assets)\n'
 	@printf '  live in make/*.mk.\n\n'
 
 # can be run in parallel with make -j2
@@ -339,3 +339,4 @@ validate-metadata:
 -include make/docker.mk
 -include make/release.mk
 -include make/appimage.mk
+-include make/sysext.mk

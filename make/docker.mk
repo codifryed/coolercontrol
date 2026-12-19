@@ -3,6 +3,8 @@ docker_image_tag := v4
 # apt-publish keeps its own tag. The sibling package repositories pull it too, and every publish
 # rewrites Release, so all publishers have to run the same script.
 apt_publish_image_tag := v3
+# sysext keeps its own tag so its Qt and Python can move without a new pipeline image set.
+sysext_image_tag := v2
 
 # Docker 29 enables the containerd image store, which keeps buildx provenance and SBOM
 # attestations instead of flattening them away. The GitLab registry rejects those attestation
@@ -17,7 +19,7 @@ docker_build_flags := --provenance=false --sbom=false
 
 docker-build-images:
 	@docker build $(docker_build_flags) -t registry.gitlab.com/coolercontrol/coolercontrol/pipeline:$(docker_image_tag) -f .gitlab/images/pipeline/Dockerfile ./
-	# ubuntu and deb-bookworm are multi-arch, built and pushed by docker-arm64
+	# ubuntu, deb-bookworm and sysext are multi-arch, built and pushed by docker-arm64
 	@docker build $(docker_build_flags) -t registry.gitlab.com/coolercontrol/coolercontrol/appimage:$(docker_image_tag) -f .gitlab/images/appimage/Dockerfile ./
 	@docker build $(docker_build_flags) -t registry.gitlab.com/coolercontrol/coolercontrol/cloudsmith-cli:$(docker_image_tag) -f .gitlab/images/cloudsmith-cli/Dockerfile ./
 	@docker build $(docker_build_flags) -t registry.gitlab.com/coolercontrol/coolercontrol/apt-publish:$(apt_publish_image_tag) -f .gitlab/images/apt-publish/Dockerfile ./
@@ -30,10 +32,11 @@ docker-arm64:
 	# Needs a buildx builder that can build aarch64 images.
 	@docker buildx build $(docker_build_flags) --platform linux/arm64,linux/amd64 -t registry.gitlab.com/coolercontrol/coolercontrol/ubuntu:$(docker_image_tag) -f .gitlab/images/ubuntu/Dockerfile --push ./
 	@docker buildx build $(docker_build_flags) --platform linux/arm64,linux/amd64 -t registry.gitlab.com/coolercontrol/coolercontrol/deb-bookworm:$(docker_image_tag) -f .gitlab/images/bookworm/Dockerfile --push ./
+	@docker buildx build $(docker_build_flags) --platform linux/arm64,linux/amd64 -t registry.gitlab.com/coolercontrol/coolercontrol/sysext:$(sysext_image_tag) -f .gitlab/images/sysext/Dockerfile --push ./
 
 docker-push:
 	@docker push registry.gitlab.com/coolercontrol/coolercontrol/pipeline:$(docker_image_tag)
-	# ubuntu and deb-bookworm are pushed by docker-arm64 (buildx --push)
+	# ubuntu, deb-bookworm and sysext are pushed by docker-arm64 (buildx --push)
 	@docker push registry.gitlab.com/coolercontrol/coolercontrol/appimage:$(docker_image_tag)
 	@docker push registry.gitlab.com/coolercontrol/coolercontrol/cloudsmith-cli:$(docker_image_tag)
 	@docker push registry.gitlab.com/coolercontrol/coolercontrol/apt-publish:$(apt_publish_image_tag)

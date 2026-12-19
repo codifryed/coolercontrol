@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=CoolerControl
+Exec=sh -c "command -v coolercontrol >/dev/null && exec coolercontrol || exec xdg-open http://localhost:11987/"
+Terminal=false
+Type=Application
+Icon=org.coolercontrol.CoolerControl
+Categories=Utility;
+Keywords=cooling;fan control;pump control
+Comment=Monitor and control your cooling device
+StartupWMClass=org.coolercontrol.CoolerControl
