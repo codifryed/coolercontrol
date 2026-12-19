@@ -13609,6 +13609,24 @@
             ]
           },
           {
+            "title": "SseAlertsEvent",
+            "description": "Every alert and the alert log, sent to a consumer that lagged the alert changes.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/AlertsDto"
+              },
+              "event": {
+                "type": "string",
+                "const": "alerts"
+              }
+            },
+            "required": [
+              "event",
+              "data"
+            ]
+          },
+          {
             "title": "SseNotificationEvent",
             "description": "A desktop notification for the client to display.",
             "type": "object",

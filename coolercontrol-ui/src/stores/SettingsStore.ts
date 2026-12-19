@@ -73,7 +73,7 @@ import {
 import { Dashboard } from '@/models/Dashboard.ts'
 import { Emitter, EventType } from 'mitt'
 import _ from 'lodash'
-import { Alert, AlertLog, AlertState, alertIsSilencedAt } from '@/models/Alert.ts'
+import { Alert, AlertLog, AlertsDTO, AlertState, alertIsSilencedAt } from '@/models/Alert.ts'
 import {
     ChannelVerdictRef,
     DeviceHealthDTO,
@@ -1176,7 +1176,10 @@ export const useSettingsStore = defineStore('settings', () => {
 
     async function loadAlertsAndLogs(): Promise<void> {
         console.debug('Loading Alerts')
-        const alertsDTO = await deviceStore.daemonClient.loadAlertsAndLogs()
+        applyAlertsSnapshot(await deviceStore.daemonClient.loadAlertsAndLogs())
+    }
+
+    function applyAlertsSnapshot(alertsDTO: AlertsDTO): void {
         alertsActive.value.length = 0
         alertsError.value.length = 0
         for (const alert of alertsDTO.alerts) {
@@ -1980,6 +1983,7 @@ export const useSettingsStore = defineStore('settings', () => {
         healthStaleSource,
         loadDeviceHealth,
         applyDeviceHealthSnapshot,
+        applyAlertsSnapshot,
         applyFailsafeDelta,
         applyUnreachableDelta,
         applyMissingDelta,

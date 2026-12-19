@@ -3,6 +3,7 @@
 
 use crate::alerts::AlertLog;
 use crate::api::actor::{AlertHandle, DeviceHealthHandle, ModeHandle, StatusHandle};
+use crate::api::alerts::AlertsDto;
 use crate::api::modes::ActiveMode;
 use crate::api::status::{DeviceStatusDto, SharedStatusResponse, StatusResponse};
 use crate::api::{json, AppState, CCError};
@@ -84,6 +85,9 @@ pub enum SseEvent {
     /// An alert whose state changed.
     #[schemars(title = "SseAlertEvent")]
     Alert(AlertLog),
+    /// Every alert and the alert log, sent to a consumer that lagged the alert changes.
+    #[schemars(title = "SseAlertsEvent")]
+    Alerts(AlertsDto),
     /// A desktop notification for the client to display.
     #[schemars(title = "SseNotificationEvent")]
     Notification(DesktopNotification),
@@ -115,6 +119,7 @@ impl SseEvent {
             SseEvent::Log(line) => Event::default().event("log").data(line),
             SseEvent::Mode(payload) => json_event("mode", &payload, buffer),
             SseEvent::Alert(payload) => json_event("alert", &payload, buffer),
+            SseEvent::Alerts(payload) => json_event("alerts", &payload, buffer),
             SseEvent::Notification(payload) => json_event("notification", &payload, buffer),
             SseEvent::System(payload) => json_event("system", &payload, buffer),
             SseEvent::AmdGpuOverdrive(payload) => json_event("amd-gpu-overdrive", &payload, buffer),
@@ -446,9 +451,23 @@ fn mode_stream(mode_handle: &ModeHandle) -> EventStream {
 
 fn alert_stream(alert_handle: &AlertHandle) -> EventStream {
     let cancel_token = alert_handle.cancel_token();
+    let handle = alert_handle.clone();
     let stream = BroadcastStream::new(alert_handle.broadcaster().subscribe())
         .take_until(async move { cancel_token.cancelled().await })
-        .map(|alert_state| Ok(SseEvent::Alert(alert_state.unwrap_or_default()).into()));
+        .filter_map(move |alert_log| {
+            let alert_log = alert_log.map_err(|BroadcastStreamRecvError::Lagged(_)| handle.clone());
+            async move {
+                let event = match alert_log {
+                    Ok(log) => SseEvent::Alert(log),
+                    // No later event repeats the dropped changes, so resync this consumer
+                    // with every alert. The read fails only when the daemon is stopping.
+                    Err(alert_handle) => {
+                        SseEvent::Alerts(AlertsDto::from(alert_handle.get_all().await.ok()?))
+                    }
+                };
+                Some(Ok(event.into()))
+            }
+        });
     Box::pin(stream)
 }
 
@@ -482,11 +501,15 @@ fn system_stream(system_event_handle: &SystemEventHandle) -> EventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alerts::AlertController;
+    use crate::api::actor::ALERT_BROADCAST_CAPACITY;
     use crate::events::amd_gpu_overdrive::OverdriveState;
     use crate::events::notifier::NotificationIcon;
     use crate::events::system_event::SystemEventKind;
 
     use futures_util::FutureExt;
+    use std::collections::HashMap;
+    use std::rc::Rc;
     use tokio_util::sync::CancellationToken;
 
     /// The match is exhaustive on purpose: a new `SseEvent` variant fails to compile here
@@ -512,6 +535,7 @@ mod tests {
             SseEvent::Log("a log line\n".to_string()),
             SseEvent::Mode(ActiveMode::default()),
             SseEvent::Alert(AlertLog::default()),
+            SseEvent::Alerts(AlertsDto::from((Vec::new(), Vec::new()))),
             SseEvent::Notification(DesktopNotification {
                 title: "t".to_string(),
                 body: "b".to_string(),
@@ -545,6 +569,7 @@ mod tests {
                 | SseEvent::Log(_)
                 | SseEvent::Mode(_)
                 | SseEvent::Alert(_)
+                | SseEvent::Alerts(_)
                 | SseEvent::Notification(_)
                 | SseEvent::System(_)
                 | SseEvent::AmdGpuOverdrive(_) => {}
@@ -597,6 +622,7 @@ mod tests {
                 "log",
                 "mode",
                 "alert",
+                "alerts",
                 "notification",
                 "system",
                 "amd-gpu-overdrive",
@@ -841,6 +867,120 @@ mod tests {
         assert_eq!(one_device, twenty_devices);
         // All of them are axum growing the frame's own buffer, which it cannot be given.
         assert!(twenty_devices <= 5, "{twenty_devices} allocations");
+    }
+
+    fn alert_states(controller: &AlertController) -> HashMap<String, String> {
+        controller
+            .get_all()
+            .0
+            .into_iter()
+            .map(|alert| {
+                let state = serde_json::to_value(alert.state).expect("a state serializes");
+                (alert.uid, state.as_str().expect("a string").to_string())
+            })
+            .collect()
+    }
+
+    fn frame_field<'a>(frame: &'a str, field: &str) -> &'a str {
+        frame
+            .lines()
+            .find_map(|line| line.strip_prefix(field)?.strip_prefix(": "))
+            .unwrap_or_else(|| panic!("a frame names its {field}: {frame}"))
+    }
+
+    /// Applies alert frames as a client does, from the states it loaded before them.
+    fn client_alert_states(
+        mut states: HashMap<String, String>,
+        wire: &str,
+    ) -> HashMap<String, String> {
+        let text = |value: &serde_json::Value| value.as_str().expect("a string").to_string();
+        for frame in wire.split("\n\n").filter(|frame| frame.is_empty().not()) {
+            let data: serde_json::Value =
+                serde_json::from_str(frame_field(frame, "data")).expect("alert data is JSON");
+            match frame_field(frame, "event") {
+                "alert" => {
+                    states.insert(text(&data["uid"]), text(&data["state"]));
+                }
+                "alerts" => {
+                    for alert in data["alerts"].as_array().expect("a snapshot lists alerts") {
+                        states.insert(text(&alert["uid"]), text(&alert["state"]));
+                    }
+                }
+                other => panic!("not an alert event: {other}"),
+            }
+        }
+        states
+    }
+
+    struct AlertTick {
+        event_names: Vec<String>,
+        client: HashMap<String, String>,
+        daemon: HashMap<String, String>,
+    }
+
+    /// What a subscriber received and knows of each alert after one tick, and the daemon's truth.
+    fn client_view_after_one_tick(alert_count: usize) -> AlertTick {
+        let controller = Rc::new(AlertController::for_test_resolving(alert_count));
+        let before = alert_states(&controller);
+        let events = crate::rt::test_runtime(async {
+            let cancel_token = CancellationToken::new();
+            let mut events = Vec::new();
+            moro_local::async_scope!(|scope| -> anyhow::Result<()> {
+                let handle = AlertHandle::new(Rc::clone(&controller), cancel_token.clone(), scope);
+                let mut stream = alert_stream(&handle);
+                controller.process_alerts();
+                // A resync is a round trip to the alert actor, which runs only while this yields.
+                for _ in 0..10 {
+                    while let Some(Some(event)) = stream.next().now_or_never() {
+                        events.push(event.expect("the substream is Infallible"));
+                    }
+                    tokio::task::yield_now().await;
+                }
+                cancel_token.cancel();
+                Ok(())
+            })
+            .await
+            .expect("the scope ends cleanly");
+            events
+        });
+        let wire = wire(events);
+        AlertTick {
+            event_names: wire
+                .split("\n\n")
+                .filter(|frame| frame.is_empty().not())
+                .map(|frame| frame_field(frame, "event").to_string())
+                .collect(),
+            client: client_alert_states(before, &wire),
+            daemon: alert_states(&controller),
+        }
+    }
+
+    // Three alerts recovered in one failsafe tick, and a connected client kept one Active.
+    #[test]
+    fn a_subscriber_sees_every_alert_resolved_in_one_tick() {
+        let tick = client_view_after_one_tick(3);
+        assert_eq!(tick.daemon.len(), 3);
+        assert!(
+            tick.daemon.values().all(|state| state == "Inactive"),
+            "{:?}",
+            tick.daemon
+        );
+        assert_eq!(tick.client, tick.daemon);
+    }
+
+    #[test]
+    fn a_tick_that_fills_the_alert_broadcast_needs_no_resync() {
+        let tick = client_view_after_one_tick(ALERT_BROADCAST_CAPACITY);
+        assert_eq!(tick.event_names, vec!["alert"; ALERT_BROADCAST_CAPACITY]);
+        assert_eq!(tick.client, tick.daemon);
+    }
+
+    #[test]
+    fn a_subscriber_that_lags_the_alert_broadcast_is_resynced() {
+        let tick = client_view_after_one_tick(ALERT_BROADCAST_CAPACITY + 1);
+        assert_eq!(tick.event_names.first().map(String::as_str), Some("alerts"));
+        assert_eq!(tick.daemon.len(), ALERT_BROADCAST_CAPACITY + 1);
+        assert_eq!(tick.client, tick.daemon);
     }
 
     #[test]

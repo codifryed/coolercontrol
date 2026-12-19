@@ -20,12 +20,7 @@ pub async fn get_all(
     alert_handle
         .get_all()
         .await
-        .map(|all| {
-            Json(AlertsDto {
-                alerts: all.0.into_iter().map(AlertDto::from).collect(),
-                logs: all.1,
-            })
-        })
+        .map(|all| Json(AlertsDto::from(all)))
         .map_err(handle_error)
 }
 
@@ -161,6 +156,15 @@ pub struct AlertPath {
 pub struct AlertsDto {
     alerts: Vec<AlertDto>,
     logs: Vec<AlertLog>,
+}
+
+impl From<(Vec<Alert>, Vec<AlertLog>)> for AlertsDto {
+    fn from((alerts, logs): (Vec<Alert>, Vec<AlertLog>)) -> Self {
+        Self {
+            alerts: alerts.into_iter().map(AlertDto::from).collect(),
+            logs,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

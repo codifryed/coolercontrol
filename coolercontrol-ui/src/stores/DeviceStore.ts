@@ -21,7 +21,7 @@ import { showLoadingOverlay } from '@/components/loadingOverlay.ts'
 import { waitForDaemon } from '@/stores/restartWait.ts'
 import { loginRefusalReason } from '@/stores/loginRefusal.ts'
 import { useSettingsStore } from '@/stores/SettingsStore.ts'
-import { AlertLog, alertToast, AlertState } from '@/models/Alert.ts'
+import { AlertLog, AlertsDTO, alertToast, AlertState } from '@/models/Alert.ts'
 import {
     DeviceHealthDTO,
     FailsafeDelta,
@@ -998,6 +998,13 @@ export const useDeviceStore = defineStore('device', () => {
                     return
                 case 'alert':
                     handleAlert(data)
+                    return
+                // Full-state resync the daemon sends when this client lagged the alert
+                // broadcast and missed alert changes, which no later event repeats.
+                case 'alerts':
+                    settingsStore.applyAlertsSnapshot(
+                        plainToInstance(AlertsDTO, JSON.parse(data) as object),
+                    )
                     return
                 case 'system':
                     settingsStore.applySystemEvent(
