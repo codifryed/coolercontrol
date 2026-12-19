@@ -35,7 +35,7 @@ use crate::device::{
     DeviceInfo, DeviceType, DriverInfo, DriverType, Duty, SpeedOptions, Status, StatusRefill, Temp,
     TempInfo, TempStatus, TypeIndex, UID,
 };
-use crate::repositories::failsafe::{self, FailsafeStatusData, FailureLogAction};
+use crate::repositories::failsafe::{self, FailsafeStatusData};
 use crate::repositories::gpu::gpu_repo::{
     COMMAND_TIMEOUT_DEFAULT, COMMAND_TIMEOUT_FIRST_TRY, GPU_LOAD_NAME, GPU_POWER_NAME,
     GPU_TEMP_NAME,
@@ -242,7 +242,7 @@ impl GpuNVidia {
         let Some(fsd) = failsafes.get_mut(&type_index) else {
             return;
         };
-        if fsd.record_failure_log_action() == FailureLogAction::FailsafeLatch {
+        if fsd.record_failure_latches() {
             error!(
                 "NVIDIA GPU: {} has not answered status reads. Setting failsafe values.",
                 self.device_name(type_index)
