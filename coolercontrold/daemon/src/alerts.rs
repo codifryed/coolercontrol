@@ -3312,6 +3312,21 @@ mod tests {
                 .insert(alert.uid.clone(), alert);
             controller
         }
+
+        /// Active alerts whose source is back in range, so the next tick resolves all of them.
+        pub fn for_test_resolving(alert_count: usize) -> Self {
+            let registry = Rc::new(DiagnosisRegistry::new());
+            let device = make_test_device(&[], 30.0);
+            let device_uid = device.uid.clone();
+            let controller = make_test_controller(device, &registry);
+            for index in 0..alert_count {
+                let uid = format!("resolving-{index}");
+                let mut alert = make_alert(&uid, 0.0, 100.0, AlertState::Active);
+                alert.channel_sources[0].device_uid.clone_from(&device_uid);
+                controller.alerts.borrow_mut().insert(uid, alert);
+            }
+            controller
+        }
     }
 
     fn rpm_alert(device_uid: &str, channels: &[&str], min: f64, max: f64) -> Alert {

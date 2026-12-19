@@ -10,6 +10,10 @@ use std::rc::Rc;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+/// A tick broadcasts at most one change per alert, all at once, so 32 alerts never lag;
+/// a consumer that lags past that is resynced with every alert by the SSE stream.
+pub const ALERT_BROADCAST_CAPACITY: usize = 32;
+
 struct AlertActor {
     receiver: mpsc::Receiver<AlertMessage>,
     alert_controller: Rc<AlertController>,
@@ -93,7 +97,7 @@ impl AlertHandle {
         main_scope: &'s Scope<'s, 's, Result<()>>,
     ) -> Self {
         let (sender, receiver) = mpsc::channel(10);
-        let (broadcaster, _) = broadcast::channel::<AlertLog>(2);
+        let (broadcaster, _) = broadcast::channel::<AlertLog>(ALERT_BROADCAST_CAPACITY);
         let alert_handle = Self {
             sender: sender.clone(),
             broadcaster: broadcaster.clone(),
