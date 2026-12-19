@@ -3,6 +3,8 @@
 
 pub mod base_driver;
 mod device_mapper;
+#[cfg(all(test, feature = "gated-tests"))]
+pub mod liqctld_fake;
 pub mod liqctld_http;
 pub mod liqctld_io;
 pub mod liqctld_schema;

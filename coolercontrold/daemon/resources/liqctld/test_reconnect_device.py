@@ -84,7 +84,7 @@ class ReconnectDeviceTestCase(unittest.TestCase):
         self.assertIs(device_service.devices[DEVICE_ID], driver)
 
     def test_a_device_that_will_not_reopen_reports_a_failure(self):
-        # The failure is what sends the caller on to restarting the service.
+        # The failure is what keeps the device in the caller's recovery.
         driver = RecordingDriver(fail_on="connect")
         with self.assertRaises(LiquidctlException):
             service_with(driver).reconnect_device(DEVICE_ID)

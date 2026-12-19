@@ -29,7 +29,7 @@ use crate::repositories::liquidctl::device_mapper::DeviceMapper;
 use crate::repositories::liquidctl::liqctld_http::{Endpoint, LIQCTLD_CONNECTION_TRIES};
 use crate::repositories::liquidctl::liqctld_io::{LiqctldControl, LiqctldIo};
 use crate::repositories::liquidctl::liqctld_schema::{
-    ColorRequest, DeviceResponse, LCStatus, StatusResponse,
+    ColorRequest, DeviceResponse, DevicesResponse, LCStatus, StatusResponse,
 };
 use crate::repositories::liquidctl::liqctld_service;
 use crate::repositories::liquidctl::supported_devices::device_support;
@@ -65,8 +65,7 @@ const LIQCTLD_QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 const LIQCTLD_GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_secs(4);
 const LIQCTLD_REAP_TIMEOUT: Duration = Duration::from_secs(1);
 /// Total initialization attempts, the first plus its retries. Kept low: a failure escalates to
-/// reconnecting the device, then to restarting liqctld, and both reopen it. Retrying a dead handle
-/// only delays whichever of those works.
+/// reconnecting the device, which reopens it. Retrying a dead handle only delays that.
 const LIQCTLD_INIT_ATTEMPTS_MAX: usize = 2;
 const _: () = assert!(LIQCTLD_INIT_ATTEMPTS_MAX >= 1);
 const LIQCTLD_INIT_PAUSE_MS: u64 = 1_000;
@@ -76,27 +75,26 @@ const LIQCTLD_INIT_PAUSE_MS: u64 = 1_000;
 const FIRST_STATUS_ATTEMPTS: usize = 3;
 const _: () = assert!(FIRST_STATUS_ATTEMPTS >= 1);
 
-/// Delay before each restart after the first. The first failure escalates with no wait, so this is
+/// Delay before each attempt after the first. The first failure escalates with no wait, so this is
 /// indexed by the number of attempts already made. Past the end, recovery stops until the next
-/// resume: a device that is simply gone must not respawn a Python service forever.
+/// resume: a device that is simply gone must not be retried forever.
 const RECOVERY_BACKOFF: [Duration; 3] = [
     Duration::from_secs(30),
     Duration::from_secs(60),
     Duration::from_secs(300),
 ];
 
-/// Schedules liqctld restarts for devices that failed to re-initialize.
-///
-/// Restarting the service is what recovery means here. A daemon restart has fixed this in every
-/// reported case, and what it actually does is kill the Python process: the kernel closes every USB
-/// handle, releases every claimed interface, and reaps any worker thread wedged in a call that
-/// cannot be interrupted from inside it. Reconnecting in-process does none of that.
+/// An attempt reconnects each device and restarts liqctld only when liqctld itself does not
+/// answer. A restart cannot reach a device wedged below the process: in #608 two Asetek 690LCs
+/// timed out on their first USB control transfer from a fresh liqctld too. And a fresh liqctld
+/// leaves out a device that fails to connect, so restarting for it loses it until the daemon
+/// restarts.
 #[derive(Debug, Default)]
 struct RecoveryState {
     /// Devices whose last re-initialization failed, by liqctld device id.
     failed_devices: HashSet<TypeIndex>,
     attempts: usize,
-    /// When the next restart may run. `None` when none is scheduled or recovery has given up.
+    /// When the next attempt may run. `None` when none is scheduled or recovery has given up.
     next_attempt_at: Option<Instant>,
 }
 
@@ -267,10 +265,17 @@ pub struct LiquidctlRepo {
     /// post-restart device list has to be compared against; comparing against the current, flipped
     /// state would see every 690LC as a different device.
     initial_descriptors: HashMap<TypeIndex, InitialDescriptor>,
+    initial_found_count: usize,
     /// Driver locations of devices left out for returning no first status. They stay claimed so
     /// hwmon does not pick the same unresponsive device up through its kernel driver.
     unreadable_locations: Vec<String>,
     recovery: RefCell<RecoveryState>,
+    /// Devices the running liqctld has not re-bound since it replaced the one that discovered
+    /// them: unmatched after a restart, or without their legacy690 or direct access re-applied.
+    /// Their id may now be another cooler, or a 690LC without its flip, so a reconnect by id could
+    /// drive the wrong one. Only a later restart that re-binds them takes them out. Outlives a
+    /// recovery episode, as the service it describes does.
+    unbound_devices: RefCell<HashSet<TypeIndex>>,
     /// True while liqctld is being restarted, or while a catch-up re-applies driver choices.
     /// Preloads spawned by a later tick skip their reads rather than counting them as failures:
     /// during our own restart the service is deliberately down, and latching failsafe for it would
@@ -427,8 +432,10 @@ impl LiquidctlRepo {
             device_delays: HashMap::new(),
             device_permits: HashMap::new(),
             initial_descriptors: HashMap::new(),
+            initial_found_count: 0,
             unreadable_locations: Vec::new(),
             recovery: RefCell::new(RecoveryState::default()),
+            unbound_devices: RefCell::default(),
             restart_in_progress: Cell::new(false),
             catch_up_active: Cell::new(false),
             service_restarts,
@@ -585,6 +592,7 @@ impl LiquidctlRepo {
 
     pub async fn get_devices(&mut self) -> Result<()> {
         let devices_response = self.liqctld_control.get_all_devices().await?;
+        self.initial_found_count = devices_response.found_count;
         let mut unique_device_identifiers = get_unique_identifiers(&devices_response.devices);
         let poll_rate = self.config.get_settings()?.poll_rate;
         // Final guard so no two liquidctl devices share a UID and get dropped from the map.
@@ -1037,9 +1045,25 @@ impl LiquidctlRepo {
         Rc::into_inner(devices_to_remove).unwrap().into_inner()
     }
 
+    /// The reconnect gets a single try: the device list is fixed when startup ends, and every other
+    /// repository waits on this one. With device initialization off there is no reconnect: another
+    /// program may own the device, and a reconnect releases and reclaims its interface.
     async fn call_initialize_per_device(&self, device_lock: &DeviceLock) -> Result<()> {
         let device_index = device_lock.borrow().type_index;
-        let status_response = self.initialize_device(device_index, None).await?;
+        let status_response = match self.initialize_device(device_index, None).await {
+            Ok(status_response) => status_response,
+            // Shutting down: a reconnect would only hold up the exit.
+            Err(err) if self.run_token.is_cancelled() => return Err(err),
+            Err(err) if self.no_init() => return Err(err),
+            Err(err) => {
+                info!(
+                    "Liquidctl device #{device_index} did not initialize, reconnecting it: {err}"
+                );
+                let io = self.device_io(device_index)?;
+                io.put_reconnect().await?;
+                io.initialize(None).await?
+            }
+        };
         let mut device = device_lock.borrow_mut();
         let status_map = Self::create_status_map(&status_response.status);
         let firmware_version = device_support::get_firmware_ver(&status_map);
@@ -1056,18 +1080,24 @@ impl LiquidctlRepo {
 
     /// Logged at `warn`: the repository escalates from here, so the `error!` belongs to giving up,
     /// not to a failure that is about to be acted on.
+    ///
+    /// An unbound id may name another device, or one without its legacy690 driver. Initializing it
+    /// could succeed and hide that, so it fails unsent and recovery restarts liqctld instead.
     async fn call_reinitialize_concurrently(&self) -> HashSet<TypeIndex> {
+        let mut failed_devices = self.unbound_devices.borrow().clone();
         let mut futures = vec![];
         for (uid, device) in &self.devices {
+            let device_index = device.borrow().type_index;
+            if failed_devices.contains(&device_index) {
+                continue;
+            }
             let delay = self.device_delay(uid);
             futures.push(async move {
-                let device_index = device.borrow().type_index;
                 let result = self.call_reinitialize_per_device(device).await;
                 apply_device_command_delay(delay).await;
                 (device_index, result)
             });
         }
-        let mut failed_devices = HashSet::new();
         for (device_index, result) in join_all(futures).await {
             if let Err(err) = result {
                 warn!("Error re-initializing liquidctl device #{device_index}: {err}");
@@ -1077,21 +1107,16 @@ impl LiquidctlRepo {
         failed_devices
     }
 
-    /// Reconnects each failed device's handle and re-initializes it, the lighter half of recovery.
+    /// Returns the ids still failed.
     ///
-    /// Returns the ids still failed afterwards, which are what a restart has to take over.
-    ///
-    /// Restarting liqctld is the only intervention with field evidence behind it, but it answers a
-    /// device-level problem at process level: it tears down every device to reach one, and costs
-    /// seconds. What it does to a device is release its interface and open it again, and that much
-    /// can be done to a single device in milliseconds. The driver object survives, so unlike after
-    /// a restart there is no legacy690 flip or direct access to re-apply here.
+    /// Only for ids the running liqctld holds bound (see `unbound_devices`): its driver objects
+    /// survive a reconnect, so there is no legacy690 flip or direct access to re-apply here.
     async fn reconnect_failed_devices(
         &self,
-        failed_devices: HashSet<TypeIndex>,
+        failed_devices: &HashSet<TypeIndex>,
     ) -> HashSet<TypeIndex> {
         let mut still_failed = HashSet::with_capacity(failed_devices.len());
-        for device_index in failed_devices {
+        for &device_index in failed_devices {
             match self.reconnect_and_initialize(device_index).await {
                 Ok(()) => {
                     info!("Liquidctl device #{device_index} recovered after reconnecting it.");
@@ -1102,6 +1127,7 @@ impl LiquidctlRepo {
                 }
             }
         }
+        debug_assert!(still_failed.is_subset(failed_devices));
         still_failed
     }
 
@@ -1134,6 +1160,9 @@ impl LiquidctlRepo {
                 .map(|device_lock| device_lock.borrow().type_index)
                 .collect()
         });
+        self.unbound_devices
+            .borrow_mut()
+            .clone_from(&failed_devices);
         let no_init = self.no_init();
         let failed_names = no_init.then(|| self.log_device_names(&failed_devices));
         let escalation =
@@ -1159,11 +1188,11 @@ impl LiquidctlRepo {
         assert!(self.catch_up_active.get());
         // The supervisor counts a restart before the new service listens. This first request's
         // connection retries wait for it.
-        let fresh_devices = self.liqctld_control.get_all_devices().await?.devices;
+        let fresh = self.liqctld_control.get_all_devices().await?;
         // A device that went unreachable did so against the old service, so each gets a fresh
         // probe against the new one.
         rearm_device_probes(&self.liqctld_devices);
-        let matched_devices = self.match_devices_after_restart(&fresh_devices);
+        let matched_devices = self.match_devices_after_restart(&fresh);
         let mut failed_devices = HashSet::new();
         // Reads stay off the driver objects being changed. Up to here they ran, so a service that
         // never came back still latches failsafe.
@@ -1191,7 +1220,7 @@ impl LiquidctlRepo {
     }
 
     /// Driven from `preload_statuses`, which the main loop spawns per tick and bounds with its
-    /// snapshot timeout, so a restart taking several seconds delays this repository's reads
+    /// snapshot timeout, so an attempt taking several seconds delays this repository's reads
     /// without stalling the tick loop. Waits while a restart is being caught up with, so the two
     /// never work on the service at once.
     async fn poll_recovery(&self) {
@@ -1207,21 +1236,75 @@ impl LiquidctlRepo {
         let attempt = self.recovery.borrow_mut().claim_attempt();
         if attempt == 1 {
             warn!(
-                "A liquidctl device did not come back. Restarting coolercontrol-liqctld, which \
-                reopens every device from scratch."
+                "A liquidctl device did not come back. Reconnecting it, and retrying on a backoff \
+                if that fails."
             );
         } else {
             debug!("Liquidctl device recovery attempt {attempt}.");
         }
-        let still_failed = match self.restart_liqctld_and_recover().await {
-            Ok(still_failed) => still_failed,
-            Err(err) => {
-                debug!("Restarting coolercontrol-liqctld failed: {err}");
-                self.recovery.borrow().failed_devices.clone()
-            }
-        };
-        let outcome = self.recovery.borrow_mut().record_attempt(still_failed);
+        let attempted = self.recovery.borrow().failed_devices.clone();
+        let mut still_failed = self.recover_devices(&attempted).await;
+        let mut recovery = self.recovery.borrow_mut();
+        // A catch-up can merge devices in while a reconnect is under way. They were not
+        // attempted, so they stay failed.
+        still_failed.extend(recovery.failed_devices.difference(&attempted).copied());
+        let outcome = recovery.record_attempt(still_failed);
         Self::log_recovery_outcome(&outcome);
+    }
+
+    /// Returns the ids still failed.
+    async fn recover_devices(&self, failed_devices: &HashSet<TypeIndex>) -> HashSet<TypeIndex> {
+        assert!(failed_devices.is_empty().not());
+        let still_failed = if self.can_reconnect(failed_devices).await {
+            self.reconnect_failed_devices(failed_devices).await
+        } else {
+            self.unbind_all_devices();
+            self.restart_liqctld_and_recover()
+                .await
+                .unwrap_or_else(|err| {
+                    debug!("Restarting coolercontrol-liqctld failed: {err}");
+                    failed_devices.clone()
+                })
+        };
+        let known_devices: HashSet<TypeIndex> = self
+            .devices
+            .values()
+            .map(|device_lock| device_lock.borrow().type_index)
+            .collect();
+        assert!(still_failed.is_subset(&known_devices));
+        still_failed
+    }
+
+    /// A restart drops every binding the moment the old service stops, so this runs before it.
+    fn unbind_all_devices(&self) {
+        let mut unbound_devices = self.unbound_devices.borrow_mut();
+        unbound_devices.clear();
+        unbound_devices.extend(
+            self.devices
+                .values()
+                .map(|device_lock| device_lock.borrow().type_index),
+        );
+        assert_eq!(unbound_devices.len(), self.devices.len());
+    }
+
+    async fn can_reconnect(&self, failed_devices: &HashSet<TypeIndex>) -> bool {
+        if self
+            .unbound_devices
+            .borrow()
+            .is_disjoint(failed_devices)
+            .not()
+        {
+            debug!(
+                "Restarting coolercontrol-liqctld, as it has not re-bound these devices since it \
+                restarted."
+            );
+            return false;
+        }
+        if self.liqctld_control.handshake().await.is_err() {
+            info!("coolercontrol-liqctld is not answering. Restarting it.");
+            return false;
+        }
+        true
     }
 
     fn log_recovery_outcome(outcome: &RecoveryOutcome) {
@@ -1231,18 +1314,14 @@ impl LiquidctlRepo {
                 // verified. A device can initialize and still answer the next read badly, so
                 // claiming it is reconnected would put a reassuring line above the errors
                 // that follow.
-                info!(
-                    "All liquidctl devices re-initialized after restarting \
-                    coolercontrol-liqctld."
-                );
+                info!("All liquidctl devices re-initialized.");
             }
             RecoveryOutcome::Retrying(delay) => {
                 debug!("Liquidctl devices still unreachable, retrying in {delay:?}.");
             }
             RecoveryOutcome::GaveUp => error!(
-                "Liquidctl devices are still unreachable after restarting \
-                coolercontrol-liqctld. Giving up until the next resume from sleep. \
-                Their failsafe values stay applied."
+                "Liquidctl devices are still unreachable. Giving up until the next resume from \
+                sleep. Their failsafe values stay applied."
             ),
         }
     }
@@ -1270,8 +1349,8 @@ impl LiquidctlRepo {
         // A device that went unreachable did so against the old service, so each gets a fresh
         // probe against the new one.
         rearm_device_probes(&self.liqctld_devices);
-        let fresh_devices = self.liqctld_control.get_all_devices().await?.devices;
-        let matched_devices = self.match_devices_after_restart(&fresh_devices);
+        let fresh = self.liqctld_control.get_all_devices().await?;
+        let matched_devices = self.match_devices_after_restart(&fresh);
         let mut still_failed = HashSet::new();
         for device_lock in self.devices.values() {
             let device_index = device_lock.borrow().type_index;
@@ -1293,12 +1372,14 @@ impl LiquidctlRepo {
     /// why that descriptor is recorded pre-flip: a fresh service reports every flipped 690LC as
     /// its `Modern690Lc` self again, and comparing against our current state would match nothing.
     ///
-    /// A list of a different length re-binds nothing at all. liquidctl enumeration order has not
-    /// been observed to move except when devices change USB ports or one is added or removed, and
-    /// a changed device count is the visible half of exactly those cases. Binding by position into
-    /// a list that demonstrably changed shape would hand a saved fan curve to the wrong cooler.
-    fn match_devices_after_restart(&self, fresh_devices: &[DeviceResponse]) -> HashSet<TypeIndex> {
-        match_fresh_devices(&self.initial_descriptors, fresh_devices)
+    /// A different found count re-binds nothing at all. liquidctl enumeration order has not been
+    /// observed to move except when devices change USB ports or one is added or removed, and a
+    /// changed count is the visible half of exactly those cases. Binding by position into a list
+    /// that demonstrably changed shape would hand a saved fan curve to the wrong cooler. The count
+    /// is what liqctld found, not what it connected: a device it left out keeps its id unused, so
+    /// the others still bind.
+    fn match_devices_after_restart(&self, fresh: &DevicesResponse) -> HashSet<TypeIndex> {
+        match_fresh_devices(&self.initial_descriptors, self.initial_found_count, fresh)
     }
 
     fn log_device_names(&self, type_indexes: &HashSet<TypeIndex>) -> String {
@@ -1327,20 +1408,21 @@ impl LiquidctlRepo {
 /// See `LiquidctlRepo::match_devices_after_restart`.
 fn match_fresh_devices(
     initial_descriptors: &HashMap<TypeIndex, InitialDescriptor>,
-    fresh_devices: &[DeviceResponse],
+    initial_found_count: usize,
+    fresh: &DevicesResponse,
 ) -> HashSet<TypeIndex> {
     {
-        let mut matched_devices = HashSet::with_capacity(fresh_devices.len());
-        if fresh_devices.len() != initial_descriptors.len() {
+        let mut matched_devices = HashSet::with_capacity(fresh.devices.len());
+        if fresh.found_count != initial_found_count {
             warn!(
-                "coolercontrol-liqctld came back with {} liquidctl device(s) instead of {}. \
-                Not re-binding any of them, as their order can no longer be trusted.",
-                fresh_devices.len(),
-                initial_descriptors.len()
+                "coolercontrol-liqctld came back having found {} liquidctl device(s) instead of \
+                {initial_found_count}. Not re-binding any of them, as their order can no longer \
+                be trusted.",
+                fresh.found_count
             );
             return matched_devices;
         }
-        for fresh_device in fresh_devices {
+        for fresh_device in &fresh.devices {
             let Some(initial) = initial_descriptors.get(&fresh_device.id) else {
                 continue;
             };
@@ -1361,6 +1443,7 @@ impl LiquidctlRepo {
     async fn reestablish_device(&self, device_lock: &DeviceLock) -> Result<()> {
         self.reapply_driver_choices(device_lock).await?;
         let device_index = device_lock.borrow().type_index;
+        self.unbound_devices.borrow_mut().remove(&device_index);
         self.initialize_device(device_index, None).await?;
         Ok(())
     }
@@ -2141,18 +2224,15 @@ impl Repository for LiquidctlRepo {
             return;
         }
         // A device that went unreachable before the suspend must still get its reinit and
-        // reconnect, or a probe gate left over from before would escalate to a restart.
+        // reconnect, or a probe gate left over from before would refuse them unsent.
         rearm_device_probes(&self.liqctld_devices);
         let failed_devices = self.call_reinitialize_concurrently().await;
         if failed_devices.is_empty() {
             return;
         }
-        // A device-level answer first, before the process-level one below.
-        let still_failed = self.reconnect_failed_devices(failed_devices).await;
-        self.recovery.borrow_mut().begin_episode(still_failed);
-        // Escalates with no wait. This runs on the wake path, which already pauses for the
-        // configured startup delay, and the devices that hit this fail every init retry on every
-        // resume: a backoff before the first restart would only leave them dead for longer.
+        self.recovery.borrow_mut().begin_episode(failed_devices);
+        // No wait before the first attempt: the wake path already paused for the configured
+        // startup delay.
         self.poll_recovery().await;
     }
 }
@@ -2463,6 +2543,10 @@ mod tests {
     use super::*;
     use crate::device::{ChannelInfo, DeviceInfo, DeviceType, LcdInfo, LcdMode, LcdModeType};
     use crate::repositories::hwmon::device_io::DeviceHealth;
+    #[cfg(feature = "gated-tests")]
+    use crate::repositories::liquidctl::liqctld_fake::{
+        socket_in, test_endpoint, Action, Event, FakeLiqctld,
+    };
     use crate::repositories::liquidctl::liqctld_schema::{DeviceProperties, LCStatus, SkippedUnit};
     use crate::setting::CCDeviceSettings;
 
@@ -2638,8 +2722,10 @@ mod tests {
             device_delays: HashMap::new(),
             device_permits: HashMap::new(),
             initial_descriptors: HashMap::new(),
+            initial_found_count: 0,
             unreadable_locations: Vec::new(),
             recovery: RefCell::default(),
+            unbound_devices: RefCell::default(),
             restart_in_progress: Cell::new(false),
             catch_up_active: Cell::new(false),
             service_restarts: ServiceRestarts::default(),
@@ -2956,6 +3042,13 @@ mod tests {
         }
     }
 
+    fn devices_response(found_count: usize, devices: Vec<DeviceResponse>) -> DevicesResponse {
+        DevicesResponse {
+            devices,
+            found_count,
+        }
+    }
+
     #[test]
     fn a_restart_matches_devices_by_their_pre_flip_descriptor() {
         // A fresh service has forgotten the flip and reports the device as Modern690Lc again, so
@@ -2970,11 +3063,14 @@ mod tests {
             2,
             descriptor("Modern690Lc", "Asetek 690LC (assuming EVGA CLC)"),
         );
-        let fresh_devices = vec![
-            fresh(1, "Modern690Lc", "Asetek 690LC (assuming EVGA CLC)"),
-            fresh(2, "Modern690Lc", "Asetek 690LC (assuming EVGA CLC)"),
-        ];
-        let matched = match_fresh_devices(&initial, &fresh_devices);
+        let fresh_devices = devices_response(
+            2,
+            vec![
+                fresh(1, "Modern690Lc", "Asetek 690LC (assuming EVGA CLC)"),
+                fresh(2, "Modern690Lc", "Asetek 690LC (assuming EVGA CLC)"),
+            ],
+        );
+        let matched = match_fresh_devices(&initial, 2, &fresh_devices);
         assert_eq!(matched, HashSet::from([1, 2]));
     }
 
@@ -2985,8 +3081,20 @@ mod tests {
         let mut initial = HashMap::new();
         initial.insert(1, descriptor("Legacy690Lc", "NZXT Kraken X61"));
         initial.insert(2, descriptor("Legacy690Lc", "NZXT Kraken X41"));
-        let fresh_devices = vec![fresh(1, "Legacy690Lc", "NZXT Kraken X61")];
-        assert!(match_fresh_devices(&initial, &fresh_devices).is_empty());
+        let fresh_devices = devices_response(1, vec![fresh(1, "Legacy690Lc", "NZXT Kraken X61")]);
+        assert!(match_fresh_devices(&initial, 2, &fresh_devices).is_empty());
+    }
+
+    #[test]
+    fn a_device_left_out_of_a_restart_does_not_unbind_the_others() {
+        let mut initial = HashMap::new();
+        initial.insert(1, descriptor("Legacy690Lc", "NZXT Kraken X61"));
+        initial.insert(2, descriptor("KrakenZ3", "NZXT Kraken Z73"));
+        let fresh_devices = devices_response(2, vec![fresh(2, "KrakenZ3", "NZXT Kraken Z73")]);
+        assert_eq!(
+            match_fresh_devices(&initial, 2, &fresh_devices),
+            HashSet::from([2])
+        );
     }
 
     #[test]
@@ -2995,12 +3103,15 @@ mod tests {
         let mut initial = HashMap::new();
         initial.insert(1, descriptor("Legacy690Lc", "NZXT Kraken X61"));
         initial.insert(2, descriptor("KrakenZ3", "NZXT Kraken Z73"));
-        let fresh_devices = vec![
-            fresh(1, "Legacy690Lc", "NZXT Kraken X61"),
-            fresh(2, "SmartDevice2", "NZXT Smart Device V2"),
-        ];
+        let fresh_devices = devices_response(
+            2,
+            vec![
+                fresh(1, "Legacy690Lc", "NZXT Kraken X61"),
+                fresh(2, "SmartDevice2", "NZXT Smart Device V2"),
+            ],
+        );
         assert_eq!(
-            match_fresh_devices(&initial, &fresh_devices),
+            match_fresh_devices(&initial, 2, &fresh_devices),
             HashSet::from([1])
         );
     }
@@ -3196,6 +3307,400 @@ mod tests {
         recovery.claim_attempt();
         recovery.record_attempt(HashSet::from([1]));
         assert!(recovery.is_attempt_due().not());
+    }
+
+    #[cfg(feature = "gated-tests")]
+    fn repo_against(server: &FakeLiqctld, run_token: CancellationToken) -> LiquidctlRepo {
+        const REPLY_WAIT: Duration = Duration::from_secs(5);
+        let mut repo = repo_without_service(run_token);
+        repo.liqctld_control = LiqctldControl::spawn(server.endpoint(REPLY_WAIT)).unwrap();
+        let io = LiqctldIo::spawn(1, test_name(), server.endpoint(REPLY_WAIT), REPLY_WAIT).unwrap();
+        add_device(&mut repo, 1, io).borrow_mut().lc_info = Some(LcInfo {
+            driver_type: BaseDriver::Legacy690Lc,
+            firmware_version: None,
+            unknown_asetek: false,
+        });
+        repo
+    }
+
+    #[cfg(feature = "gated-tests")]
+    fn repo_recovering_against(server: &FakeLiqctld) -> LiquidctlRepo {
+        let repo = repo_against(server, CancellationToken::new());
+        repo.recovery.borrow_mut().begin_episode(HashSet::from([1]));
+        repo
+    }
+
+    #[cfg(feature = "gated-tests")]
+    fn request_lines(server: &FakeLiqctld) -> Vec<String> {
+        server
+            .requests()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Request { line, .. } => Some(line),
+                Event::Accepted | Event::Closed => None,
+            })
+            .collect()
+    }
+
+    /// Shutdown then finds the service still running, so a restart stops before it would spawn a
+    /// real liqctld.
+    #[cfg(feature = "gated-tests")]
+    fn keep_service_running(repo: &LiquidctlRepo) {
+        repo.liqctld_service_running.store(true, Ordering::Release);
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_device_failing_a_catch_up_is_not_reconnected_by_id() {
+        crate::rt::test_runtime(async {
+            let server = FakeLiqctld::start(|request| {
+                if request == 0 {
+                    Action::ReplyWith(r#"{"devices": [], "found": 2}"#)
+                } else {
+                    Action::Reply
+                }
+            });
+            let mut repo = repo_against(&server, CancellationToken::new());
+            repo.initial_found_count = 1;
+            keep_service_running(&repo);
+            repo.service_restarts.count.fetch_add(1, Ordering::AcqRel);
+
+            repo.poll_service_restart().await;
+            assert_eq!(repo.recovery.borrow().failed_devices, HashSet::from([1]));
+            repo.poll_recovery().await;
+
+            let lines = request_lines(&server);
+            assert_eq!(lines[0], "GET /devices HTTP/1.1");
+            assert!(
+                lines.iter().all(|line| line.contains("reconnect").not()),
+                "{lines:?}"
+            );
+            let recovery = repo.recovery.borrow();
+            assert_eq!(recovery.failed_devices, HashSet::from([1]));
+            assert_eq!(*repo.unbound_devices.borrow(), HashSet::from([1]));
+            assert!(repo.restart_in_progress.get().not());
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_device_caught_up_with_is_reconnected_by_id_again() {
+        crate::rt::test_runtime(async {
+            let server = FakeLiqctld::start(|request| {
+                if request == 0 {
+                    Action::ReplyWith(
+                        r#"{"devices": [{"id": 1, "description": "Test Cooler",
+                        "device_type": "Legacy690Lc", "serial_number": null,
+                        "properties": {"speed_channels": [], "color_channels": []},
+                        "liquidctl_version": null, "hid_address": null,
+                        "hwmon_address": null}], "found": 1}"#,
+                    )
+                } else {
+                    Action::Reply
+                }
+            });
+            let mut repo = repo_against(&server, CancellationToken::new());
+            repo.initial_found_count = 1;
+            repo.initial_descriptors.insert(
+                1,
+                InitialDescriptor {
+                    device_type: "Legacy690Lc".to_string(),
+                    description: "Test Cooler".to_string(),
+                },
+            );
+            repo.unbound_devices.borrow_mut().insert(1);
+            keep_service_running(&repo);
+            repo.service_restarts.count.fetch_add(1, Ordering::AcqRel);
+
+            repo.poll_service_restart().await;
+            assert!(repo.unbound_devices.borrow().is_empty());
+            repo.recovery.borrow_mut().begin_episode(HashSet::from([1]));
+            repo.poll_recovery().await;
+
+            assert_eq!(
+                request_lines(&server),
+                [
+                    "GET /devices HTTP/1.1",
+                    "GET /handshake HTTP/1.1",
+                    "PUT /devices/1/reconnect HTTP/1.1",
+                    "POST /devices/1/initialize HTTP/1.1",
+                ]
+            );
+            assert!(repo.recovery.borrow().failed_devices.is_empty());
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_device_reestablished_after_a_restart_is_bound_again() {
+        crate::rt::test_runtime(async {
+            let server = FakeLiqctld::start(|_| Action::Reply);
+            let repo = repo_against(&server, CancellationToken::new());
+            repo.unbound_devices.borrow_mut().insert(1);
+            let device = Rc::clone(repo.devices.values().next().unwrap());
+
+            repo.reestablish_device(&device).await.unwrap();
+
+            assert!(repo.unbound_devices.borrow().is_empty());
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn liqctld_not_answering_is_restarted_instead_of_reconnecting() {
+        crate::rt::test_runtime(async {
+            let server = FakeLiqctld::start(|_| Action::Reply);
+            let mut repo = repo_recovering_against(&server);
+            let dir = tempfile::tempdir().unwrap();
+            let silent = test_endpoint(socket_in(dir.path()), 1, Duration::from_secs(1));
+            repo.liqctld_control = LiqctldControl::spawn(silent).unwrap();
+            keep_service_running(&repo);
+
+            repo.poll_recovery().await;
+
+            assert!(request_lines(&server).is_empty(), "no reconnect is sent");
+            let recovery = repo.recovery.borrow();
+            assert_eq!(recovery.failed_devices, HashSet::from([1]));
+            assert_eq!(recovery.attempts, 1);
+            assert!(
+                recovery.next_attempt_at.is_some(),
+                "a later attempt is scheduled"
+            );
+            assert_eq!(*repo.unbound_devices.borrow(), HashSet::from([1]));
+            assert!(repo.restart_in_progress.get().not());
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_device_left_unbound_by_a_restart_is_not_reconnected_on_the_next_resume() {
+        crate::rt::test_runtime(async {
+            let server = FakeLiqctld::start(|_| Action::Reply);
+            let mut repo = repo_recovering_against(&server);
+            let dir = tempfile::tempdir().unwrap();
+            let silent = test_endpoint(socket_in(dir.path()), 1, Duration::from_secs(1));
+            let answering = std::mem::replace(
+                &mut repo.liqctld_control,
+                LiqctldControl::spawn(silent).unwrap(),
+            );
+            keep_service_running(&repo);
+            repo.poll_recovery().await;
+            {
+                let mut recovery = repo.recovery.borrow_mut();
+                let mut outcome = RecoveryOutcome::Recovered;
+                while recovery.next_attempt_at.is_some() {
+                    recovery.claim_attempt();
+                    outcome = recovery.record_attempt(HashSet::from([1]));
+                }
+                assert_eq!(outcome, RecoveryOutcome::GaveUp);
+            }
+            repo.liqctld_control = answering;
+
+            repo.recovery.borrow_mut().begin_episode(HashSet::from([1]));
+            repo.poll_recovery().await;
+
+            let lines = request_lines(&server);
+            assert!(
+                lines.iter().all(|line| line.contains("reconnect").not()),
+                "{lines:?}"
+            );
+            assert_eq!(*repo.unbound_devices.borrow(), HashSet::from([1]));
+            assert_eq!(repo.recovery.borrow().failed_devices, HashSet::from([1]));
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_resume_does_not_initialize_an_unbound_device_but_recovers_it() {
+        crate::rt::test_runtime(async {
+            let server = FakeLiqctld::start(|_| Action::Reply);
+            let repo = repo_against(&server, CancellationToken::new());
+            repo.unbound_devices.borrow_mut().insert(1);
+            keep_service_running(&repo);
+
+            repo.reinitialize_devices().await;
+
+            let lines = request_lines(&server);
+            assert!(
+                lines.iter().all(|line| line.contains("/devices/1/").not()),
+                "{lines:?}"
+            );
+            let recovery = repo.recovery.borrow();
+            assert_eq!(recovery.failed_devices, HashSet::from([1]));
+            assert_eq!(recovery.attempts, 1, "the restart was attempted");
+            assert_eq!(*repo.unbound_devices.borrow(), HashSet::from([1]));
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_resume_initializes_a_bound_device() {
+        crate::rt::test_runtime(async {
+            let server = FakeLiqctld::start(|_| Action::Reply);
+            let repo = repo_against(&server, CancellationToken::new());
+
+            repo.reinitialize_devices().await;
+
+            assert_eq!(
+                request_lines(&server),
+                ["POST /devices/1/initialize HTTP/1.1"]
+            );
+            assert!(repo.recovery.borrow().failed_devices.is_empty());
+        });
+    }
+
+    /// #608: after a resume two Asetek 690LCs timed out on every request while liqctld itself
+    /// answered.
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_device_failing_while_liqctld_answers_is_retried_without_a_restart() {
+        crate::rt::test_runtime(async {
+            // Request 0 is the handshake and 1 the reconnect.
+            let server = FakeLiqctld::start(|request| {
+                if request == 1 {
+                    Action::Fail
+                } else {
+                    Action::Reply
+                }
+            });
+            let repo = repo_recovering_against(&server);
+
+            repo.poll_recovery().await;
+
+            assert_eq!(
+                request_lines(&server),
+                [
+                    "GET /handshake HTTP/1.1",
+                    "PUT /devices/1/reconnect HTTP/1.1"
+                ]
+            );
+            let recovery = repo.recovery.borrow();
+            assert_eq!(recovery.failed_devices, HashSet::from([1]));
+            assert_eq!(recovery.attempts, 1);
+            assert!(
+                recovery.next_attempt_at.is_some(),
+                "a later attempt is scheduled"
+            );
+            assert!(repo.restart_in_progress.get().not());
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_device_that_reconnects_ends_recovery_without_a_restart() {
+        crate::rt::test_runtime(async {
+            let server = FakeLiqctld::start(|_| Action::Reply);
+            let repo = repo_recovering_against(&server);
+
+            repo.poll_recovery().await;
+
+            assert_eq!(
+                request_lines(&server),
+                [
+                    "GET /handshake HTTP/1.1",
+                    "PUT /devices/1/reconnect HTTP/1.1",
+                    "POST /devices/1/initialize HTTP/1.1",
+                ]
+            );
+            let recovery = repo.recovery.borrow();
+            assert!(recovery.failed_devices.is_empty());
+            assert!(recovery.next_attempt_at.is_none());
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_device_failing_initialize_at_startup_is_reconnected_and_kept() {
+        crate::rt::test_runtime(async {
+            // Requests 0 and 1 are the two initialize tries.
+            let server = FakeLiqctld::start(|request| {
+                if request < 2 {
+                    Action::Fail
+                } else {
+                    Action::Reply
+                }
+            });
+            let repo = repo_against(&server, CancellationToken::new());
+
+            let failed = repo.call_initialize_concurrently().await;
+
+            assert!(failed.is_empty(), "the reconnected device is kept");
+            assert_eq!(
+                request_lines(&server),
+                [
+                    "POST /devices/1/initialize HTTP/1.1",
+                    "POST /devices/1/initialize HTTP/1.1",
+                    "PUT /devices/1/reconnect HTTP/1.1",
+                    "POST /devices/1/initialize HTTP/1.1",
+                ]
+            );
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_device_failing_after_its_reconnect_at_startup_is_left_out() {
+        crate::rt::test_runtime(async {
+            let server = FakeLiqctld::start(|request| {
+                if request == 2 {
+                    Action::Reply
+                } else {
+                    Action::Fail
+                }
+            });
+            let repo = repo_against(&server, CancellationToken::new());
+
+            let failed = repo.call_initialize_concurrently().await;
+
+            assert_eq!(failed.len(), 1);
+            assert_eq!(
+                request_lines(&server).len(),
+                4,
+                "one reconnect, one more try"
+            );
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_startup_with_device_initialization_off_does_not_reconnect() {
+        crate::rt::test_runtime(async {
+            let server = FakeLiqctld::start(|_| Action::Fail);
+            let repo = repo_against(&server, CancellationToken::new());
+            let mut settings = repo.config.get_settings().unwrap();
+            settings.no_init = true;
+            repo.config.set_settings(&settings);
+
+            let failed = repo.call_initialize_concurrently().await;
+
+            assert_eq!(failed.len(), 1);
+            assert_eq!(
+                request_lines(&server),
+                [
+                    "POST /devices/1/initialize HTTP/1.1",
+                    "POST /devices/1/initialize HTTP/1.1",
+                ]
+            );
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_startup_that_is_shutting_down_does_not_reconnect() {
+        crate::rt::test_runtime(async {
+            let server = FakeLiqctld::start(|_| Action::Fail);
+            let run_token = CancellationToken::new();
+            run_token.cancel();
+            let repo = repo_against(&server, run_token);
+
+            let failed = repo.call_initialize_concurrently().await;
+
+            assert_eq!(failed.len(), 1);
+            assert_eq!(
+                request_lines(&server),
+                ["POST /devices/1/initialize HTTP/1.1"]
+            );
+        });
     }
 
     #[test]
