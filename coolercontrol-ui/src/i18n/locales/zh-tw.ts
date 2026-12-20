@@ -734,6 +734,7 @@ export default {
             hardwareReportCopy: '複製',
             hardwareReportCopied: '已複製',
             findingNoDriverBound: '偵測到一個晶片，但沒有已載入的驅動程式為其服務。',
+            findingDriverFoundNoDevice: '此晶片的驅動程式已載入，但未找到可用的裝置。',
             findingBlacklisted: '該驅動程式已列入黑名單，未被載入。',
             findingSignatureRejected: '該驅動程式已安裝，但核心拒絕了其模組簽章，因此未被載入。',
             findingBlockedByEnvironment: '硬體偵測無法在此環境中執行。',

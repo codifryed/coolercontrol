@@ -14,6 +14,8 @@ const MODULES_DISABLED_PATH: &str = "/proc/sys/kernel/modules_disabled";
 /// Longest module name the kernel takes: `MODULE_NAME_LEN` less its NUL.
 const MODULE_NAME_LENGTH_MAX: usize = 55;
 
+pub const NO_DEVICE_STATUS: &str = "no_device";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadResult {
     Loaded,
@@ -33,7 +35,7 @@ impl LoadResult {
             Self::Loaded => "loaded".to_string(),
             Self::AlreadyLoaded => "already_loaded".to_string(),
             Self::Blacklisted => "blacklisted".to_string(),
-            Self::NoDevice => "no_device".to_string(),
+            Self::NoDevice => NO_DEVICE_STATUS.to_string(),
             Self::SignatureRejected => "signature_rejected".to_string(),
             Self::Failed(err) => format!("failed: {err}"),
         }

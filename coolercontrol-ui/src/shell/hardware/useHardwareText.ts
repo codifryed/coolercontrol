@@ -30,6 +30,8 @@ export function useHardwareText() {
         switch (finding.kind) {
             case SystemFindingKind.NoDriverBound:
                 return t('views.appInfo.findingNoDriverBound')
+            case SystemFindingKind.DriverFoundNoDevice:
+                return t('views.appInfo.findingDriverFoundNoDevice')
             case SystemFindingKind.Blacklisted:
                 return t('views.appInfo.findingBlacklisted')
             case SystemFindingKind.SignatureRejected:

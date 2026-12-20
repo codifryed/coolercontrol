@@ -770,6 +770,8 @@ export default {
             hardwareReportCopied: 'コピーしました',
             findingNoDriverBound:
                 'チップは検出されましたが、対応する読み込み済みドライバーがありません。',
+            findingDriverFoundNoDevice:
+                'このチップのドライバーは読み込まれましたが、使用可能なデバイスが見つかりませんでした。',
             findingBlacklisted:
                 'このドライバーはブラックリストに登録されており、読み込まれませんでした。',
             findingSignatureRejected:

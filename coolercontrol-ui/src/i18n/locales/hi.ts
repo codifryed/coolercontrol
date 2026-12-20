@@ -765,6 +765,8 @@ export default {
             hardwareReportCopy: 'कॉपी करें',
             hardwareReportCopied: 'कॉपी हो गया',
             findingNoDriverBound: 'एक चिप मिली, पर कोई लोड किया गया ड्राइवर उसे नहीं चला रहा।',
+            findingDriverFoundNoDevice:
+                'इस चिप का ड्राइवर लोड हुआ, पर उसे कोई उपयोग योग्य डिवाइस नहीं मिला।',
             findingBlacklisted: 'यह ड्राइवर ब्लैकलिस्ट में है और लोड नहीं किया गया।',
             findingSignatureRejected:
                 'यह ड्राइवर इंस्टॉल है, पर कर्नेल ने इसके मॉड्यूल सिग्नेचर को अस्वीकार कर दिया, इसलिए इसे लोड नहीं किया गया।',

@@ -324,6 +324,10 @@ pub enum SystemFinding {
         chip_name: String,
         expected_driver: String,
     },
+    /// A chip was detected and modprobe ran its driver, but the driver found
+    /// no usable device on it. it87 answers this way when the firmware left the
+    /// chip's sensor device inactive or without a base address.
+    DriverFoundNoDevice { chip_name: String, driver: String },
     /// modprobe refused because the driver is blacklisted.
     Blacklisted { driver: String },
     /// The kernel refused the driver's module signature, as it does under
@@ -362,6 +366,7 @@ fn is_chip_served(expected_driver: &str, bound_drivers: &HashSet<String>) -> boo
 pub struct DetectedChipRef<'a> {
     pub name: &'a str,
     pub driver: &'a str,
+    pub module_status: &'a str,
 }
 
 #[allow(clippy::struct_excessive_bools)] // Independent observations, not a state machine.
@@ -403,6 +408,7 @@ pub fn findings_from_detection(
         .map(|chip| DetectedChipRef {
             name: &chip.name,
             driver: &chip.driver,
+            module_status: &chip.module_status,
         })
         .collect::<Vec<_>>();
     let environment = ProbeEnvironment {
@@ -478,12 +484,24 @@ pub fn derive_system_findings(
         if is_chip_served(chip.driver, bound_drivers) {
             continue;
         }
-        findings.push(SystemFinding::NoDriverBound {
-            chip_name: chip.name.to_string(),
-            expected_driver: chip.driver.to_string(),
-        });
+        findings.push(unserved_chip_finding(chip));
     }
     findings
+}
+
+/// A driver that turned the chip down has already run, so pointing the user at
+/// another module would send them the wrong way.
+fn unserved_chip_finding(chip: &DetectedChipRef<'_>) -> SystemFinding {
+    if chip.module_status == cc_detect::module_loader::NO_DEVICE_STATUS {
+        return SystemFinding::DriverFoundNoDevice {
+            chip_name: chip.name.to_string(),
+            driver: chip.driver.to_string(),
+        };
+    }
+    SystemFinding::NoDriverBound {
+        chip_name: chip.name.to_string(),
+        expected_driver: chip.driver.to_string(),
+    }
 }
 
 /// Whether a probe could have found something the machine does not already show.
@@ -847,6 +865,10 @@ impl HardwareSupportController {
                     "Hardware support: {chip_name} was detected but no loaded driver serves it \
                      (expected something like {expected_driver})"
                 ),
+                SystemFinding::DriverFoundNoDevice { chip_name, driver } => warn!(
+                    "Hardware support: {chip_name} was detected, but driver {driver} found no \
+                     usable device on it"
+                ),
                 SystemFinding::Blacklisted { driver } => {
                     warn!("Hardware support: driver {driver} is blacklisted and was not loaded");
                 }
@@ -919,6 +941,7 @@ mod tests {
                         device_id: "0xd592".to_string(),
                         features: Vec::new(),
                         module_status: "detection_only".to_string(),
+                        active: true,
                     }],
                     blacklisted: Vec::new(),
                     signature_rejected: Vec::new(),
@@ -962,6 +985,7 @@ mod tests {
                         device_id: "0xd592".to_string(),
                         features: Vec::new(),
                         module_status: "detection_only".to_string(),
+                        active: true,
                     }],
                     blacklisted: Vec::new(),
                     signature_rejected: Vec::new(),
@@ -1109,6 +1133,7 @@ mod tests {
         let chips = [DetectedChipRef {
             name: "Nuvoton NCT6687D eSIO",
             driver: "nct6683",
+            module_status: "loaded",
         }];
         let bound = HashSet::from(["nct6687".to_string()]);
         let findings = derive_system_findings(true, &chips, &[], &clear_environment(), &bound);
@@ -1123,6 +1148,7 @@ mod tests {
         let chips = [DetectedChipRef {
             name: "ITE IT8728F Super IO Sensors",
             driver: "it87",
+            module_status: "loaded",
         }];
         let bound = HashSet::from(["k10temp".to_string()]);
         let findings = derive_system_findings(true, &chips, &[], &clear_environment(), &bound);
@@ -1132,6 +1158,41 @@ mod tests {
                 chip_name: "ITE IT8728F Super IO Sensors".to_string(),
                 expected_driver: "it87".to_string(),
             }]
+        );
+    }
+
+    /// Issue 662: in-tree it87 knows the IT8613E but refused it, so the
+    /// finding must not send the user after another module.
+    #[test]
+    fn driver_that_found_no_device_reports_it_instead_of_no_driver() {
+        let chips = [DetectedChipRef {
+            name: "ITE IT8613E Super IO Sensors",
+            driver: "it87",
+            module_status: "no_device",
+        }];
+        let bound = HashSet::from(["k10temp".to_string()]);
+        let findings = derive_system_findings(true, &chips, &[], &clear_environment(), &bound);
+        assert_eq!(
+            findings,
+            vec![SystemFinding::DriverFoundNoDevice {
+                chip_name: "ITE IT8613E Super IO Sensors".to_string(),
+                driver: "it87".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn served_chip_reports_nothing_whatever_its_module_status() {
+        let chips = [DetectedChipRef {
+            name: "ITE IT8613E Super IO Sensors",
+            driver: "it87",
+            module_status: "no_device",
+        }];
+        let bound = HashSet::from(["it87".to_string()]);
+        let findings = derive_system_findings(true, &chips, &[], &clear_environment(), &bound);
+        assert!(
+            findings.is_empty(),
+            "expected no findings, got {findings:?}"
         );
     }
 

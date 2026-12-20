@@ -82,6 +82,9 @@ pub struct DetectedChipInfo {
     pub device_id: String,
     pub features: Vec<String>,
     pub module_status: String,
+    /// Firmware can leave the sensor logical device off: nct6775 then switches
+    /// it on itself, while it87 refuses the chip.
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -254,6 +257,7 @@ fn process_results(
             device_id: format!("0x{:04X}", chip.device_id),
             features: chip.features.clone(),
             module_status,
+            active: chip.active,
         });
     }
 
@@ -326,15 +330,26 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_process_results_detection_only() {
-        let detected = vec![DetectedChip {
-            name: "ITE IT8686E".into(),
-            driver: "it87".into(),
-            address: 0x2E,
-            base_address: 0x0290,
-            device_id: 0x0290,
-            features: vec!["fan".into(), "temp".into()],
-            active: true,
-        }];
+        let detected = vec![
+            DetectedChip {
+                name: "ITE IT8686E".into(),
+                driver: "it87".into(),
+                address: 0x2E,
+                base_address: 0x0290,
+                device_id: 0x0290,
+                features: vec!["fan".into(), "temp".into()],
+                active: true,
+            },
+            DetectedChip {
+                name: "ITE IT8613E Super IO Sensors".into(),
+                driver: "it87".into(),
+                address: 0x4E,
+                base_address: 0x0000,
+                device_id: 0x8613,
+                features: vec!["fan".into()],
+                active: false,
+            },
+        ];
         let env = Environment {
             is_container: false,
             is_secure_boot: false,
@@ -349,8 +364,10 @@ mod tests {
         };
 
         let results = process_results(&detected, false, &env, env_info);
-        assert_eq!(results.detected_chips.len(), 1);
+        assert_eq!(results.detected_chips.len(), 2);
         assert_eq!(results.detected_chips[0].module_status, "detection_only");
+        assert!(results.detected_chips[0].active);
+        assert!(results.detected_chips[1].active.not());
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -465,6 +482,7 @@ mod tests {
                 device_id: "0x0290".into(),
                 features: vec!["fan".into()],
                 module_status: "loaded".into(),
+                active: true,
             }],
             blacklisted: vec!["nouveau".into()],
             signature_rejected: Vec::new(),

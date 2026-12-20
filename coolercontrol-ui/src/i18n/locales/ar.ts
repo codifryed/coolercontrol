@@ -758,6 +758,8 @@ export default {
             hardwareReportCopy: 'نسخ',
             hardwareReportCopied: 'تم النسخ',
             findingNoDriverBound: 'تم اكتشاف شريحة، لكن لا يوجد برنامج تشغيل محمَّل يخدمها.',
+            findingDriverFoundNoDevice:
+                'تم تحميل برنامج التشغيل لهذه الشريحة، لكنه لم يجد جهازًا قابلًا للاستخدام.',
             findingBlacklisted: 'برنامج التشغيل هذا محظور ولم يتم تحميله.',
             findingSignatureRejected:
                 'برنامج التشغيل هذا مثبّت، لكن النواة رفضت توقيع الوحدة الخاص به، لذا لم يتم تحميله.',

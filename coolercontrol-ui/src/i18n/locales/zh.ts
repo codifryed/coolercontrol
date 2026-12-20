@@ -733,6 +733,7 @@ export default {
             hardwareReportCopy: '复制',
             hardwareReportCopied: '已复制',
             findingNoDriverBound: '检测到一个芯片，但没有已加载的驱动为其服务。',
+            findingDriverFoundNoDevice: '此芯片的驱动已加载，但未找到可用的设备。',
             findingBlacklisted: '该驱动已列入黑名单，未被加载。',
             findingSignatureRejected: '该驱动已安装，但内核拒绝了其模块签名，因此未被加载。',
             findingBlockedByEnvironment: '硬件检测无法在此环境中运行。',

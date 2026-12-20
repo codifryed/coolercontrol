@@ -245,8 +245,13 @@ fn write_probe_summary(
             "         {} at {} id:{} -> {} ({})",
             chip.name, chip.address, chip.device_id, chip.driver, chip.module_status
         );
-        if full {
-            let _ = writeln!(report, "           base address {}", chip.base_address);
+        if shows_sensor_device_state(chip, full) {
+            let _ = writeln!(
+                report,
+                "           base address {}, {}",
+                chip.base_address,
+                active_or_inactive(chip.active)
+            );
         }
     }
     for probed in &detection.kernel_probed {
@@ -1003,6 +1008,16 @@ fn verdict_label(verdict: ChannelVerdict) -> &'static str {
     }
 }
 
+/// The compact report stays inside the paste budget, so it keeps the sensor
+/// device state only where the driver turned the chip down. An inactive chip
+/// alone is no fault: nct6775 switches it on itself.
+fn shows_sensor_device_state(chip: &cc_detect::DetectedChipInfo, full: bool) -> bool {
+    if full {
+        return true;
+    }
+    chip.module_status == cc_detect::module_loader::NO_DEVICE_STATUS
+}
+
 fn finding_label(finding: &SystemFinding) -> String {
     match finding {
         SystemFinding::NoDriverBound {
@@ -1011,6 +1026,9 @@ fn finding_label(finding: &SystemFinding) -> String {
         } => format!(
             "{chip_name}: detected, but no loaded driver serves it (expected {expected_driver})"
         ),
+        SystemFinding::DriverFoundNoDevice { chip_name, driver } => {
+            format!("{chip_name}: detected, but {driver} found no usable device on it")
+        }
         SystemFinding::Blacklisted { driver } => format!("{driver}: blacklisted, not loaded"),
         SystemFinding::SignatureRejected { driver } => {
             format!("{driver}: installed, module signature rejected by the kernel")
@@ -1053,6 +1071,14 @@ fn available_or_not(value: bool) -> &'static str {
         "available"
     } else {
         "unavailable"
+    }
+}
+
+fn active_or_inactive(value: bool) -> &'static str {
+    if value {
+        "active"
+    } else {
+        "inactive"
     }
 }
 
@@ -1099,6 +1125,19 @@ mod tests {
         ] {
             assert!(verdict_label(verdict).is_empty().not());
         }
+    }
+
+    #[test]
+    fn driver_found_no_device_names_the_driver() {
+        let label = finding_label(&SystemFinding::DriverFoundNoDevice {
+            chip_name: "ITE IT8613E Super IO Sensors".to_string(),
+            driver: "it87".to_string(),
+        });
+        assert!(label.contains("it87 found no usable device"), "{label}");
+        assert!(
+            label.contains("no loaded driver serves it").not(),
+            "{label}"
+        );
     }
 
     fn report_device(name: &str, excluded: Option<HwmonExclusion>) -> ReportDevice {
@@ -1465,28 +1504,41 @@ mod tests {
         );
     }
 
-    /// Base address is `--full` only, to keep the compact form inside the paste budget.
+    fn detection_of_chip(chip: cc_detect::DetectedChipInfo) -> cc_detect::DetectionResults {
+        let mut detection = cc_detect::DetectionResults::empty(cc_detect::EnvironmentInfo {
+            is_container: false,
+            is_secure_boot: false,
+            has_dev_port: true,
+        });
+        detection.detected_chips.push(chip);
+        detection
+    }
+
+    fn it8613e_chip(module_status: &str, active: bool) -> cc_detect::DetectedChipInfo {
+        cc_detect::DetectedChipInfo {
+            name: "ITE IT8613E Super IO Sensors".to_string(),
+            driver: "it87".to_string(),
+            address: "0x2E".to_string(),
+            base_address: "0x0000".to_string(),
+            device_id: "0x8613".to_string(),
+            features: vec!["fan".to_string()],
+            module_status: module_status.to_string(),
+            active,
+        }
+    }
+
     #[test]
     fn chip_lines_carry_address_and_device_id() {
-        let detection = cc_detect::DetectionResults {
-            detected_chips: vec![cc_detect::DetectedChipInfo {
-                name: "Nuvoton NCT6687D-R eSIO".to_string(),
-                driver: "nct6687".to_string(),
-                address: "0x4E".to_string(),
-                base_address: "0x0A20".to_string(),
-                device_id: "0xD592".to_string(),
-                features: vec!["fan".to_string()],
-                module_status: "already_loaded".to_string(),
-            }],
-            blacklisted: Vec::new(),
-            signature_rejected: Vec::new(),
-            kernel_probed: Vec::new(),
-            environment: cc_detect::EnvironmentInfo {
-                is_container: false,
-                is_secure_boot: false,
-                has_dev_port: true,
-            },
-        };
+        let detection = detection_of_chip(cc_detect::DetectedChipInfo {
+            name: "Nuvoton NCT6687D-R eSIO".to_string(),
+            driver: "nct6687".to_string(),
+            address: "0x4E".to_string(),
+            base_address: "0x0A20".to_string(),
+            device_id: "0xD592".to_string(),
+            features: vec!["fan".to_string()],
+            module_status: "already_loaded".to_string(),
+            active: true,
+        });
         let mut compact = String::new();
         write_probe_summary(&mut compact, Some(&detection), false, true);
         assert!(
@@ -1497,7 +1549,27 @@ mod tests {
 
         let mut full = String::new();
         write_probe_summary(&mut full, Some(&detection), true, true);
-        assert!(full.contains("base address 0x0A20"), "{full}");
+        assert!(full.contains("base address 0x0A20, active"), "{full}");
+    }
+
+    /// Issue 662: the compact report showed `no_device` with nothing to say why.
+    #[test]
+    fn compact_chip_line_shows_state_when_driver_found_no_device() {
+        let detection = detection_of_chip(it8613e_chip("no_device", false));
+        let mut compact = String::new();
+        write_probe_summary(&mut compact, Some(&detection), false, true);
+        assert!(
+            compact.contains("base address 0x0000, inactive"),
+            "{compact}"
+        );
+    }
+
+    #[test]
+    fn compact_chip_line_omits_state_of_a_chip_its_driver_took() {
+        let detection = detection_of_chip(it8613e_chip("loaded", false));
+        let mut compact = String::new();
+        write_probe_summary(&mut compact, Some(&detection), false, true);
+        assert!(compact.contains("base address").not(), "{compact}");
     }
 
     #[test]

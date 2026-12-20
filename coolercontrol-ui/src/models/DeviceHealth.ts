@@ -62,6 +62,7 @@ export class ChannelVerdictRef {
 /** Machine-scope findings, for hardware that produced no channel at all. */
 export enum SystemFindingKind {
     NoDriverBound = 'no_driver_bound',
+    DriverFoundNoDevice = 'driver_found_no_device',
     Blacklisted = 'blacklisted',
     SignatureRejected = 'signature_rejected',
     BlockedByEnvironment = 'blocked_by_environment',

@@ -72,6 +72,8 @@ pub struct DetectionResults {
 | `loaded`              | Module loaded successfully                    |
 | `already_loaded`      | Module was already present in the kernel      |
 | `blacklisted`         | Module is blacklisted (`/etc/modprobe.d/`)    |
+| `no_device`           | Module loaded but found no usable chip        |
+| `signature_rejected`  | Kernel rejected the module signature          |
 | `failed: <reason>`    | `modprobe` failed                             |
 | `skipped_no_modprobe` | `modprobe` not found, or see Containers below |
 

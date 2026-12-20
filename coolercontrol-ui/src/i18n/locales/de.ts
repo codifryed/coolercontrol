@@ -785,6 +785,8 @@ export default {
             hardwareReportCopied: 'Kopiert',
             findingNoDriverBound:
                 'Ein Chip wurde erkannt, aber kein geladener Treiber bedient ihn.',
+            findingDriverFoundNoDevice:
+                'Der Treiber für diesen Chip wurde geladen, fand aber kein nutzbares Gerät.',
             findingBlacklisted: 'Dieser Treiber steht auf der Blockliste und wurde nicht geladen.',
             findingSignatureRejected:
                 'Dieser Treiber ist installiert, aber der Kernel hat seine Modulsignatur abgelehnt, daher wurde er nicht geladen.',

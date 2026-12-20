@@ -773,6 +773,8 @@ export default {
             hardwareReportCopy: 'Copiar',
             hardwareReportCopied: 'Copiado',
             findingNoDriverBound: 'Um chip foi detectado, mas nenhum driver carregado o atende.',
+            findingDriverFoundNoDevice:
+                'O driver deste chip foi carregado, mas não encontrou nenhum dispositivo utilizável.',
             findingBlacklisted: 'Este driver está na lista negra e não foi carregado.',
             findingSignatureRejected:
                 'Este driver está instalado, mas o kernel rejeitou a assinatura do módulo, por isso não foi carregado.',
