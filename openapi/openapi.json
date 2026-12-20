@@ -14083,6 +14083,27 @@
             ]
           },
           {
+            "description": "A chip was detected and modprobe ran its driver, but the driver found\n no usable device on it. it87 answers this way when the firmware left the\n chip's sensor device inactive or without a base address.",
+            "type": "object",
+            "properties": {
+              "chip_name": {
+                "type": "string"
+              },
+              "driver": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "const": "driver_found_no_device"
+              }
+            },
+            "required": [
+              "kind",
+              "chip_name",
+              "driver"
+            ]
+          },
+          {
             "description": "modprobe refused because the driver is blacklisted.",
             "type": "object",
             "properties": {

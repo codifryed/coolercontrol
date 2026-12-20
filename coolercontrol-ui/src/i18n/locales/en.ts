@@ -763,6 +763,8 @@ export default {
             hardwareReportCopy: 'Copy',
             hardwareReportCopied: 'Copied',
             findingNoDriverBound: 'A chip was detected, but no loaded driver is serving it.',
+            findingDriverFoundNoDevice:
+                'The driver for this chip loaded, but found no usable device.',
             findingBlacklisted: 'This driver is blacklisted and was not loaded.',
             findingSignatureRejected:
                 'This driver is installed, but the kernel rejected its module signature, so it was not loaded.',

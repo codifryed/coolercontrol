@@ -787,6 +787,8 @@ export default {
             hardwareReportCopy: 'Copier',
             hardwareReportCopied: 'Copié',
             findingNoDriverBound: 'Une puce a été détectée, mais aucun pilote chargé ne la gère.',
+            findingDriverFoundNoDevice:
+                "Le pilote de cette puce a été chargé, mais n'a trouvé aucun périphérique utilisable.",
             findingBlacklisted: "Ce pilote est sur liste noire et n'a pas été chargé.",
             findingSignatureRejected:
                 "Ce pilote est installé, mais le noyau a rejeté la signature de son module, il n'a donc pas été chargé.",
