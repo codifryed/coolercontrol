@@ -21,7 +21,14 @@ import { showLoadingOverlay } from '@/components/loadingOverlay.ts'
 import { waitForDaemon } from '@/stores/restartWait.ts'
 import { loginRefusalReason } from '@/stores/loginRefusal.ts'
 import { useSettingsStore } from '@/stores/SettingsStore.ts'
-import { AlertLog, AlertsDTO, alertToast, AlertState } from '@/models/Alert.ts'
+import {
+    AlertLog,
+    AlertsDTO,
+    alertToast,
+    AlertState,
+    takeAlertLog,
+    unseenAlertLogs,
+} from '@/models/Alert.ts'
 import {
     DeviceHealthDTO,
     FailsafeDelta,
@@ -920,9 +927,16 @@ export const useDeviceStore = defineStore('device', () => {
             emitter.emit('active-modes-change-menu')
         }
 
+        let resyncAlertLogs: Array<AlertLog> = []
+
         function handleAlert(data: string): void {
             const alertMessage = plainToInstance(AlertLog, JSON.parse(data) as object)
             console.debug('Received Alert: ', alertMessage)
+            // After a lag, the daemon sends the resync snapshot before the changes it kept, so
+            // these repeat what the snapshot already applied. Applying one again would log and
+            // toast it twice. Only snapshot logs count: a REST reload can land a live change's
+            // log before its event, and that event must still toast.
+            if (takeAlertLog(resyncAlertLogs, alertMessage)) return
             settingsStore.alertLogs.push(alertMessage)
             let foundAlert = settingsStore.alerts.find((alert) => alert.uid === alertMessage.uid)
             if (foundAlert) {
@@ -934,13 +948,29 @@ export const useDeviceStore = defineStore('device', () => {
             } else if (alertMessage.state === AlertState.Error) {
                 settingsStore.alertsError.push(alertMessage.uid)
             }
+            toastAlertLog(alertMessage)
+        }
+
+        // Toasts every change this client had not seen, the dropped ones included, since the
+        // kept changes that follow are skipped as repeats.
+        function handleAlertsSnapshot(data: string): void {
+            const snapshot = plainToInstance(AlertsDTO, JSON.parse(data) as object)
+            const missed = unseenAlertLogs(settingsStore.alertLogs, snapshot.logs)
+            resyncAlertLogs = [...snapshot.logs]
+            settingsStore.applyAlertsSnapshot(snapshot)
+            for (const log of missed) {
+                toastAlertLog(log)
+            }
+        }
+
+        function toastAlertLog(log: AlertLog): void {
             // Silenced and quiet changes still update state; only the toast is muted.
-            const decision = alertToast(alertMessage)
+            const decision = alertToast(log)
             if (decision == null) return
             toast.add({
                 severity: decision.severity,
                 summary: t(decision.summaryKey),
-                detail: `${alertMessage.name} - ${alertMessage.message}`,
+                detail: `${log.name} - ${log.message}`,
                 life: decision.life,
             })
         }
@@ -1002,9 +1032,7 @@ export const useDeviceStore = defineStore('device', () => {
                 // Full-state resync the daemon sends when this client lagged the alert
                 // broadcast and missed alert changes, which no later event repeats.
                 case 'alerts':
-                    settingsStore.applyAlertsSnapshot(
-                        plainToInstance(AlertsDTO, JSON.parse(data) as object),
-                    )
+                    handleAlertsSnapshot(data)
                     return
                 case 'system':
                     settingsStore.applySystemEvent(

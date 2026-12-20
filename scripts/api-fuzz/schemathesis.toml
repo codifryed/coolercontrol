@@ -88,15 +88,12 @@ enabled = false
 # Valid requests these answer 400 for, by rules on the daemon's state that a schema cannot
 # state: an order must list every stored entity, a create must use a new UID, a referenced
 # profile, channel, temp or member must exist, the sandbox device must support the setting, an
-# expiry must be in the future, a function's minimum step must not pass its maximum, and an
-# alert needs a source in either of its two source fields.
+# expiry must be in the future, an alert needs a source in either of its two source fields, and
+# a device a custom sensor reads cannot be disabled.
 [[operations]]
 include-name = [
   "POST /alerts",
   "PUT /alerts",
-  "POST /functions",
-  "PUT /functions",
-  "POST /functions/order",
   "POST /modes/order",
   "POST /profiles",
   "PUT /profiles",
@@ -106,6 +103,7 @@ include-name = [
   "PUT /devices/{device_uid}/settings/{channel_name}/lighting",
   "PUT /devices/{device_uid}/settings/{channel_name}/profile",
   "PUT /devices/{device_uid}/settings/{channel_name}/pwm",
+  "PUT /settings/devices/{device_uid}",
 ]
 checks.positive_data_acceptance.expected-statuses = [
   "2xx",
@@ -122,9 +120,12 @@ checks.positive_data_acceptance.expected-statuses = [
 # Schemathesis's coverage phase ignores `allow-whole-floats` and the `date-time` format, so it
 # sends `0.0` for an integer and `""` for a time, which serde rightly refuses with 422. A Temp
 # Custom Sensor taking only temp sources is a 422 rule the schema does not state. These answer
-# 400 by state as above too.
+# 400 by state as above too, and a function's minimum step must not pass its maximum.
 [[operations]]
 include-name = [
+  "POST /functions",
+  "PUT /functions",
+  "POST /functions/order",
   "POST /status",
   "POST /tokens",
   "POST /calibrations/batch/start",

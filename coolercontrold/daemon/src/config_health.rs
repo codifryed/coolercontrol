@@ -519,32 +519,50 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn store_file_save_waits_for_a_write_in_flight() {
-        use futures_util::FutureExt;
+        // The write can land and the save finish between a look at the disk and the next poll,
+        // which leaves nothing in flight to race. Such an attempt is retried on a fresh file.
+        const ATTEMPTS: u32 = 100;
         cc_fs::test_runtime(async {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("modes.json");
-            std::fs::write(&path, "read").unwrap();
-            let file = StoreFile::new(&path, &ConfigHealth::default());
-            file.record_read("read");
-
-            let mut first = Box::pin(file.write("first".to_string()));
-            let mut landed = false;
-            for _ in 0..10_000 {
-                assert!(first.as_mut().now_or_never().is_none(), "finished too soon");
-                std::thread::sleep(std::time::Duration::from_millis(1));
-                if std::fs::read_to_string(&path).unwrap() == "first" {
-                    landed = true;
-                    break;
+            for _ in 0..ATTEMPTS {
+                if save_raced_against_a_write_in_flight().await {
+                    return;
                 }
             }
-            assert!(landed, "the first write never reached the disk");
-
-            let mut second = Box::pin(file.write("second".to_string()));
-            assert!(second.as_mut().now_or_never().is_none());
-            first.await.unwrap();
-            second.await.unwrap();
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+            panic!("no attempt caught the first write landed but unrecorded");
         });
+    }
+
+    /// False when the first save finished before its write was seen on disk.
+    #[cfg(feature = "gated-tests")]
+    async fn save_raced_against_a_write_in_flight() -> bool {
+        use futures_util::FutureExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("modes.json");
+        std::fs::write(&path, "read").unwrap();
+        let file = StoreFile::new(&path, &ConfigHealth::default());
+        file.record_read("read");
+
+        let mut first = Box::pin(file.write("first".to_string()));
+        let mut landed = false;
+        for _ in 0..10_000 {
+            if let Some(saved) = first.as_mut().now_or_never() {
+                saved.unwrap();
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            if std::fs::read_to_string(&path).unwrap() == "first" {
+                landed = true;
+                break;
+            }
+        }
+        assert!(landed, "the first write never reached the disk");
+
+        let mut second = Box::pin(file.write("second".to_string()));
+        assert!(second.as_mut().now_or_never().is_none());
+        first.await.unwrap();
+        second.await.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        true
     }
 
     #[test]

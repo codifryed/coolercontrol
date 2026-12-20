@@ -8,8 +8,8 @@
 # Updates the source-of-truth versions (cargo, constants.h, package.json), then
 # propagates the new version + current UTC date to every version-stamped
 # packaging file: metainfo.xml, debian/changelog, fedora *.spec (regular and
-# rc1). Substitutions match by regex rather than the previous version, so the
-# script self-heals if files were out of sync.
+# rc1), and refreshes the fuzz lock file. Substitutions match by regex rather
+# than the previous version, so the script self-heals if files were out of sync.
 
 set -euo pipefail
 
@@ -89,5 +89,10 @@ make -C "${REPO_ROOT}" openapi
 
 # Man pages: both carry the version, and a daemon test fails when its page is stale.
 make -C "${REPO_ROOT}" man
+
+# The fuzz targets are a workspace of their own, so no build of the daemon refreshes the versions
+# of the path crates in their lock file. Only path crate versions change, so no registry fetch is
+# needed; offline requires the fuzz dependencies already in the local cargo cache.
+(cd coolercontrold/fuzz && cargo metadata --offline --format-version 1 >/dev/null)
 
 echo "New version successfully set: ${NEW_VER} (rc1 specs at ${NEW_RC_VER})"

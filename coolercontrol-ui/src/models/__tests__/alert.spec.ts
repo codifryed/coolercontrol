@@ -12,6 +12,9 @@ import {
     AlertsDTO,
     AlertState,
     alertToast,
+    sameAlertLog,
+    takeAlertLog,
+    unseenAlertLogs,
 } from '../Alert.ts'
 
 // class-transformer instantiates classes with NO constructor arguments and
@@ -184,5 +187,53 @@ describe('alertToast', () => {
         expect(alertToast(legacy)?.summaryKey).toBe('views.alerts.alertRecovered')
         const legacyActive = log({ kind: AlertLogKind.Unknown, state: AlertState.Active })
         expect(alertToast(legacyActive)?.summaryKey).toBe('views.alerts.alertTriggered')
+    })
+})
+
+describe('alert log identity across a resync', () => {
+    const at = '2026-12-19T23:59:00.123456789+01:00'
+    const entry = (uid: string, fields: Partial<AlertLog> = {}): AlertLog =>
+        plainToInstance(AlertLog, {
+            uid,
+            name: `Alert ${uid}`,
+            state: AlertState.Active,
+            message: 'temp1: too hot',
+            timestamp: at,
+            kind: AlertLogKind.Triggered,
+            ...fields,
+        } as object)
+
+    it('matches the same change parsed from the snapshot and from its event', () => {
+        expect(sameAlertLog(entry('a'), entry('a'))).toBe(true)
+    })
+
+    it('tells apart changes of one alert', () => {
+        expect(sameAlertLog(entry('a'), entry('a', { timestamp: `${at}x` }))).toBe(false)
+        expect(sameAlertLog(entry('a'), entry('a', { state: AlertState.Inactive }))).toBe(false)
+        expect(sameAlertLog(entry('a'), entry('a', { kind: AlertLogKind.StillActive }))).toBe(false)
+        expect(sameAlertLog(entry('a'), entry('a', { message: 'temp2: too hot' }))).toBe(false)
+        expect(sameAlertLog(entry('a'), entry('b'))).toBe(false)
+    })
+
+    it('finds the changes a lag dropped, in snapshot order', () => {
+        const known = [entry('a'), entry('b')]
+        const snapshot = [entry('a'), entry('b'), entry('c'), entry('d')]
+        expect(unseenAlertLogs(known, snapshot).map((log) => log.uid)).toEqual(['c', 'd'])
+    })
+
+    it('finds nothing when the client saw every change', () => {
+        const known = [entry('a'), entry('b')]
+        expect(unseenAlertLogs(known, [entry('b')])).toEqual([])
+    })
+
+    it('consumes each kept change the snapshot already applied once', () => {
+        const pending = [entry('a'), entry('b')]
+        expect(takeAlertLog(pending, entry('b'))).toBe(true)
+        expect(takeAlertLog(pending, entry('b'))).toBe(false)
+        expect(pending.map((log) => log.uid)).toEqual(['a'])
+    })
+
+    it('keeps a live change that no snapshot applied', () => {
+        expect(takeAlertLog([], entry('a'))).toBe(false)
     })
 })

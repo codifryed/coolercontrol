@@ -197,3 +197,27 @@ export class AlertsDTO {
     @Type(() => AlertLog)
     logs: Array<AlertLog> = []
 }
+
+export function sameAlertLog(a: AlertLog, b: AlertLog): boolean {
+    return (
+        a.uid === b.uid &&
+        a.timestamp === b.timestamp &&
+        a.state === b.state &&
+        a.kind === b.kind &&
+        a.message === b.message
+    )
+}
+
+export function unseenAlertLogs(
+    known: Array<AlertLog>,
+    incoming: Array<AlertLog>,
+): Array<AlertLog> {
+    return incoming.filter((log) => !known.some((seen) => sameAlertLog(seen, log)))
+}
+
+export function takeAlertLog(pending: Array<AlertLog>, log: AlertLog): boolean {
+    const index = pending.findIndex((entry) => sameAlertLog(entry, log))
+    if (index === -1) return false
+    pending.splice(index, 1)
+    return true
+}
