@@ -10,6 +10,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release notes are automatically generated from this file and git tags.
 -->
 
+## [5.2.1] - 2026-12-20
+
+### Added
+
+- An alternative systemd-sysext package for atomic distros such as SteamOS, Bazzite and Fedora
+  Atomic, with the desktop app as an optional second image (#646)
+- A Stabilization window setting for Standard Functions: fans change speed only after fans stabilize
+  for the number of seconds you set, with separate times for speeding up and slowing down
+
+### Changed
+
+- Stress test API endpoints answer with an empty body instead of a JSON `null`
+- liquidctl devices now enter failsafe after about 8 seconds without a response, the same as hwmon
+  devices (#608)
+- A fan found in manual mode at startup is handed back to firmware control when released, using a
+  table of known auto modes for common board and laptop drivers
+- Calibration tries 100% duty right away when a fan reads 0 RPM to verify if the fan in indeed
+  connected or not, which speeds up calibration for disconnected fans and better handles some edge
+  cases (#656)
+- Device Health reports a chip whose driver loaded but found no device, often one the firmware left
+  inactive, as `driver_found_no_device` instead of an unsupported chip. (#662)
+- The beta `coolercontrold agent-guide` is shorter and covers more setups
+
+### Fixed
+
+- A regretion where chart text in the desktop app didn't scale properly with the desktop's text size
+  (#660)
+- liquidctl devices reconnect on resume instead of restarting liqctld, which could lose a device,
+  and a hung liqctld is now detected and restarted. (#608)
+- Live Alert updates could be lost when more than two Alerts fired at once, and a client that falls
+  behind now gets every missed Alert notification once
+- A previous bug in auto-create generations referenced the same Profile multiple times, which is now
+  handled safely instead of causing other side effects
+- A rare case where a hwmon fan write could land after the daemon handed the fan back at shutdown
+- Plugin services under OpenRC, as in container images and Gentoo, now receive the stop signal
+  instead of being killed after a timeout
+
 ## [5.2.0] - 2026-12-13
 
 ### Added

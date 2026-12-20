@@ -7,7 +7,7 @@
 %global rustflags_debuginfo 1
 
 Name:           %{project}d
-Version:        5.2.0
+Version:        5.2.1
 Release:        %{?autorelease}%{!?autorelease:0%{?dist}}
 Summary:        Powerful cooling control and monitoring
 Obsoletes:      coolercontrol-liqctld <= 2.2.2
@@ -78,6 +78,9 @@ install -Dpm 755 target/rpm/%{name} -t %{buildroot}%{_bindir}
 %systemd_postun_with_restart %{name}.service
 
 %changelog
+* Sun Dec 20 2026 Guy Boldon <gb@guyboldon.com> - 5.2.1-1
+- 5.2.1 Release
+
 * Sun Dec 13 2026 Guy Boldon <gb@guyboldon.com> - 5.2.0-1
 - 5.2.0 Release
 
