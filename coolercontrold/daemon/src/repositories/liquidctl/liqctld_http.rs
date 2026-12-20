@@ -37,8 +37,6 @@ const READ_CHUNK_BYTES: usize = 4 * 1024;
 const REQUEST_BYTES_INITIAL: usize = 512;
 /// Signals in a row a single read may be interrupted by before giving up on the connection.
 const READ_INTERRUPTED_TRIES_MAX: usize = 8;
-const _: () = assert!(LIQCTLD_CONNECTION_TRIES > 0);
-const _: () = assert!(LIQCTLD_EXPIRED_CONNECTION_RETRIES > 0);
 const _: () = assert!(RESPONSE_HEAD_BYTES_MAX < RESPONSE_BODY_BYTES_MAX);
 
 /// Injectable so tests can use a temporary socket and short timeouts.

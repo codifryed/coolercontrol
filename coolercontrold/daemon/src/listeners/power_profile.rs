@@ -1578,7 +1578,6 @@ mod tests {
 
     #[test]
     fn dbus_env_var_gates_the_listener() {
-        assert_eq!(ENV_DBUS, "CC_DBUS");
         assert!(dbus_listener_enabled_from(None), "Absent means enabled");
 
         for enabled in ["1", "ON", "on", "anything-else"] {

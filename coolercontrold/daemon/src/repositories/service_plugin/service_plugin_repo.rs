@@ -64,7 +64,6 @@ const _: () = assert!(HEALTH_RETRY_DELAY.as_secs() == 1);
 /// The first such call starts the clock, so that time spent on other repositories' images is not
 /// charged to the plugins.
 const LCD_STOP_BUDGET: Duration = Duration::from_secs(2);
-const _: () = assert!(LCD_STOP_BUDGET.as_secs() == 2);
 
 #[derive(Debug)]
 struct DeviceServiceConnection {

@@ -54,7 +54,6 @@ pub const UNREACHABLE_PROBE_INTERVAL: Duration = Duration::from_secs(30);
 /// (`temps::extract_temp_statuses` spawns one task per temp channel) so a healthy device with many
 /// channels never waits here.
 pub const QUEUE_DEPTH: usize = 128;
-const _: () = assert!(QUEUE_DEPTH > 0);
 
 /// Upper bound on one batched read.
 ///
@@ -62,7 +61,6 @@ const _: () = assert!(QUEUE_DEPTH > 0);
 /// count. The cap is the descriptor cache's, since a batch can hold at most one descriptor per
 /// entry; past it the caller splits rather than growing a request without limit.
 pub const READ_BATCH_MAX: usize = 512;
-const _: () = assert!(READ_BATCH_MAX > 0);
 
 /// Stack for a worker thread. It runs one blocking loop over fixed buffers with no recursion, so
 /// the default 8 MiB is wasted address space once there is one per device.

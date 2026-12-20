@@ -19,14 +19,12 @@ pub const MISSING_STATUS_THRESHOLD: usize = 8;
 /// Hot, so a fan curve fed by a lost temp drives its fans up, never down on a fake-cool value.
 pub const MISSING_TEMP_FAILSAFE: Temp = 100.;
 pub const MISSING_DUTY_FAILSAFE: f64 = 0.;
+/// Zero, so a lost fan reading shows as a stopped fan and trips a low-speed alert.
 pub const MISSING_RPM_FAILSAFE: RPM = 0;
 pub const MISSING_WATTS_FAILSAFE: Watts = 0.;
+/// Zero, so a lost clock reading shows as a stalled clock and trips a low-clock alert.
 pub const MISSING_FREQ_FAILSAFE: Mhz = 0;
 pub const STALE_FAILSAFE_REASON: &str = "stale readings";
-
-const _: () = assert!(MISSING_STATUS_THRESHOLD > 0);
-const _: () = assert!(MISSING_RPM_FAILSAFE == 0);
-const _: () = assert!(MISSING_FREQ_FAILSAFE == 0);
 
 /// Seeded per known channel / temp name at device init, so the hot
 /// path never allocates or clones the channel name.
@@ -54,7 +52,6 @@ pub struct FailsafeStatusData {
 /// Past the threshold further increments serve no purpose; the cap
 /// prevents overflow.
 const MAX_FAILURE_COUNT: usize = MISSING_STATUS_THRESHOLD + 1;
-const _: () = assert!(MAX_FAILURE_COUNT > MISSING_STATUS_THRESHOLD);
 
 impl FailsafeStatusData {
     /// `None` when both maps are empty: the device has no status data

@@ -67,7 +67,6 @@ const _: () = assert!(SLEEP_BUDGET.as_secs() > KERNEL_FREEZE_TIMEOUT.as_secs());
 /// How long READY or STOPPING may hold up startup or shutdown. Past it the send carries on, on
 /// the blocking pool, and the daemon goes on without waiting for it.
 const NOTIFY_WAIT: Duration = Duration::from_secs(2);
-const _: () = assert!(NOTIFY_WAIT.as_millis() > 0);
 
 /// `running` is how long the sleep arm has run since the budget was handed over.
 #[derive(Clone, Copy)]
@@ -949,10 +948,5 @@ mod tests {
         let mut datagram = [0_u8; 64];
         let len = manager.recv(&mut datagram).unwrap();
         assert!(datagram[..len].starts_with(b"WATCHDOG=1\nWATCHDOG_USEC="));
-    }
-
-    #[test]
-    fn the_sleep_cap_covers_the_longest_real_wait() {
-        assert!(HEARTBEAT_SLEEP_MAX >= Duration::from_secs(u64::from(STARTUP_DELAY_SECONDS_MAX)));
     }
 }

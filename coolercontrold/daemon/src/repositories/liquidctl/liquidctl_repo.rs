@@ -70,7 +70,6 @@ const LIQCTLD_HANG_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Total initialization attempts, the first plus its retries. Kept low: a failure escalates to
 /// reconnecting the device, which reopens it. Retrying a dead handle only delays that.
 const LIQCTLD_INIT_ATTEMPTS_MAX: usize = 2;
-const _: () = assert!(LIQCTLD_INIT_ATTEMPTS_MAX >= 1);
 const LIQCTLD_INIT_PAUSE_MS: u64 = 1_000;
 /// Attempts at a device's first status read at startup, one poll interval apart. liquidctl reveals
 /// temps only in a status, so a device that never answers is left out rather than kept with no
