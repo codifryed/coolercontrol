@@ -18,6 +18,7 @@ pub const SYSFS_VALUE_MAX_BYTES: usize = 64;
 /// Attempts at a read the kernel aborted before it produced anything. A blocking `pread` sees
 /// `EINTR` from a signal handler without `SA_RESTART`, and the restart is ours to make.
 pub const INTERRUPTED_READ_ATTEMPTS: u8 = 3;
+// The countdown in `pread_reissuing` wraps at zero.
 const _: () = assert!(INTERRUPTED_READ_ATTEMPTS > 0);
 
 /// Only `EINTR`, deliberately. This is the per-tick path: a device that is merely slow must not

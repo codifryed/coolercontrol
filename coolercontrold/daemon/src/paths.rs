@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use crate::{ENV_CONFIG_DIR, ENV_DATA_DIR};
 use crate::{ENV_PLUGINS_DIR, ENV_SERVICE_DIR};
 
+#[cfg(not(test))]
 const DEFAULT_CONFIG_DIR: &str = "/etc/coolercontrol";
 #[cfg(not(test))]
 static CONFIG_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -20,6 +21,7 @@ static CONFIG_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
 #[cfg(test)]
 static CONFIG_DIR: LazyLock<PathBuf> = LazyLock::new(|| test_sandbox_dir("config"));
 
+#[cfg(not(test))]
 const DEFAULT_DATA_DIR: &str = "/var/lib/coolercontrol";
 #[cfg(not(test))]
 static DATA_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -422,14 +424,6 @@ mod tests {
             service_dir(Path::new("/etc/init.d")),
             PathBuf::from("/etc/init.d")
         );
-    }
-
-    #[test]
-    fn production_defaults_are_unchanged() {
-        // The runtime statics are sandboxed in test builds, so the defaults can only be asserted
-        // as constants.
-        assert_eq!(DEFAULT_CONFIG_DIR, "/etc/coolercontrol");
-        assert_eq!(DEFAULT_DATA_DIR, "/var/lib/coolercontrol");
     }
 
     #[test]

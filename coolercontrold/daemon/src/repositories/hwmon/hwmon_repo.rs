@@ -533,8 +533,6 @@ struct DutyCacheEntry {
 /// staggered across this window per channel.
 const DUTY_CACHE_VERIFY_INTERVAL: Duration = Duration::from_secs(30);
 
-const _: () = assert!(DUTY_CACHE_VERIFY_INTERVAL.as_secs() > 0);
-
 /// Every JSON store that names a device by UID.
 fn default_uid_side_stores() -> Vec<PathBuf> {
     vec![
@@ -4266,7 +4264,6 @@ mod command_delay_handoff_tests {
         // the machine as much as the code. Preemption only ever adds time, so the fastest attempt
         // is the honest one.
         const ATTEMPTS: u32 = 5;
-        const _: () = assert!(ATTEMPTS > 0, "best stays unset without an attempt");
         cc_fs::test_runtime(async {
             let mut best = Duration::MAX;
             for _ in 0..ATTEMPTS {
@@ -5253,7 +5250,6 @@ mod coalescer_tests {
         // closest to the real per-call cost.
         const ITERATIONS: u32 = 200;
         const ATTEMPTS: u32 = 5;
-        const _: () = assert!(ATTEMPTS > 0, "best stays unset without an attempt");
         cc_fs::test_runtime(async {
             let tmp = tempfile::tempdir().unwrap();
             let base = tmp.path().to_path_buf();

@@ -265,10 +265,7 @@ const PROXY_MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 const PROXY_MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const PROXY_TIMEOUT_SECS: u64 = 30;
 
-const _: () = assert!(PROXY_MAX_REQUEST_BYTES > 0);
-const _: () = assert!(PROXY_MAX_RESPONSE_BYTES > 0);
 const _: () = assert!(PROXY_MAX_REQUEST_BYTES <= PROXY_MAX_RESPONSE_BYTES);
-const _: () = assert!(PROXY_TIMEOUT_SECS > 0);
 
 /// An allowlist, so a plugin's upstream cannot set cookies, redirect, or open CORS on the
 /// daemon's origin.

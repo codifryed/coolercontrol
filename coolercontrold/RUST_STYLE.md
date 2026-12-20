@@ -96,10 +96,17 @@ was logged at a given level.
   expected state after reading it back.
 - Split compound assertions: prefer `assert!(a); assert!(b);` over `assert!(a && b)`. The former
   gives a more precise failure location.
-- Assert relationships of compile-time constants to document and enforce invariants:
+- Assert relationships of compile-time constants to document and enforce invariants: between
+  constants, or between a constant and an outside limit it must respect (a kernel, libc, or wire
+  format limit, or a literal that cannot reference it):
   ```rust
   const _: () = assert!(MAX_FANS <= u8::MAX as usize);
   ```
+  - Never assert that a constant equals its own value. That pin changes in the same edit as the
+    value and catches nothing; put the reason the value matters in a comment on the constant.
+  - Assert `> 0` only when zero would fail silently: a hang, a division by zero, or a buffer that
+    holds nothing.
+  - Use `const _` over a `#[test]` for anything the compiler can check.
 - Assert the **positive space** (what is expected) AND the **negative space** (what must never
   happen). Tests must cover both valid and invalid inputs, and the transitions between them.
 

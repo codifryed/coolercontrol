@@ -39,7 +39,6 @@ const CLIENT_WALK_INTERVAL: Duration = Duration::from_secs(10);
 /// node, so past this a walk holds no more descriptors and every tick walks instead: more clients
 /// cost a walk per tick, never the daemon's open files or an uncounted client.
 const DRM_CLIENTS_HELD_MAX: usize = 64;
-const _: () = assert!(DRM_CLIENTS_HELD_MAX > 0);
 
 /// `pci_slot` is the `drm-pdev` value, e.g. `0000:01:00.0`.
 #[derive(Debug, Clone)]

@@ -29,7 +29,6 @@ const ENTRY_TTL: Duration = Duration::from_mins(15);
 /// exhaustion vector it exists to prevent.
 const MAX_TRACKED_PEERS: usize = 1024;
 
-const _: () = assert!(FAILURE_THRESHOLD > 0);
 // `max_attempts_within` terminates only if each backoff past the threshold advances time.
 const _: () = assert!(BASE_BACKOFF.as_nanos() > 0);
 const _: () = assert!(MAX_TRACKED_PEERS > 0);

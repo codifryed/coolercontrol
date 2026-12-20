@@ -60,6 +60,7 @@ use crate::engine::main::Engine;
 use crate::listeners::sleep::{SleepListener, SleepPhase};
 use crate::modes::ModeController;
 use crate::rt;
+use crate::setting::POLL_RATE_SECONDS_MIN;
 use crate::watchdog::Watchdog;
 use crate::{AllDevices, Repos};
 use anyhow::Result;
@@ -74,6 +75,9 @@ use tokio_util::sync::CancellationToken;
 
 /// Independent of `poll_rate`: see the module doc.
 const SNAPSHOT_TIMEOUT_MS: u64 = 400;
+// Worst-case reaction latency, kept well below CPU and GPU thermal time constants.
+const _: () =
+    assert!(POLL_RATE_SECONDS_MIN + Duration::from_millis(SNAPSHOT_TIMEOUT_MS).as_secs_f64() < 1.);
 const WAKE_PAUSE_MINIMUM_S: u64 = 1;
 // setting (temp) images is pretty quick, <2s, but gifs can take significantly longer >3-4s
 const LCD_TIMEOUT_S: u64 = 5;
@@ -750,24 +754,5 @@ mod tests {
             assert!(wake_pause(&watchdog, &sleep_listener, Duration::from_millis(10)).await);
             assert!(start.elapsed() >= Duration::from_millis(10));
         });
-    }
-
-    /// A change here changes the engine's reaction latency: see the module doc.
-    #[test]
-    fn snapshot_timeout_holds_at_legacy_400ms() {
-        assert_eq!(SNAPSHOT_TIMEOUT_MS, 400);
-    }
-
-    /// Forces a deliberate review when the snapshot timeout or the minimum poll rate changes:
-    /// control quality depends on this latency staying well below CPU/GPU thermal time constants.
-    #[test]
-    fn worst_case_reaction_latency_at_min_poll_rate_under_one_second() {
-        let min_poll_rate = Duration::from_millis(500);
-        let worst_case = min_poll_rate + Duration::from_millis(SNAPSHOT_TIMEOUT_MS);
-        assert!(
-            worst_case < Duration::from_secs(1),
-            "worst-case latency {worst_case:?} must stay sub-second \
-             at the minimum poll rate"
-        );
     }
 }

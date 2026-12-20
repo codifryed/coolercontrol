@@ -18,8 +18,6 @@ const FLUSH_INTERVAL_SECS: u64 = 300;
 /// is refused, so concurrent `Bearer` requests cannot pile up snapshots and argon2 runs.
 const LEGACY_PASS_MAX_WAITERS: usize = 8;
 
-const _: () = assert!(LEGACY_PASS_MAX_WAITERS > 0);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenValidation {
     ValidReadWrite,

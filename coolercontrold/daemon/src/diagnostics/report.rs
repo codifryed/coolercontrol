@@ -1813,7 +1813,6 @@ mod tests {
     #[cfg(feature = "gated-tests")]
     fn work_past_the_budget_is_abandoned() {
         const ATTEMPTS: u32 = 5;
-        const _: () = assert!(ATTEMPTS > 0, "best stays unset without an attempt");
         cc_fs::test_runtime(async {
             let mut best = Duration::MAX;
             for _ in 0..ATTEMPTS {
