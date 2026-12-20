@@ -156,7 +156,7 @@ const back = (): void => {
             <UiButton
                 variant="solid"
                 class="w-32"
-                v-tooltip.top="t('views.speed.applySetting')"
+                v-tooltip.top="t('views.profiles.createProfile')"
                 @click="saveProfileAndFunction"
             >
                 <svg-icon
