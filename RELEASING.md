@@ -4,14 +4,26 @@ This is the basic template for how releases are done. Many of the standard tasks
 our Makefile and some scripts. Each step must be completed successfully before moving on to the next
 one.
 
-1. Update Changelog
+1. Test the Fedora Builds
+   1. Do this before anything else: our own pipeline does not build on Fedora, and a fix is still an
+      ordinary commit at this point.
+   2. Once everything for the release is on `main`, including the `DEPRECATIONS.md` removals of step
+      3, and its pipeline's `prerelease_source` job has passed, rebuild `coolercontrold` and
+      `coolercontrol` in the
+      [CoolerControl-git](https://copr.fedorainfracloud.org/coprs/codifryed/CoolerControl-git/) Copr
+      project. They build the source tarballs that job uploads for `main`.
+   3. If a build fails, fix it here or in the specs and rebuild. The specs are in
+      [fedora-spec](https://gitlab.com/coolercontrol/fedora-spec); a fix to its `git/` specs usually
+      belongs in its release specs and in [obs-spec](https://gitlab.com/coolercontrol/obs-spec) too.
+
+2. Update Changelog
    1. We use [this changelog format](https://keepachangelog.com/en/1.0.0/)
    2. Add a new version
    3. Add necessary subheadings: Added, Changed, Deprecated, Removed, Fixed, Security, Dependency
       Updates
    4. Format changelog appropriately
 
-2. Create Release Tag and Commit and Build Release Artifacts
+3. Create Release Tag and Commit and Build Release Artifacts
    1. Verify Milestone exists for the to-be-released version in GitLab
    2. All commits and tags are to be signed. Make sure your PGP keys are setup.
    3. Check `DEPRECATIONS.md`: remove any shim or deprecated input whose Remove version is at or
@@ -55,10 +67,14 @@ one.
       9. close the current Milestone
       10. create the next release milestone (can easily change the milestone name/version later)
    5. Apt Repo: Verify amd and arm package uploads were successful.
-   6. Copr: Adjust git tag version for each package and trigger new builds.
-   7. Merge any website changes to be made.
+   6. Copr: in the `fedora-spec` repo run `make update`, review the diff, commit and push, then make
+      sure both packages build in the
+      [CoolerControl](https://copr.fedorainfracloud.org/coprs/codifryed/CoolerControl/) project.
+   7. OBS: do the same in the `obs-spec` repo, then make sure both packages build in
+      [home:codifryed](https://build.opensuse.org/project/show/home:codifryed).
+   8. Merge any website changes to be made.
 
-3. Update OpenAPI specification
+4. Update OpenAPI specification
    1. Nothing to do in this repo: `make bump` regenerates `openapi/openapi.json` (the spec stamps
       the daemon version) and `make release` commits it. A daemon test fails when the file is stale.
    2. To regenerate it by hand at any time, run `make openapi`. It needs no running daemon and no
@@ -68,7 +84,7 @@ one.
       the binary `COOLERCONTROLD` points to) to `src/public/openapi/openapi.json`; commit that file
       there.
 
-4. NixOS Release
+5. NixOS Release
    1. You need Nix package manager setup on your system.
    2. Update the fork of the repo: https://github.com/NixOS/nixpkgs
    3. `cd nixpkgs`
@@ -91,7 +107,7 @@ one.
        `sudo nix-store --verify --check-contents --repair` or to clear out garbage:
        `nix-collect-garbage -d`
 
-5. Post Release
+6. Post Release
    1. Run `make bump`
    2. without argument for a quick patch update 1.0.0 -> 1.0.1
    3. After a release we just want to at least bump the source version by a patch number, for
@@ -109,12 +125,7 @@ reference only.
       2. plus any changes to screenshots and/or description
 
 2. Update Packaging Settings
-   1. Update `packaging/fedora/coolercontrol.spec`,`packaging/fedora/coolercontrold.spec`
-      1. Version near the top
-      2. Changelog at the bottom
-   2. Update `packaging/fedora/coolercontrol-rc1.spec`,`packaging/fedora/coolercontrold-rc1.spec`
-      1. Use the 'next' patch version.
-   3. Update `packaging/debian/changelog`
+   1. Update `packaging/debian/changelog`
       1. Add a whole new section at the beginning with top version and changelog entry
 
 <!--Test-->

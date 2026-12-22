@@ -19,10 +19,6 @@ git add CHANGELOG.md \
     coolercontrol-ui/package-lock.json \
     coolercontrol/constants.h \
     packaging/metadata/org.coolercontrol.CoolerControl.metainfo.xml \
-    packaging/fedora/coolercontrol.spec \
-    packaging/fedora/coolercontrold.spec \
-    packaging/fedora/coolercontrol-rc1.spec \
-    packaging/fedora/coolercontrold-rc1.spec \
     packaging/debian/changelog \
     packaging/man/coolercontrol.1 \
     packaging/man/coolercontrold.8 \
