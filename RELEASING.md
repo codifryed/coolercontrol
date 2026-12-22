@@ -36,29 +36,13 @@ one.
          2. for ex: `make bump v=minor` 1.0.0 -> 1.1.0
       4. run `make release`
       5. check the diff that the changes are correct
-      6. `make push-release`. It pushes the Release commit alone, waits for that commit's release
-         rehearsal to pass, then pushes the tag. The rehearsal runs every check and build without
-         publishing: the test suite on old and new distros for x86_64 and aarch64 (the newest with
-         the newest stable Rust, warnings denied), and every package and Docker image, which its
-         jobs keep for the tag. A rehearsal is a push or web pipeline of a `Release X.Y.Z` commit on
-         the default branch whose `release_rehearsed` job, which needs every other job, passed. Only
-         the protected default branch can produce one, and only a job can write its own artifacts,
-         so what the rehearsal's jobs hold is exactly what was tested. The tag pipeline first
-         verifies that rehearsal through the API (`prerelease_verify`), then fetches its jobs'
-         builds instead of rebuilding and publishes them. Only the source and vendor tarballs are
-         rebuilt, from the verified commit (`EXPECTED_SHA`). Docker images are staged under a
-         commit-keyed tag and given their release tags by digest, then the staging tag is deleted,
-         which needs `DH_REGISTRY_PASSWORD` to be a Docker Hub personal access token with Read,
-         Write, Delete permission. A tag never reaches downstream packagers before its commit has
-         passed. `make prerelease-local` runs the tests on this machine beforehand.
-         `make push-release` needs `GITLAB_TOKEN`, a read_api token, to watch the rehearsal; the tag
-         pipeline checks it with the masked, protected CI variable `RELEASE_READ_TOKEN` (tags must
-         be protected for it to reach their pipelines). Make that a project access token of this
-         project, not a personal one: Reporter role, `read_api` scope only, with an expiry date.
-         Every main and tag job can read it.
-         - If the rehearsal fails, the tag has not left this machine. Delete it
-           (`git tag -d X.Y.Z`), push the fix, then `make release` (an empty Release commit) and
-           `make push-release` again.
+      6. run `make push-release`. It pushes the Release commit, waits for that commit's rehearsal
+         pipeline to pass, then pushes the tag. The rehearsal runs every test and build but
+         publishes nothing.
+         - It needs `GITLAB_TOKEN`. See [release tokens](#reference-release-tokens).
+         - To run the tests on this machine first, use `make prerelease-local`.
+         - If the rehearsal fails, the tag is still only on this machine. Delete it with
+           `git tag -d X.Y.Z`, push the fix, then run `make release` and `make push-release` again.
       7. make sure the tag pipeline completes successfully. It only checks that its commit was
          rehearsed, then publishes the rehearsed builds, so a failed job can be retried without
          retagging. The rehearsal's builds expire 5 days after it ran: retry before then, or the
@@ -113,6 +97,17 @@ one.
    3. After a release we just want to at least bump the source version by a patch number, for
       clarity when testing. We can increase it later for the next release.
    4. Update all depdencies - allows us a good amount of testing before the next release.
+
+## Reference: release tokens
+
+- `GITLAB_TOKEN`, on your machine: a token with the `read_api` scope. `make push-release` uses it to
+  watch the rehearsal.
+- `RELEASE_READ_TOKEN`, a masked and protected CI variable: the tag pipeline uses it to check that
+  the rehearsal passed and to fetch its builds. Every `main` and tag job can read it, so use a
+  project access token, not a personal one, with the Reporter role, only the `read_api` scope, and
+  an expiry date. Tags must be protected, or their pipelines do not get the variable.
+- `DH_REGISTRY_PASSWORD`, a CI variable: a Docker Hub personal access token with Read, Write, Delete
+  permission. The tag pipeline deletes the rehearsal's staging image tag, which needs Delete.
 
 ## Reference: steps `make bump` now does
 
