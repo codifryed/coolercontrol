@@ -1,1 +1,0 @@
-../packaging/fedora/coolercontrol-rc1.spec

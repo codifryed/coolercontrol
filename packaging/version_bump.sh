@@ -7,9 +7,9 @@
 #
 # Updates the source-of-truth versions (cargo, constants.h, package.json), then
 # propagates the new version + current UTC date to every version-stamped
-# packaging file: metainfo.xml, debian/changelog, fedora *.spec (regular and
-# rc1), and refreshes the fuzz lock file. Substitutions match by regex rather
-# than the previous version, so the script self-heals if files were out of sync.
+# packaging file: metainfo.xml and debian/changelog, and refreshes the fuzz lock
+# file. Substitutions match by regex rather than the previous version, so the
+# script self-heals if files were out of sync.
 
 set -euo pipefail
 
@@ -35,14 +35,9 @@ cd coolercontrol-ui
 npm version --allow-same-version --no-commit-hooks --no-git-tag-version --no-workspaces-update "$NEW_VER"
 cd "${REPO_ROOT}"
 
-# rc1 fedora specs lead the regular specs by one patch (e.g., regular 4.2.2 -> rc1 4.2.3~rc1).
-IFS='.' read -ra NEW_PARTS <<<"${NEW_VER}"
-NEW_RC_VER="${NEW_PARTS[0]}.${NEW_PARTS[1]}.$((NEW_PARTS[2] + 1))~rc1"
-
 # Force C locale so month/day abbreviations are English regardless of system locale.
 DATE_ISO=$(LC_ALL=C date -u +%Y-%m-%d)
 DATE_DEB=$(LC_ALL=C date -uR)
-DATE_RPM=$(LC_ALL=C date -u +"%a %b %d %Y")
 
 metainfo=packaging/metadata/org.coolercontrol.CoolerControl.metainfo.xml
 awk -v ver="${NEW_VER}" -v iso="${DATE_ISO}" '
@@ -63,26 +58,6 @@ deb_changelog=packaging/debian/changelog
 } >"${deb_changelog}.tmp"
 mv "${deb_changelog}.tmp" "${deb_changelog}"
 
-for spec in packaging/fedora/coolercontrol.spec packaging/fedora/coolercontrold.spec; do
-    sed -i -E "s/^(Version:[[:space:]]+)[0-9]+\.[0-9]+\.[0-9]+\$/\1${NEW_VER}/" "${spec}"
-    awk -v ver="${NEW_VER}" -v rpm="${DATE_RPM}" '
-        /^%changelog$/ {
-            print
-            print "* " rpm " Guy Boldon <gb@guyboldon.com> - " ver "-1"
-            print "- " ver " Release"
-            print ""
-            next
-        }
-        { print }
-    ' "${spec}" >"${spec}.tmp"
-    mv "${spec}.tmp" "${spec}"
-done
-
-# The rc1 specs use %autochangelog, so only their Version: changes.
-for spec in packaging/fedora/coolercontrol-rc1.spec packaging/fedora/coolercontrold-rc1.spec; do
-    sed -i -E "s/^(Version:[[:space:]]+)[0-9]+\.[0-9]+\.[0-9]+~rc1\$/\1${NEW_RC_VER}/" "${spec}"
-done
-
 # The OpenAPI spec carries the daemon version, and a daemon test fails when it is stale.
 # Regenerated last so a build failure here does not interrupt the cheap substitutions above.
 make -C "${REPO_ROOT}" openapi
@@ -95,4 +70,4 @@ make -C "${REPO_ROOT}" man
 # needed; offline requires the fuzz dependencies already in the local cargo cache.
 (cd coolercontrold/fuzz && cargo metadata --offline --format-version 1 >/dev/null)
 
-echo "New version successfully set: ${NEW_VER} (rc1 specs at ${NEW_RC_VER})"
+echo "New version successfully set: ${NEW_VER}"
