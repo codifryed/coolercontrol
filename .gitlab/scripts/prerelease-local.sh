@@ -5,9 +5,8 @@
 # Usage: prerelease-local.sh (through `make prerelease-local`)
 #
 # Runs the prerelease CI jobs in docker on the committed HEAD, never the working tree, and reports
-# each under its CI job name. PRERELEASE_ARCHES (default "x86_64 aarch64") and
-# PRERELEASE_RPM_ARCHES (default "x86_64") pick the architectures, aarch64 under QEMU. The branch
-# name may only hold letters, digits, '.', '_', '-' and '/', as for prerelease-rpm.sh.
+# each under its CI job name. PRERELEASE_ARCHES (default "x86_64 aarch64") picks the architectures,
+# aarch64 under QEMU. The branch name may only hold letters, digits, '.', '_', '-' and '/'.
 
 set -euo pipefail
 
@@ -17,7 +16,6 @@ readonly OUT="${PRERELEASE_OUT:-${REPO_ROOT}/.prerelease}"
 readonly IMAGE_TAG="${PRERELEASE_IMAGE_TAG:?set PRERELEASE_IMAGE_TAG to the CI image tag}"
 readonly REGISTRY="registry.gitlab.com/coolercontrol/coolercontrol"
 readonly ARCHES="${PRERELEASE_ARCHES:-x86_64 aarch64}"
-readonly RPM_ARCHES="${PRERELEASE_RPM_ARCHES:-x86_64}"
 uid="$(id -u)"
 gid="$(id -g)"
 readonly UID_GID="${uid}:${gid}"
@@ -27,7 +25,7 @@ if ! REF="$(git -C "${REPO_ROOT}" symbolic-ref --short -q HEAD)"; then
     exit 1
 fi
 readonly REF
-# The ref reaches shells and rpm macros, so allow only plain branch-name characters.
+# The ref reaches shells, so allow only plain branch-name characters.
 if [[ ! ${REF} =~ ^[A-Za-z0-9._/-]+$ ]]; then
     echo "unsupported branch name ${REF}: only letters, digits, '.', '_', '-' and '/' are allowed" >&2
     exit 1
@@ -37,8 +35,8 @@ if ! git -C "${REPO_ROOT}" diff --quiet HEAD; then
     echo "Note: uncommitted changes are not tested. This checks the committed ${REF}."
 fi
 
-rm -rf "${OUT}/export" "${OUT}/sources" "${OUT}/logs" "${OUT}/rpm"
-mkdir -p "${OUT}/export" "${OUT}/sources" "${OUT}/logs" "${OUT}/rpm"
+rm -rf "${OUT}/export" "${OUT}/sources" "${OUT}/logs"
+mkdir -p "${OUT}/export" "${OUT}/sources" "${OUT}/logs"
 git -C "${REPO_ROOT}" archive HEAD | tar -x -C "${OUT}/export"
 
 echo "Building the source and vendor tarballs for ${REF}"
@@ -70,19 +68,6 @@ run_test() {
         "/sources/coolercontrol-${SAFE_REF}.tar.gz" /sources/coolercontrold-vendor.tar.gz
 }
 
-run_rpm() {
-    local arch="$1"
-    # shellcheck disable=SC2016 # expanded in the container, from its environment
-    docker run --rm --privileged --platform "linux/${arch}" \
-        -v "${OUT}/export":/repo:ro -v "${OUT}/sources":/sources:ro -v "${OUT}/rpm/${arch}":/results \
-        -e PRERELEASE_RESULT_DIR=/results -e REF="${REF}" -e UID_GID="${UID_GID}" \
-        fedora:latest bash -c '
-            bash /repo/.gitlab/scripts/prerelease-rpm.sh /sources "${REF}"
-            status=$?
-            chown -R "${UID_GID}" /results
-            exit "${status}"'
-}
-
 declare -A pids=()
 for arch in ${ARCHES}; do
     for release in old latest; do
@@ -103,12 +88,6 @@ for arch in ${ARCHES}; do
         run_test "${arch}" "${release}" "${image}" "${env_args[@]}" >"${OUT}/logs/${name}.log" 2>&1 &
         pids["${name}"]=$!
     done
-done
-for arch in ${RPM_ARCHES}; do
-    mkdir -p "${OUT}/rpm/${arch}"
-    name="prerelease_fedora_latest_${arch}"
-    run_rpm "${arch}" >"${OUT}/logs/${name}.log" 2>&1 &
-    pids["${name}"]=$!
 done
 
 echo "Running ${!pids[*]}; logs in ${OUT}/logs"

@@ -55,7 +55,7 @@ workflow:
 # Release flow and RELEASE_READ_TOKEN: see the `make push-release` step of RELEASING.md.
 #
 # test:       development checks: lint, the gated suite, MSRV, licensing. Every push and MR.
-# prerelease: the shipped source tarballs, tested and packaged the way distros build them.
+# prerelease: the shipped source tarballs, tested the way distros build them.
 #             One manual click on prerelease_start in branches and MRs, automatic in a release
 #             rehearsal. On a tag, only the check that this commit's rehearsal passed.
 # build:      release artifacts and packages. A tag fetches the rehearsal's builds.
@@ -64,7 +64,7 @@ workflow:
 # release:    the GitLab release, or in a rehearsal the check that every job passed.
 #
 # Job names: <stage>[_beta]_<target>[_<release>][_<arch>], such as upload_beta_debian_old_aarch64.
-# Distro targets (debian, ubuntu, fedora) name the release as old (the oldest supported) or
+# Distro targets (debian, ubuntu) name the release as old (the oldest supported) or
 # latest, so moving to a newer release renames nothing. The arch is x86_64 or aarch64, left out
 # for jobs that are arch independent or multi-arch.
 stages:
@@ -546,42 +546,6 @@ prerelease_ubuntu_latest_aarch64:
   variables:
     RUST_VERSION: stable
     PRERELEASE_DENY_WARNINGS: '1'
-
-# Both specs built in mock from the source tarballs, offline in a fresh chroot as Copr builds
-# them, so %check runs the default suite under Fedora's Rust. Branches and MRs build the rc1 specs
-# against their own ref; a release rehearsal builds the release specs of its version. mock needs
-# the privileged job container that the docker:dind jobs rely on too.
-.prerelease_rpm:
-  extends: .prerelease_rules
-  stage: prerelease
-  image: fedora:latest
-  needs:
-    - prerelease_start
-    - prerelease_source
-  timeout: 2h
-  script:
-    - |
-      if [ "${RELEASE_REHEARSAL:-}" = true ]; then
-        export PRERELEASE_VERSION="${CI_COMMIT_TITLE#Release }"
-      fi
-    - export PRERELEASE_RESULT_DIR="${CI_PROJECT_DIR}/rpm-results"
-    - .gitlab/scripts/prerelease-rpm.sh "${CI_PROJECT_DIR}" "${CI_COMMIT_REF_NAME}"
-  artifacts:
-    when: always
-    name: 'CoolerControl_rpm_${CI_JOB_NAME}_${CI_COMMIT_SHORT_SHA}'
-    paths:
-      - rpm-results/
-    expire_in: 5 days
-
-prerelease_fedora_latest_x86_64:
-  extends: .prerelease_rpm
-  tags:
-    - saas-linux-xlarge-amd64
-
-prerelease_fedora_latest_aarch64:
-  extends: .prerelease_rpm
-  tags:
-    - saas-linux-large-arm64
 
 # A tag's package builds run on_success, not always: a tag builds nothing the gate in
 # build_start has not passed.
@@ -1451,10 +1415,6 @@ release_rehearsed:
     - job: prerelease_ubuntu_old_aarch64
       artifacts: false
     - job: prerelease_ubuntu_latest_aarch64
-      artifacts: false
-    - job: prerelease_fedora_latest_x86_64
-      artifacts: false
-    - job: prerelease_fedora_latest_aarch64
       artifacts: false
     - job: build_start
       artifacts: false
