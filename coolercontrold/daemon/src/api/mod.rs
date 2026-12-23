@@ -62,6 +62,7 @@ use crate::modes::ModeController;
 use crate::overrides::OverridesController;
 use crate::paths;
 use crate::repositories::custom_sensors_repo::CustomSensorsRepo;
+use crate::repositories::repository::VoidedWrite;
 use crate::repositories::service_plugin::plugin_controller::PluginController;
 use crate::setting::CoolerControlSettings;
 use crate::{auth::admin, cc_fs};
@@ -889,6 +890,7 @@ fn spawn_actor_handles<'s>(
         setting: SettingHandle::new(
             all_devices,
             config,
+            engine.clone(),
             overrides_controller,
             cancel_token.clone(),
             main_scope,
@@ -1531,13 +1533,16 @@ impl From<std::io::Error> for CCError {
 
 impl CCError {
     /// Marks `err` as downstream, so it answers 502. An error that already says what it is,
-    /// such as a refusal of the request, keeps its own status. The cause chain stays, for the
-    /// code that inspects it.
+    /// such as a refusal of the request, keeps its own status, and a write that a newer change
+    /// replaced answers 409. The cause chain stays, for the code that inspects it.
     pub fn external(err: anyhow::Error) -> anyhow::Error {
         if err.downcast_ref::<CCError>().is_some() {
             return err;
         }
         let msg = err.to_string();
+        if err.is::<VoidedWrite>() {
+            return err.context(CCError::Conflict { msg });
+        }
         err.context(CCError::ExternalError { msg })
     }
 }

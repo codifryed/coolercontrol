@@ -1756,9 +1756,20 @@ mod tests {
         assert_eq!(distinct_adapter_indices(&gl_only), [0]);
     }
 
+    /// The Vulkan loader can crash when two threads create an instance at once.
+    #[cfg(feature = "gated-tests")]
+    fn lock_vulkan_loader() -> std::sync::MutexGuard<'static, ()> {
+        static VULKAN_LOADER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        // A failed test must not fail the other one as well.
+        VULKAN_LOADER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     #[cfg(feature = "gated-tests")]
     fn gpu_stress_runs_without_an_async_runtime() {
+        let _vulkan_loader = lock_vulkan_loader();
         // The daemon calls this outside any runtime, where `tokio::spawn`
         // panics. A zero timeout exercises setup and teardown without heating
         // anything. Either outcome is fine on a machine with no GPU; what
@@ -1776,6 +1787,7 @@ mod tests {
     #[test]
     #[cfg(feature = "gated-tests")]
     fn unique_gpu_adapters_returns_one_adapter_per_card() {
+        let _vulkan_loader = lock_vulkan_loader();
         // Callers rely on a non-empty result, so absence of adapters must
         // surface as an error instead. Duplicates of a single card must be
         // gone, which on this machine means one ICD and one backend. Cards

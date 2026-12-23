@@ -13,8 +13,8 @@ use crate::api::CCError;
 use crate::calibration::{
     self, others_over_limit_note, BatchBeginError, BatchEntry, BatchEntryPhase, Calibration,
     CalibrationAlertGate, CalibrationBatchState, CalibrationEntry, CalibrationStore, ChannelKey,
-    ChannelRef, DiagnosisFailure, DiagnosisHost, DiagnosisProgress, DiagnosisRegistry,
-    DiagnosisSettings, FanStateMap, HottestTemp, RepoWriter, SettingsSnapshot, SnapshotKind,
+    ChannelRef, ChannelSnapshot, DiagnosisFailure, DiagnosisHost, DiagnosisProgress,
+    DiagnosisRegistry, DiagnosisSettings, FanStateMap, HottestTemp, RepoWriter,
     CALIBRATION_TEMP_HINT,
 };
 use crate::config::Config;
@@ -32,7 +32,9 @@ use crate::events::notifier::{self, NotificationHandle, NotificationIcon};
 use crate::overrides::OverridesController;
 use crate::paths;
 use crate::repositories::custom_sensor_attributes::{attribute_forward, forward_attributes};
-use crate::repositories::repository::{DeviceLock, FanControlToggleChange, Repository};
+use crate::repositories::repository::{
+    DeviceLock, FanControlToggleChange, Repository, VoidedWrite,
+};
 use crate::rt;
 use crate::setting::{
     ChannelExtensions, FunctionUID, LcdModeKind, LcdModeName, LcdSettings, LightingSettings,
@@ -44,6 +46,7 @@ use log::{debug, error, info, log, trace, warn, Level};
 use mime::Mime;
 use moro_local::Scope;
 use std::time::Instant;
+use tokio::sync::{Mutex, MutexGuard};
 
 const LCD_SHUTDOWN_IMAGE_DIR: &str = "lcd_shutdown";
 const SYNC_CHANNEL_NAME: &str = "sync";
@@ -82,6 +85,8 @@ pub struct Engine {
     notification_handle: RefCell<Option<NotificationHandle>>,
     alert_gate: RefCell<Option<Rc<dyn CalibrationAlertGate>>>,
     overrides: Rc<OverridesController>,
+    /// One per device. See `lock_settings`.
+    settings_locks: HashMap<DeviceUID, Mutex<()>>,
 }
 
 impl Engine {
@@ -93,23 +98,10 @@ impl Engine {
         fan_state_map: Rc<FanStateMap>,
         overrides: Rc<OverridesController>,
     ) -> Self {
-        let mut repos_by_type = HashMap::new();
-        for repo in repos.iter() {
-            match repo.device_type() {
-                DeviceType::CPU => repos_by_type.insert(DeviceType::CPU, Rc::clone(repo)),
-                DeviceType::GPU => repos_by_type.insert(DeviceType::GPU, Rc::clone(repo)),
-                DeviceType::Liquidctl => {
-                    repos_by_type.insert(DeviceType::Liquidctl, Rc::clone(repo))
-                }
-                DeviceType::Hwmon => repos_by_type.insert(DeviceType::Hwmon, Rc::clone(repo)),
-                DeviceType::ServicePlugin => {
-                    repos_by_type.insert(DeviceType::ServicePlugin, Rc::clone(repo))
-                }
-                DeviceType::CustomSensors => {
-                    repos_by_type.insert(DeviceType::CustomSensors, Rc::clone(repo))
-                }
-            };
-        }
+        let repos_by_type: ReposByType = repos
+            .iter()
+            .map(|repo| (repo.device_type(), Rc::clone(repo)))
+            .collect();
         let duty_writers_by_type = build_duty_writers_by_type(&repos_by_type);
         let graph_commander = Rc::new(GraphProfileCommander::new(
             all_devices.clone(),
@@ -138,6 +130,7 @@ impl Engine {
                 Rc::clone(&fan_state_map),
             ));
         calibration::install_augmenter_on_all_devices(&all_devices, &augmenter);
+        let settings_locks = settings_locks_for(&all_devices);
         Engine {
             all_devices,
             repos: repos_by_type,
@@ -155,7 +148,23 @@ impl Engine {
             notification_handle: RefCell::new(None),
             alert_gate: RefCell::new(None),
             overrides,
+            settings_locks,
         }
+    }
+
+    /// Whoever changes or re-applies a device's settings holds this from reading the saved ones
+    /// until the config has the new ones, so the saved setting is always the one that drives the
+    /// channel. `None` for a device that is not connected, which has nothing to drive.
+    ///
+    /// Two LCD writes do without: the frames of an external tool, which are never saved, and the
+    /// image shown at shutdown, which must not wait for a change in progress.
+    ///
+    /// The `set_*` methods run under it and never take it, a tick never waits for it, and no
+    /// holder may wait for a second one.
+    #[must_use]
+    pub async fn lock_settings(&self, device_uid: &DeviceUID) -> Option<MutexGuard<'_, ()>> {
+        let settings_lock = self.settings_locks.get(device_uid)?;
+        Some(settings_lock.lock().await)
     }
 
     /// Log form of a device and channel pair, resolved through the name chain:
@@ -216,9 +225,8 @@ impl Engine {
             Ok((device_lock, repo)) => {
                 self.overlay_commander
                     .clear_channel_setting_all_commanders(device_uid, channel_name);
-                repo.apply_setting_manual_control(device_uid, channel_name)
-                    .await
-                    .map_err(CCError::external)?;
+                self.take_manual_control(repo, device_uid, channel_name)
+                    .await?;
                 let device_type = device_lock.borrow().d_type;
                 let writer = self
                     .duty_writers_by_type
@@ -250,6 +258,33 @@ impl Engine {
             }
             Err(err) => Err(err),
         }
+    }
+
+    /// A calibration sweep owns the fan until its restore applies the setting saved by then. Taking
+    /// the fan over meanwhile would void the sweep's write, and a reset would have the firmware
+    /// drive the fan while it is measured.
+    fn is_swept(&self, device_uid: &UID, channel_name: &str) -> bool {
+        self.fan_state_map
+            .is_under_diagnosis(&ChannelRef::new(device_uid, channel_name))
+    }
+
+    async fn take_manual_control(
+        &self,
+        repo: &Rc<dyn Repository>,
+        device_uid: &UID,
+        channel_name: &str,
+    ) -> Result<()> {
+        if self.is_swept(device_uid, channel_name) {
+            return Ok(());
+        }
+        repo.apply_setting_manual_control(device_uid, channel_name)
+            .await
+            .map_err(CCError::external)?;
+        // The takeover may have voided it, so the new setting's first duty must not wait on it.
+        // After a failed one no new duty follows, so a kick that reached the fan must settle.
+        self.fan_state_map
+            .end_queued_kick(&ChannelRef::new(device_uid, channel_name));
+        Ok(())
     }
 
     pub async fn set_profile(
@@ -341,9 +376,8 @@ impl Engine {
             self.apply_hw_curve_profile(device_uid, channel_name, profile, temp_source, repo)
                 .await
         } else if speed_options.fixed_enabled {
-            repo.apply_setting_manual_control(device_uid, channel_name)
-                .await
-                .map_err(CCError::external)?;
+            self.take_manual_control(repo, device_uid, channel_name)
+                .await?;
             self.graph_commander.schedule_setting(
                 DeviceChannelProfileSetting::Graph {
                     device_uid: device_uid.clone(),
@@ -367,6 +401,9 @@ impl Engine {
         temp_source: &TempSource,
         repo: &Rc<dyn Repository>,
     ) -> Result<()> {
+        if self.is_swept(device_uid, channel_name) {
+            return Ok(());
+        }
         let key: ChannelKey = (device_uid.clone(), channel_name.to_string());
         // The firmware owns the channel now, so the dispatcher's
         // kick/sustain state for it is stale.
@@ -471,9 +508,8 @@ impl Engine {
             self.overlay_commander
                 .clear_channel_setting_all_commanders(device_uid, channel_name);
             // This could potentially take significant time for slow devices:
-            repo.apply_setting_manual_control(device_uid, channel_name)
+            self.take_manual_control(repo, device_uid, channel_name)
                 .await
-                .map_err(CCError::external)
                 .inspect_err(|err| {
                     error!(
                         "Failed to enable manual control for Mix Profile: {}. \
@@ -552,9 +588,8 @@ impl Engine {
             self.overlay_commander
                 .clear_channel_setting_all_commanders(device_uid, channel_name);
             // This could potentially take significant time for slow devices:
-            repo.apply_setting_manual_control(device_uid, channel_name)
+            self.take_manual_control(repo, device_uid, channel_name)
                 .await
-                .map_err(CCError::external)
                 .inspect_err(|err| {
                     error!(
                         "Failed to enable manual control for Overlay Profile: {}. \
@@ -1232,6 +1267,9 @@ impl Engine {
         match self.get_device_repo(device_uid) {
             Ok((_device_lock, repo)) => {
                 self.stop_driving(device_uid, channel_name);
+                if self.is_swept(device_uid, channel_name) {
+                    return Ok(());
+                }
                 repo.apply_setting_reset(device_uid, channel_name)
                     .await
                     .map_err(CCError::external)
@@ -1328,6 +1366,7 @@ impl Engine {
             .get_profiles_affected_by(profile_uid, ProfileType::Overlay)
             .await;
         for device_uid in self.all_devices.keys() {
+            let _settings_lock = self.lock_settings(device_uid).await;
             if let Ok(config_settings) = self.config.get_device_settings(device_uid) {
                 for setting in config_settings {
                     let SettingKind::Profile {
@@ -1397,6 +1436,7 @@ impl Engine {
             self.config.update_profile(mix_profile.clone())?;
         }
         for device_uid in self.all_devices.keys() {
+            let _settings_lock = self.lock_settings(device_uid).await;
             if let Ok(config_settings) = self.config.get_device_settings(device_uid) {
                 for setting in config_settings {
                     let SettingKind::Profile {
@@ -1456,6 +1496,7 @@ impl Engine {
             })
             .collect::<Vec<_>>();
         for device_uid in self.all_devices.keys() {
+            let _settings_lock = self.lock_settings(device_uid).await;
             if let Ok(config_settings) = self.config.get_device_settings(device_uid) {
                 for setting in config_settings {
                     let SettingKind::Profile {
@@ -1734,7 +1775,7 @@ impl Engine {
             self.calibration_store.remove(key).await?;
         }
         self.calibration_statuses.borrow_mut().remove(key);
-        self.fan_state_map.forget(key);
+        self.fan_state_map.stop_driving(key);
         info!(
             "Calibration cleared for {} (had_data={existed})",
             self.log_device_channel(&key.0, &key.1)
@@ -1742,6 +1783,7 @@ impl Engine {
         // Re-dispatch the saved setting so the fan picks up the
         // uncalibrated duty without waiting for the next user action.
         // Errors are non-fatal; the periodic loop retries.
+        let _settings_lock = self.lock_settings(&key.0).await;
         if let Ok(setting) = self.config.get_device_channel_settings(&key.0, &key.1) {
             let _ = self.set_config_setting(&key.0, &setting).await;
         }
@@ -1898,7 +1940,7 @@ impl Engine {
         }
     }
 
-    /// Cancellations are suppressed (user-initiated; they already know).
+    /// Cancellations are suppressed: the user asked for it, or the system slept.
     fn broadcast_calibration_outcome(
         &self,
         key: &ChannelKey,
@@ -1957,6 +1999,20 @@ impl Engine {
     /// running.
     pub fn cancel_calibration_diagnosis(&self, key: &ChannelKey) -> bool {
         self.diagnosis_registry.cancel(key)
+    }
+
+    /// Readings from before and after a sleep do not belong to one sweep, and the firmware may have
+    /// taken the fan back meanwhile. A batch ends too, as its next sweep would start on a device
+    /// that is still waking.
+    ///
+    /// Waits for no sweep: each notices on its own and then applies the saved setting. That takes
+    /// the fan over again, so the setting drives it whether the wake re-applies before or after.
+    pub fn cancel_calibrations_after_sleep(&self) {
+        self.cancel_calibration_batch();
+        let cancelled_count = self.diagnosis_registry.cancel_all();
+        if cancelled_count > 0 {
+            info!("Cancelled {cancelled_count} calibration(s): the system went to sleep");
+        }
     }
 
     pub fn is_calibration_in_progress(&self, key: &ChannelKey) -> bool {
@@ -2197,6 +2253,13 @@ fn describe_failure(failure: &DiagnosisFailure) -> String {
     }
 }
 
+fn settings_locks_for(all_devices: &AllDevices) -> HashMap<DeviceUID, Mutex<()>> {
+    all_devices
+        .keys()
+        .map(|device_uid| (device_uid.clone(), Mutex::new(())))
+        .collect()
+}
+
 fn build_duty_writers_by_type(repos_by_type: &ReposByType) -> DutyWritersByType {
     let mut writers = HashMap::with_capacity(repos_by_type.len());
     for (device_type, repo) in repos_by_type {
@@ -2228,21 +2291,34 @@ impl Engine {
         Some(mapped)
     }
 
+    /// The setting that drives the channel's fan. `None` when it is Unmanaged.
+    fn saved_fan_setting(&self, device_uid: &UID, channel_name: &str) -> Option<Setting> {
+        self.config
+            .get_device_channel_settings(device_uid, channel_name)
+            .ok()
+            .filter(|setting| {
+                matches!(
+                    setting.kind,
+                    SettingKind::Profile { .. } | SettingKind::SpeedFixed { .. }
+                )
+            })
+    }
+
     /// Decided by profile type, as `set_profile` does: a Default-type
     /// profile can have any uid.
-    async fn restore_is_reset(&self, kind: &SnapshotKind) -> bool {
-        match kind {
-            SnapshotKind::None => true,
-            SnapshotKind::Manual(_) => false,
-            SnapshotKind::Profile(profile_uid) => {
-                self.config.get_profiles().await.is_ok_and(|profiles| {
-                    profiles
-                        .iter()
-                        .find(|profile| &profile.uid == profile_uid)
-                        .is_some_and(|profile| profile.p_type() == ProfileType::Default)
-                })
-            }
-        }
+    async fn restores_by_reset(&self, fan_setting: Option<&Setting>) -> bool {
+        let Some(setting) = fan_setting else {
+            return true;
+        };
+        let SettingKind::Profile { profile_uid } = &setting.kind else {
+            return false;
+        };
+        self.config.get_profiles().await.is_ok_and(|profiles| {
+            profiles
+                .iter()
+                .find(|profile| &profile.uid == profile_uid)
+                .is_some_and(|profile| profile.p_type() == ProfileType::Default)
+        })
     }
 }
 
@@ -2369,69 +2445,48 @@ impl DiagnosisHost for Engine {
         hottest
     }
 
-    fn snapshot_setting(&self, device_uid: &UID, channel_name: &str) -> SettingsSnapshot {
-        let kind = match self
-            .config
-            .get_device_channel_settings(device_uid, channel_name)
-        {
-            Ok(setting) => match setting.kind {
-                SettingKind::Profile { profile_uid } => SnapshotKind::Profile(profile_uid),
-                SettingKind::SpeedFixed { speed_fixed } => SnapshotKind::Manual(speed_fixed),
-                SettingKind::Lighting { .. }
-                | SettingKind::Lcd { .. }
-                | SettingKind::Reset { .. } => SnapshotKind::None,
-            },
-            Err(_) => SnapshotKind::None,
-        };
-        // Whether a Profile restore is a reset depends on its type, which
-        // needs the async profile lookup: `restore_setting` decides.
-        let prior_device_duty = match &kind {
-            SnapshotKind::Manual(_) => None,
-            SnapshotKind::None | SnapshotKind::Profile(_) => {
-                self.device_duty_now(device_uid, channel_name)
-            }
-        };
-        SettingsSnapshot {
+    fn snapshot_channel(&self, device_uid: &UID, channel_name: &str) -> ChannelSnapshot {
+        ChannelSnapshot {
             device_uid: device_uid.clone(),
             channel_name: channel_name.to_string(),
-            kind,
-            prior_device_duty,
+            prior_device_duty: self.device_duty_now(device_uid, channel_name),
         }
     }
 
-    async fn restore_setting(&self, snapshot: &SettingsSnapshot) -> Result<()> {
-        let prior_device_duty = if self.restore_is_reset(&snapshot.kind).await {
-            snapshot.prior_device_duty
-        } else {
-            None
-        };
-        if let Some(duty) = prior_device_duty {
+    async fn restore_setting(&self, snapshot: &ChannelSnapshot) -> Result<()> {
+        let ChannelSnapshot {
+            device_uid,
+            channel_name,
+            prior_device_duty,
+        } = snapshot;
+        let _settings_lock = self.lock_settings(device_uid).await;
+        let fan_setting = self.saved_fan_setting(device_uid, channel_name);
+        if let Some(duty) = *prior_device_duty {
             // Before the reset below, which hands control back. A failure
             // here must not skip that reset.
-            if let Err(err) = self
-                .write_raw_duty(&snapshot.device_uid, &snapshot.channel_name, duty)
-                .await
-            {
-                debug!(
-                    "Restoring the duty from before calibration failed:: {} | {err}",
-                    self.log_device_channel(&snapshot.device_uid, &snapshot.channel_name)
+            if self.restores_by_reset(fan_setting.as_ref()).await {
+                if let Err(err) = self.write_raw_duty(device_uid, channel_name, duty).await {
+                    debug!(
+                        "Restoring the duty from before calibration failed:: {} | {err}",
+                        self.log_device_channel(device_uid, channel_name)
+                    );
+                }
+            }
+        }
+        let restored = match &fan_setting {
+            Some(setting) => self.set_config_setting(device_uid, setting).await,
+            None => self.set_reset(device_uid, channel_name).await,
+        };
+        restored.inspect_err(|err| {
+            // A void write means that a newer change drives the fan.
+            if err.is::<VoidedWrite>().not() {
+                warn!(
+                    "{} may stay at its last calibration speed, as its setting could not be \
+                     restored. Apply the setting again. - {err}",
+                    self.log_device_channel(device_uid, channel_name)
                 );
             }
-        }
-        match &snapshot.kind {
-            SnapshotKind::None => {
-                self.set_reset(&snapshot.device_uid, &snapshot.channel_name)
-                    .await
-            }
-            SnapshotKind::Manual(duty) => {
-                self.set_fixed_speed(&snapshot.device_uid, &snapshot.channel_name, *duty)
-                    .await
-            }
-            SnapshotKind::Profile(profile_uid) => {
-                self.set_profile(&snapshot.device_uid, &snapshot.channel_name, profile_uid)
-                    .await
-            }
-        }
+        })
     }
 
     async fn sleep_millis(&self, millis: u32) {

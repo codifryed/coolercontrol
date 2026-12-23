@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Per-channel `CancellationToken` registry. Parallel to
-//! `FanStateMap::under_diagnosis`, but exposes the handle so the REST cancel
-//! handler can interrupt a sweep.
+//! `FanStateMap::under_diagnosis`, but exposes the handle so a cancel request or
+//! a wake can interrupt a sweep.
 
 use super::ChannelKey;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Not;
 use tokio_util::sync::CancellationToken;
 
 pub struct DiagnosisRegistry {
@@ -43,6 +44,15 @@ impl DiagnosisRegistry {
         } else {
             false
         }
+    }
+
+    /// Returns how many of them were not cancelled yet.
+    pub fn cancel_all(&self) -> usize {
+        let in_flight = self.in_flight.borrow();
+        let running = in_flight
+            .values()
+            .filter(|token| token.is_cancelled().not());
+        running.inspect(|token| token.cancel()).count()
     }
 
     pub fn clear(&self, key: &ChannelKey) {
@@ -110,6 +120,19 @@ mod tests {
     fn cancel_unknown_returns_false() {
         let registry = DiagnosisRegistry::new();
         assert!(!registry.cancel(&key("dev-a", "fan1")));
+    }
+
+    #[test]
+    fn cancel_all_counts_only_the_newly_cancelled() {
+        let registry = DiagnosisRegistry::new();
+        assert_eq!(registry.cancel_all(), 0);
+        let tokens = ["fan1", "fan2", "fan3"].map(|fan| registry.register(key("dev-a", fan)));
+        registry.cancel(&key("dev-a", "fan1"));
+
+        assert_eq!(registry.cancel_all(), 2);
+
+        assert!(tokens.iter().all(CancellationToken::is_cancelled));
+        assert_eq!(registry.cancel_all(), 0);
     }
 
     #[test]

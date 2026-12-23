@@ -7,6 +7,7 @@ use crate::api::settings::{CoolerControlDeviceSettingsDto, CoolerControlSettings
 use crate::api::CCError;
 use crate::config::Config;
 use crate::device::{ChannelName, DeviceInfo, DeviceName, DeviceType, DeviceUID, UID};
+use crate::engine::main::Engine;
 use crate::overrides::{OverridesController, OverridesDocument};
 use crate::setting::{
     CCChannelSettings, CCDeviceSettings, CCDeviceSettingsUpdate, CoolerControlSettings,
@@ -27,6 +28,7 @@ struct SettingActor {
     receiver: mpsc::Receiver<SettingMessage>,
     all_devices: AllDevices,
     config: Rc<Config>,
+    engine: Rc<Engine>,
     overrides: Rc<OverridesController>,
 }
 
@@ -86,12 +88,14 @@ impl SettingActor {
         receiver: mpsc::Receiver<SettingMessage>,
         all_devices: AllDevices,
         config: Rc<Config>,
+        engine: Rc<Engine>,
         overrides: Rc<OverridesController>,
     ) -> Self {
         Self {
             receiver,
             all_devices,
             config,
+            engine,
             overrides,
         }
     }
@@ -380,6 +384,7 @@ impl ApiActor<SettingMessage> for SettingActor {
                         &channel_labels,
                         &sensor_labels,
                     )?;
+                    let _settings_lock = self.engine.lock_settings(&device_uid).await;
                     self.config.set_cc_settings_for_device(&device_uid, &update);
                     if update.channel_settings.is_empty().not() {
                         for setting in self.config.get_device_settings(&device_uid)? {
@@ -468,12 +473,13 @@ impl SettingHandle {
     pub fn new<'s>(
         all_devices: AllDevices,
         config: Rc<Config>,
+        engine: Rc<Engine>,
         overrides: Rc<OverridesController>,
         cancel_token: CancellationToken,
         main_scope: &'s Scope<'s, 's, Result<()>>,
     ) -> Self {
         let (sender, receiver) = mpsc::channel(10);
-        let actor = SettingActor::new(receiver, all_devices, config, overrides);
+        let actor = SettingActor::new(receiver, all_devices, config, engine, overrides);
         main_scope.spawn(run_api_actor(actor, cancel_token));
         Self { sender }
     }

@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
+use std::ops::Deref;
 use std::rc::Rc;
 
 use crate::device::{ChannelName, DeviceUID, Duty, Temp};
@@ -18,8 +22,69 @@ mod tests;
 pub mod utils;
 
 /// A scheduled channel, shared so a tick's duty writes hold it across their awaits without
-/// copying its names.
-pub type ScheduledChannel = Rc<DeviceChannelProfileSetting>;
+/// copying its names. They also learn that way when its schedule has ended.
+#[derive(Debug, Clone)]
+pub struct ScheduledChannel(Rc<ScheduleEntry>);
+
+#[derive(Debug)]
+struct ScheduleEntry {
+    channel: DeviceChannelProfileSetting,
+    has_ended: Cell<bool>,
+}
+
+impl ScheduledChannel {
+    pub fn new(channel: DeviceChannelProfileSetting) -> Self {
+        Self(Rc::new(ScheduleEntry {
+            channel,
+            has_ended: Cell::new(false),
+        }))
+    }
+
+    /// Whether something else drives the channel now, so a duty still held for it is void.
+    pub fn has_ended(&self) -> bool {
+        self.0.has_ended.get()
+    }
+}
+
+/// The only way to take a channel out of a schedule, so a duty already collected for it is never
+/// written.
+pub fn end_schedule(
+    scheduled_channels: &mut HashSet<ScheduledChannel>,
+    channel: &DeviceChannelProfileSetting,
+) {
+    if let Some(ended) = scheduled_channels.take(channel) {
+        ended.0.has_ended.set(true);
+    }
+}
+
+impl Deref for ScheduledChannel {
+    type Target = DeviceChannelProfileSetting;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.channel
+    }
+}
+
+/// Found in a schedule by the channel alone, so it is equal and hashed as the channel is.
+impl Borrow<DeviceChannelProfileSetting> for ScheduledChannel {
+    fn borrow(&self) -> &DeviceChannelProfileSetting {
+        self
+    }
+}
+
+impl PartialEq for ScheduledChannel {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for ScheduledChannel {}
+
+impl Hash for ScheduledChannel {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (**self).hash(state);
+    }
+}
 
 pub type ChannelDuty = (ScheduledChannel, Duty);
 

@@ -23,6 +23,7 @@ mod engine_tests {
     use serial_test::serial;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
+    use std::future::Future;
     use std::ops::Not;
     use std::rc::Rc;
     use uuid::Uuid;
@@ -33,6 +34,8 @@ mod engine_tests {
         applied_profiles: Rc<RefCell<Vec<Vec<(Temp, Duty)>>>>,
         should_fail: Rc<Cell<bool>>,
         reset_should_fail: Rc<Cell<bool>>,
+        /// Resets and takeovers for manual control.
+        handover_count: Rc<Cell<usize>>,
         attributes: Vec<ChannelAttribute>,
     }
 
@@ -69,6 +72,7 @@ mod engine_tests {
         }
 
         async fn apply_setting_reset(&self, _device_uid: &UID, _channel_name: &str) -> Result<()> {
+            self.handover_count.set(self.handover_count.get() + 1);
             if self.reset_should_fail.get() {
                 return Err(anyhow!("Simulated failure to reset"));
             }
@@ -80,6 +84,7 @@ mod engine_tests {
             _device_uid: &UID,
             _channel_name: &str,
         ) -> Result<()> {
+            self.handover_count.set(self.handover_count.get() + 1);
             Ok(())
         }
 
@@ -150,6 +155,7 @@ mod engine_tests {
         applied_profiles: Rc<RefCell<Vec<Vec<(Temp, Duty)>>>>,
         should_fail: Rc<Cell<bool>>,
         reset_should_fail: Rc<Cell<bool>>,
+        handover_count: Rc<Cell<usize>>,
         calibration_store: Rc<crate::calibration::CalibrationStore>,
         fan_state_map: Rc<crate::calibration::FanStateMap>,
     }
@@ -161,6 +167,7 @@ mod engine_tests {
         let applied_profiles = Rc::new(RefCell::new(Vec::new()));
         let should_fail = Rc::new(Cell::new(false));
         let reset_should_fail = Rc::new(Cell::new(false));
+        let handover_count = Rc::new(Cell::new(0));
 
         let mock_repo = Rc::new(MockRepository {
             device_type: DeviceType::Hwmon,
@@ -168,6 +175,7 @@ mod engine_tests {
             applied_profiles: Rc::clone(&applied_profiles),
             should_fail: Rc::clone(&should_fail),
             reset_should_fail: Rc::clone(&reset_should_fail),
+            handover_count: Rc::clone(&handover_count),
             attributes: Vec::new(),
         });
         repos.hwmon = Some(mock_repo);
@@ -211,6 +219,7 @@ mod engine_tests {
             applied_profiles,
             should_fail,
             reset_should_fail,
+            handover_count,
             calibration_store,
             fan_state_map,
         }
@@ -513,6 +522,7 @@ mod engine_tests {
                 applied_profiles: Rc::new(RefCell::new(Vec::new())),
                 should_fail: Rc::new(Cell::new(false)),
                 reset_should_fail: Rc::new(Cell::new(false)),
+                handover_count: Rc::new(Cell::new(0)),
                 attributes: vec![
                     attribute("fan1_min", ChannelAttributeKind::FanMin, 382_800.),
                     attribute("fan1_max", ChannelAttributeKind::FanMax, 472_800.),
@@ -1246,25 +1256,18 @@ mod engine_tests {
                 },
             );
 
-            let scope_result = moro_local::async_scope!(|scope| {
-                set_temp_status(&device, &temp_channel_name, 50.);
-                engine
-                    .set_profile(&device_uid, &fan_channel_name, &profile1_uid)
-                    .await
-                    .unwrap();
-                engine.process_scheduled_speeds(scope);
+            set_temp_status(&device, &temp_channel_name, 50.);
+            engine
+                .set_profile(&device_uid, &fan_channel_name, &profile1_uid)
+                .await
+                .unwrap();
+            assert_eq!(tick(&engine, &set_speeds).await, vec![75]);
 
-                engine
-                    .set_profile(&device_uid, &fan_channel_name, &profile2_uid)
-                    .await
-                    .unwrap();
-                engine.process_scheduled_speeds(scope);
-                Ok(())
-            })
-            .await;
-
-            assert!(scope_result.is_ok());
-            assert_eq!(set_speeds.borrow().clone(), vec![75, 50]);
+            engine
+                .set_profile(&device_uid, &fan_channel_name, &profile2_uid)
+                .await
+                .unwrap();
+            assert_eq!(tick(&engine, &set_speeds).await, vec![50]);
         });
     }
 
@@ -2641,7 +2644,7 @@ mod engine_tests {
         // load-bearing. A channel that starts Unmanaged, whether via the Default
         // profile "0" or with no stored setting, must come back Unmanaged and
         // keep its stored setting untouched.
-        use crate::calibration::{DiagnosisHost, SnapshotKind};
+        use crate::calibration::DiagnosisHost;
         use crate::setting::{Setting, SettingKind, DEFAULT_PROFILE_UID};
         cc_fs::test_runtime(async {
             let (engine, config, device_uid, set_speeds) = setup_engine_with_speed_recorder();
@@ -2656,12 +2659,7 @@ mod engine_tests {
                     },
                 },
             );
-            let snapshot = engine.snapshot_setting(&device_uid, &chan_default);
-            assert!(
-                matches!(&snapshot.kind, SnapshotKind::Profile(uid) if uid == DEFAULT_PROFILE_UID),
-                "Unmanaged (Default profile) must snapshot as Profile(\"0\"), got {:?}",
-                snapshot.kind
-            );
+            let snapshot = engine.snapshot_channel(&device_uid, &chan_default);
             engine
                 .restore_setting(&snapshot)
                 .await
@@ -2683,12 +2681,7 @@ mod engine_tests {
             );
 
             let chan_unset = "fan2".to_string();
-            let snapshot_unset = engine.snapshot_setting(&device_uid, &chan_unset);
-            assert!(
-                matches!(snapshot_unset.kind, SnapshotKind::None),
-                "an unset channel must snapshot as None, got {:?}",
-                snapshot_unset.kind
-            );
+            let snapshot_unset = engine.snapshot_channel(&device_uid, &chan_unset);
             engine
                 .restore_setting(&snapshot_unset)
                 .await
@@ -2705,29 +2698,131 @@ mod engine_tests {
     fn unmanaged_channel_gets_its_duty_from_before_calibration_back() {
         // A reset leaves the duty where the sweep put it.
         use crate::calibration::DiagnosisHost;
-        use crate::setting::{Setting, SettingKind};
         cc_fs::test_runtime(async {
             let h = setup_harness();
             let device_uid = h.device.borrow().uid.clone();
             push_channel_status(&h.device, "fan2".to_string(), Some(800), 40.0);
 
-            let snapshot = h.engine.snapshot_setting(&device_uid, "fan2");
+            let snapshot = h.engine.snapshot_channel(&device_uid, "fan2");
             assert_eq!(snapshot.prior_device_duty, Some(40));
             h.engine
                 .restore_setting(&snapshot)
                 .await
                 .expect("restore unset channel");
             assert_eq!(*h.set_speeds.borrow(), vec![40]);
+        });
+    }
 
-            h.config.set_device_setting(
-                &device_uid,
-                &Setting {
-                    channel_name: "fan2".to_string(),
-                    kind: SettingKind::SpeedFixed { speed_fixed: 60 },
+    fn save_fixed_speed(h: &MockHarness, channel_name: &str, speed_fixed: Duty) {
+        let device_uid = h.device.borrow().uid.clone();
+        h.config.set_device_setting(
+            &device_uid,
+            &Setting {
+                channel_name: channel_name.to_string(),
+                kind: SettingKind::SpeedFixed { speed_fixed },
+            },
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn a_setting_changed_during_calibration_applies_when_it_ends() {
+        use crate::calibration::DiagnosisHost;
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let device_uid = h.device.borrow().uid.clone();
+            push_channel_status(&h.device, "fan2".to_string(), Some(800), 40.0);
+            save_fixed_speed(&h, "fan2", 60);
+            let snapshot = h.engine.snapshot_channel(&device_uid, "fan2");
+
+            save_fixed_speed(&h, "fan2", 30);
+            h.engine.restore_setting(&snapshot).await.unwrap();
+            assert_eq!(*h.set_speeds.borrow(), vec![30]);
+
+            let unmanaged = Setting {
+                channel_name: "fan2".to_string(),
+                kind: SettingKind::Reset {
+                    reset_to_default: true,
                 },
-            );
-            let manual = h.engine.snapshot_setting(&device_uid, "fan2");
-            assert_eq!(manual.prior_device_duty, None);
+            };
+            h.config.set_device_setting(&device_uid, &unmanaged);
+            h.engine.restore_setting(&snapshot).await.unwrap();
+
+            // The duty from before the sweep, and then the reset.
+            assert_eq!(*h.set_speeds.borrow(), vec![30, 40]);
+        });
+    }
+
+    /// Runs `update` while another change to the device is in progress, which ends with a fixed
+    /// speed of 30 saved for `fan2`.
+    async fn after_a_change_in_progress(h: &MockHarness, update: impl Future<Output = ()>) {
+        let device_uid = h.device.borrow().uid.clone();
+        let change_in_progress = h.engine.lock_settings(&device_uid).await;
+        let end_change = async {
+            crate::rt::sleep(std::time::Duration::from_millis(5)).await;
+            save_fixed_speed(h, "fan2", 30);
+            drop(change_in_progress);
+        };
+        futures_util::join!(update, end_change);
+    }
+
+    #[test]
+    #[serial]
+    fn an_update_never_brings_a_replaced_profile_back() {
+        cc_fs::test_runtime(async {
+            for update in ["Profile updated", "Function updated", "Profile deleted"] {
+                let h = setup_harness();
+                let device_uid = h.device.borrow().uid.clone();
+                let fixed_60 = ProfileKind::Fixed {
+                    speed_fixed: Some(60),
+                };
+                let profile_uid = create_profile_of_kind(&h.config, fixed_60);
+                set_channel_profile(&h, "fan2", &profile_uid);
+                let function_uid = Profile::default().function_uid;
+
+                after_a_change_in_progress(&h, async {
+                    match update {
+                        "Profile updated" => h.engine.profile_updated(&profile_uid).await,
+                        "Function updated" => h.engine.function_updated(&function_uid).await,
+                        _ => h.engine.profile_deleted(&profile_uid).await.unwrap(),
+                    }
+                })
+                .await;
+
+                assert!(h.set_speeds.borrow().is_empty(), "{update}");
+                let saved = h.config.get_device_channel_settings(&device_uid, "fan2");
+                assert_eq!(
+                    saved.unwrap().kind,
+                    SettingKind::SpeedFixed { speed_fixed: 30 },
+                    "{update}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn no_calibration_change_brings_a_replaced_speed_back() {
+        use crate::calibration::DiagnosisHost;
+        cc_fs::test_runtime(async {
+            for update in ["Restore", "Delete"] {
+                let h = setup_harness();
+                let device_uid = h.device.borrow().uid.clone();
+                save_fixed_speed(&h, "fan2", 60);
+                let snapshot = h.engine.snapshot_channel(&device_uid, "fan2");
+                let key = (device_uid, "fan2".to_string());
+
+                after_a_change_in_progress(&h, async {
+                    if update == "Restore" {
+                        h.engine.restore_setting(&snapshot).await.unwrap();
+                    } else {
+                        h.engine.delete_calibration(&key).await.unwrap();
+                    }
+                })
+                .await;
+
+                assert_eq!(*h.set_speeds.borrow(), vec![30], "{update}");
+            }
         });
     }
 
@@ -2772,7 +2867,7 @@ mod engine_tests {
             set_channel_profile(&h, "fan2", &profile_uid);
             push_channel_status(&h.device, "fan2".to_string(), Some(800), 40.0);
 
-            let snapshot = h.engine.snapshot_setting(&device_uid, "fan2");
+            let snapshot = h.engine.snapshot_channel(&device_uid, "fan2");
             h.engine
                 .restore_setting(&snapshot)
                 .await
@@ -2800,7 +2895,7 @@ mod engine_tests {
             set_channel_profile(&h, "fan2", &profile_uid);
             push_channel_status(&h.device, "fan2".to_string(), Some(800), 40.0);
 
-            let snapshot = h.engine.snapshot_setting(&device_uid, "fan2");
+            let snapshot = h.engine.snapshot_channel(&device_uid, "fan2");
             h.engine
                 .restore_setting(&snapshot)
                 .await
@@ -2821,7 +2916,7 @@ mod engine_tests {
             set_channel_profile(&h, "fan2", &DEFAULT_PROFILE_UID.to_string());
             push_channel_status(&h.device, "fan2".to_string(), Some(800), 40.0);
 
-            let snapshot = h.engine.snapshot_setting(&device_uid, "fan2");
+            let snapshot = h.engine.snapshot_channel(&device_uid, "fan2");
             assert_eq!(snapshot.prior_device_duty, Some(40));
             h.engine
                 .restore_setting(&snapshot)
@@ -2862,7 +2957,7 @@ mod engine_tests {
                 .sustain;
             assert_ne!(device_duty, 16);
 
-            let snapshot = engine.snapshot_setting(&device_uid, &channel);
+            let snapshot = engine.snapshot_channel(&device_uid, &channel);
 
             assert_eq!(snapshot.prior_device_duty, Some(device_duty));
         });
@@ -2878,7 +2973,7 @@ mod engine_tests {
             let h = setup_harness();
             let device_uid = h.device.borrow().uid.clone();
             push_channel_status(&h.device, "fan2".to_string(), Some(800), 40.0);
-            let snapshot = h.engine.snapshot_setting(&device_uid, "fan2");
+            let snapshot = h.engine.snapshot_channel(&device_uid, "fan2");
             assert_eq!(snapshot.prior_device_duty, Some(40));
             h.should_fail.set(true);
             h.reset_should_fail.set(true);
@@ -2902,7 +2997,7 @@ mod engine_tests {
             let h = setup_harness();
             let device_uid = h.device.borrow().uid.clone();
 
-            let no_status = h.engine.snapshot_setting(&device_uid, "fan2");
+            let no_status = h.engine.snapshot_channel(&device_uid, "fan2");
             assert_eq!(no_status.prior_device_duty, None);
 
             let mut status = Status::default();
@@ -2913,11 +3008,11 @@ mod engine_tests {
                 ..Default::default()
             });
             h.device.borrow_mut().set_status(status);
-            let no_duty = h.engine.snapshot_setting(&device_uid, "fan2");
+            let no_duty = h.engine.snapshot_channel(&device_uid, "fan2");
             assert_eq!(no_duty.prior_device_duty, None);
 
             push_channel_status(&h.device, "fan2".to_string(), Some(800), f64::NAN);
-            let non_finite = h.engine.snapshot_setting(&device_uid, "fan2");
+            let non_finite = h.engine.snapshot_channel(&device_uid, "fan2");
             assert_eq!(non_finite.prior_device_duty, None);
 
             h.engine
@@ -3130,21 +3225,6 @@ mod engine_tests {
 
     #[test]
     #[serial]
-    fn diagnosis_host_snapshot_returns_none_for_unset_channel() {
-        // SnapshotKind::None makes the restore step a no-op reset.
-        cc_fs::test_runtime(async {
-            use crate::calibration::{DiagnosisHost as _, SnapshotKind};
-            let (device, engine, _calibration_store) = setup_calibrated_device();
-            let device_uid = device.borrow().uid.clone();
-            let snapshot = engine.snapshot_setting(&device_uid, "fan1");
-            assert_eq!(snapshot.kind, SnapshotKind::None);
-            assert_eq!(snapshot.device_uid, device_uid);
-            assert_eq!(snapshot.channel_name, "fan1");
-        });
-    }
-
-    #[test]
-    #[serial]
     fn start_calibration_diagnosis_preflight_rejects_hot_system() {
         // The registry entry must be cleared so subsequent attempts can run.
         cc_fs::test_runtime(async {
@@ -3297,6 +3377,30 @@ mod engine_tests {
             assert_eq!(status.entries.len(), 2);
             assert_eq!(status.entries[0].phase, "failed");
             assert_eq!(status.entries[1].phase, "failed");
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_wake_ends_the_whole_calibration_batch() {
+        cc_fs::test_runtime(async {
+            let (device, engine, _store) = setup_calibrated_device();
+            let device_uid = device.borrow().uid.clone();
+            let channels = ["fan1", "fan2"].map(|fan| (device_uid.clone(), fan.to_string()));
+            engine
+                .begin_calibration_batch(channels.to_vec(), 1)
+                .unwrap();
+            tokio::time::pause();
+            let wake = async {
+                crate::rt::sleep(std::time::Duration::from_millis(100)).await;
+                engine.cancel_calibrations_after_sleep();
+            };
+
+            futures_util::join!(engine.drive_calibration_batch(), wake);
+
+            let batch = engine.calibration_batch_status().unwrap();
+            assert!(batch.active.not());
+            assert!(batch.entries.iter().all(|entry| entry.phase == "cancelled"));
         });
     }
 
@@ -3852,6 +3956,139 @@ mod engine_tests {
         });
     }
 
+    /// A fan with a smooth calibration, whose writes wait for each other in pairs.
+    struct PairedKicks {
+        engine: Engine,
+        device_uid: DeviceUID,
+        /// Flat at 70%.
+        profile_uid: ProfileUID,
+        fan_state_map: Rc<crate::calibration::FanStateMap>,
+        stub: Rc<StubRepo>,
+    }
+
+    fn setup_paired_kicks() -> PairedKicks {
+        let h = setup_harness();
+        let device_uid = h.device.borrow().uid.clone();
+        let fan = create_controllable_fan(&h.device, "fan1");
+        let temp_source = TempSource {
+            device_uid: device_uid.clone(),
+            temp_name: create_temp(&h.device, "temp1"),
+        };
+        let points = vec![(0.0, 70), (100.0, 70)];
+        let profile_uid = create_graph_profile_with_temp_source(&h.config, points, temp_source);
+        h.calibration_store
+            .insert_unsaved((device_uid.clone(), fan), sample_smooth_calibration());
+        let stub = Rc::new(StubRepo {
+            write_meeting: Some(Rc::new(tokio::sync::Barrier::new(2))),
+            ..StubRepo::new(DeviceType::Hwmon)
+        });
+        let repos = RepositoriesBuilder {
+            hwmon: Some(Rc::clone(&stub) as Rc<dyn Repository>),
+            ..Default::default()
+        };
+        let engine = Engine::new(
+            Rc::new(HashMap::from([(device_uid.clone(), h.device)])),
+            &Rc::new(repos.build()),
+            h.config,
+            h.calibration_store,
+            Rc::clone(&h.fan_state_map),
+            Rc::new(crate::overrides::OverridesController::empty()),
+        );
+        PairedKicks {
+            engine,
+            device_uid,
+            profile_uid,
+            fan_state_map: h.fan_state_map,
+            stub,
+        }
+    }
+
+    /// A new setting that only moved the sustain of the kick before it would write nothing, and
+    /// that kick would wait on for its pair.
+    #[test]
+    #[serial]
+    fn a_setting_during_an_unanswered_kick_starts_its_own() {
+        cc_fs::test_runtime(async {
+            tokio::time::pause();
+            for is_profile in [false, true] {
+                let fan = setup_paired_kicks();
+                let (engine, device_uid) = (&fan.engine, &fan.device_uid);
+                let second = async {
+                    if is_profile {
+                        let applied = engine.set_profile(device_uid, "fan1", &fan.profile_uid);
+                        applied.await.unwrap();
+                        tick(engine, &RefCell::default()).await;
+                    } else {
+                        let applied = engine.set_fixed_speed(device_uid, "fan1", 70);
+                        applied.await.unwrap();
+                    }
+                };
+
+                let first = engine.set_fixed_speed(device_uid, "fan1", 50);
+                let both = async { futures_util::join!(first, second) };
+                let answered = crate::rt::timeout(std::time::Duration::from_secs(60), both).await;
+
+                assert!(answered.is_ok(), "profile: {is_profile}");
+                assert_eq!(fan.stub.written.get(), 2);
+                let entry = fan
+                    .fan_state_map
+                    .entry(&(device_uid.clone(), "fan1".to_string()));
+                let sustain = sample_smooth_calibration()
+                    .true_to_device(70)
+                    .unwrap()
+                    .sustain;
+                assert_eq!(entry.state.sustain_target(), Some(sustain));
+                assert_eq!(entry.commanded_true_duty, Some(70));
+            }
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_failed_takeover_lets_an_unanswered_kick_settle() {
+        use crate::calibration::FanState;
+        cc_fs::test_runtime(async {
+            tokio::time::pause();
+            for is_profile in [false, true] {
+                let fan = setup_paired_kicks();
+                let (engine, device_uid) = (&fan.engine, &fan.device_uid);
+                let key = (device_uid.clone(), "fan1".to_string());
+                let failed_change = async {
+                    let state = fan.fan_state_map.entry(&key).state;
+                    assert!(matches!(state, FanState::KickQueued { .. }), "{state:?}");
+                    fan.stub.failing_manual_controls.set(true);
+                    let changed = if is_profile {
+                        let applied = engine.set_profile(device_uid, "fan1", &fan.profile_uid);
+                        applied.await
+                    } else {
+                        engine.set_fixed_speed(device_uid, "fan1", 70).await
+                    };
+                    assert!(changed.is_err());
+                    let write_meeting = fan.stub.write_meeting.as_ref().unwrap();
+                    let answer_writes = async {
+                        loop {
+                            write_meeting.wait().await;
+                        }
+                    };
+                    // Virtual time, long past the kick window and the walk-down.
+                    let ten_minutes = std::time::Duration::from_secs(600);
+                    let _: Result<(), _> = crate::rt::timeout(ten_minutes, answer_writes).await;
+                };
+
+                let kick = engine.set_fixed_speed(device_uid, "fan1", 50);
+                let (kicked, ()) = futures_util::join!(kick, failed_change);
+
+                kicked.unwrap();
+                let calibration = sample_smooth_calibration();
+                let sustain = calibration.true_to_device(50).unwrap().sustain;
+                assert_eq!(fan.stub.last_duty.get(), Some(sustain));
+                let entry = fan.fan_state_map.entry(&key);
+                assert_eq!(entry.state, FanState::On, "profile: {is_profile}");
+                assert_eq!(entry.commanded_true_duty, Some(50));
+            }
+        });
+    }
+
     #[test]
     #[serial]
     fn failed_reset_forgets_kick_and_writes_no_duty() {
@@ -3906,6 +4143,51 @@ mod engine_tests {
                     CCError::from(err),
                     CCError::ExternalError { msg } if msg == driver_msg
                 ));
+            }
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn no_change_takes_a_fan_from_a_sweep() {
+        use crate::calibration::DiagnosisHost;
+        cc_fs::test_runtime(async {
+            for change in ["Fixed", "Graph", "Hardware curve", "Reset", "Delete"] {
+                let h = setup_harness();
+                let device_uid = h.device.borrow().uid.clone();
+                let fan = create_firmware_curve_fan(&h.device, "fan2");
+                push_channel_status(&h.device, fan.clone(), Some(800), 40.0);
+                if change == "Hardware curve" {
+                    enable_hw_curve(&h.config, &device_uid, &fan);
+                }
+                let temp_source = TempSource {
+                    device_uid: device_uid.clone(),
+                    temp_name: create_temp(&h.device, "temp1"),
+                };
+                let points = vec![(30.0, 20), (70.0, 100)];
+                let profile_uid =
+                    create_graph_profile_with_temp_source(&h.config, points, temp_source);
+                save_fixed_speed(&h, &fan, 60);
+                let key = (device_uid.clone(), fan.clone());
+                let snapshot = h.engine.snapshot_channel(&device_uid, &fan);
+                h.fan_state_map.begin_diagnosis(key.clone());
+
+                let changed = match change {
+                    "Fixed" => h.engine.set_fixed_speed(&device_uid, &fan, 30).await,
+                    "Reset" => h.engine.set_reset(&device_uid, &fan).await,
+                    "Delete" => h.engine.delete_calibration(&key).await.map(|_| ()),
+                    _ => h.engine.set_profile(&device_uid, &fan, &profile_uid).await,
+                };
+
+                assert!(changed.is_ok(), "{change}: {changed:?}");
+                assert!(h.fan_state_map.is_under_diagnosis(&key), "{change}");
+                assert_eq!(h.handover_count.get(), 0, "{change}");
+                assert!(h.set_speeds.borrow().is_empty(), "{change}");
+                assert!(h.applied_profiles.borrow().is_empty(), "{change}");
+
+                h.fan_state_map.set_under_diagnosis(key, false);
+                h.engine.restore_setting(&snapshot).await.unwrap();
+                assert_eq!(h.handover_count.get(), 1, "{change}");
             }
         });
     }

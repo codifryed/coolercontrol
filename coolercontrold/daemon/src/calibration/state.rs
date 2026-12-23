@@ -7,7 +7,7 @@
 use super::{ChannelKey, ChannelRef};
 use crate::device::Duty;
 use indexmap::{Equivalent, IndexMap};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::hash::Hash;
 
 /// `commanded_true_duty` lets the status augmenter recover the user-facing
@@ -31,12 +31,16 @@ impl ChannelEntry {
     }
 }
 
-/// `Kicking` carries the sustain duty the deferred task writes when the kick
-/// window elapses. Later ticks update it in place, so a new target mid-kick
-/// does not re-kick.
+/// `KickQueued` lasts until the kick write is answered. A takeover must end it, as
+/// the kick may be void: a target given to it would be lost.
+///
+/// Both kick states carry the sustain duty the deferred task writes when the kick
+/// window elapses. Later ticks update it in place, so a new target does not re-kick,
+/// which on a slow device would put the sustain off for as long as the duty changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FanState {
     Off,
+    KickQueued { kick_id: u64, sustain_target: Duty },
     Kicking { sustain_target: Duty },
     On,
 }
@@ -57,7 +61,9 @@ impl FanState {
 
     pub fn sustain_target(self) -> Option<Duty> {
         match self {
-            Self::Kicking { sustain_target } => Some(sustain_target),
+            Self::KickQueued { sustain_target, .. } | Self::Kicking { sustain_target } => {
+                Some(sustain_target)
+            }
             Self::Off | Self::On => None,
         }
     }
@@ -66,6 +72,8 @@ impl FanState {
 /// Looked up by `&ChannelKey` or by `&ChannelRef`, so the duty write path builds no owned key.
 pub struct FanStateMap {
     inner: RefCell<IndexMap<ChannelKey, ChannelEntry>>,
+    /// Not kept per entry: a reset removes the entry, while a kick from before it is unanswered.
+    last_kick_id: Cell<u64>,
 }
 
 impl Default for FanStateMap {
@@ -78,7 +86,15 @@ impl FanStateMap {
     pub fn new() -> Self {
         Self {
             inner: RefCell::new(IndexMap::new()),
+            last_kick_id: Cell::new(0),
         }
+    }
+
+    pub fn next_kick_id(&self) -> u64 {
+        // One more than the last, so no two kicks share an id.
+        let kick_id = self.last_kick_id.get() + 1;
+        self.last_kick_id.set(kick_id);
+        kick_id
     }
 
     pub fn entry<Q>(&self, key: &Q) -> ChannelEntry
@@ -165,6 +181,21 @@ impl FanStateMap {
             }
         } else {
             inner.swap_remove(key);
+        }
+    }
+
+    /// For a takeover of the channel, which makes an unanswered kick void. One already answered
+    /// goes on to settle at the new owner's duty. Should it end before that duty is known, it
+    /// writes its old one first.
+    pub fn end_queued_kick<Q>(&self, key: &Q)
+    where
+        Q: Hash + Equivalent<ChannelKey> + ?Sized,
+    {
+        if let Some(entry) = self.inner.borrow_mut().get_mut(key) {
+            if matches!(entry.state, FanState::KickQueued { .. }) {
+                entry.state = FanState::Off;
+                entry.commanded_true_duty = None;
+            }
         }
     }
 
@@ -373,6 +404,32 @@ mod tests {
         assert!(observed.under_diagnosis);
         assert_eq!(observed.state, FanState::Off);
         assert!(observed.commanded_true_duty.is_none());
+    }
+
+    #[test]
+    fn a_takeover_ends_only_a_kick_that_is_not_answered() {
+        let map = FanStateMap::new();
+        let key = k("dev-a", "fan1");
+        let queued = FanState::KickQueued {
+            kick_id: 1,
+            sustain_target: 30,
+        };
+        let kicking = FanState::Kicking { sustain_target: 30 };
+        for (before, after) in [
+            (queued, FanState::Off),
+            (kicking, kicking),
+            (FanState::On, FanState::On),
+        ] {
+            let entry = ChannelEntry {
+                state: before,
+                ..ChannelEntry::default_off()
+            };
+            map.replace((&key).into(), entry);
+
+            map.end_queued_kick(&ChannelRef::from(&key));
+
+            assert_eq!(map.entry(&key).state, after);
+        }
     }
 
     #[test]

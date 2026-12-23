@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::device::{Duty, UID};
 use crate::engine::commanders::graph::GraphProfileCommander;
 use crate::engine::commanders::{spawn_duty_writes, DutyBuffer, OutputDedupState};
-use crate::engine::{ChannelDuty, DeviceChannelProfileSetting, ScheduledChannel};
+use crate::engine::{end_schedule, ChannelDuty, DeviceChannelProfileSetting, ScheduledChannel};
 use crate::setting::{Profile, ProfileMixFunctionType, ProfileType, ProfileUID};
 
 type MixProfile = Profile;
@@ -68,7 +68,7 @@ impl MixProfileCommander {
         if let Some(mut existing_device_channels) = settings_lock.remove(&normalized_mix_setting) {
             // We replace the existing NormalizedMixProfile if it exists to make sure it's
             // internal settings are up to date
-            existing_device_channels.insert(Rc::new(device_channel));
+            existing_device_channels.insert(ScheduledChannel::new(device_channel));
             settings_lock.insert(Rc::new(normalized_mix_setting), existing_device_channels);
             // Reset the dedup state so the newly-added device_channel
             // gets the current duty applied on the next tick. Without
@@ -81,7 +81,7 @@ impl MixProfileCommander {
                 .insert(mix_profile.uid.clone(), OutputDedupState::new());
         } else {
             let mut new_device_channels = HashSet::new();
-            new_device_channels.insert(Rc::new(device_channel));
+            new_device_channels.insert(ScheduledChannel::new(device_channel));
             settings_lock.insert(Rc::new(normalized_mix_setting), new_device_channels);
             self.process_output_cache
                 .borrow_mut()
@@ -127,11 +127,12 @@ impl MixProfileCommander {
                     if let Some(mut existing_device_channels) =
                         settings_lock.remove(&normalized_child)
                     {
-                        existing_device_channels.insert(Rc::new(device_channel.clone()));
+                        existing_device_channels
+                            .insert(ScheduledChannel::new(device_channel.clone()));
                         settings_lock.insert(Rc::new(normalized_child), existing_device_channels);
                     } else {
                         let mut new_device_channels = HashSet::new();
-                        new_device_channels.insert(Rc::new(device_channel.clone()));
+                        new_device_channels.insert(ScheduledChannel::new(device_channel.clone()));
                         settings_lock.insert(Rc::new(normalized_child), new_device_channels);
                         self.process_output_cache
                             .borrow_mut()
@@ -170,7 +171,7 @@ impl MixProfileCommander {
         };
         let mut scheduled_settings_lock = self.scheduled_settings.borrow_mut();
         for (mix_profile, device_channels) in scheduled_settings_lock.iter_mut() {
-            device_channels.remove(&device_channel);
+            end_schedule(device_channels, &device_channel);
             if device_channels.is_empty() {
                 mix_profiles_to_remove.push(Rc::clone(mix_profile));
                 self.process_output_cache
@@ -377,7 +378,7 @@ impl MixProfileCommander {
                 // can also schedule Overlay Member Profiles,
                 // which need to be handled properly upstream.
                 if let DeviceChannelProfileSetting::Mix { .. } = **device_channel {
-                    duties.push((Rc::clone(device_channel), duty_to_set));
+                    duties.push((device_channel.clone(), duty_to_set));
                 }
             }
         }
@@ -865,7 +866,7 @@ mod tests {
         entries
             .into_iter()
             .map(|(profile, channels)| {
-                let channels = channels.into_iter().map(Rc::new).collect();
+                let channels = channels.into_iter().map(ScheduledChannel::new).collect();
                 (Rc::new(profile), channels)
             })
             .collect()
@@ -1313,6 +1314,22 @@ mod tests {
             applied,
             vec![("fan1".to_string(), 40), ("fan2".to_string(), 60)]
         );
+    }
+
+    #[test]
+    fn clearing_a_channel_ends_the_schedule_of_a_collected_duty() {
+        let commander = mix_commander();
+        schedule_child_and_parent(&commander);
+        commander.process_all_profiles();
+        let mut duties = Vec::new();
+        commander.collect_duties_to_apply(&mut duties);
+        assert_eq!(duties.len(), 2);
+
+        commander.clear_channel_setting(&"dev1".to_string(), "fan1");
+
+        for (channel, _) in &duties {
+            assert_eq!(channel.has_ended(), channel.channel_name() == "fan1");
+        }
     }
 
     #[test]

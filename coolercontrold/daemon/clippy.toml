@@ -2,3 +2,9 @@
 disallowed-types = [
   { path = "axum::Json", reason = "use crate::api::Json so response schemas follow the serialize contract" },
 ]
+
+# Equal and hashed by its device and channel name alone, never by its flag.
+ignore-interior-mutability = [
+  "bytes::Bytes",
+  "coolercontrold::engine::ScheduledChannel",
+]

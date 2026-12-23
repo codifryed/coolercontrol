@@ -481,17 +481,14 @@ pub struct HwmonDriverInfo {
     pub kernel_driver: Option<String>,
 }
 
-/// Sized to fit a typical hwmon fan-channel set (1-8) without growth.
-const PENDING_INITIAL_CAPACITY: usize = 8;
-
 /// One pending fan-duty write per channel. A newer write for the
 /// same channel updates this slot in place: the latest target wins
 /// and the old waiter resolves Ok (its target is replaced by the
 /// latest, which is what will be applied), unless its write is void.
 struct PendingWrite {
     target_duty: Duty,
-    /// `WriterMailbox::switch_off_count` when it was enqueued.
-    switch_off_count: u64,
+    /// The fan's `handover_count` when it was enqueued.
+    handover_count: u64,
     waiter: ReplySender<Result<()>>,
 }
 
@@ -507,12 +504,20 @@ struct PendingWrite {
 struct WriterMailbox {
     pending: RefCell<Vec<Option<PendingWrite>>>,
     notify: Notify,
-    force_next_write: RefCell<HashSet<ChannelName>>,
-    /// Raised each time the daemon turns fan control off, which makes every earlier write void. A
-    /// count and not a flag, so that no write after fan control is back on is taken for one.
-    switch_off_count: Cell<u64>,
+    /// By the channel's position, as `pending` is.
+    fans: Vec<FanSlot>,
     /// Kept for the next write, so a warm write allocates no reply channel.
     replies: ReplyPool<Result<()>>,
+}
+
+/// What the writer keeps about a channel from one write to the next.
+#[derive(Default)]
+struct FanSlot {
+    /// Raised by every handover, which makes each earlier write void. A count and not a flag, so
+    /// that no write of the new owner is taken for one.
+    handover_count: Cell<u64>,
+    /// The next write must reach the driver, also when its duty matches the one last read.
+    force_next_write: Cell<bool>,
 }
 
 impl WriterMailbox {
@@ -520,15 +525,22 @@ impl WriterMailbox {
         Self {
             pending: RefCell::new(empty_pending(channel_count)),
             notify: Notify::new(),
-            force_next_write: RefCell::new(HashSet::with_capacity(PENDING_INITIAL_CAPACITY)),
-            switch_off_count: Cell::new(0),
+            fans: std::iter::repeat_with(FanSlot::default)
+                .take(channel_count)
+                .collect(),
             replies: ReplyPool::default(),
         }
     }
 
-    /// The driver would refuse a void write, for a reason the user has just asked for.
-    fn check_not_void(&self, pending: &PendingWrite) -> Result<()> {
-        if pending.switch_off_count == self.switch_off_count.get() {
+    fn void_queued_writes(&self, channel_index: usize) {
+        let handover_count = &self.fans[channel_index].handover_count;
+        // One more handover of this fan.
+        handover_count.set(handover_count.get() + 1);
+    }
+
+    /// A void write was decided before the newest change to the fan, which it would undo.
+    fn check_not_void(&self, channel_index: usize, pending: &PendingWrite) -> Result<()> {
+        if pending.handover_count == self.fans[channel_index].handover_count.get() {
             Ok(())
         } else {
             Err(VoidedWrite.into())
@@ -1774,23 +1786,6 @@ impl HwmonRepo {
         Some(self.fan_control_option.param(fan_control, driver))
     }
 
-    /// Records that the next mailbox write for `(type_index,
-    /// channel_name)` must bypass the `preloaded_statuses` write-
-    /// skip check.
-    fn mark_force_next_write(&self, type_index: TypeIndex, channel_name: &str) {
-        let Some(mailbox) = self.writers.get(&type_index) else {
-            debug!(
-                "No writer mailbox for type_index {type_index} when marking force_next_write \
-                 for channel {channel_name}; skipping anchor flag"
-            );
-            return;
-        };
-        mailbox
-            .force_next_write
-            .borrow_mut()
-            .insert(channel_name.to_string());
-    }
-
     async fn channel_attributes_inner(
         &self,
         type_index: TypeIndex,
@@ -1905,7 +1900,7 @@ impl HwmonRepo {
             // automatic after its driver loads.
             self.force_next_fan_writes(type_index, hwmon_driver);
         } else if enable.not() {
-            self.void_queued_writes(type_index);
+            self.void_every_queued_write(type_index);
         }
         Ok(change)
     }
@@ -2050,23 +2045,65 @@ impl HwmonRepo {
     }
 
     /// Callers hold the device permit, so no write already queued has reached the driver.
-    fn void_queued_writes(&self, type_index: TypeIndex) {
+    fn void_every_queued_write(&self, type_index: TypeIndex) {
         debug_assert_eq!(self.device_permits[&type_index].available_permits(), 0);
-        if let Some(mailbox) = self.writers.get(&type_index) {
-            let switch_off_count = mailbox.switch_off_count.get() + 1;
-            mailbox.switch_off_count.set(switch_off_count);
+        let Some(mailbox) = self.writers.get(&type_index) else {
+            return;
+        };
+        for channel_index in 0..mailbox.fans.len() {
+            mailbox.void_queued_writes(channel_index);
         }
+    }
+
+    /// A reset, manual control and a hardware curve go through here, so no earlier write can reach
+    /// the fan after them. Two changes do not: fan control going off voids the writes of every fan
+    /// at once, and the shutdown reset runs after the writer is cancelled.
+    ///
+    /// Returns the device's permit, or `None` once shutdown has begun: its reset has the last word
+    /// on the fan, so the caller must write nothing.
+    async fn take_over_fan(
+        &self,
+        type_index: TypeIndex,
+        hwmon_driver: &HwmonDriverInfo,
+        channel_info: &HwmonChannelInfo,
+    ) -> Result<Option<SemaphorePermit<'_>>> {
+        let channel_name = channel_info.name.as_str();
+        if let Some(mailbox) = self.writers.get(&type_index) {
+            mailbox.void_queued_writes(channel_index(hwmon_driver, channel_info)?);
+        }
+        let permit = tokio::select! {
+            biased;
+            () = self.shutdown_token.cancelled() => {
+                debug!(
+                    "HWMon change skipped during shutdown: {}:{channel_name}",
+                    hwmon_driver.name
+                );
+                return Ok(None);
+            }
+            permit = self.get_permit_with_write_timeout(
+                type_index,
+                &hwmon_driver.name,
+                channel_name,
+            ) => permit?,
+        };
+        // Not before: a write that held the permit has just cached its duty.
+        self.invalidate_duty_cache_entry(type_index, channel_name);
+        Ok(Some(permit))
     }
 
     /// A Profile that runs on through a switch must write to its fan again, also when its duty
     /// matches the one last read.
     fn force_next_fan_writes(&self, type_index: TypeIndex, hwmon_driver: &HwmonDriverInfo) {
         for channel_info in &hwmon_driver.channels {
-            if channel_info.hwmon_type != HwmonChannelType::Fan {
-                continue;
+            if channel_info.hwmon_type == HwmonChannelType::Fan {
+                self.invalidate_duty_cache_entry(type_index, &channel_info.name);
             }
-            self.invalidate_duty_cache_entry(type_index, &channel_info.name);
-            self.mark_force_next_write(type_index, &channel_info.name);
+        }
+        let Some(mailbox) = self.writers.get(&type_index) else {
+            return;
+        };
+        for fan in &mailbox.fans {
+            fan.force_next_write.set(true);
         }
     }
 }
@@ -2297,6 +2334,20 @@ fn log_applied_label(chip: Option<&ChipName>, channel_name: &str, label: &str, s
     );
 }
 
+/// Where a channel of the driver has its slot in the mailbox.
+fn channel_index(driver: &HwmonDriverInfo, channel_info: &HwmonChannelInfo) -> Result<usize> {
+    driver
+        .channels
+        .iter()
+        .position(|channel| std::ptr::eq(channel, channel_info))
+        .with_context(|| {
+            format!(
+                "No writer slot for HWMon device {} channel {}",
+                driver.name, channel_info.name
+            )
+        })
+}
+
 fn swap_pending_into(mailbox: &WriterMailbox, buffer: &mut Vec<Option<PendingWrite>>) {
     let mut pending = mailbox.pending.borrow_mut();
     debug_assert_eq!(pending.len(), buffer.len());
@@ -2308,28 +2359,25 @@ fn swap_pending_into(mailbox: &WriterMailbox, buffer: &mut Vec<Option<PendingWri
 /// awaits. The superseded waiter resolves Ok because the latest
 /// target supplants its intent and is what the writer will apply;
 /// callers only see Err when the actual hardware write fails or is
-/// void. `None` when the device has no such channel slot.
+/// void.
 fn enqueue_pending_write(
     mailbox: &WriterMailbox,
     channel_index: usize,
     target_duty: Duty,
-) -> Option<Reply<'_, Result<()>>> {
+) -> Reply<'_, Result<()>> {
     debug_assert!(target_duty <= 100, "caller must validate target_duty");
     let (waiter, reply) = mailbox.replies.channel();
-    let superseded = {
-        let mut pending = mailbox.pending.borrow_mut();
-        let slot = pending.get_mut(channel_index)?;
-        slot.replace(PendingWrite {
-            target_duty,
-            switch_off_count: mailbox.switch_off_count.get(),
-            waiter,
-        })
+    let write = PendingWrite {
+        target_duty,
+        handover_count: mailbox.fans[channel_index].handover_count.get(),
+        waiter,
     };
+    let superseded = mailbox.pending.borrow_mut()[channel_index].replace(write);
     if let Some(superseded) = superseded {
-        let answer = mailbox.check_not_void(&superseded);
+        let answer = mailbox.check_not_void(channel_index, &superseded);
         superseded.waiter.send(answer);
     }
-    Some(reply)
+    reply
 }
 
 /// Sync (no `.await`) so it can run inside the writer task's
@@ -2349,27 +2397,16 @@ async fn run_one_pending_write(task: &WriterTask, channel_index: usize, mut pend
         pending.target_duty <= 100,
         "enqueue_pending_write validates"
     );
-    let Some(channel) = task.driver.channels.get(channel_index) else {
-        pending
-            .waiter
-            .send(Err(anyhow!("HWMon writer has no channel {channel_index}")));
-        return;
-    };
-    // Before the force flag, which a switch back on may have set for a later write.
-    if let Err(voided) = task.mailbox.check_not_void(&pending) {
+    let channel = &task.driver.channels[channel_index];
+    let fan = &task.mailbox.fans[channel_index];
+    // Before the force flag, which the fan's new owner may have set for its own write.
+    if let Err(voided) = task.mailbox.check_not_void(channel_index, &pending) {
         pending.waiter.send(Err(voided));
         return;
     }
     let channel_name = channel.name.as_str();
-    let force_write = consume_force_flag(&task.mailbox, channel_name);
-    debug_assert!(
-        task.mailbox
-            .force_next_write
-            .borrow()
-            .contains(channel_name)
-            .not(),
-        "force_next_write must be cleared after consume"
-    );
+    // Cleared before the write and not after it, so one set meanwhile stays for the next write.
+    let mut force_write = fan.force_next_write.take();
     if force_write.not() && current_duty_matches_target(task, channel_name, pending.target_duty) {
         pending.waiter.send(Ok(()));
         return;
@@ -2377,15 +2414,18 @@ async fn run_one_pending_write(task: &WriterTask, channel_index: usize, mut pend
     let permit = match acquire_write_permit(task, channel_name).await {
         Ok(permit) => permit,
         Err(message) => {
+            rearm_force(fan, force_write);
             pending.waiter.send(Err(anyhow!(message)));
             return;
         }
     };
     pending = take_fresher_pending(task, channel_index, pending);
-    if let Err(voided) = task.mailbox.check_not_void(&pending) {
+    if let Err(voided) = task.mailbox.check_not_void(channel_index, &pending) {
         pending.waiter.send(Err(voided));
         return;
     }
+    // The fresher write may be the one that its fan's new owner needs.
+    force_write |= fan.force_next_write.take();
     // Re-check write-skip with the (possibly updated) target so a
     // refreshed value that already matches preloaded duty does not
     // cost a sysfs write. Still bypassed when `force_write` is set:
@@ -2403,6 +2443,9 @@ async fn run_one_pending_write(task: &WriterTask, channel_index: usize, mut pend
     let was_taken = fan_is_taken(&task.driver, channel);
     let result =
         apply_pwm_duty_write(&task.config, &task.driver, channel, pending.target_duty).await;
+    if result.is_err() {
+        rearm_force(fan, force_write);
+    }
     if result.is_err() && was_taken.not() {
         forget_fan_if_control_is_off(task, channel).await;
     }
@@ -2473,7 +2516,7 @@ fn take_fresher_pending(
         return pending;
     };
     debug_assert!(fresh.target_duty <= 100, "enqueue_pending_write validates");
-    let answer = task.mailbox.check_not_void(&pending);
+    let answer = task.mailbox.check_not_void(channel_index, &pending);
     pending.waiter.send(answer);
     fresh
 }
@@ -2499,8 +2542,11 @@ fn record_written_duty(task: &WriterTask, channel_name: &str, duty: Duty) {
     }
 }
 
-fn consume_force_flag(mailbox: &WriterMailbox, channel_name: &str) -> bool {
-    mailbox.force_next_write.borrow_mut().remove(channel_name)
+/// A forced write that did not happen is still due.
+fn rearm_force(fan: &FanSlot, force_write: bool) {
+    if force_write {
+        fan.force_next_write.set(true);
+    }
 }
 
 /// True when the channel's preloaded duty already equals
@@ -2973,17 +3019,19 @@ impl Repository for HwmonRepo {
         debug!(
             "Applying HWMON device: {device_uid} channel: {channel_name}; Resetting to Original fan control mode"
         );
-        // Auto mode takes over duty control; cached value is stale.
-        self.invalidate_duty_cache_entry(type_index, channel_name);
+        let Some(_device_permit) = self
+            .take_over_fan(type_index, hwmon_driver, channel_info)
+            .await?
+        else {
+            return Ok(());
+        };
+        // Only with the permit: a write that held it may just have taken the fan.
         if fan_is_taken(hwmon_driver, channel_info).not() {
             debug!(
                 "Leaving HWMON device: {device_uid} channel: {channel_name} as it is: not taken"
             );
             return Ok(());
         }
-        let _device_permit = self
-            .get_permit_with_write_timeout(type_index, &hwmon_driver.name, channel_name)
-            .await?;
         // A locked Apple fan was never taken, so there is nothing to hand back, and its driver
         // would refuse the write.
         let is_locked_apple_fan =
@@ -3004,26 +3052,21 @@ impl Repository for HwmonRepo {
     ) -> Result<()> {
         let (hwmon_driver, channel_info, type_index) =
             self.get_hwmon_info(device_uid, channel_name)?;
-        // Until the first duty write the device sits at whatever the
-        // firmware had; drop any stale cache entry.
-        self.invalidate_duty_cache_entry(type_index, channel_name);
         // Force the next mailbox write for this channel through to
         // sysfs even when the preloaded duty already matches the
         // engine's target. Anchors manual control on boards whose EC
         // reclaims the hardware fan curve shortly after we set
-        // `pwm_enable=1`. See `WriterMailbox::force_next_write`.
-        self.mark_force_next_write(type_index, channel_name);
-        let _device_permit = self
-            .get_permit_with_write_timeout(type_index, &hwmon_driver.name, channel_name)
-            .await?;
-        // The shutdown reset may already have handed the fan back.
-        if self.shutdown_token.is_cancelled() {
-            debug!(
-                "Manual control skipped during shutdown: {}",
-                self.overrides.log_device_channel(device_uid, channel_name)
-            );
-            return Ok(());
+        // `pwm_enable=1`. See `FanSlot::force_next_write`.
+        if let Some(mailbox) = self.writers.get(&type_index) {
+            let channel_index = channel_index(hwmon_driver, channel_info)?;
+            mailbox.fans[channel_index].force_next_write.set(true);
         }
+        let Some(_device_permit) = self
+            .take_over_fan(type_index, hwmon_driver, channel_info)
+            .await?
+        else {
+            return Ok(());
+        };
         let result = if let Some(apple_fans) = &hwmon_driver.apple_fans {
             apple_fans
                 .set_to_manual_control(channel_info.number, &hwmon_driver.io)
@@ -3083,17 +3126,8 @@ impl Repository for HwmonRepo {
                 hwmon_driver.name
             )
         })?;
-        let reply = hwmon_driver
-            .channels
-            .iter()
-            .position(|channel| std::ptr::eq(channel, channel_info))
-            .and_then(|channel_index| enqueue_pending_write(mailbox, channel_index, speed_fixed))
-            .with_context(|| {
-                format!(
-                    "No writer slot for HWMon device {} channel {channel_name}",
-                    hwmon_driver.name
-                )
-            })?;
+        let channel_index = channel_index(hwmon_driver, channel_info)?;
+        let reply = enqueue_pending_write(mailbox, channel_index, speed_fixed);
         mailbox.notify.notify_one();
         match reply.await {
             Ok(Ok(())) => Ok(()),
@@ -3153,11 +3187,12 @@ impl Repository for HwmonRepo {
             .with_context(|| {
                 format!("Searching for temp channel name: {}", temp_source.temp_name)
             })?;
-        // Hardware curve takes over duty control; cached value is stale.
-        self.invalidate_duty_cache_entry(type_index, channel_name);
-        let _device_permit = self
-            .get_permit_with_write_timeout(type_index, &hwmon_driver.name, channel_name)
-            .await?;
+        let Some(_device_permit) = self
+            .take_over_fan(type_index, hwmon_driver, fan_channel_info)
+            .await?
+        else {
+            return Ok(());
+        };
         debug!(
             "Applying HWMON device: {device_uid} channel: {channel_name}; \
              Speed Profile (device duty): {speed_profile:?}"
@@ -5379,7 +5414,7 @@ mod coalescer_tests {
         let (waiter, _reply) = replies.channel();
         PendingWrite {
             target_duty: duty,
-            switch_off_count: 0,
+            handover_count: 0,
             waiter,
         }
     }
@@ -5502,11 +5537,8 @@ mod coalescer_tests {
                 let mut repo = empty_repo();
                 let (_uid, task) = install_device(&mut repo, single_fan_writer(&dir)).await;
                 let mailbox = Rc::clone(&task.mailbox);
-                let reply = enqueue_pending_write(&mailbox, 0, 90).unwrap();
-                mailbox
-                    .force_next_write
-                    .borrow_mut()
-                    .insert("fan1".to_string());
+                let reply = enqueue_pending_write(&mailbox, 0, 90);
+                mailbox.fans[0].force_next_write.set(true);
                 mailbox.notify.notify_one();
                 repo.shutdown_token.cancel();
                 assert_eq!(task.semaphore.available_permits(), 1);
@@ -5514,7 +5546,7 @@ mod coalescer_tests {
                 run_writer_task(task).await;
 
                 assert!(
-                    mailbox.force_next_write.borrow().contains("fan1"),
+                    mailbox.fans[0].force_next_write.get(),
                     "a cancelled writer must not drain the mailbox"
                 );
 
@@ -6237,10 +6269,9 @@ mod slow_device_tests {
                 .await
                 .unwrap();
             assert!(
-                repo.writers[&TEST_TYPE_INDEX]
+                repo.writers[&TEST_TYPE_INDEX].fans[0]
                     .force_next_write
-                    .borrow()
-                    .contains("fan1"),
+                    .get(),
                 "manual_control must arm force_next_write for the channel"
             );
             let repo = Rc::new(repo);
@@ -6257,10 +6288,9 @@ mod slow_device_tests {
                 "force flag must defeat write-skip on first write after manual_control"
             );
             assert!(
-                repo.writers[&TEST_TYPE_INDEX]
+                repo.writers[&TEST_TYPE_INDEX].fans[0]
                     .force_next_write
-                    .borrow()
-                    .contains("fan1")
+                    .get()
                     .not(),
                 "force flag must be cleared after the write it forced"
             );
@@ -6389,19 +6419,15 @@ mod slow_device_tests {
             repo.apply_setting_manual_control(&uid, "fan1")
                 .await
                 .unwrap();
-            // Scoped borrow: do not hold across the awaits below
-            // (clippy::await_holding_refcell_ref).
-            {
-                let force_map = repo.writers[&TEST_TYPE_INDEX].force_next_write.borrow();
-                assert!(
-                    force_map.contains("fan1"),
-                    "fan1 must be armed by manual_control"
-                );
-                assert!(
-                    force_map.contains("fan2").not(),
-                    "fan2 must not be affected by manual_control on fan1"
-                );
-            }
+            let fans = &repo.writers[&TEST_TYPE_INDEX].fans;
+            assert!(
+                fans[0].force_next_write.get(),
+                "fan1 must be armed by manual_control"
+            );
+            assert!(
+                fans[1].force_next_write.get().not(),
+                "fan2 must not be affected by manual_control on fan1"
+            );
             let repo = Rc::new(repo);
 
             enqueue_write(&repo, &uid, "fan2", 70)
@@ -7852,6 +7878,42 @@ mod shutdown_tests {
             assert!(repo.devices[&uid].1.taken_channels.is_taken("fan1"));
         });
     }
+
+    /// A calibration ends on its own time and restores the curve, which may be after the reset.
+    #[test]
+    #[serial]
+    fn no_hardware_curve_is_written_once_shutdown_starts() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("dev");
+            seed_pwm_dir(&dir, b"2").await;
+            let mut repo = empty_repo();
+            let mut fan = fan_channel(1, "fan1", &dir, Some(2));
+            fan.auto_curve = AutoCurveInfo::PWM { point_length: 2 };
+            let temp = HwmonChannelInfo {
+                hwmon_type: HwmonChannelType::Temp,
+                number: 1,
+                name: "temp1".to_string(),
+                ..Default::default()
+            };
+            insert_device(&mut repo, 1, "dev", dir.clone(), vec![fan, temp]);
+            let uid = single_device_uid(&repo);
+            let temp_source = TempSource {
+                device_uid: uid.clone(),
+                temp_name: "temp1".to_string(),
+            };
+            repo.abort_pending().await;
+
+            let applied = repo
+                .apply_setting_speed_profile(&uid, "fan1", &temp_source, &[(30.0, 40), (60.0, 80)])
+                .await;
+
+            assert!(applied.is_ok(), "{applied:?}");
+            assert!(dir.join("pwm1_auto_point1_pwm").exists().not());
+            let (_, driver) = &repo.devices[&uid];
+            assert!(driver.taken_channels.is_taken("fan1").not());
+        });
+    }
 }
 
 #[cfg(test)]
@@ -8118,7 +8180,7 @@ mod fan_control_toggle_tests {
             let task = thinkpad.writer_task();
             let take_queued = || task.mailbox.pending.borrow_mut()[0].take().unwrap();
 
-            let before = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+            let before = enqueue_pending_write(&task.mailbox, 0, 50);
             let queued_before = take_queued();
             thinkpad.switch(false, |_, _| Ok(())).await.unwrap();
             let writing = run_one_pending_write(&task, 0, queued_before);
@@ -8128,14 +8190,14 @@ mod fan_control_toggle_tests {
             assert_eq!(thinkpad.writes(), [("pwm1_enable", "2")], "the hand-back");
             assert!(thinkpad.taken_channels().is_taken("fan1").not());
 
-            let after = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+            let after = enqueue_pending_write(&task.mailbox, 0, 50);
             let writing = run_one_pending_write(&task, 0, take_queued());
             thinkpad.recorder.serve_driver(writing, refuse).await;
 
             assert!(after.await.unwrap().is_err());
 
             thinkpad.switch(true, |_, _| Ok(())).await.unwrap();
-            let back_on = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+            let back_on = enqueue_pending_write(&task.mailbox, 0, 50);
             let writing = run_one_pending_write(&task, 0, take_queued());
             let accept = |_: &Path, _: &str| Ok(());
             thinkpad.recorder.serve_driver(writing, accept).await;
@@ -8155,7 +8217,7 @@ mod fan_control_toggle_tests {
             let repo = &thinkpad.repo;
             let switch_off_and_write = async {
                 let permit = task.semaphore.acquire().await.unwrap();
-                repo.void_queued_writes(1);
+                repo.void_every_queued_write(1);
                 drop(permit);
                 let pending = task.mailbox.pending.borrow_mut()[0].take().unwrap();
                 run_one_pending_write(&task, 0, pending).await;
@@ -8166,7 +8228,10 @@ mod fan_control_toggle_tests {
 
             let err = CCError::external(applied.unwrap_err());
             assert!(err.is::<VoidedWrite>());
-            assert_eq!(err.to_string(), VoidedWrite.to_string());
+            assert!(matches!(
+                CCError::from(err),
+                CCError::Conflict { msg } if msg == VoidedWrite.to_string()
+            ));
             assert!(thinkpad.writes().is_empty());
         });
     }
@@ -8178,25 +8243,18 @@ mod fan_control_toggle_tests {
         cc_fs::test_runtime(async {
             let mut thinkpad = thinkpad("Y\n", Reload::TakesSavedOption);
             let task = thinkpad.writer_task();
-            let last_read = ChannelStatus {
-                name: "fan1".to_string(),
-                duty: Some(50.0),
-                ..Default::default()
-            };
-            task.preloaded_statuses
-                .borrow_mut()
-                .insert(1, (vec![last_read], vec![]));
+            set_last_read_duty(&task, 50.0);
             let take_queued = || task.mailbox.pending.borrow_mut()[0].take().unwrap();
-            let matching_duty = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+            let matching_duty = enqueue_pending_write(&task.mailbox, 0, 50);
             let queued_matching = take_queued();
-            let refreshed = enqueue_pending_write(&task.mailbox, 0, 60).unwrap();
+            let refreshed = enqueue_pending_write(&task.mailbox, 0, 60);
             let queued_refreshed = take_queued();
-            let superseded = enqueue_pending_write(&task.mailbox, 0, 70).unwrap();
+            let superseded = enqueue_pending_write(&task.mailbox, 0, 70);
 
             thinkpad.switch(false, |_, _| Ok(())).await.unwrap();
-            task.mailbox.force_next_write.borrow_mut().clear();
+            task.mailbox.fans[0].force_next_write.set(false);
             run_one_pending_write(&task, 0, queued_matching).await;
-            let _latest = enqueue_pending_write(&task.mailbox, 0, 80).unwrap();
+            let _latest = enqueue_pending_write(&task.mailbox, 0, 80);
             take_fresher_pending(&task, 0, queued_refreshed);
 
             for reply in [matching_duty, refreshed, superseded] {
@@ -8212,7 +8270,7 @@ mod fan_control_toggle_tests {
         cc_fs::test_runtime(async {
             let mut thinkpad = thinkpad("Y\n", Reload::Fails);
             let task = thinkpad.writer_task();
-            let reply = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+            let reply = enqueue_pending_write(&task.mailbox, 0, 50);
             let pending = task.mailbox.pending.borrow_mut()[0].take().unwrap();
 
             let switched = thinkpad.switch(false, |_, _| Ok(())).await;
@@ -8238,7 +8296,7 @@ mod fan_control_toggle_tests {
                     std::fs::write(&fixture.param, param_value).unwrap();
                     let task = fixture.writer_task();
                     let driver = Rc::clone(&task.driver);
-                    let reply = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+                    let reply = enqueue_pending_write(&task.mailbox, 0, 50);
                     let pending = task.mailbox.pending.borrow_mut()[0].take().unwrap();
 
                     let writing = run_one_pending_write(&task, 0, pending);
@@ -8249,6 +8307,173 @@ mod fan_control_toggle_tests {
                 }
             }
         });
+    }
+
+    fn set_last_read_duty(task: &WriterTask, duty: f64) {
+        let last_read = ChannelStatus {
+            name: "fan1".to_string(),
+            duty: Some(duty),
+            ..Default::default()
+        };
+        task.preloaded_statuses
+            .borrow_mut()
+            .insert(1, (vec![last_read], vec![]));
+    }
+
+    /// Also for a fan the daemon has not driven yet, where the reset has nothing to hand back.
+    #[test]
+    #[serial]
+    fn a_write_queued_before_a_reset_takes_no_fan() {
+        cc_fs::test_runtime(async {
+            for is_taken in [true, false] {
+                let mut thinkpad = thinkpad("Y\n", Reload::Fails);
+                if is_taken {
+                    thinkpad.taken_channels().mark("fan1");
+                }
+                let task = thinkpad.writer_task();
+                let device_uid = thinkpad.device_uid();
+                let reply = enqueue_pending_write(&task.mailbox, 0, 80);
+                let queued = task.mailbox.pending.borrow_mut()[0].take().unwrap();
+
+                let reset = thinkpad.repo.apply_setting_reset(&device_uid, "fan1");
+                let result = thinkpad.recorder.serve_driver(reset, |_, _| Ok(())).await;
+                let writing = run_one_pending_write(&task, 0, queued);
+                thinkpad.recorder.serve_driver(writing, |_, _| Ok(())).await;
+
+                assert!(result.is_ok(), "{result:?}");
+                assert!(reply.await.unwrap().unwrap_err().is::<VoidedWrite>());
+                let handed_back: &[(&str, &str)] = if is_taken {
+                    &[("pwm1_enable", "2")]
+                } else {
+                    &[]
+                };
+                assert_eq!(thinkpad.writes(), handed_back);
+                assert!(thinkpad.taken_channels().is_taken("fan1").not());
+            }
+        });
+    }
+
+    /// Written late, the Profile's duty would stay: the fixed speed matches the duty last read, so
+    /// it would be skipped as already set.
+    #[test]
+    #[serial]
+    fn a_write_queued_before_a_new_fixed_speed_does_not_replace_it() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("Y\n", Reload::Fails);
+            let task = thinkpad.writer_task();
+            set_last_read_duty(&task, 50.0);
+            let device_uid = thinkpad.device_uid();
+            let take_queued = || task.mailbox.pending.borrow_mut()[0].take().unwrap();
+            let profile_reply = enqueue_pending_write(&task.mailbox, 0, 80);
+            let profile_write = take_queued();
+
+            let manual = thinkpad
+                .repo
+                .apply_setting_manual_control(&device_uid, "fan1");
+            let accept = |_: &Path, _: &str| Ok(());
+            thinkpad
+                .recorder
+                .serve_driver(manual, accept)
+                .await
+                .unwrap();
+            let writing = run_one_pending_write(&task, 0, profile_write);
+            thinkpad.recorder.serve_driver(writing, accept).await;
+            let fixed_reply = enqueue_pending_write(&task.mailbox, 0, 50);
+            let writing = run_one_pending_write(&task, 0, take_queued());
+            thinkpad.recorder.serve_driver(writing, accept).await;
+
+            assert!(profile_reply.await.unwrap().is_err());
+            assert!(fixed_reply.await.unwrap().is_ok());
+            assert_eq!(thinkpad.writes(), [("pwm1_enable", "1"), ("pwm1", "128")]);
+        });
+    }
+
+    /// The duty last read matches the forced one, so nothing else would have it written.
+    #[test]
+    #[serial]
+    fn a_forced_write_that_did_not_happen_stays_due() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum FirstWrite {
+            TimesOut,
+            IsRefused,
+        }
+        cc_fs::test_runtime(async {
+            for first_write in [FirstWrite::TimesOut, FirstWrite::IsRefused] {
+                let mut thinkpad = thinkpad("Y\n", Reload::Fails);
+                let mut task = thinkpad.writer_task();
+                task.write_permit_timeout = Duration::from_millis(10);
+                set_last_read_duty(&task, 50.0);
+                let take_queued = || task.mailbox.pending.borrow_mut()[0].take().unwrap();
+                task.mailbox.fans[0].force_next_write.set(true);
+
+                let first = enqueue_pending_write(&task.mailbox, 0, 50);
+                let writing = run_one_pending_write(&task, 0, take_queued());
+                if first_write == FirstWrite::TimesOut {
+                    let _held = task.semaphore.acquire().await.unwrap();
+                    writing.await;
+                } else {
+                    thinkpad.recorder.serve_driver(writing, refuse).await;
+                }
+                let is_still_due = task.mailbox.fans[0].force_next_write.get();
+                let second = enqueue_pending_write(&task.mailbox, 0, 50);
+                let writing = run_one_pending_write(&task, 0, take_queued());
+                thinkpad.recorder.serve_driver(writing, |_, _| Ok(())).await;
+
+                assert!(first.await.unwrap().is_err(), "{first_write:?}");
+                assert!(is_still_due, "{first_write:?}");
+                assert!(second.await.unwrap().is_ok(), "{first_write:?}");
+                assert_eq!(thinkpad.writes().last(), Some(&("pwm1", "128")));
+                assert!(task.mailbox.fans[0].force_next_write.get().not());
+            }
+        });
+    }
+
+    /// The write waiting for the device is swapped for the new owner's, which must not be skipped.
+    #[test]
+    #[serial]
+    fn a_fresher_write_brings_its_own_force() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("Y\n", Reload::Fails);
+            let task = thinkpad.writer_task();
+            set_last_read_duty(&task, 50.0);
+            let _old = enqueue_pending_write(&task.mailbox, 0, 80);
+            let old = task.mailbox.pending.borrow_mut()[0].take().unwrap();
+            let held = task.semaphore.acquire().await.unwrap();
+            let change_owner = async {
+                rt::sleep(Duration::from_millis(5)).await;
+                task.mailbox.void_queued_writes(0);
+                task.mailbox.fans[0].force_next_write.set(true);
+                let reply = enqueue_pending_write(&task.mailbox, 0, 50);
+                drop(held);
+                reply.await.unwrap()
+            };
+
+            let writing = run_one_pending_write(&task, 0, old);
+            let both = async { futures_util::join!(writing, change_owner) };
+            let ((), applied) = thinkpad.recorder.serve_driver(both, |_, _| Ok(())).await;
+
+            assert!(applied.is_ok(), "{applied:?}");
+            assert_eq!(thinkpad.writes().last(), Some(&("pwm1", "128")));
+        });
+    }
+
+    #[test]
+    fn a_change_to_one_fan_voids_no_write_of_another() {
+        let mailbox = WriterMailbox::new(2);
+        let _replies = [
+            enqueue_pending_write(&mailbox, 0, 50),
+            enqueue_pending_write(&mailbox, 1, 50),
+        ];
+
+        mailbox.void_queued_writes(0);
+
+        let pending = mailbox.pending.borrow();
+        let is_void = |index: usize| {
+            let write = pending[index].as_ref().unwrap();
+            mailbox.check_not_void(index, write).is_err()
+        };
+        assert!(is_void(0));
+        assert!(is_void(1).not());
     }
 
     /// The duty last read may match the Profile's, which would skip the write that takes the fan
@@ -8264,7 +8489,7 @@ mod fan_control_toggle_tests {
             let change = thinkpad.try_switch(false, |_, _| Ok(())).await.unwrap();
 
             assert!(change.toggle.is_on);
-            assert!(consume_force_flag(&mailbox, "fan1"));
+            assert!(mailbox.fans[0].force_next_write.get());
         });
     }
 
@@ -8275,20 +8500,13 @@ mod fan_control_toggle_tests {
         cc_fs::test_runtime(async {
             let mut thinkpad = thinkpad("N\n", Reload::TakesSavedOption);
             let task = thinkpad.writer_task();
-            let last_read = ChannelStatus {
-                name: "fan1".to_string(),
-                duty: Some(50.0),
-                ..Default::default()
-            };
-            task.preloaded_statuses
-                .borrow_mut()
-                .insert(1, (vec![last_read], vec![]));
+            set_last_read_duty(&task, 50.0);
             assert!(current_duty_matches_target(&task, "fan1", 50));
 
             thinkpad.switch(true, |_, _| Ok(())).await.unwrap();
             assert_eq!(thinkpad.reload_count.get(), 1);
             std::fs::write(task.driver.path.join("pwm1_enable"), "2").unwrap();
-            let reply = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+            let reply = enqueue_pending_write(&task.mailbox, 0, 50);
             let pending = task.mailbox.pending.borrow_mut()[0].take().unwrap();
             let writing = run_one_pending_write(&task, 0, pending);
             thinkpad.recorder.serve_driver(writing, |_, _| Ok(())).await;
