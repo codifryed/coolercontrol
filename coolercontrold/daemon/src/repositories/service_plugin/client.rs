@@ -411,6 +411,7 @@ impl DeviceServiceClient {
                         .map_or(2, |length| safe_u8(length, "profile_min_length")),
                     model: info_res.model,
                     thinkpad_fan_control: None,
+                    fan_control_toggle: None,
                     amd_gpu_overdrive: None,
                     per_thread_freq: None,
                     details: Vec::new(),

@@ -571,7 +571,8 @@ async fn channel_lines(device: &ReportDevice) -> String {
 /// what a maintainer asks for first.
 ///
 /// An Apple device adds its driver's own fan files, which carry that state there. A control
-/// file its driver registered read-only is marked, since that is why the fan cannot be driven.
+/// file its driver registered read-only is marked, and the module option that turns fan control
+/// on is printed, since either can be why the fan cannot be driven.
 async fn raw_state(device: &ReportDevice, number: u8) -> String {
     let base_path = &device.path;
     let apple_driver = apple::detect(&device.name, base_path);
@@ -590,7 +591,7 @@ async fn raw_state(device: &ReportDevice, number: u8) -> String {
     }
     let mut state = String::with_capacity(files.len() * 16);
     for (label, file_name) in &files {
-        let value = read_attribute(&device.io, base_path, file_name).await;
+        let value = read_file(&device.io, &base_path.join(file_name)).await;
         let mark = if read_only.contains(file_name) {
             READ_ONLY_MARK
         } else {
@@ -599,12 +600,16 @@ async fn raw_state(device: &ReportDevice, number: u8) -> String {
         let separator = if state.is_empty() { "" } else { " " };
         let _ = write!(state, "{separator}{label}={value}{mark}");
     }
+    if let Some(param) = apple_driver.and_then(|driver| driver.fan_control_param(base_path)) {
+        let value = read_file(&device.io, &param).await;
+        let _ = write!(state, " fan_control={value}");
+    }
     state
 }
 
 /// A missing or unreadable file is reported as absent rather than failing the report.
-async fn read_attribute(io: &DeviceIo, base_path: &Path, file_name: &str) -> String {
-    io.read_text(&base_path.join(file_name))
+async fn read_file(io: &DeviceIo, path: &Path) -> String {
+    io.read_text(path)
         .await
         .map_or_else(|_| "-".to_string(), |value| value.trim().to_string())
 }
@@ -987,7 +992,8 @@ fn trim_to_budget(report: String) -> String {
 }
 
 /// The verdict in the report's words. An Apple fan has no `pwmN`, so its read-only verdict
-/// names the fan control, and the raw state beside it marks the file.
+/// names the fan control, and the raw state beside it marks the read-only file or shows the
+/// module option.
 fn verdict_text(fan: &HwmonChannelInfo, verdict: ChannelVerdict) -> &'static str {
     if verdict == ChannelVerdict::PwmReadOnly && fan.caps.is_apple_smc_read_only() {
         return "fan control is read-only";
@@ -1671,7 +1677,8 @@ mod tests {
         });
     }
 
-    /// Per driver a fan with one control file read-only, and an Intel fan with no mode file at all.
+    /// Per driver a fan with one control file read-only, a fan locked by the module option alone,
+    /// and an Intel fan with no mode file at all.
     #[test]
     #[serial]
     fn a_locked_apple_fan_names_its_read_only_file() {
@@ -1683,12 +1690,18 @@ mod tests {
                 ("fan1_min", "1499"),
                 ("fan1_max", "5348"),
             ];
-            let cases: [(&str, &str, &[(&str, &str)], Option<&str>); 4] = [
+            let cases: [(&str, &str, &[(&str, &str)], Option<&str>); 5] = [
                 (
                     "silicon",
                     "macsmc_hwmon",
                     &[("fan1_target", "0")],
                     Some("fan1_target"),
+                ),
+                (
+                    "silicon_option",
+                    "macsmc_hwmon",
+                    &[("fan1_target", "0")],
+                    None,
                 ),
                 (
                     "intel",
@@ -1710,6 +1723,9 @@ mod tests {
                 ),
             ];
 
+            let option_dir = base.join("silicon_option/device/driver/module/parameters");
+            seed_files(&option_dir, &[("fan_control", "N\n")]).await;
+
             let mut notes = Vec::with_capacity(cases.len());
             for (dir_name, name, files, read_only) in cases {
                 let dir = base.join(dir_name);
@@ -1730,7 +1746,9 @@ mod tests {
 
             let expected = [
                 "    fan1: fan control is read-only (pwm=- pwm_enable=- rpm=1500 \
-                 target=0(read-only) min=1499 max=5348)\n",
+                 target=0(read-only) min=1499 max=5348 fan_control=-)\n",
+                "    fan1: fan control is read-only (pwm=- pwm_enable=- rpm=1500 target=0 \
+                 min=1499 max=5348 fan_control=N)\n",
                 "    fan1: fan control is read-only (pwm=- pwm_enable=- rpm=1500 output=1500 \
                  manual=0(read-only) min=1499 max=5348)\n",
                 "    fan1: fan control is read-only (pwm=- pwm_enable=2(read-only) rpm=1500 \
@@ -1788,7 +1806,7 @@ mod tests {
                 "fan1: verdict=controllable pwm=- pwm_enable=1 rpm=3100 target=3100 min=2000 \
                  max=6200 writable=true",
                 "fan1: verdict=controllable pwm=- pwm_enable=- rpm=3100 target=0 min=2000 \
-                 max=6200 writable=true",
+                 max=6200 fan_control=- writable=true",
                 "pwm=- pwm_enable=- rpm=900 writable=false",
             ];
             for (line, expected) in lines.iter().zip(expected) {

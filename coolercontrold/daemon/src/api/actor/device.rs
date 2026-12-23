@@ -39,7 +39,8 @@ struct DeviceActor {
 }
 
 enum DeviceMessage {
-    ThinkPadFanControl {
+    FanControlToggleSet {
+        device_uid: DeviceUID,
         enable: bool,
         respond_to: oneshot::Sender<Result<()>>,
     },
@@ -168,6 +169,78 @@ impl DeviceActor {
         }
     }
 
+    /// Fan control that is off leaves every fan of the device Unmanaged, as its driver would refuse
+    /// the saved speeds. While it is on they are applied again: a `ThinkPad` fan runs on automatic
+    /// after its driver loads, and a failed switch-off may have handed fans back. Where turning it
+    /// on needs a daemon restart, the restart applies them.
+    ///
+    /// Profiles run on until the option is known to be off, so that no failure leaves a fan at its
+    /// last duty with nothing to drive it.
+    async fn set_fan_control_toggle(&self, device_uid: &DeviceUID, enable: bool) -> Result<()> {
+        let last_known = self.engine.fan_control_toggle(device_uid)?;
+        let mut driven_fans = self.config.get_device_settings(device_uid)?;
+        driven_fans.retain(|setting| {
+            matches!(
+                setting.kind,
+                SettingKind::SpeedFixed { .. } | SettingKind::Profile { .. }
+            )
+        });
+        let (is_on, is_untouched, result) =
+            match self.engine.set_fan_control_toggle(device_uid, enable).await {
+                Ok(change) => (change.toggle.is_on, false, change.result),
+                Err(err) => (last_known.is_on, true, Err(err)),
+            };
+        if is_on {
+            let waits_for_restart = enable && last_known.needs_daemon_restart;
+            if is_untouched || waits_for_restart {
+                return result;
+            }
+            // Applying a running Profile anew could fail, which would end it.
+            driven_fans.retain(|fan| {
+                let is_running = self.engine.resume_profile(device_uid, &fan.channel_name);
+                is_running.not()
+            });
+            self.modes_controller
+                .reapply_saved_settings(device_uid, &driven_fans)
+                .await;
+            return result;
+        }
+        if enable {
+            return result;
+        }
+        for fan in &driven_fans {
+            self.engine.stop_driving(device_uid, &fan.channel_name);
+        }
+        let saved = self.save_as_unmanaged(device_uid, driven_fans).await;
+        result.and(saved)
+    }
+
+    /// Saved once for all fans, so a failed save leaves none of them with a speed its driver
+    /// refuses.
+    async fn save_as_unmanaged(&self, device_uid: &DeviceUID, fans: Vec<Setting>) -> Result<()> {
+        let mut is_changed = false;
+        for fan in fans {
+            let unmanaged = Setting {
+                channel_name: fan.channel_name,
+                kind: SettingKind::Reset {
+                    reset_to_default: true,
+                },
+            };
+            if self
+                .config
+                .is_device_setting_changed(device_uid, &unmanaged)
+            {
+                self.config.set_device_setting(device_uid, &unmanaged);
+                is_changed = true;
+            }
+        }
+        if is_changed.not() {
+            return Ok(());
+        }
+        self.modes_controller.clear_active_modes().await;
+        self.config.save_config_file().await
+    }
+
     /// Re-applying the saved setting keeps the Mode active.
     async fn save_setting_if_changed(
         &self,
@@ -271,8 +344,12 @@ impl ApiActor<DeviceMessage> for DeviceActor {
     #[allow(clippy::too_many_lines)]
     async fn handle_message(&mut self, msg: DeviceMessage) {
         match msg {
-            DeviceMessage::ThinkPadFanControl { enable, respond_to } => {
-                let response = self.engine.thinkpad_fan_control(&enable).await;
+            DeviceMessage::FanControlToggleSet {
+                device_uid,
+                enable,
+                respond_to,
+            } => {
+                let response = self.set_fan_control_toggle(&device_uid, enable).await;
                 let _ = respond_to.send(response);
             }
             DeviceMessage::AmdGpuOverdriveEnable {
@@ -632,9 +709,10 @@ impl DeviceHandle {
         Self { sender }
     }
 
-    pub async fn thinkpad_fan_control(&self, enable: bool) -> Result<()> {
+    pub async fn set_fan_control_toggle(&self, device_uid: DeviceUID, enable: bool) -> Result<()> {
         let (tx, rx) = oneshot::channel();
-        let msg = DeviceMessage::ThinkPadFanControl {
+        let msg = DeviceMessage::FanControlToggleSet {
+            device_uid,
             enable,
             respond_to: tx,
         };
@@ -959,11 +1037,17 @@ mod tests {
     use super::*;
     use crate::api::devices;
     use crate::calibration::{CalibrationStore, FanStateMap};
-    use crate::device::{ChannelInfo, ChannelKind, DeviceInfo, DeviceType, TempInfo};
+    use crate::device::{
+        ChannelInfo, ChannelKind, DeviceInfo, DeviceType, SpeedOptions, Status, TempInfo,
+        TempStatus,
+    };
     use crate::events::amd_gpu_overdrive::OverdriveState;
     use crate::listeners::power_profile::PowerProfiles;
-    use crate::repositories::repository::Repositories;
-    use crate::setting::DEFAULT_PROFILE_UID;
+    use crate::repositories::hwmon::fan_control_toggle::FanControlToggleDriver;
+    use crate::repositories::repository::{Repositories, RepositoriesBuilder, StubRepo};
+    use crate::setting::{
+        Profile, ProfileKind, ProfileMixFunctionType, TempSource, DEFAULT_PROFILE_UID,
+    };
     use axum::body::Body;
     use axum::http::{header, Request, StatusCode};
     use axum::routing::post;
@@ -1114,10 +1198,22 @@ mod tests {
     /// the way a refused hand-back write does.
     async fn actor_with_unreachable_fan() -> (DeviceActor, Rc<Config>, Rc<ModeController>, DeviceUID)
     {
+        actor_with_fan(Repositories::default()).await
+    }
+
+    fn fan_device() -> crate::device::Device {
         let mut info = DeviceInfo::default();
-        info.channels
-            .insert("fan1".to_string(), ChannelInfo::default());
-        let device = crate::device::Device::new(
+        info.channels.insert(
+            "fan1".to_string(),
+            ChannelInfo {
+                label: None,
+                kind: ChannelKind::Speed(SpeedOptions {
+                    fixed_enabled: true,
+                    ..Default::default()
+                }),
+            },
+        );
+        let mut device = crate::device::Device::new(
             "fan device".to_string(),
             DeviceType::Hwmon,
             0,
@@ -1126,16 +1222,36 @@ mod tests {
             None,
             1.0,
         );
+        let mut status = Status::default();
+        status.temps.push(TempStatus {
+            name: "temp1".to_string(),
+            temp: 20.0,
+        });
+        device.initialize_status_history_with(status, 1.0);
+        device
+    }
+
+    async fn actor_with_fan(
+        repos: Repositories,
+    ) -> (DeviceActor, Rc<Config>, Rc<ModeController>, DeviceUID) {
+        actor_with_fan_and_config(repos, Config::init_default_config().unwrap()).await
+    }
+
+    async fn actor_with_fan_and_config(
+        repos: Repositories,
+        config: Config,
+    ) -> (DeviceActor, Rc<Config>, Rc<ModeController>, DeviceUID) {
+        let device = fan_device();
         let device_uid = device.uid.clone();
         let all_devices: AllDevices = Rc::new(HashMap::from([(
             device_uid.clone(),
             Rc::new(std::cell::RefCell::new(device)),
         )]));
-        let config = Rc::new(Config::init_default_config().unwrap());
+        let config = Rc::new(config);
         config.create_device_list(&all_devices);
         let engine = Rc::new(Engine::new(
             Rc::clone(&all_devices),
-            &Rc::new(Repositories::default()),
+            &Rc::new(repos),
             Rc::clone(&config),
             Rc::new(CalibrationStore::empty()),
             Rc::new(FanStateMap::new()),
@@ -1271,6 +1387,357 @@ mod tests {
                 vec![graph_profile_setting()]
             );
             assert!(is_mode_active(&modes_controller));
+        });
+    }
+
+    /// What is left of a saved fan speed after a change of fan control.
+    #[derive(Debug, PartialEq)]
+    enum Saved {
+        Kept { written: u8 },
+        Unmanaged,
+    }
+
+    /// Switches fan control with a fan speed saved. Returns the answer, what became of the speed,
+    /// and whether the Mode is still active.
+    async fn switch_fan_control(
+        driver: FanControlToggleDriver,
+        enable: bool,
+        stub: StubRepo,
+    ) -> (Result<()>, Saved, bool) {
+        let written = Rc::clone(&stub.written);
+        let repos = RepositoriesBuilder {
+            hwmon: Some(Rc::new(stub)),
+            ..Default::default()
+        };
+        let (mut actor, config, modes_controller, device_uid) = actor_with_fan(repos.build()).await;
+        let was_on = enable.not();
+        driver.set_info(
+            &mut actor.all_devices[&device_uid].borrow_mut().info,
+            Some(was_on),
+        );
+        let saved = Setting {
+            channel_name: "fan1".to_string(),
+            kind: SettingKind::SpeedFixed { speed_fixed: 40 },
+        };
+        config.set_device_setting(&device_uid, &saved);
+        let (respond_to, rx) = oneshot::channel();
+        actor
+            .handle_message(DeviceMessage::FanControlToggleSet {
+                device_uid: device_uid.clone(),
+                enable,
+                respond_to,
+            })
+            .await;
+        let result = rx.await.unwrap();
+        let settings = config.get_device_settings(&device_uid).unwrap();
+        let outcome = if settings.is_empty() {
+            assert_eq!(written.get(), 0);
+            Saved::Unmanaged
+        } else {
+            assert_eq!(settings, vec![saved]);
+            Saved::Kept {
+                written: written.get(),
+            }
+        };
+        (result, outcome, is_mode_active(&modes_controller))
+    }
+
+    fn switchable_fan(driver: FanControlToggleDriver, was_on: bool) -> StubRepo {
+        StubRepo {
+            fan_control_toggle: Some(driver.toggle(was_on)),
+            ..StubRepo::new(DeviceType::Hwmon)
+        }
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn turning_fan_control_off_sets_the_fans_to_unmanaged() {
+        crate::rt::test_runtime(async {
+            for (driver, enable, expected) in [
+                (
+                    FanControlToggleDriver::ThinkPad,
+                    true,
+                    Saved::Kept { written: 1 },
+                ),
+                (
+                    FanControlToggleDriver::MacSmc,
+                    true,
+                    Saved::Kept { written: 0 },
+                ),
+                (FanControlToggleDriver::ThinkPad, false, Saved::Unmanaged),
+                (FanControlToggleDriver::MacSmc, false, Saved::Unmanaged),
+            ] {
+                let (result, saved, is_mode_active) =
+                    switch_fan_control(driver, enable, switchable_fan(driver, enable.not())).await;
+
+                assert!(result.is_ok(), "{result:?}");
+                assert_eq!(saved, expected, "{driver:?} {enable}");
+                assert_eq!(is_mode_active, enable, "{driver:?} {enable}");
+            }
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_failed_save_still_leaves_every_fan_unmanaged() {
+        crate::rt::test_runtime(async {
+            let driver = FanControlToggleDriver::MacSmc;
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(switchable_fan(driver, true))),
+                ..Default::default()
+            };
+            let unsaveable =
+                safe_mode_config(&crate::paths::config_dir().join("default-config.toml"));
+            let (actor, config, modes_controller, device_uid) =
+                actor_with_fan_and_config(repos.build(), unsaveable).await;
+            driver.set_info(
+                &mut actor.all_devices[&device_uid].borrow_mut().info,
+                Some(true),
+            );
+            for channel_name in ["fan1", "fan2"] {
+                let saved = Setting {
+                    channel_name: channel_name.to_string(),
+                    kind: SettingKind::SpeedFixed { speed_fixed: 40 },
+                };
+                config.set_device_setting(&device_uid, &saved);
+            }
+
+            let result = actor.set_fan_control_toggle(&device_uid, false).await;
+
+            assert!(matches!(
+                error_kind(result),
+                Some(CCError::ConfigFileInvalid { .. })
+            ));
+            assert!(config.get_device_settings(&device_uid).unwrap().is_empty());
+            assert!(is_mode_active(&modes_controller).not());
+        });
+    }
+
+    /// The hand-back may have released fans before the switch failed.
+    #[test]
+    #[serial(modes_file)]
+    fn a_failed_switch_applies_the_saved_speed_while_fan_control_is_on() {
+        crate::rt::test_runtime(async {
+            for (driver, enable, written) in [
+                (FanControlToggleDriver::ThinkPad, false, 1),
+                (FanControlToggleDriver::MacSmc, false, 1),
+                (FanControlToggleDriver::ThinkPad, true, 0),
+            ] {
+                let stuck = StubRepo {
+                    is_fan_control_toggle_stuck: true,
+                    ..switchable_fan(driver, enable.not())
+                };
+
+                let (result, saved, is_mode_active) =
+                    switch_fan_control(driver, enable, stuck).await;
+
+                assert!(result.is_err());
+                assert_eq!(saved, Saved::Kept { written }, "{driver:?} {enable}");
+                assert!(is_mode_active);
+            }
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_refused_fan_control_toggle_keeps_the_saved_speed() {
+        crate::rt::test_runtime(async {
+            for enable in [true, false] {
+                let refusing = StubRepo::new(DeviceType::Hwmon);
+
+                let (result, saved, is_mode_active) =
+                    switch_fan_control(FanControlToggleDriver::ThinkPad, enable, refusing).await;
+
+                assert!(result.is_err());
+                assert_eq!(saved, Saved::Kept { written: 0 }, "{enable}");
+                assert!(is_mode_active);
+            }
+        });
+    }
+
+    /// Flat curves, so the duty does not depend on the temp. The Mix has the Graph as its member,
+    /// and the Overlay offsets the Mix by nothing.
+    fn save_profiles(config: &Config, device_uid: &DeviceUID) -> [ProfileUID; 3] {
+        let graph = ProfileKind::Graph {
+            speed_profile: Some(vec![(0.0, 40), (100.0, 40)]),
+            temp_source: Some(TempSource {
+                device_uid: device_uid.clone(),
+                temp_name: "temp1".to_string(),
+            }),
+            temp_min: None,
+            temp_max: None,
+        };
+        let mix = ProfileKind::Mix {
+            member_profile_uids: vec!["graph".to_string()],
+            mix_function_type: Some(ProfileMixFunctionType::Max),
+        };
+        let overlay = ProfileKind::Overlay {
+            member_profile_uids: vec!["mix".to_string()],
+            offset_profile: Some(vec![(0, 0), (100, 0)]),
+        };
+        [("graph", graph), ("mix", mix), ("overlay", overlay)].map(|(uid, kind)| {
+            let profile = Profile {
+                uid: uid.to_string(),
+                name: uid.to_string(),
+                kind,
+                ..Default::default()
+            };
+            config.set_profile(profile).unwrap();
+            uid.to_string()
+        })
+    }
+
+    async fn tick(actor: &DeviceActor) {
+        let ticked: Result<()> = moro_local::async_scope!(|scope| {
+            actor.engine.process_scheduled_speeds(scope);
+            Ok(())
+        })
+        .await;
+        ticked.unwrap();
+    }
+
+    fn safe_mode_config(broken_file: &std::path::Path) -> Config {
+        use crate::config_health::{ConfigHealth, FileClass, FileProblem};
+        let health = ConfigHealth::new(vec![FileProblem {
+            name: "broken file".to_string(),
+            path: broken_file.to_path_buf(),
+            class: FileClass::Control,
+            error: "broken".to_string(),
+        }]);
+        assert!(health.safe_mode());
+        Config::init_default_config().unwrap().with_health(health)
+    }
+
+    /// The device refuses every write while fan control is switched, so applying the Profile anew
+    /// would fail.
+    #[test]
+    #[serial(modes_file)]
+    fn a_running_profile_outlives_a_failed_switch() {
+        crate::rt::test_runtime(async {
+            for (enable, is_safe_mode) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                for (is_refused, writes_after) in [(true, 0), (false, 1)] {
+                    for profile_index in 0..3 {
+                        let case = format!("{enable} {is_safe_mode} {is_refused} {profile_index}");
+                        let driver = FanControlToggleDriver::ThinkPad;
+                        let stub = StubRepo {
+                            is_fan_control_toggle_stuck: true,
+                            fan_control_toggle: is_refused.not().then(|| driver.toggle(true)),
+                            ..StubRepo::new(DeviceType::Hwmon)
+                        };
+                        let (failing, written) =
+                            (Rc::clone(&stub.failing_writes), Rc::clone(&stub.written));
+                        let repos = RepositoriesBuilder {
+                            hwmon: Some(Rc::new(stub)),
+                            ..Default::default()
+                        };
+                        let config = if is_safe_mode {
+                            safe_mode_config(std::path::Path::new("unused.json"))
+                        } else {
+                            Config::init_default_config().unwrap()
+                        };
+                        let (mut actor, config, _, device_uid) =
+                            actor_with_fan_and_config(repos.build(), config).await;
+                        driver.set_info(
+                            &mut actor.all_devices[&device_uid].borrow_mut().info,
+                            Some(true),
+                        );
+                        let profiles = save_profiles(&config, &device_uid);
+                        send_profile(&mut actor, &device_uid, &profiles[profile_index])
+                            .await
+                            .unwrap();
+                        tick(&actor).await;
+                        tick(&actor).await;
+                        assert_eq!(
+                            written.get(),
+                            1,
+                            "an unchanged duty is not repeated: {case}"
+                        );
+                        failing.set(true);
+
+                        let result = actor.set_fan_control_toggle(&device_uid, enable).await;
+                        failing.set(false);
+                        tick(&actor).await;
+
+                        assert!(result.is_err());
+                        assert_eq!(written.get(), 1 + writes_after, "{case}");
+                        assert!(
+                            actor.engine.resume_profile(&device_uid, "fan1"),
+                            "still scheduled: {case}"
+                        );
+                        assert_eq!(config.get_device_settings(&device_uid).unwrap().len(), 1);
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_profile_ends_once_fan_control_is_off() {
+        crate::rt::test_runtime(async {
+            let driver = FanControlToggleDriver::ThinkPad;
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(switchable_fan(driver, true))),
+                ..Default::default()
+            };
+            let (mut actor, config, _, device_uid) = actor_with_fan(repos.build()).await;
+            driver.set_info(
+                &mut actor.all_devices[&device_uid].borrow_mut().info,
+                Some(true),
+            );
+            for profile_uid in save_profiles(&config, &device_uid) {
+                send_profile(&mut actor, &device_uid, &profile_uid)
+                    .await
+                    .unwrap();
+
+                actor
+                    .set_fan_control_toggle(&device_uid, false)
+                    .await
+                    .unwrap();
+
+                assert!(actor.engine.resume_profile(&device_uid, "fan1").not());
+                assert!(config.get_device_settings(&device_uid).unwrap().is_empty());
+            }
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn fan_control_stays_on_when_the_saved_speed_fails() {
+        crate::rt::test_runtime(async {
+            let stub = switchable_fan(FanControlToggleDriver::ThinkPad, false);
+            stub.failing_writes.set(true);
+
+            let (result, saved, is_mode_active) =
+                switch_fan_control(FanControlToggleDriver::ThinkPad, true, stub).await;
+
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(saved, Saved::Kept { written: 0 });
+            assert!(is_mode_active.not());
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn only_a_known_device_with_a_toggle_can_be_switched() {
+        crate::rt::test_runtime(async {
+            let (actor, _, _, device_uid) = actor_with_fan(Repositories::default()).await;
+
+            let without_toggle = actor.set_fan_control_toggle(&device_uid, true).await;
+            let unknown = actor
+                .set_fan_control_toggle(&"unknown".to_string(), true)
+                .await;
+
+            assert!(matches!(
+                error_kind(without_toggle),
+                Some(CCError::UserError { .. })
+            ));
+            assert!(matches!(
+                error_kind(unknown),
+                Some(CCError::NotFound { .. })
+            ));
         });
     }
 

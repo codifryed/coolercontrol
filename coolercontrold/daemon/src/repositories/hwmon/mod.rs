@@ -11,6 +11,7 @@ pub mod device_io;
 pub mod devices;
 mod dmi;
 mod drivetemp;
+pub mod fan_control_toggle;
 pub mod fans;
 pub mod freqs;
 mod hardware_info;

@@ -56,8 +56,8 @@ pub enum ChannelVerdict {
     NotSupportedByDriver,
     /// The driver exposes no `pwmN` for this channel.
     NoPwm,
-    /// `pwmN` exists but the driver cleared its write bit. An Apple driver's own control file
-    /// in that state gets this verdict too, without evidence.
+    /// `pwmN` exists but the driver cleared its write bit. A fan an Apple driver has locked gets
+    /// this verdict too, without evidence.
     PwmReadOnly,
     /// Probe proved writes are accepted and the fan never responded.
     IgnoresDuty,
@@ -182,8 +182,8 @@ pub fn diagnose_driver_channel(controllable: bool) -> ChannelDiagnosis {
     }
 }
 
-/// The diagnosis for a driver that exposes a fan's control file read-only, where that file is
-/// not a `pwmN`.
+/// The diagnosis for a fan its driver has locked, where the control file is not a `pwmN`: the file
+/// is read-only, or the driver's module option for fan control is off.
 ///
 /// Carries no evidence, for the reason `diagnose_driver_channel` gives.
 pub fn diagnose_read_only_driver_channel() -> ChannelDiagnosis {

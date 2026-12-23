@@ -539,7 +539,7 @@
           "device"
         ],
         "summary": "ThinkPad Fan Control",
-        "description": "Enables/Disables Fan Control for ThinkPads, if acpi driver is present.",
+        "description": "Deprecated: use PUT /devices/{device_uid}/fan-control-toggle. Does the same for the device of the `thinkpad_acpi` driver.",
         "operationId": "setThinkPadFanControl",
         "requestBody": {
           "content": {
@@ -583,6 +583,7 @@
             "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
+        "deprecated": true,
         "security": [
           {
             "CookieAuth": []
@@ -1863,6 +1864,77 @@
           },
           "502": {
             "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          }
+        },
+        "security": [
+          {
+            "CookieAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/devices/{device_uid}/fan-control-toggle": {
+      "put": {
+        "tags": [
+          "device"
+        ],
+        "summary": "Device Fan Control",
+        "description": "Turns the device's `fan_control_toggle` on or off, now and for every later boot. It is an option of the device's kernel module, and a device without one answers 400. Turning it off first hands every fan back to the firmware, and fails if one cannot be. The fans are then Unmanaged: their saved settings are removed. A failure that leaves it on keeps those settings and applies them again. When `needs_daemon_restart` is set, restart the daemon after a success.",
+        "operationId": "setDeviceFanControlToggle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "style": "simple"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FanControlToggleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "no content"
+          },
+          "400": {
+            "description": "Bad Request. The request is invalid"
+          },
+          "401": {
+            "description": "Unauthorized. Invalid credentials were provided."
+          },
+          "403": {
+            "description": "Forbidden. Insufficient permissions."
+          },
+          "404": {
+            "description": "Whatever you're looking for, it's not here."
+          },
+          "500": {
+            "description": "An internal error has occurred."
+          },
+          "429": {
+            "description": "Too Many Requests. Login attempts have been rate limited."
+          },
+          "502": {
+            "description": "Bad Gateway. The device, its driver, or a helper process refused or failed."
+          },
+          "415": {
+            "description": "Unsupported Media Type. The body must be sent as application/json."
+          },
+          "422": {
+            "description": "Unprocessable Entity. The body does not match its schema."
           }
         },
         "security": [
@@ -9247,7 +9319,7 @@
             "const": "no_pwm"
           },
           {
-            "description": "`pwmN` exists but the driver cleared its write bit. An Apple driver's own control file\n in that state gets this verdict too, without evidence.",
+            "description": "`pwmN` exists but the driver cleared its write bit. A fan an Apple driver has locked gets\n this verdict too, without evidence.",
             "type": "string",
             "const": "pwm_read_only"
           },
@@ -10566,6 +10638,17 @@
           "driver_info": {
             "$ref": "#/components/schemas/DriverInfo"
           },
+          "fan_control_toggle": {
+            "description": "When present, then the device's driver keeps fan control behind an option of its own.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FanControlToggle"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lighting_speeds": {
             "type": "array",
             "items": {
@@ -10618,11 +10701,12 @@
             }
           },
           "thinkpad_fan_control": {
-            "description": "When present, then this is a `ThinkPad` device. True or False indicates whether Fan control\n is enabled for the kernel module and changing values is possible",
+            "description": "Deprecated: use `fan_control_toggle`. When present, then this is a `ThinkPad` device. True\n or False indicates whether Fan control is enabled for the kernel module and changing values\n is possible",
             "type": [
               "boolean",
               "null"
-            ]
+            ],
+            "deprecated": true
           }
         },
         "required": [
@@ -10635,6 +10719,7 @@
           "profile_min_length",
           "model",
           "thinkpad_fan_control",
+          "fan_control_toggle",
           "amd_gpu_overdrive",
           "per_thread_freq",
           "driver_info"
@@ -11005,6 +11090,39 @@
           "device_uid",
           "channel_name",
           "kind"
+        ]
+      },
+      "FanControlToggle": {
+        "description": "The option of a kernel module that has to be on before the device's fans can be controlled.",
+        "type": "object",
+        "properties": {
+          "is_on": {
+            "type": "boolean"
+          },
+          "module": {
+            "description": "The kernel module that has the option, e.g. `thinkpad_acpi`.",
+            "type": "string"
+          },
+          "needs_daemon_restart": {
+            "description": "Whether a change takes full effect only once the daemon has restarted.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "module",
+          "is_on",
+          "needs_daemon_restart"
+        ]
+      },
+      "FanControlToggleRequest": {
+        "type": "object",
+        "properties": {
+          "enable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enable"
         ]
       },
       "FanKind": {

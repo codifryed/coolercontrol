@@ -1291,10 +1291,18 @@ export default class DaemonClient {
         }
     }
 
-    async thinkPadFanControl(enable: boolean): Promise<undefined | ErrorResponse> {
+    async setFanControlToggle(deviceUID: UID, enable: boolean): Promise<undefined | ErrorResponse> {
         try {
-            const response = await this.getClient().put('/thinkpad-fan-control', { enable: enable })
-            this.logDaemonResponse(response, 'ThinkPad Fan Control')
+            // The daemon may wait on a slow device and then reload its kernel module.
+            const response = await this.getClient().put(
+                `/devices/${deviceUID}/fan-control-toggle`,
+                { enable: enable },
+                {
+                    timeout: this.daemonTimeoutExtended,
+                    signal: AbortSignal.timeout(this.killClientTimeoutExtended),
+                },
+            )
+            this.logDaemonResponse(response, 'Set Fan Control')
             return undefined
         } catch (err: any) {
             this.logError(err)

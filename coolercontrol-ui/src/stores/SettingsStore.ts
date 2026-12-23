@@ -39,6 +39,7 @@ import {
 import { requestEmbedderPalette } from '@/shell/embed.ts'
 import type { Color, UID } from '@/models/Device'
 import { Device } from '@/models/Device'
+import type { FanControlToggle } from '@/models/DeviceInfo.ts'
 import setDefaultSensorAndChannelColors from '@/stores/DeviceColorCreator'
 import { useDeviceStore } from '@/stores/DeviceStore'
 import { useThemeColorsStore } from '@/stores/ThemeColorsStore'
@@ -226,7 +227,7 @@ export const useSettingsStore = defineStore('settings', () => {
         new Map<UID, CoolerControlDeviceSettingsDTO>(),
     )
 
-    const thinkPadFanControlEnabled: Ref<boolean> = ref(false)
+    const fanControlToggles: Ref<Map<UID, FanControlToggle>> = ref(new Map())
 
     const dashboards: Array<Dashboard> = reactive([...Dashboard.default()])
     const homeDashboard: Ref<UID | undefined> = ref()
@@ -363,8 +364,8 @@ export const useSettingsStore = defineStore('settings', () => {
                 }
             }
             if (device.info != null) {
-                if (device.info.thinkpad_fan_control != null) {
-                    thinkPadFanControlEnabled.value = device.info.thinkpad_fan_control
+                if (device.info.fan_control_toggle != null) {
+                    fanControlToggles.value.set(device.uid, device.info.fan_control_toggle)
                 }
                 // The Monitoring panel lists sensors from device.info, so every
                 // info temp/channel needs a settings entry. Otherwise an info-only
@@ -1734,29 +1735,6 @@ export const useSettingsStore = defineStore('settings', () => {
         await handleSaveDeviceSettingResponse(deviceUID, successful)
     }
 
-    async function applyThinkPadFanControl(enable: boolean): Promise<void> {
-        const response: undefined | ErrorResponse =
-            await deviceStore.daemonClient.thinkPadFanControl(enable)
-        if (response instanceof ErrorResponse) {
-            toast.add({
-                severity: 'error',
-                summary: t('common.error'),
-                detail: response.error,
-                life: 4000,
-            })
-        } else {
-            // the daemon keeps its own device info in sync, this reflects it
-            // in the UI without waiting for a device reload
-            thinkPadFanControlEnabled.value = enable
-            toast.add({
-                severity: 'success',
-                summary: t('common.success'),
-                detail: t('common.toast.thinkPadFanControlApplied'),
-                life: 3000,
-            })
-        }
-    }
-
     function createTag(name: string, color: Color): void {
         if (!tags.value.has(name)) {
             tags.value.set(name, new TagSettings(name, color))
@@ -1927,8 +1905,7 @@ export const useSettingsStore = defineStore('settings', () => {
         ccSettings,
         ccDeviceSettings,
         ccBlacklistedDevices,
-        thinkPadFanControlEnabled,
-        applyThinkPadFanControl,
+        fanControlToggles,
         saveDaemonDeviceSettingManual,
         saveDaemonDeviceSettingProfile,
         saveDaemonDeviceSettingLcd,

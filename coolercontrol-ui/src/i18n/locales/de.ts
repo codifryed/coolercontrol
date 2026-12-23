@@ -69,7 +69,7 @@ export default {
             settingsUpdated: 'Einstellungen erfolgreich aktualisiert und auf das Gerät angewendet',
             settingsError:
                 'Beim Versuch, diese Einstellungen anzuwenden, ist ein Fehler aufgetreten',
-            thinkPadFanControlApplied: 'ThinkPad-Lüftersteuerung erfolgreich angewendet',
+            fanControlApplied: 'Lüftersteuerung erfolgreich angewendet',
         },
     },
     layout: {
@@ -1663,12 +1663,22 @@ export default {
             overdriveDisable: 'Deaktivieren',
             overdriveDisableHeader: 'GPU Overdrive deaktivieren?',
             overdriveRemovedSummary: 'Overdrive entfernt',
-            thinkPadFanControl: 'Lüftersteuerung',
+            fanControl: 'Lüftersteuerung',
+            fanControlDesc:
+                'Ermöglicht CoolerControl, die Lüfter dieses Geräts zu steuern.\nDer Kernel-Treiber lässt die Lüftersteuerung aus Sicherheitsgründen standardmäßig deaktiviert.\nBeim Ausschalten werden die Lüfter auf "Ungesteuert" gesetzt.',
             thinkPadFanControlDesc:
-                'Aktiviert die ThinkPad ACPI Lüftersteuerung.\nDie Lüftersteuerung ist aus Sicherheitsgründen standardmäßig deaktiviert.\nFortfahren auf eigene Gefahr.',
+                'Aktiviert die ThinkPad ACPI Lüftersteuerung.\nDie Lüftersteuerung ist aus Sicherheitsgründen standardmäßig deaktiviert.\nBeim Ausschalten werden die Lüfter auf "Ungesteuert" gesetzt.\nFortfahren auf eigene Gefahr.',
             thinkPadFullSpeed: 'Volle Geschwindigkeit',
             thinkPadFullSpeedDesc:
                 'Aktiviert den Vollgeschwindigkeitsmodus für ThinkPad-Lüfter.\nErmöglicht es den Lüftern bei 100% auf das absolute Maximum zu drehen,\nbetreibt die Lüfter jedoch außerhalb der Spezifikation mit erhöhtem Verschleiß.',
+            macSmcFanControlDesc:
+                'Ermöglicht CoolerControl, die Lüfter dieses Macs zu steuern.\nDer Kernel-Treiber lässt die Lüftersteuerung aus Sicherheitsgründen standardmäßig deaktiviert.\nEine Änderung startet den Daemon und die UI neu.',
+            macSmcFanControlEnableHeader: 'Lüftersteuerung aktivieren?',
+            macSmcFanControlEnableInfo:
+                'Dies aktiviert eine Treiberoption, die der Kernel als unsicher einstuft. Der Kernel gilt als „tainted“, bis Sie die Option deaktivieren und das System neu starten.\nDie Firmware des Macs regelt einen Lüfter mit manueller Geschwindigkeit oder einem Profil nicht mehr. Eine falsche Einstellung kann den Mac überhitzen.\nAuf Apple Silicon liefert der Standard-Kernel möglicherweise keine CPU- oder GPU-Temperatur, die ein Profil verwenden könnte.\nDer Daemon und die UI werden neu gestartet, um die Änderung anzuwenden. Möchten Sie fortfahren?',
+            macSmcFanControlDisableHeader: 'Lüftersteuerung deaktivieren?',
+            macSmcFanControlDisableInfo:
+                'Die Firmware des Macs übernimmt wieder alle Lüfter, und CoolerControl kann sie nicht mehr steuern.\nDie Lüfter werden auf "Ungesteuert" gesetzt.\nDer Daemon und die UI werden neu gestartet, um die Änderung anzuwenden. Möchten Sie fortfahren?',
         },
     },
     auth: {

@@ -66,7 +66,7 @@ export default {
             alertNotFound: '找不到要更新的警報',
             settingsUpdated: '設定已成功更新並套用至裝置',
             settingsError: '嘗試套用這些設定時發生錯誤',
-            thinkPadFanControlApplied: 'ThinkPad風扇控制已成功套用',
+            fanControlApplied: '風扇控制已成功套用',
         },
     },
     layout: {
@@ -1553,12 +1553,22 @@ export default {
             overdriveDisable: '停用',
             overdriveDisableHeader: '停用 GPU Overdrive？',
             overdriveRemovedSummary: 'Overdrive 已移除',
-            thinkPadFanControl: '風扇控制',
+            fanControl: '風扇控制',
+            fanControlDesc:
+                '允許 CoolerControl 控制此裝置的風扇。\n出於安全原因，核心驅動程式預設停用風扇控制。\n關閉後，風扇會設為「未管理」。',
             thinkPadFanControlDesc:
-                '啟用 ThinkPad ACPI 風扇控制。\n出於安全原因，風扇控制預設為停用狀態。\n繼續操作需自行承擔風險。',
+                '啟用 ThinkPad ACPI 風扇控制。\n出於安全原因，風扇控制預設為停用狀態。\n關閉後，風扇會設為「未管理」。\n繼續操作需自行承擔風險。',
             thinkPadFullSpeed: '全速',
             thinkPadFullSpeedDesc:
                 '啟用 ThinkPad 風扇的全速模式。\n允許風扇在 100% 時以絕對最大轉速運轉，\n但會使風扇超出規格運作並增加磨損。',
+            macSmcFanControlDesc:
+                '允許 CoolerControl 控制這台 Mac 的風扇。\n出於安全原因，核心驅動程式預設停用風扇控制。\n變更此設定會重新啟動守護行程和UI。',
+            macSmcFanControlEnableHeader: '啟用風扇控制？',
+            macSmcFanControlEnableInfo:
+                '這將啟用一個被核心標記為不安全的驅動程式選項。在您停用該選項並重新啟動系統之前，核心會一直處於「tainted」狀態。\n設定了手動速度或設定檔的風扇將不再由 Mac 的韌體管理。錯誤的設定可能導致 Mac 過熱。\n在 Apple Silicon 上，標準核心可能不提供可供設定檔使用的 CPU 或 GPU 溫度。\n守護行程和UI將重新啟動以套用變更。是否繼續？',
+            macSmcFanControlDisableHeader: '停用風扇控制？',
+            macSmcFanControlDisableInfo:
+                'Mac 的韌體將重新接管所有風扇，CoolerControl 將無法再控制它們。\n風扇會設為「未管理」。\n守護行程和UI將重新啟動以套用變更。是否繼續？',
         },
     },
     auth: {

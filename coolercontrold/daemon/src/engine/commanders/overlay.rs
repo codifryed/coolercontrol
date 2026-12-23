@@ -161,6 +161,20 @@ impl OverlayProfileCommander {
         // graph commander is cleared in the mix commander (cascade remove)
     }
 
+    /// See `GraphProfileCommander::rewrite_next_tick`.
+    pub fn rewrite_next_tick_all_commanders(&self, channel: &DeviceChannelProfileSetting) -> bool {
+        let mut is_scheduled = self.mix_commander.rewrite_next_tick(channel);
+        for (overlay_profile, device_channels) in self.scheduled_settings.borrow().iter() {
+            if device_channels.contains(channel) {
+                self.output_dedup
+                    .borrow_mut()
+                    .insert(overlay_profile.profile_uid.clone(), OutputDedupState::new());
+                is_scheduled = true;
+            }
+        }
+        is_scheduled
+    }
+
     /// This should be called very early, right after the `GraphProfileCommander`
     /// and `MixProfileCommander` processes, and only once per update cycle.
     pub fn process_all_profiles(&self) {

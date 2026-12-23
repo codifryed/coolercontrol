@@ -66,7 +66,7 @@ export default {
             alertNotFound: '업데이트할 알림을 찾을 수 없음',
             settingsUpdated: '설정이 성공적으로 업데이트되어 장치에 적용되었음',
             settingsError: '이 설정을 적용하는 과정에서 오류 발생',
-            thinkPadFanControlApplied: 'ThinkPad 팬 제어 기능이 성공적으로 적용되었음',
+            fanControlApplied: '팬 제어 기능이 성공적으로 적용되었음',
         },
     },
     layout: {
@@ -1611,12 +1611,22 @@ export default {
             overdriveDisable: '비활성화',
             overdriveDisableHeader: 'GPU 오버드라이브를 비활성화할까요?',
             overdriveRemovedSummary: '오버드라이브 제거됨',
-            thinkPadFanControl: '팬 제어',
+            fanControl: '팬 제어',
+            fanControlDesc:
+                'CoolerControl이 이 장치의 팬을 제어할 수 있게 합니다.\n커널 드라이버는 안전상의 이유로 팬 제어를 기본적으로 비활성화해 둡니다.\n끄면 팬이 "관리 안 됨"으로 설정됩니다.',
             thinkPadFanControlDesc:
-                'ThinkPad ACPI 팬 제어를 활성화합니다.\n안전상의 이유로 팬 제어는 기본적으로 비활성화되어 있습니다.\n본인의 책임 하에 진행하십시오.',
+                'ThinkPad ACPI 팬 제어를 활성화합니다.\n안전상의 이유로 팬 제어는 기본적으로 비활성화되어 있습니다.\n끄면 팬이 "관리 안 됨"으로 설정됩니다.\n본인의 책임 하에 진행하십시오.',
             thinkPadFullSpeed: '최대 속도',
             thinkPadFullSpeedDesc:
                 'ThinkPad 팬의 최대 속도 모드를 활성화합니다.\n100%에서 팬이 절대 최대 회전수로 회전할 수 있지만,\n사양을 초과하여 마모가 증가합니다.',
+            macSmcFanControlDesc:
+                'CoolerControl이 이 Mac의 팬을 제어할 수 있게 합니다.\n커널 드라이버는 안전상의 이유로 팬 제어를 기본적으로 비활성화해 둡니다.\n변경하면 데몬과 UI가 다시 시작됩니다.',
+            macSmcFanControlEnableHeader: '팬 제어를 활성화할까요?',
+            macSmcFanControlEnableInfo:
+                "커널이 안전하지 않다고 표시한 드라이버 옵션을 활성화합니다. 옵션을 비활성화하고 시스템을 재부팅할 때까지 커널은 'tainted' 상태로 표시됩니다.\n수동 속도나 프로파일을 설정한 팬은 더 이상 Mac의 펌웨어가 관리하지 않습니다. 잘못 설정하면 Mac이 과열될 수 있습니다.\nApple Silicon에서는 표준 커널이 프로파일에 사용할 CPU 또는 GPU 온도를 제공하지 않을 수 있습니다.\n변경 사항을 적용하기 위해 데몬과 UI가 다시 시작됩니다. 계속할까요?",
+            macSmcFanControlDisableHeader: '팬 제어를 비활성화할까요?',
+            macSmcFanControlDisableInfo:
+                'Mac의 펌웨어가 모든 팬을 다시 관리하며, CoolerControl은 더 이상 팬을 제어할 수 없습니다.\n팬은 "관리 안 됨"으로 설정됩니다.\n변경 사항을 적용하기 위해 데몬과 UI가 다시 시작됩니다. 계속할까요?',
         },
     },
     auth: {

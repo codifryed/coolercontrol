@@ -66,7 +66,7 @@ export default {
             alertNotFound: 'Alert not found to Update',
             settingsUpdated: 'Settings successfully updated and applied to the device',
             settingsError: 'There was an error when attempting to apply these settings',
-            thinkPadFanControlApplied: 'ThinkPad Fan Control successfully applied',
+            fanControlApplied: 'Fan Control successfully applied',
         },
     },
     layout: {
@@ -1617,12 +1617,22 @@ export default {
             overdriveDisable: 'Disable',
             overdriveDisableHeader: 'Disable GPU Overdrive?',
             overdriveRemovedSummary: 'Overdrive Removed',
-            thinkPadFanControl: 'Fan Control',
+            fanControl: 'Fan Control',
+            fanControlDesc:
+                'Lets CoolerControl control the fans of this device.\nThe kernel driver keeps fan control off by default for safety reasons.\nTurning it off sets the fans to Unmanaged.',
             thinkPadFanControlDesc:
-                'Enables ThinkPad ACPI Fan Control.\nFan control is disabled by default for safety reasons.\nProceed at your own risk.',
+                'Enables ThinkPad ACPI Fan Control.\nFan control is disabled by default for safety reasons.\nTurning it off sets the fans to Unmanaged.\nProceed at your own risk.',
             thinkPadFullSpeed: 'Full Speed',
             thinkPadFullSpeedDesc:
                 'Enables Full-Speed mode for ThinkPad fans.\nAllows fans to spin to absolute maximum at 100%,\nbut runs fans out of specification with increased wear.',
+            macSmcFanControlDesc:
+                'Lets CoolerControl control the fans of this Mac.\nThe kernel driver keeps fan control off by default for safety reasons.\nChanging this restarts the daemon and the UI.',
+            macSmcFanControlEnableHeader: 'Enable Fan Control?',
+            macSmcFanControlEnableInfo:
+                "This turns on a driver option that the kernel marks as unsafe. The kernel is tainted until you turn the option off and reboot.\nThe Mac's firmware no longer manages a fan that has a manual speed or a Profile. A wrong setting can overheat the Mac.\nOn Apple Silicon, the standard kernel may not provide a CPU or GPU temperature for a Profile to use.\nThe daemon and the UI restart to apply the change. Do you want to continue?",
+            macSmcFanControlDisableHeader: 'Disable Fan Control?',
+            macSmcFanControlDisableInfo:
+                "The Mac's firmware takes over all fans again, and CoolerControl can no longer control them.\nThe fans are set to Unmanaged.\nThe daemon and the UI restart to apply the change. Do you want to continue?",
         },
     },
     auth: {

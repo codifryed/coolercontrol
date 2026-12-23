@@ -22,6 +22,7 @@ use crate::engine::{
     utils, ChannelDuty, DeviceChannelProfileSetting, NormalizedGraphProfile, Processor,
     ScheduledChannel, SpeedProfileData,
 };
+use crate::repositories::repository::VoidedWrite;
 use crate::setting::{Function, FunctionUID, Profile, ProfileType, ProfileUID};
 use crate::AllDevices;
 use anyhow::{anyhow, Context, Result};
@@ -223,6 +224,21 @@ impl GraphProfileCommander {
             .retain(|profile, _| profiles_to_remove.contains(&profile.profile_uid).not());
     }
 
+    /// Has the next tick write the channel's duty, also an unchanged one. Returns whether a Profile
+    /// is scheduled on the channel at all.
+    pub fn rewrite_next_tick(&self, channel: &DeviceChannelProfileSetting) -> bool {
+        let mut is_scheduled = false;
+        for (profile, device_channels) in self.scheduled_settings.borrow().iter() {
+            if device_channels.contains(channel) {
+                self.processors
+                    .fun_safety_latch
+                    .init_state(&profile.profile_uid);
+                is_scheduled = true;
+            }
+        }
+        is_scheduled
+    }
+
     /// This should be called first and only once per update cycle.
     pub fn process_all_profiles(&self) {
         let mut output_cache_lock = self.process_output_cache.borrow_mut();
@@ -347,7 +363,15 @@ impl GraphProfileCommander {
                 return;
             }
         }
-        self.log_write_outcome(device_uid, channel_name, duty_to_set, write_result.err());
+        let write_error = write_result.err();
+        if write_error
+            .as_ref()
+            .is_some_and(anyhow::Error::is::<VoidedWrite>)
+        {
+            // Neither a failure nor a write that ends a run of them.
+            return;
+        }
+        self.log_write_outcome(device_uid, channel_name, duty_to_set, write_error);
     }
 
     /// Logs the start and the end of a run of failing duty writes for one device channel, and
@@ -380,6 +404,22 @@ impl GraphProfileCommander {
                     .log_device_channel(device_uid, channel_name)
             );
         }
+    }
+
+    /// For a channel no longer driven, so the next thing to drive it starts a run of its own.
+    pub fn forget_write_failures(&self, device_uid: &UID, channel_name: &str) {
+        self.write_failure_log
+            .borrow_mut()
+            .record_success(device_uid, channel_name);
+    }
+
+    #[cfg(test)]
+    pub fn is_failing(&self, device_uid: &UID, channel_name: &str) -> bool {
+        self.write_failure_log
+            .borrow()
+            .failing_channels_by_device
+            .get(device_uid)
+            .is_some_and(|channels| channels.contains(channel_name))
     }
 
     fn normalize_profile_setting(
@@ -589,14 +629,7 @@ mod tests {
         // A channel under diagnosis takes no write, so its dispatch is skipped.
         crate::rt::test_runtime(async {
             let (commander, device_uid, failing) = commander_with_toggle_writer();
-            let is_failing = || {
-                commander
-                    .write_failure_log
-                    .borrow()
-                    .failing_channels_by_device
-                    .get(&device_uid)
-                    .is_some_and(|channels| channels.contains(FAN))
-            };
+            let is_failing = || commander.is_failing(&device_uid, FAN);
             commander.set_device_speed(&device_uid, FAN, 40).await;
             assert!(is_failing());
 
@@ -611,6 +644,29 @@ mod tests {
             failing.set(false);
             commander.set_device_speed(&device_uid, FAN, 40).await;
             assert!(is_failing().not());
+        });
+    }
+
+    #[test]
+    fn a_void_write_is_neither_a_failure_nor_a_recovery() {
+        crate::rt::test_runtime(async {
+            let failing = Rc::new(Cell::new(false));
+            let repo = StubRepo {
+                failing_writes: Rc::clone(&failing),
+                voiding_writes: Rc::new(Cell::new(true)),
+                ..StubRepo::new(DeviceType::Hwmon)
+            };
+            let (commander, device_uids) = commander_over_hwmon_devices(1, repo);
+            let device_uid = &device_uids[0];
+
+            commander.set_device_speed(device_uid, FAN, 40).await;
+            assert!(commander.is_failing(device_uid, FAN).not());
+
+            failing.set(true);
+            commander.set_device_speed(device_uid, FAN, 40).await;
+            failing.set(false);
+            commander.set_device_speed(device_uid, FAN, 40).await;
+            assert!(commander.is_failing(device_uid, FAN));
         });
     }
 

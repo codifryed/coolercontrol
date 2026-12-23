@@ -9,6 +9,7 @@ import { mdiAlertOutline } from '@mdi/js'
 import type { UID } from '@/models/Device.ts'
 import { CCChannelSettings, CoolerControlDeviceSettingsDTO } from '@/models/CCSettings.ts'
 import { ErrorResponse } from '@/models/ErrorResponse.ts'
+import { fanControlToggleRestartTexts } from '@/models/fanControlToggleTexts.ts'
 import {
     AmdGpuOverdriveStatus,
     type OverdriveAction,
@@ -32,17 +33,21 @@ export function useDeviceActions() {
     const deviceStore = useDeviceStore()
     const settingsStore = useSettingsStore()
 
+    const toastSuccessAndRestart = async (): Promise<void> => {
+        toast.add({
+            severity: 'success',
+            summary: t('layout.settings.success'),
+            detail: t('layout.settings.successDetail'),
+            life: 6000,
+        })
+        await deviceStore.daemonClient.shutdownDaemon()
+        await deviceStore.waitAndReload()
+    }
+
     const saveAndRestart = async (ccSetting: CoolerControlDeviceSettingsDTO): Promise<boolean> => {
         const result = await deviceStore.daemonClient.saveCCDeviceSettings(ccSetting.uid, ccSetting)
         if (result === true) {
-            toast.add({
-                severity: 'success',
-                summary: t('layout.settings.success'),
-                detail: t('layout.settings.successDetail'),
-                life: 6000,
-            })
-            await deviceStore.daemonClient.shutdownDaemon()
-            await deviceStore.waitAndReload()
+            await toastSuccessAndRestart()
             return true
         }
         toast.add({
@@ -54,12 +59,20 @@ export function useDeviceActions() {
         return false
     }
 
-    const confirmRestart = (accept: () => void | Promise<void>, reject?: () => void): void => {
+    const confirmRestart = (
+        accept: () => void | Promise<void>,
+        reject?: () => void,
+        {
+            header = t('layout.settings.restartHeader'),
+            message = t('layout.settings.applySettingAndRestart'),
+            defaultFocus = 'accept',
+        }: { header?: string; message?: string; defaultFocus?: 'accept' | 'reject' } = {},
+    ): void => {
         confirm.require({
-            header: t('layout.settings.restartHeader'),
-            message: t('layout.settings.applySettingAndRestart'),
+            header,
+            message,
             icon: mdiAlertOutline,
-            defaultFocus: 'accept',
+            defaultFocus,
             acceptLabel: t('common.yes'),
             rejectLabel: t('common.no'),
             accept,
@@ -202,8 +215,53 @@ export function useDeviceActions() {
     const disableAmdOverdrive = (): Promise<void> =>
         openOverdrivePlan('disable', requestAmdOverdriveDisable)
 
-    const applyThinkPadFanControl = (enable: boolean): void => {
-        settingsStore.applyThinkPadFanControl(enable)
+    // A change that failed may still have taken effect.
+    const refreshFanControlToggle = async (deviceUID: UID): Promise<void> => {
+        const { devices } = await deviceStore.daemonClient.requestDevices()
+        for (const device of devices) {
+            const live = device.info?.fan_control_toggle
+            if (live != null) settingsStore.fanControlToggles.set(device.uid, live)
+        }
+        await settingsStore.loadDaemonDeviceSettings(deviceUID)
+    }
+
+    const requestFanControlToggle = async (deviceUID: UID, enable: boolean): Promise<void> => {
+        const result = await deviceStore.daemonClient.setFanControlToggle(deviceUID, enable)
+        if (result instanceof ErrorResponse) {
+            toastDaemonError(result)
+            await refreshFanControlToggle(deviceUID)
+            return
+        }
+        const fanControlToggle = settingsStore.fanControlToggles.get(deviceUID)!
+        if (fanControlToggle.needs_daemon_restart) {
+            await toastSuccessAndRestart()
+            return
+        }
+        fanControlToggle.is_on = enable
+        // Turning it off set the device's fans to Unmanaged.
+        await settingsStore.loadDaemonDeviceSettings(deviceUID)
+        toast.add({
+            severity: 'success',
+            summary: t('common.success'),
+            detail: t('common.toast.fanControlApplied'),
+            life: 3000,
+        })
+    }
+
+    // No reject callback: the switch is bound to the live value, which a declined dialog leaves as
+    // it was and a failed request reads again.
+    const setFanControlToggle = (deviceUID: UID, enable: boolean): void => {
+        const { module, needs_daemon_restart } = settingsStore.fanControlToggles.get(deviceUID)!
+        if (!needs_daemon_restart) {
+            requestFanControlToggle(deviceUID, enable)
+            return
+        }
+        const { header, message } = fanControlToggleRestartTexts(module, enable)
+        confirmRestart(() => requestFanControlToggle(deviceUID, enable), undefined, {
+            header: t(header),
+            message: t(message),
+            defaultFocus: enable ? 'reject' : 'accept',
+        })
     }
 
     // No names are written: the daemon stamps device and channel detection memos
@@ -346,7 +404,7 @@ export function useDeviceActions() {
         switchToHwmon,
         enableAmdOverdrive,
         disableAmdOverdrive,
-        applyThinkPadFanControl,
+        setFanControlToggle,
         applySensorChanges,
         applySensorChangesBatch,
     }
