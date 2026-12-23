@@ -306,6 +306,14 @@ impl DeviceServiceClientHandle {
         };
         (handle, request_rx)
     }
+
+    /// A real client dispatched on this thread instead of the sidecar, so a paused test clock
+    /// also governs its request timeouts.
+    pub fn over_client(client: DeviceServiceClient) -> Self {
+        let (handle, request_rx) = Self::for_test();
+        tokio::task::spawn_local(run_dispatcher(Rc::new(client), request_rx));
+        handle
+    }
 }
 
 async fn run_dispatcher(
@@ -405,11 +413,13 @@ async fn handle_request(client: Rc<DeviceServiceClient>, request: DeviceServiceR
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     // The sidecar halves (`run_dispatcher`/`handle_request`) own a real tonic client and need a
     // live server, so a test stands in as the dispatcher instead.
     use super::*;
-    use crate::grpc_api::device_service::v1::{HealthResponse, ListDevicesResponse};
+    use crate::grpc_api::device_service::v1::{
+        health_response, HealthResponse, ListDevicesResponse,
+    };
     use crate::setting::{LcdModeKind, LcdSettings, LightingSettings, TempSource};
 
     fn temp_source() -> TempSource {
@@ -436,7 +446,7 @@ mod tests {
         }
     }
 
-    async fn stub_dispatch(
+    pub async fn stub_dispatch(
         request_rx: &mut mpsc::Receiver<DeviceServiceRequest>,
         seen: &mut Vec<&'static str>,
     ) {
@@ -444,7 +454,11 @@ mod tests {
             match request {
                 DeviceServiceRequest::Health { respond_to } => {
                     seen.push("health");
-                    let _ = respond_to.send(Ok(HealthResponse::default()));
+                    let healthy = HealthResponse {
+                        status: health_response::Status::Ok.into(),
+                        ..HealthResponse::default()
+                    };
+                    let _ = respond_to.send(Ok(healthy));
                 }
                 DeviceServiceRequest::ListDevices { respond_to } => {
                     seen.push("list_devices");
