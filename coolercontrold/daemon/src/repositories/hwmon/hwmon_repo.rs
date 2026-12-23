@@ -74,14 +74,19 @@ use crate::repositories::hwmon::chip_name::ChipName;
 use crate::repositories::hwmon::device_io::{self, DeviceHealth, DeviceIo};
 use crate::repositories::hwmon::devices::HWMON_DEVICE_NAME_BLACKLIST;
 use crate::repositories::hwmon::drivetemp::DrivetempState;
+use crate::repositories::hwmon::fan_control_toggle::{
+    self, FanControlOption, FanControlToggleDriver,
+};
 use crate::repositories::hwmon::identity::{self, IdentityReader, Stalled};
 use crate::repositories::hwmon::{
     attributes, auto_curve, chip_name, devices, drivetemp, fans, hardware_info, power, spd5118,
     temps, thinkpad,
 };
-use crate::repositories::repository::{DeviceList, DeviceLock, Repository};
+use crate::repositories::repository::{
+    DeviceList, DeviceLock, FanControlToggleChange, Repository, VoidedWrite,
+};
 use crate::repositories::taken_channels::TakenChannels;
-use crate::repositories::utils::apply_device_command_delay;
+use crate::repositories::utils::{apply_device_command_delay, with_cause};
 use crate::rt;
 use crate::rt::reply::{Reply, ReplyPool, ReplySender};
 #[cfg(test)]
@@ -301,7 +306,8 @@ bitflags! {
         /// The driver's label names a unit other than rpm, e.g. `Pressure [ubar]`.
         const NON_RPM_UNIT = 1 << 4;
         const APPLE_SMC = 1 << 15;
-        /// An Apple driver exposes a control file for this fan and registered it read-only.
+        /// An Apple driver has locked this fan: its control file is read-only, or the driver's
+        /// module option for fan control is off.
         const APPLE_SMC_READ_ONLY = 1 << 16;
     }
 }
@@ -481,10 +487,12 @@ const PENDING_INITIAL_CAPACITY: usize = 8;
 /// One pending fan-duty write per channel. A newer write for the
 /// same channel updates this slot in place: the latest target wins
 /// and the old waiter resolves Ok (its target is replaced by the
-/// latest, which is what will be applied).
+/// latest, which is what will be applied), unless its write is void.
 struct PendingWrite {
     target_duty: Duty,
-    waiter: ReplySender<Result<(), String>>,
+    /// `WriterMailbox::switch_off_count` when it was enqueued.
+    switch_off_count: u64,
+    waiter: ReplySender<Result<()>>,
 }
 
 /// Per-device coalescing inbox. `pending` is borrowed sync (no
@@ -500,8 +508,11 @@ struct WriterMailbox {
     pending: RefCell<Vec<Option<PendingWrite>>>,
     notify: Notify,
     force_next_write: RefCell<HashSet<ChannelName>>,
+    /// Raised each time the daemon turns fan control off, which makes every earlier write void. A
+    /// count and not a flag, so that no write after fan control is back on is taken for one.
+    switch_off_count: Cell<u64>,
     /// Kept for the next write, so a warm write allocates no reply channel.
-    replies: ReplyPool<Result<(), String>>,
+    replies: ReplyPool<Result<()>>,
 }
 
 impl WriterMailbox {
@@ -510,7 +521,17 @@ impl WriterMailbox {
             pending: RefCell::new(empty_pending(channel_count)),
             notify: Notify::new(),
             force_next_write: RefCell::new(HashSet::with_capacity(PENDING_INITIAL_CAPACITY)),
+            switch_off_count: Cell::new(0),
             replies: ReplyPool::default(),
+        }
+    }
+
+    /// The driver would refuse a void write, for a reason the user has just asked for.
+    fn check_not_void(&self, pending: &PendingWrite) -> Result<()> {
+        if pending.switch_off_count == self.switch_off_count.get() {
+            Ok(())
+        } else {
+            Err(VoidedWrite.into())
         }
     }
 }
@@ -609,8 +630,7 @@ pub struct HwmonRepo {
     slow_device_init_threshold: Duration,
     drivetemp_ioctl_timeout: Duration,
 
-    /// Where the `ThinkPad` `fan_control` option is read from. A field so tests can fake it.
-    thinkpad_fan_control_param: PathBuf,
+    fan_control_option: FanControlOption,
 
     /// Device paths to initialize instead of the ones found in sysfs. A field so tests can
     /// fake them.
@@ -657,7 +677,7 @@ impl HwmonRepo {
             slow_device_init_threshold,
             drivetemp_ioctl_timeout,
             device_io_reply_timeout,
-            thinkpad_fan_control_param: PathBuf::from(thinkpad::FAN_CONTROL_PARAM_PATH),
+            fan_control_option: FanControlOption::system(),
             device_paths_override: None,
         }
     }
@@ -759,20 +779,9 @@ impl HwmonRepo {
             // One point per 5 C over 0 to 100, lowered to the shortest firmware curve below.
             let mut profile_max_length = 21;
             let mut channels = HashMap::new();
-            let mut thinkpad_fan_control =
-                (driver.name == devices::DEVICE_NAME_THINK_PAD).then_some(false);
             for channel in &driver.channels {
                 match channel.hwmon_type {
                     HwmonChannelType::Fan => {
-                        if thinkpad_fan_control.is_some() && channel.number == 1 {
-                            thinkpad_fan_control = Some(
-                                thinkpad::fan_control_is_allowed(
-                                    &self.thinkpad_fan_control_param,
-                                    &driver.io,
-                                )
-                                .await,
-                            );
-                        }
                         let extension = match &channel.auto_curve {
                             AutoCurveInfo::None => None,
                             AutoCurveInfo::PWM { point_length } => {
@@ -812,7 +821,7 @@ impl HwmonRepo {
                     _ => (), // other channel types are handled differently or don't have info
                 }
             }
-            let device_info = DeviceInfo {
+            let mut device_info = DeviceInfo {
                 temps,
                 channels,
                 temp_min: 0,
@@ -820,7 +829,6 @@ impl HwmonRepo {
                 profile_max_length,
                 model: driver.model.clone(),
                 details: driver.details.clone(),
-                thinkpad_fan_control,
                 driver_info: DriverInfo {
                     drv_type: DriverType::Kernel,
                     name: driver.kernel_driver.clone(),
@@ -829,6 +837,10 @@ impl HwmonRepo {
                 },
                 ..Default::default()
             };
+            if let Some(fan_control) = FanControlToggleDriver::of(&driver.hwmon_name) {
+                let is_on = self.fan_control_option.read(fan_control, &driver).await;
+                fan_control.set_info(&mut device_info, is_on);
+            }
             let type_index = (index + 1) as u8;
             // Wall-clock the init reads; over the slow-device
             // threshold flips this device onto the duty-cache path.
@@ -1045,14 +1057,7 @@ impl HwmonRepo {
                         .release_fan(channel_info.number, &hwmon_driver.io)
                         .await
                 }
-                None => fans::set_pwm_enable_to_default_or_auto(
-                    &hwmon_driver.path,
-                    channel_info,
-                    fans::pwm_enable_fallback(hwmon_driver.kernel_driver.as_deref(), channel_info),
-                    &hwmon_driver.io,
-                )
-                .await
-                .inspect(|()| hwmon_driver.taken_channels.release(&channel_info.name)),
+                None => hand_back_pwm_fan(hwmon_driver, channel_info).await,
             };
             if let Err(err) = reset {
                 error!(
@@ -1757,10 +1762,16 @@ impl HwmonRepo {
                 duty_cache: self.duty_cache.get(&type_index).map(Rc::clone),
                 shutdown: self.shutdown_token.clone(),
                 write_permit_timeout,
+                fan_control_param: self.fan_control_param(driver),
                 delay_millis: self.device_delay(device_uid),
             };
             rt::spawn(run_writer_task(task));
         }
+    }
+
+    fn fan_control_param(&self, driver: &HwmonDriverInfo) -> Option<PathBuf> {
+        let fan_control = FanControlToggleDriver::of(&driver.hwmon_name)?;
+        Some(self.fan_control_option.param(fan_control, driver))
     }
 
     /// Records that the next mailbox write for `(type_index,
@@ -1840,6 +1851,224 @@ impl HwmonRepo {
             );
         }
     }
+
+    async fn set_fan_control_toggle_inner(
+        &self,
+        device_uid: &UID,
+        enable: bool,
+    ) -> Result<FanControlToggleChange> {
+        let Some((device_lock, hwmon_driver)) = self.devices.get(device_uid) else {
+            let msg = format!("Device: {device_uid}");
+            return Err(CCError::NotFound { msg }.into());
+        };
+        let label = self
+            .overrides
+            .resolve_device_label(device_uid, &hwmon_driver.name);
+        let driver = FanControlToggleDriver::of(&hwmon_driver.hwmon_name)
+            .ok_or_else(|| anyhow!("\"{label}\" has no fan control toggle"))?;
+        let type_index = device_lock.borrow().type_index;
+        // Held to the end, so the writer cannot take a fan again before the option is off.
+        let _device_permit = self
+            .get_permit_with_write_timeout(type_index, &hwmon_driver.name, "fan_control")
+            .await
+            .map_err(|err| {
+                let message = format!("Fan control of \"{label}\" was not changed");
+                with_cause(err, &message)
+            })?;
+        // The shutdown reset has the last word on every fan.
+        if self.shutdown_token.is_cancelled() {
+            return Err(anyhow!(
+                "Fan control of \"{label}\" was not changed: the daemon is shutting down"
+            ));
+        }
+        let was_on = self
+            .save_fan_control_toggle(driver, enable, hwmon_driver, &label)
+            .await?;
+        // An option that cannot be read may well be on.
+        let needs_hand_back = enable.not() && was_on != Some(false);
+        if needs_hand_back {
+            let handed_back = self
+                .hand_back_before_off(driver, device_uid, hwmon_driver, &label)
+                .await;
+            if handed_back.is_err() {
+                return Ok(FanControlToggleChange {
+                    toggle: driver.toggle(true),
+                    result: handed_back,
+                });
+            }
+        }
+        let change = self
+            .apply_fan_control_toggle(driver, enable, device_lock, hwmon_driver, &label)
+            .await;
+        if change.toggle.is_on {
+            // The option may have been off since the last switch, and a `ThinkPad` fan runs on
+            // automatic after its driver loads.
+            self.force_next_fan_writes(type_index, hwmon_driver);
+        } else if enable.not() {
+            self.void_queued_writes(type_index);
+        }
+        Ok(change)
+    }
+
+    /// Returns the live state with the outcome, as a failed change may still have taken effect.
+    async fn apply_fan_control_toggle(
+        &self,
+        driver: FanControlToggleDriver,
+        enable: bool,
+        device_lock: &DeviceLock,
+        hwmon_driver: &HwmonDriverInfo,
+        label: &str,
+    ) -> FanControlToggleChange {
+        let option = &self.fan_control_option;
+        let applied = option.apply(driver, hwmon_driver, enable).await;
+        let is_on = option
+            .read(driver, hwmon_driver)
+            .await
+            .unwrap_or(applied.is_ok() && enable);
+        driver.set_info(&mut device_lock.borrow_mut().info, Some(is_on));
+        let state = if is_on { "on" } else { "off" };
+        let set_elsewhere = || {
+            anyhow!(
+                "something else on this system also sets the fan_control option of {}",
+                driver.module_name()
+            )
+        };
+        let result = match applied {
+            Ok(()) if is_on == enable => {
+                info!("Fan control of \"{label}\" is {state}");
+                Ok(())
+            }
+            applied if is_on && enable.not() => {
+                let err = applied.err().unwrap_or_else(set_elsewhere);
+                Err(self.save_as_still_on(driver, label, err).await)
+            }
+            Err(err) => {
+                let message = format!(
+                    "Fan control of \"{label}\" is {state}, but the change is not complete. It \
+                     is saved, so a reboot applies it. {err}"
+                );
+                Err(err.context(message))
+            }
+            Ok(()) => {
+                let message = format!("Fan control of \"{label}\" is still {state}");
+                Err(with_cause(set_elsewhere(), &message))
+            }
+        };
+        FanControlToggleChange {
+            toggle: driver.toggle(is_on),
+            result,
+        }
+    }
+
+    /// Returns whether the option was on before, or `None` when it cannot be read.
+    async fn save_fan_control_toggle(
+        &self,
+        driver: FanControlToggleDriver,
+        enable: bool,
+        hwmon_driver: &HwmonDriverInfo,
+        label: &str,
+    ) -> Result<Option<bool>> {
+        let option = &self.fan_control_option;
+        let was_on = option.read(driver, hwmon_driver).await;
+        // Asahi kernels 6.12 to 6.16 do not have it. A ThinkPad whose module failed to load does
+        // not either, and trying again is the way out of that.
+        if was_on.is_none() && driver == FanControlToggleDriver::MacSmc {
+            return Err(anyhow!(
+                "Fan control of \"{label}\" was not changed: its driver has no fan_control option"
+            ));
+        }
+        option.save(driver, enable).await.map_err(|err| {
+            let message = format!("Fan control of \"{label}\" was not changed");
+            with_cause(err, &message)
+        })?;
+        Ok(was_on)
+    }
+
+    /// Hands every fan back before the option goes off, as nobody can afterwards. On a failure
+    /// the option stays on, and is saved so.
+    async fn hand_back_before_off(
+        &self,
+        driver: FanControlToggleDriver,
+        device_uid: &UID,
+        hwmon_driver: &HwmonDriverInfo,
+        label: &str,
+    ) -> Result<()> {
+        match self.hand_back_every_fan(device_uid, hwmon_driver).await {
+            Ok(()) => Ok(()),
+            Err(err) => Err(self.save_as_still_on(driver, label, err).await),
+        }
+    }
+
+    /// For a switch-off that failed with `err`. Left saved as off, the option would go off at the
+    /// next boot, while the fan settings that need it stay saved.
+    async fn save_as_still_on(
+        &self,
+        driver: FanControlToggleDriver,
+        label: &str,
+        err: anyhow::Error,
+    ) -> anyhow::Error {
+        let message = match self.fan_control_option.save(driver, true).await {
+            Ok(()) => format!("Fan control of \"{label}\" stays on: {err}"),
+            Err(save_err) => format!(
+                "Fan control of \"{label}\" stays on, but a reboot turns it off: {err}; the saved \
+                 setting could not be restored: {save_err}"
+            ),
+        };
+        err.context(message)
+    }
+
+    /// Stops at the first failure: fan control then stays on, so the other fans keep their speed.
+    /// The caller has the saved settings of the ones already handed back applied again.
+    async fn hand_back_every_fan(
+        &self,
+        device_uid: &UID,
+        hwmon_driver: &HwmonDriverInfo,
+    ) -> Result<()> {
+        let type_index = self.devices[device_uid].0.borrow().type_index;
+        debug_assert!(
+            self.device_permits[&type_index].available_permits() == 0,
+            "the caller holds the device permit, or the writer could take a fan again"
+        );
+        self.force_next_fan_writes(type_index, hwmon_driver);
+        for channel_info in &hwmon_driver.channels {
+            if channel_info.hwmon_type != HwmonChannelType::Fan {
+                continue;
+            }
+            if channel_info.caps.is_fan_controllable().not() {
+                continue;
+            }
+            let handed_back = hand_back_fan(hwmon_driver, channel_info).await;
+            handed_back.map_err(|err| {
+                let label =
+                    self.overrides
+                        .resolve_channel_label(device_uid, &channel_info.name, None);
+                let message = format!("\"{label}\" could not be handed back to the firmware");
+                with_cause(err, &message)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Callers hold the device permit, so no write already queued has reached the driver.
+    fn void_queued_writes(&self, type_index: TypeIndex) {
+        debug_assert_eq!(self.device_permits[&type_index].available_permits(), 0);
+        if let Some(mailbox) = self.writers.get(&type_index) {
+            let switch_off_count = mailbox.switch_off_count.get() + 1;
+            mailbox.switch_off_count.set(switch_off_count);
+        }
+    }
+
+    /// A Profile that runs on through a switch must write to its fan again, also when its duty
+    /// matches the one last read.
+    fn force_next_fan_writes(&self, type_index: TypeIndex, hwmon_driver: &HwmonDriverInfo) {
+        for channel_info in &hwmon_driver.channels {
+            if channel_info.hwmon_type != HwmonChannelType::Fan {
+                continue;
+            }
+            self.invalidate_duty_cache_entry(type_index, &channel_info.name);
+            self.mark_force_next_write(type_index, &channel_info.name);
+        }
+    }
 }
 
 /// What decides a hwmon device's UID: its identifier, and the tiebreakers tried on a collision.
@@ -1875,6 +2104,8 @@ struct WriterTask {
     duty_cache: Option<Rc<RefCell<HashMap<ChannelName, DutyCacheEntry>>>>,
     shutdown: CancellationToken,
     write_permit_timeout: Duration,
+    /// `None` for a driver without a `fan_control` option.
+    fan_control_param: Option<PathBuf>,
     delay_millis: u16,
 }
 
@@ -2076,13 +2307,13 @@ fn swap_pending_into(mailbox: &WriterMailbox, buffer: &mut Vec<Option<PendingWri
 /// waiting one. Borrow of `pending` is released before the caller
 /// awaits. The superseded waiter resolves Ok because the latest
 /// target supplants its intent and is what the writer will apply;
-/// callers only see Err when the actual hardware write fails. `None`
-/// when the device has no such channel slot.
+/// callers only see Err when the actual hardware write fails or is
+/// void. `None` when the device has no such channel slot.
 fn enqueue_pending_write(
     mailbox: &WriterMailbox,
     channel_index: usize,
     target_duty: Duty,
-) -> Option<Reply<'_, Result<(), String>>> {
+) -> Option<Reply<'_, Result<()>>> {
     debug_assert!(target_duty <= 100, "caller must validate target_duty");
     let (waiter, reply) = mailbox.replies.channel();
     let superseded = {
@@ -2090,11 +2321,13 @@ fn enqueue_pending_write(
         let slot = pending.get_mut(channel_index)?;
         slot.replace(PendingWrite {
             target_duty,
+            switch_off_count: mailbox.switch_off_count.get(),
             waiter,
         })
     };
     if let Some(superseded) = superseded {
-        superseded.waiter.send(Ok(()));
+        let answer = mailbox.check_not_void(&superseded);
+        superseded.waiter.send(answer);
     }
     Some(reply)
 }
@@ -2104,9 +2337,9 @@ fn enqueue_pending_write(
 fn cancel_remaining_waiters(mailbox: &WriterMailbox) {
     for slot in mailbox.pending.borrow_mut().iter_mut() {
         if let Some(pending) = slot.take() {
-            pending.waiter.send(Err(
-                "HWMon writer cancelled: daemon shutting down".to_string()
-            ));
+            pending
+                .waiter
+                .send(Err(anyhow!("HWMon writer cancelled: daemon shutting down")));
         }
     }
 }
@@ -2119,9 +2352,14 @@ async fn run_one_pending_write(task: &WriterTask, channel_index: usize, mut pend
     let Some(channel) = task.driver.channels.get(channel_index) else {
         pending
             .waiter
-            .send(Err(format!("HWMon writer has no channel {channel_index}")));
+            .send(Err(anyhow!("HWMon writer has no channel {channel_index}")));
         return;
     };
+    // Before the force flag, which a switch back on may have set for a later write.
+    if let Err(voided) = task.mailbox.check_not_void(&pending) {
+        pending.waiter.send(Err(voided));
+        return;
+    }
     let channel_name = channel.name.as_str();
     let force_write = consume_force_flag(&task.mailbox, channel_name);
     debug_assert!(
@@ -2139,11 +2377,15 @@ async fn run_one_pending_write(task: &WriterTask, channel_index: usize, mut pend
     let permit = match acquire_write_permit(task, channel_name).await {
         Ok(permit) => permit,
         Err(message) => {
-            pending.waiter.send(Err(message));
+            pending.waiter.send(Err(anyhow!(message)));
             return;
         }
     };
     pending = take_fresher_pending(task, channel_index, pending);
+    if let Err(voided) = task.mailbox.check_not_void(&pending) {
+        pending.waiter.send(Err(voided));
+        return;
+    }
     // Re-check write-skip with the (possibly updated) target so a
     // refreshed value that already matches preloaded duty does not
     // cost a sysfs write. Still bypassed when `force_write` is set:
@@ -2158,15 +2400,33 @@ async fn run_one_pending_write(task: &WriterTask, channel_index: usize, mut pend
         "Applying HWMON device: {} channel: {channel_name}; Device Duty: {}%",
         task.driver.name, pending.target_duty
     );
-    let result = apply_pwm_duty_write(&task.config, &task.driver, channel, pending.target_duty)
-        .await
-        .map_err(|err| err.to_string());
+    let was_taken = fan_is_taken(&task.driver, channel);
+    let result =
+        apply_pwm_duty_write(&task.config, &task.driver, channel, pending.target_duty).await;
+    if result.is_err() && was_taken.not() {
+        forget_fan_if_control_is_off(task, channel).await;
+    }
     apply_device_command_delay(task.delay_millis).await;
     drop(permit);
     if result.is_ok() {
         record_written_duty(task, channel_name, pending.target_duty);
     }
     pending.waiter.send(result);
+}
+
+/// A write marks the fan as taken, also one refused because another tool turned fan control off.
+/// Left marked, every later reset would try a hand-back that is refused as well.
+async fn forget_fan_if_control_is_off(task: &WriterTask, channel: &HwmonChannelInfo) {
+    let Some(param) = &task.fan_control_param else {
+        return;
+    };
+    if fan_control_toggle::read_param(param, &task.driver.io).await != Some(false) {
+        return;
+    }
+    match &task.driver.apple_fans {
+        Some(apple_fans) => apple_fans.forget_taken(channel.number),
+        None => task.driver.taken_channels.release(&channel.name),
+    }
 }
 
 async fn acquire_write_permit<'t>(
@@ -2197,7 +2457,7 @@ async fn acquire_write_permit<'t>(
 /// channel; without this swap we would commit a stale duty to
 /// hardware (visible as fans bumping to outdated values), then
 /// immediately overwrite it on the next wave. The superseded write
-/// is answered `Ok`. Sync borrow only.
+/// is answered `Ok`, unless it is void. Sync borrow only.
 fn take_fresher_pending(
     task: &WriterTask,
     channel_index: usize,
@@ -2213,7 +2473,8 @@ fn take_fresher_pending(
         return pending;
     };
     debug_assert!(fresh.target_duty <= 100, "enqueue_pending_write validates");
-    pending.waiter.send(Ok(()));
+    let answer = task.mailbox.check_not_void(&pending);
+    pending.waiter.send(answer);
     fresh
 }
 
@@ -2299,6 +2560,38 @@ async fn apply_pwm_duty_write(
                 )
             })
     }
+}
+
+/// Callers hold the device's permit.
+async fn hand_back_fan(
+    hwmon_driver: &HwmonDriverInfo,
+    channel_info: &HwmonChannelInfo,
+) -> Result<()> {
+    debug_assert_eq!(channel_info.hwmon_type, HwmonChannelType::Fan);
+    match &hwmon_driver.apple_fans {
+        Some(apple_fans) => {
+            apple_fans
+                .set_to_auto_control(channel_info.number, &hwmon_driver.io)
+                .await
+        }
+        None => hand_back_pwm_fan(hwmon_driver, channel_info).await,
+    }
+}
+
+/// Callers hold the device's permit.
+async fn hand_back_pwm_fan(
+    hwmon_driver: &HwmonDriverInfo,
+    channel_info: &HwmonChannelInfo,
+) -> Result<()> {
+    debug_assert!(hwmon_driver.apple_fans.is_none());
+    fans::set_pwm_enable_to_default_or_auto(
+        &hwmon_driver.path,
+        channel_info,
+        fans::pwm_enable_fallback(hwmon_driver.kernel_driver.as_deref(), channel_info),
+        &hwmon_driver.io,
+    )
+    .await
+    .inspect(|()| hwmon_driver.taken_channels.release(&channel_info.name))
 }
 
 /// Only a fan the daemon has driven gets a reset, so one left to the firmware or to another tool
@@ -2691,23 +2984,14 @@ impl Repository for HwmonRepo {
         let _device_permit = self
             .get_permit_with_write_timeout(type_index, &hwmon_driver.name, channel_name)
             .await?;
-        let result = match &hwmon_driver.apple_fans {
-            // A read-only Apple fan was never taken, so there is nothing to hand back, and its
-            // driver would refuse the write.
-            Some(_) if channel_info.caps.is_apple_smc().not() => Ok(()),
-            Some(apple_fans) => {
-                apple_fans
-                    .set_to_auto_control(channel_info.number, &hwmon_driver.io)
-                    .await
-            }
-            None => fans::set_pwm_enable_to_default_or_auto(
-                &hwmon_driver.path,
-                channel_info,
-                fans::pwm_enable_fallback(hwmon_driver.kernel_driver.as_deref(), channel_info),
-                &hwmon_driver.io,
-            )
-            .await
-            .inspect(|()| hwmon_driver.taken_channels.release(channel_name)),
+        // A locked Apple fan was never taken, so there is nothing to hand back, and its driver
+        // would refuse the write.
+        let is_locked_apple_fan =
+            hwmon_driver.apple_fans.is_some() && channel_info.caps.is_apple_smc().not();
+        let result = if is_locked_apple_fan {
+            Ok(())
+        } else {
+            hand_back_fan(hwmon_driver, channel_info).await
         };
         apply_device_command_delay(self.device_delay(device_uid)).await;
         result
@@ -2732,6 +3016,14 @@ impl Repository for HwmonRepo {
         let _device_permit = self
             .get_permit_with_write_timeout(type_index, &hwmon_driver.name, channel_name)
             .await?;
+        // The shutdown reset may already have handed the fan back.
+        if self.shutdown_token.is_cancelled() {
+            debug!(
+                "Manual control skipped during shutdown: {}",
+                self.overrides.log_device_channel(device_uid, channel_name)
+            );
+            return Ok(());
+        }
         let result = if let Some(apple_fans) = &hwmon_driver.apple_fans {
             apple_fans
                 .set_to_manual_control(channel_info.number, &hwmon_driver.io)
@@ -2805,12 +3097,12 @@ impl Repository for HwmonRepo {
         mailbox.notify.notify_one();
         match reply.await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(message)) => {
+            Ok(Err(err)) => {
                 if self.shutdown_token.is_cancelled() {
-                    debug!("HWMon writer skipped during shutdown: {message}");
+                    debug!("HWMon writer skipped during shutdown: {err}");
                     Ok(())
                 } else {
-                    Err(anyhow!(message))
+                    Err(err)
                 }
             }
             Err(_recv) => {
@@ -2989,6 +3281,25 @@ impl Repository for HwmonRepo {
 
     async fn restore_after_sleep(&self) {
         self.restore_after_sleep_inner(WAKE_RESTORE_BUDGET).await;
+    }
+
+    async fn set_fan_control_toggle(
+        &self,
+        device_uid: &UID,
+        enable: bool,
+    ) -> Result<FanControlToggleChange> {
+        let report = |err: anyhow::Error| {
+            error!("{err}");
+            CCError::external(err)
+        };
+        let change = self
+            .set_fan_control_toggle_inner(device_uid, enable)
+            .await
+            .map_err(report)?;
+        Ok(FanControlToggleChange {
+            result: change.result.map_err(report),
+            ..change
+        })
     }
 
     async fn reinitialize_devices(&self) {
@@ -4454,6 +4765,7 @@ mod coalescer_tests {
             duty_cache: repo.duty_cache.get(&type_index).map(Rc::clone),
             shutdown: repo.shutdown_token.clone(),
             write_permit_timeout: repo.device_write_permit_timeout,
+            fan_control_param: None,
             delay_millis,
         };
         (uid, task)
@@ -5067,6 +5379,7 @@ mod coalescer_tests {
         let (waiter, _reply) = replies.channel();
         PendingWrite {
             target_duty: duty,
+            switch_off_count: 0,
             waiter,
         }
     }
@@ -5422,6 +5735,7 @@ mod slow_device_tests {
             duty_cache: repo.duty_cache.get(&type_index).map(Rc::clone),
             shutdown: repo.shutdown_token.clone(),
             write_permit_timeout: repo.device_write_permit_timeout,
+            fan_control_param: None,
             delay_millis: 0,
         };
         crate::rt::spawn(run_writer_task(task));
@@ -6858,6 +7172,7 @@ mod thinkpad_init_tests {
                 }
                 let driver = HwmonDriverInfo {
                     name: devices::DEVICE_NAME_THINK_PAD.to_string(),
+                    hwmon_name: devices::DEVICE_NAME_THINK_PAD.to_string(),
                     path: dir.clone(),
                     channels: vec![fan],
                     ..Default::default()
@@ -6865,7 +7180,7 @@ mod thinkpad_init_tests {
                 let config = Rc::new(Config::init_default_config().unwrap());
                 let overrides = Rc::new(crate::overrides::OverridesController::empty());
                 let mut repo = HwmonRepo::new(config, vec![], overrides);
-                repo.thinkpad_fan_control_param = param_path;
+                repo.fan_control_option.thinkpad_param = param_path;
 
                 repo.map_into_our_device_model(
                     vec![driver],
@@ -6878,8 +7193,14 @@ mod thinkpad_init_tests {
 
                 assert_eq!(repo.devices.len(), 1);
                 let (device_lock, _) = repo.devices.values().next().unwrap();
-                let reported = device_lock.borrow().info.thinkpad_fan_control;
-                assert_eq!(reported, Some(allowed), "{fan_control:?}");
+                let info = device_lock.borrow().info.clone();
+                let expected = crate::device::FanControlToggle {
+                    module: "thinkpad_acpi".to_string(),
+                    is_on: allowed,
+                    needs_daemon_restart: false,
+                };
+                assert_eq!(info.fan_control_toggle, Some(expected), "{fan_control:?}");
+                assert_eq!(info.thinkpad_fan_control, Some(allowed), "{fan_control:?}");
                 let pwm_enable = cc_fs::read_sysfs(dir.join("pwm1_enable")).await.unwrap();
                 assert_eq!(pwm_enable.trim(), "1", "{fan_control:?}");
             }
@@ -7529,6 +7850,905 @@ mod shutdown_tests {
 
             assert!(applied.is_err());
             assert!(repo.devices[&uid].1.taken_channels.is_taken("fan1"));
+        });
+    }
+}
+
+#[cfg(test)]
+mod fan_control_toggle_tests {
+    use super::*;
+    use crate::repositories::hwmon::apple::macsmc_hwmon;
+    use crate::repositories::hwmon::device_io::WriteRecorder;
+    use serial_test::serial;
+    use std::io;
+
+    /// One device whose module takes the saved option on a reload, as `modprobe` does.
+    struct Fixture {
+        _tmp: tempfile::TempDir,
+        repo: HwmonRepo,
+        recorder: WriteRecorder,
+        conf: PathBuf,
+        param: PathBuf,
+        reload_count: Rc<Cell<usize>>,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Reload {
+        TakesSavedOption,
+        ChangesNothing,
+        Fails,
+    }
+
+    fn write_files(dir: &Path, files: &[(&str, &str)]) {
+        for (file, value) in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, value).unwrap();
+        }
+    }
+
+    fn fake_option(
+        tmp: &Path,
+        param: PathBuf,
+        reload: Reload,
+        reload_count: Rc<Cell<usize>>,
+    ) -> FanControlOption {
+        let conf_dir = tmp.join("modprobe.d");
+        let module_param = param.clone();
+        let module_conf_dir = conf_dir.clone();
+        FanControlOption {
+            conf_dir,
+            thinkpad_param: param,
+            reload_module: Box::new(move |module| {
+                reload_count.set(reload_count.get() + 1);
+                let result = match reload {
+                    Reload::ChangesNothing => Ok(()),
+                    Reload::Fails => Err(anyhow!("Unable to reload the {module} module: in use")),
+                    Reload::TakesSavedOption => {
+                        let conf_path = module_conf_dir.join(format!("{module}.conf"));
+                        let conf = std::fs::read_to_string(conf_path).unwrap();
+                        let is_on = conf.trim_end().ends_with("fan_control=1");
+                        std::fs::write(&module_param, if is_on { "Y\n" } else { "N\n" }).unwrap();
+                        Ok(())
+                    }
+                };
+                Box::pin(async move { result })
+            }),
+        }
+    }
+
+    fn insert_device(repo: &mut HwmonRepo, param_value: &str, driver: HwmonDriverInfo) {
+        let mut info = DeviceInfo::default();
+        let is_on = param_value == "Y\n";
+        FanControlToggleDriver::of(&driver.hwmon_name)
+            .unwrap()
+            .set_info(&mut info, Some(is_on));
+        let device = Device::new(
+            driver.name.clone(),
+            DeviceType::Hwmon,
+            1,
+            None,
+            info,
+            Some("test-uid-fan-control".to_string()),
+            1.0,
+        );
+        repo.device_permits.insert(1, Rc::new(Semaphore::new(1)));
+        repo.devices.insert(
+            device.uid.clone(),
+            (Rc::new(RefCell::new(device)), Rc::new(driver)),
+        );
+    }
+
+    /// The fan is held in manual, by the daemon or by another tool.
+    fn thinkpad(param_value: &str, reload: Reload) -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("hwmon4");
+        write_files(&dir, &[("pwm1_enable", "1"), ("pwm1", "128")]);
+        let param = tmp.path().join("fan_control");
+        std::fs::write(&param, param_value).unwrap();
+        let (io, recorder) = DeviceIo::recording_for_test();
+        let driver = HwmonDriverInfo {
+            name: "thinkpad".to_string(),
+            hwmon_name: "thinkpad".to_string(),
+            path: dir,
+            channels: vec![HwmonChannelInfo {
+                hwmon_type: HwmonChannelType::Fan,
+                number: 1,
+                name: "fan1".to_string(),
+                pwm_enable_default: Some(2),
+                caps: HwmonChannelCapabilities::FAN_WRITABLE | HwmonChannelCapabilities::PWM,
+                ..Default::default()
+            }],
+            io,
+            ..Default::default()
+        };
+        let reload_count = Rc::new(Cell::new(0));
+        let mut repo = empty_repo();
+        repo.fan_control_option =
+            fake_option(tmp.path(), param.clone(), reload, Rc::clone(&reload_count));
+        insert_device(&mut repo, param_value, driver);
+        Fixture {
+            repo,
+            recorder,
+            conf: tmp.path().join("modprobe.d/thinkpad_acpi.conf"),
+            param,
+            reload_count,
+            _tmp: tmp,
+        }
+    }
+
+    fn empty_repo() -> HwmonRepo {
+        let config = Rc::new(Config::init_default_config().unwrap());
+        HwmonRepo::new(
+            config,
+            vec![],
+            Rc::new(crate::overrides::OverridesController::empty()),
+        )
+    }
+
+    impl Fixture {
+        /// `accept` answers each write. Each must land while fan control is on and no other
+        /// task can write.
+        async fn switch(
+            &mut self,
+            enable: bool,
+            accept: impl FnMut(&Path, &str) -> Result<()>,
+        ) -> Result<()> {
+            self.try_switch(enable, accept).await?.result
+        }
+
+        async fn try_switch(
+            &mut self,
+            enable: bool,
+            mut accept: impl FnMut(&Path, &str) -> Result<()>,
+        ) -> Result<FanControlToggleChange> {
+            let permit = Rc::clone(&self.repo.device_permits[&1]);
+            let param = self.param.clone();
+            let device_uid = self.device_uid();
+            let change = self.repo.set_fan_control_toggle(&device_uid, enable);
+            self.recorder
+                .serve_driver(change, |path, value| {
+                    assert_eq!(permit.available_permits(), 0);
+                    if path != param {
+                        assert_eq!(std::fs::read_to_string(&param).unwrap().trim(), "Y");
+                    }
+                    accept(path, value)
+                })
+                .await
+        }
+
+        /// Not spawned, so a test runs each write itself.
+        fn writer_task(&mut self) -> WriterTask {
+            let (_, driver) = self.repo.devices.values().next().unwrap();
+            let driver = Rc::clone(driver);
+            let mailbox = Rc::new(WriterMailbox::new(driver.channels.len()));
+            self.repo.writers.insert(1, Rc::clone(&mailbox));
+            WriterTask {
+                type_index: 1,
+                mailbox,
+                semaphore: Rc::clone(&self.repo.device_permits[&1]),
+                config: Rc::clone(&self.repo.config),
+                preloaded_statuses: Rc::clone(&self.repo.preloaded_statuses),
+                duty_cache: None,
+                shutdown: self.repo.shutdown_token.clone(),
+                write_permit_timeout: Duration::from_secs(5),
+                fan_control_param: self.repo.fan_control_param(&driver),
+                driver,
+                delay_millis: 0,
+            }
+        }
+
+        fn writes(&self) -> Vec<(&str, &str)> {
+            self.recorder
+                .writes()
+                .iter()
+                .map(|(path, value)| (path.file_name().unwrap().to_str().unwrap(), value.as_str()))
+                .collect()
+        }
+
+        fn param(&self) -> String {
+            let value = std::fs::read_to_string(&self.param).unwrap();
+            value.trim().to_owned()
+        }
+
+        fn conf(&self) -> String {
+            std::fs::read_to_string(&self.conf).unwrap()
+        }
+
+        fn taken_channels(&self) -> &TakenChannels {
+            let (_, driver) = self.repo.devices.values().next().unwrap();
+            &driver.taken_channels
+        }
+
+        fn device_uid(&self) -> UID {
+            self.repo.devices.keys().next().unwrap().clone()
+        }
+
+        fn is_on(&self) -> Option<bool> {
+            let (device_lock, _) = self.repo.devices.values().next().unwrap();
+            let device = device_lock.borrow();
+            let toggle = device.info.fan_control_toggle.as_ref();
+            toggle.map(|toggle| toggle.is_on)
+        }
+    }
+
+    fn refuse(_: &Path, _: &str) -> Result<()> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied).into())
+    }
+
+    const SAVED_ON: &str = "options thinkpad_acpi fan_control=1\n";
+    const SAVED_OFF: &str = "options thinkpad_acpi fan_control=0\n";
+
+    #[test]
+    #[serial]
+    fn a_held_thinkpad_fan_goes_back_before_fan_control_goes_off() {
+        cc_fs::test_runtime(async {
+            for is_taken in [true, false] {
+                let mut thinkpad = thinkpad("Y\n", Reload::TakesSavedOption);
+                if is_taken {
+                    thinkpad.taken_channels().mark("fan1");
+                }
+                let reload_count = Rc::clone(&thinkpad.reload_count);
+
+                let result = thinkpad
+                    .switch(false, |_, _| {
+                        assert_eq!(reload_count.get(), 0);
+                        Ok(())
+                    })
+                    .await;
+
+                assert!(result.is_ok(), "{result:?}");
+                assert_eq!(thinkpad.writes(), [("pwm1_enable", "2")]);
+                assert_eq!(thinkpad.conf(), SAVED_OFF);
+                assert_eq!(thinkpad.param(), "N");
+                assert_eq!(thinkpad.reload_count.get(), 1);
+                assert_eq!(thinkpad.is_on(), Some(false));
+                assert!(thinkpad.taken_channels().is_taken("fan1").not());
+                assert_eq!(thinkpad.repo.device_permits[&1].available_permits(), 1);
+            }
+        });
+    }
+
+    /// A Profile runs on through the switch, so a write may be waiting for the device.
+    #[test]
+    #[serial]
+    fn only_a_write_queued_before_the_switch_off_is_void() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("Y\n", Reload::TakesSavedOption);
+            let task = thinkpad.writer_task();
+            let take_queued = || task.mailbox.pending.borrow_mut()[0].take().unwrap();
+
+            let before = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+            let queued_before = take_queued();
+            thinkpad.switch(false, |_, _| Ok(())).await.unwrap();
+            let writing = run_one_pending_write(&task, 0, queued_before);
+            thinkpad.recorder.serve_driver(writing, refuse).await;
+
+            assert!(before.await.unwrap().unwrap_err().is::<VoidedWrite>());
+            assert_eq!(thinkpad.writes(), [("pwm1_enable", "2")], "the hand-back");
+            assert!(thinkpad.taken_channels().is_taken("fan1").not());
+
+            let after = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+            let writing = run_one_pending_write(&task, 0, take_queued());
+            thinkpad.recorder.serve_driver(writing, refuse).await;
+
+            assert!(after.await.unwrap().is_err());
+
+            thinkpad.switch(true, |_, _| Ok(())).await.unwrap();
+            let back_on = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+            let writing = run_one_pending_write(&task, 0, take_queued());
+            let accept = |_: &Path, _: &str| Ok(());
+            thinkpad.recorder.serve_driver(writing, accept).await;
+
+            assert!(back_on.await.unwrap().is_ok());
+            assert_eq!(thinkpad.writes().last(), Some(&("pwm1", "128")));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_caller_can_tell_a_void_write_from_a_failed_one() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("Y\n", Reload::Fails);
+            let task = thinkpad.writer_task();
+            let device_uid = thinkpad.device_uid();
+            let repo = &thinkpad.repo;
+            let switch_off_and_write = async {
+                let permit = task.semaphore.acquire().await.unwrap();
+                repo.void_queued_writes(1);
+                drop(permit);
+                let pending = task.mailbox.pending.borrow_mut()[0].take().unwrap();
+                run_one_pending_write(&task, 0, pending).await;
+            };
+
+            let fixed_speed = repo.apply_setting_speed_fixed(&device_uid, "fan1", 50);
+            let (applied, ()) = futures_util::join!(fixed_speed, switch_off_and_write);
+
+            let err = CCError::external(applied.unwrap_err());
+            assert!(err.is::<VoidedWrite>());
+            assert_eq!(err.to_string(), VoidedWrite.to_string());
+            assert!(thinkpad.writes().is_empty());
+        });
+    }
+
+    /// `Ok` would have a Mode save the speed of a fan that is Unmanaged.
+    #[test]
+    #[serial]
+    fn a_void_write_is_never_answered_as_applied() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("Y\n", Reload::TakesSavedOption);
+            let task = thinkpad.writer_task();
+            let last_read = ChannelStatus {
+                name: "fan1".to_string(),
+                duty: Some(50.0),
+                ..Default::default()
+            };
+            task.preloaded_statuses
+                .borrow_mut()
+                .insert(1, (vec![last_read], vec![]));
+            let take_queued = || task.mailbox.pending.borrow_mut()[0].take().unwrap();
+            let matching_duty = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+            let queued_matching = take_queued();
+            let refreshed = enqueue_pending_write(&task.mailbox, 0, 60).unwrap();
+            let queued_refreshed = take_queued();
+            let superseded = enqueue_pending_write(&task.mailbox, 0, 70).unwrap();
+
+            thinkpad.switch(false, |_, _| Ok(())).await.unwrap();
+            task.mailbox.force_next_write.borrow_mut().clear();
+            run_one_pending_write(&task, 0, queued_matching).await;
+            let _latest = enqueue_pending_write(&task.mailbox, 0, 80).unwrap();
+            take_fresher_pending(&task, 0, queued_refreshed);
+
+            for reply in [matching_duty, refreshed, superseded] {
+                assert!(reply.await.unwrap().unwrap_err().is::<VoidedWrite>());
+            }
+        });
+    }
+
+    /// The hand-back is written before the switch fails, and the Profile needs the fan again.
+    #[test]
+    #[serial]
+    fn a_write_queued_before_a_failed_switch_off_is_still_written() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("Y\n", Reload::Fails);
+            let task = thinkpad.writer_task();
+            let reply = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+            let pending = task.mailbox.pending.borrow_mut()[0].take().unwrap();
+
+            let switched = thinkpad.switch(false, |_, _| Ok(())).await;
+            let writing = run_one_pending_write(&task, 0, pending);
+            let accept = |_: &Path, _: &str| Ok(());
+            thinkpad.recorder.serve_driver(writing, accept).await;
+
+            assert!(switched.is_err());
+            assert!(reply.await.unwrap().is_ok());
+            assert_eq!(thinkpad.writes().last(), Some(&("pwm1", "128")));
+        });
+    }
+
+    /// Another tool may turn the option off as well.
+    #[test]
+    #[serial]
+    fn a_write_refused_with_fan_control_off_takes_no_fan() {
+        cc_fs::test_runtime(async {
+            for (param_value, is_taken) in [("N\n", false), ("Y\n", true)] {
+                let mac = mac("Y\n", false, Reload::Fails).await;
+                let thinkpad = thinkpad("Y\n", Reload::Fails);
+                for mut fixture in [mac, thinkpad] {
+                    std::fs::write(&fixture.param, param_value).unwrap();
+                    let task = fixture.writer_task();
+                    let driver = Rc::clone(&task.driver);
+                    let reply = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+                    let pending = task.mailbox.pending.borrow_mut()[0].take().unwrap();
+
+                    let writing = run_one_pending_write(&task, 0, pending);
+                    fixture.recorder.serve_driver(writing, refuse).await;
+
+                    assert!(reply.await.unwrap().is_err());
+                    assert_eq!(fan_is_taken(&driver, &driver.channels[0]), is_taken);
+                }
+            }
+        });
+    }
+
+    /// The duty last read may match the Profile's, which would skip the write that takes the fan
+    /// again.
+    #[test]
+    #[serial]
+    fn a_handed_back_fan_gets_its_next_write() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("Y\n", Reload::Fails);
+            let mailbox = Rc::new(WriterMailbox::new(1));
+            thinkpad.repo.writers.insert(1, Rc::clone(&mailbox));
+
+            let change = thinkpad.try_switch(false, |_, _| Ok(())).await.unwrap();
+
+            assert!(change.toggle.is_on);
+            assert!(consume_force_flag(&mailbox, "fan1"));
+        });
+    }
+
+    /// Another tool turned the option off, so turning it on again loads the driver anew.
+    #[test]
+    #[serial]
+    fn a_reload_does_not_skip_the_next_unchanged_duty() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("N\n", Reload::TakesSavedOption);
+            let task = thinkpad.writer_task();
+            let last_read = ChannelStatus {
+                name: "fan1".to_string(),
+                duty: Some(50.0),
+                ..Default::default()
+            };
+            task.preloaded_statuses
+                .borrow_mut()
+                .insert(1, (vec![last_read], vec![]));
+            assert!(current_duty_matches_target(&task, "fan1", 50));
+
+            thinkpad.switch(true, |_, _| Ok(())).await.unwrap();
+            assert_eq!(thinkpad.reload_count.get(), 1);
+            std::fs::write(task.driver.path.join("pwm1_enable"), "2").unwrap();
+            let reply = enqueue_pending_write(&task.mailbox, 0, 50).unwrap();
+            let pending = task.mailbox.pending.borrow_mut()[0].take().unwrap();
+            let writing = run_one_pending_write(&task, 0, pending);
+            thinkpad.recorder.serve_driver(writing, |_, _| Ok(())).await;
+
+            assert!(reply.await.unwrap().is_ok());
+            assert_eq!(thinkpad.writes(), [("pwm1_enable", "1"), ("pwm1", "128")]);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_failed_hand_back_leaves_fan_control_on() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("Y\n", Reload::TakesSavedOption);
+
+            let result = thinkpad
+                .switch(false, |_, _| Err(io::Error::other("EC timeout").into()))
+                .await;
+
+            let err = result.unwrap_err();
+            assert!(err.downcast_ref::<io::Error>().is_some());
+            assert!(CCError::from(err).to_string().contains("EC timeout"));
+            assert_eq!(thinkpad.conf(), SAVED_ON);
+            assert_eq!(thinkpad.param(), "Y");
+            assert_eq!(thinkpad.reload_count.get(), 0);
+            assert_eq!(thinkpad.is_on(), Some(true));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn an_option_that_cannot_be_read_still_hands_the_fan_back() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("Y\n", Reload::Fails);
+            std::fs::remove_file(&thinkpad.param).unwrap();
+            let device_uid = thinkpad.device_uid();
+            let change = thinkpad.repo.set_fan_control_toggle(&device_uid, false);
+
+            let result = thinkpad.recorder.serve_driver(change, |_, _| Ok(())).await;
+
+            assert!(result.unwrap().result.is_err(), "the reload failed");
+            assert_eq!(thinkpad.writes(), [("pwm1_enable", "2")]);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn turning_fan_control_on_writes_no_fan() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("N\n", Reload::TakesSavedOption);
+
+            let result = thinkpad.switch(true, |_, _| Ok(())).await;
+
+            assert!(result.is_ok(), "{result:?}");
+            assert!(thinkpad.writes().is_empty());
+            assert_eq!(thinkpad.conf(), SAVED_ON);
+            assert_eq!(thinkpad.reload_count.get(), 1);
+            assert_eq!(thinkpad.is_on(), Some(true));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_setting_that_already_holds_is_saved_and_reloads_nothing() {
+        cc_fs::test_runtime(async {
+            for (param_value, enable, saved) in [("Y\n", true, SAVED_ON), ("N\n", false, SAVED_OFF)]
+            {
+                let mut thinkpad = thinkpad(param_value, Reload::Fails);
+
+                let result = thinkpad.switch(enable, |_, _| Ok(())).await;
+
+                assert!(result.is_ok(), "{result:?}");
+                assert!(thinkpad.writes().is_empty());
+                assert_eq!(thinkpad.conf(), saved);
+                assert_eq!(thinkpad.reload_count.get(), 0);
+                assert_eq!(thinkpad.is_on(), Some(enable));
+            }
+        });
+    }
+
+    /// A reload that changes nothing stands for another `modprobe.d` file or the kernel command
+    /// line setting the option too. A failed switch-off is saved as on again, as the option is.
+    #[test]
+    #[serial]
+    fn a_change_that_does_not_take_effect_is_an_error() {
+        cc_fs::test_runtime(async {
+            for reload in [Reload::Fails, Reload::ChangesNothing] {
+                for (param_value, enable) in [("N\n", true), ("Y\n", false)] {
+                    let mut thinkpad = thinkpad(param_value, reload);
+
+                    let change = thinkpad.try_switch(enable, |_, _| Ok(())).await.unwrap();
+
+                    let message = change.result.unwrap_err().to_string();
+                    let is_pending = enable && reload == Reload::Fails;
+                    assert_eq!(message.contains("a reboot applies it"), is_pending);
+                    assert_eq!(thinkpad.conf(), SAVED_ON);
+                    assert_eq!(thinkpad.reload_count.get(), 1);
+                    let live = param_value == "Y\n";
+                    assert_eq!(change.toggle.is_on, live);
+                    assert_eq!(thinkpad.is_on(), Some(live));
+                }
+            }
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn an_option_that_cannot_be_saved_changes_nothing() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("Y\n", Reload::TakesSavedOption);
+            std::fs::write(thinkpad.conf.parent().unwrap(), "not a directory").unwrap();
+
+            let result = thinkpad.switch(false, |_, _| Ok(())).await;
+
+            assert!(result.is_err());
+            assert!(thinkpad.writes().is_empty());
+            assert_eq!(thinkpad.param(), "Y");
+            assert_eq!(thinkpad.reload_count.get(), 0);
+        });
+    }
+
+    /// The shutdown reset may already have handed the fans back.
+    #[test]
+    #[serial]
+    fn fan_control_stays_as_it_is_once_shutdown_starts() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("Y\n", Reload::TakesSavedOption);
+            thinkpad.repo.abort_pending().await;
+
+            let result = thinkpad.switch(false, |_, _| Ok(())).await;
+
+            assert!(result.is_err());
+            assert!(thinkpad.writes().is_empty());
+            assert!(thinkpad.conf.exists().not());
+        });
+    }
+
+    /// Saved speeds are applied again after a refused change, which may come after the reset.
+    #[test]
+    #[serial]
+    fn no_fan_is_taken_once_shutdown_starts() {
+        cc_fs::test_runtime(async {
+            let mut thinkpad = thinkpad("Y\n", Reload::TakesSavedOption);
+            let device_uid = thinkpad.device_uid();
+            thinkpad.repo.abort_pending().await;
+            let taking = thinkpad
+                .repo
+                .apply_setting_manual_control(&device_uid, "fan1");
+
+            let result = thinkpad.recorder.serve_driver(taking, |_, _| Ok(())).await;
+
+            assert!(result.is_ok(), "{result:?}");
+            assert!(thinkpad.writes().is_empty());
+            assert!(thinkpad.taken_channels().is_taken("fan1").not());
+        });
+    }
+
+    /// The fan's target is read-only when the option was off as an older driver loaded.
+    async fn mac(param_value: &str, is_target_locked: bool, reload: Reload) -> Fixture {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("hwmon2");
+        let param = macsmc_hwmon::fan_control_param(&dir);
+        write_files(
+            &dir,
+            &[
+                ("fan1_input", "3000"),
+                ("fan1_min", "1499"),
+                ("fan1_max", "5348"),
+                ("fan1_target", "3000"),
+            ],
+        );
+        write_files(param.parent().unwrap(), &[("fan_control", param_value)]);
+        if is_target_locked {
+            let read_only = std::fs::Permissions::from_mode(0o444);
+            std::fs::set_permissions(dir.join("fan1_target"), read_only).unwrap();
+        }
+        let files = DeviceIo::default();
+        let apple_driver = apple::detect(devices::DEVICE_NAME_MAC_SMC, &dir).unwrap();
+        let channels = apple_driver.init_fans(&dir, &files).await.unwrap();
+        let apple_fans = apple_driver.fans(&dir, &channels, &files).await;
+        let (io, recorder) = DeviceIo::recording_for_test();
+        let driver = HwmonDriverInfo {
+            name: devices::DEVICE_NAME_MAC_SMC.to_string(),
+            hwmon_name: devices::DEVICE_NAME_MAC_SMC.to_string(),
+            path: dir,
+            channels,
+            apple_fans: Some(apple_fans),
+            io,
+            ..Default::default()
+        };
+        let reload_count = Rc::new(Cell::new(0));
+        let mut repo = empty_repo();
+        repo.fan_control_option =
+            fake_option(tmp.path(), param.clone(), reload, Rc::clone(&reload_count));
+        insert_device(&mut repo, param_value, driver);
+        Fixture {
+            repo,
+            recorder,
+            conf: tmp.path().join("modprobe.d/macsmc_hwmon.conf"),
+            param,
+            reload_count,
+            _tmp: tmp,
+        }
+    }
+
+    async fn add_second_mac_fan(mac: &mut Fixture) {
+        let (_, driver) = mac.repo.devices.values_mut().next().unwrap();
+        let driver = Rc::get_mut(driver).unwrap();
+        write_files(
+            &driver.path,
+            &[
+                ("fan2_input", "3000"),
+                ("fan2_min", "1499"),
+                ("fan2_max", "5348"),
+                ("fan2_target", "3000"),
+            ],
+        );
+        let files = DeviceIo::default();
+        let apple_driver = apple::detect(devices::DEVICE_NAME_MAC_SMC, &driver.path).unwrap();
+        let mut channels = apple_driver.init_fans(&driver.path, &files).await.unwrap();
+        channels.sort_by_key(|channel| channel.number);
+        assert_eq!(channels.len(), 2);
+        driver.apple_fans = Some(apple_driver.fans(&driver.path, &channels, &files).await);
+        driver.channels = channels;
+    }
+
+    /// Answers a write as the Mac driver does with these fan limits: the option takes effect at
+    /// once, and a target other than `0` outside the limits is refused.
+    fn mac_answer(
+        param: PathBuf,
+        limits: std::ops::RangeInclusive<u32>,
+    ) -> impl FnMut(&Path, &str) -> Result<()> {
+        move |path, value| {
+            if path == param {
+                std::fs::write(path, if value == "1" { "Y\n" } else { "N\n" })?;
+                return Ok(());
+            }
+            let rpm = value.parse()?;
+            if rpm == 0 || limits.contains(&rpm) {
+                return Ok(());
+            }
+            Err(io::Error::from(io::ErrorKind::InvalidInput).into())
+        }
+    }
+
+    const MAC_SAVED_ON: &str = "options macsmc_hwmon fan_control=1\n";
+    const MAC_SAVED_OFF: &str = "options macsmc_hwmon fan_control=0\n";
+
+    #[test]
+    #[serial]
+    fn a_held_mac_fan_goes_back_before_fan_control_goes_off() {
+        cc_fs::test_runtime(async {
+            for is_taken in [true, false] {
+                let mut mac = mac("Y\n", false, Reload::Fails).await;
+                if is_taken {
+                    let (_, driver) = mac.repo.devices.values().next().unwrap();
+                    let apple_fans = driver.apple_fans.as_ref().unwrap();
+                    let io = DeviceIo::default();
+                    apple_fans.set_to_manual_control(1, &io).await.unwrap();
+                }
+                let answer = mac_answer(mac.param.clone(), 1499..=5348);
+
+                let result = mac.switch(false, answer).await;
+
+                assert!(result.is_ok(), "{result:?}");
+                assert_eq!(
+                    mac.writes(),
+                    [
+                        ("fan1_target", "1499"),
+                        ("fan1_target", "0"),
+                        ("fan_control", "0")
+                    ]
+                );
+                assert_eq!(mac.conf(), MAC_SAVED_OFF);
+                assert_eq!(mac.reload_count.get(), 0);
+                assert_eq!(mac.is_on(), Some(false));
+            }
+        });
+    }
+
+    /// The limits moved since the daemon read them, so the driver refuses the first target with
+    /// `EINVAL`.
+    #[test]
+    #[serial]
+    fn a_refused_minimum_does_not_keep_a_free_mac_fan_from_going_back() {
+        cc_fs::test_runtime(async {
+            let mut mac = mac("Y\n", false, Reload::Fails).await;
+            let answer = mac_answer(mac.param.clone(), 1503..=5344);
+
+            let result = mac.switch(false, answer).await;
+
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(
+                mac.writes(),
+                [
+                    ("fan1_target", "1499"),
+                    ("fan1_target", "1519"),
+                    ("fan1_target", "0"),
+                    ("fan_control", "0")
+                ]
+            );
+        });
+    }
+
+    /// The driver ignores a `0` for a fan it does not know to be manual, and still reports
+    /// success, so one accepted after a refused minimum proves nothing.
+    #[test]
+    #[serial]
+    fn a_failed_mac_hand_back_leaves_fan_control_on() {
+        cc_fs::test_runtime(async {
+            for refusal in [io::ErrorKind::InvalidInput, io::ErrorKind::TimedOut] {
+                let mut mac = mac("Y\n", false, Reload::Fails).await;
+
+                let result = mac
+                    .switch(false, |_, value| match value {
+                        "0" => Ok(()),
+                        _ => Err(io::Error::from(refusal).into()),
+                    })
+                    .await;
+
+                assert!(result.is_err());
+                assert!(mac.writes().iter().all(|(file, _)| *file == "fan1_target"));
+                assert_eq!(mac.conf(), MAC_SAVED_ON);
+                assert_eq!(mac.param(), "Y");
+                assert_eq!(mac.is_on(), Some(true));
+            }
+        });
+    }
+
+    /// The first fan is with the firmware by then, so the caller must learn that the option is
+    /// still on to apply its saved speed again.
+    #[test]
+    #[serial]
+    fn a_second_fan_that_refuses_reports_fan_control_as_on() {
+        cc_fs::test_runtime(async {
+            let mut mac = mac("Y\n", false, Reload::Fails).await;
+            add_second_mac_fan(&mut mac).await;
+
+            let change = mac
+                .try_switch(false, |path, _| {
+                    if path.ends_with("fan2_target") {
+                        return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+                    }
+                    Ok(())
+                })
+                .await
+                .unwrap();
+
+            assert!(change.result.is_err());
+            assert!(change.toggle.is_on);
+            let writes = mac.writes();
+            assert_eq!(writes[..2], [("fan1_target", "1499"), ("fan1_target", "0")]);
+            assert!(writes[2..].iter().all(|(file, _)| *file == "fan2_target"));
+            assert_eq!(mac.conf(), MAC_SAVED_ON);
+            assert_eq!(mac.param(), "Y");
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn only_a_locked_mac_fan_reloads_the_driver_on_enable() {
+        cc_fs::test_runtime(async {
+            for (is_target_locked, reload_count) in [(true, 1), (false, 0)] {
+                let mut mac = mac("N\n", is_target_locked, Reload::TakesSavedOption).await;
+                let answer = mac_answer(mac.param.clone(), 1499..=5348);
+
+                let result = mac.switch(true, answer).await;
+
+                assert!(result.is_ok(), "{result:?}");
+                assert_eq!(mac.writes(), [("fan_control", "1")]);
+                assert_eq!(mac.conf(), MAC_SAVED_ON);
+                assert_eq!(mac.reload_count.get(), reload_count);
+                assert_eq!(mac.is_on(), Some(true));
+            }
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_failed_mac_reload_is_an_error() {
+        cc_fs::test_runtime(async {
+            let mut mac = mac("N\n", true, Reload::Fails).await;
+            let answer = mac_answer(mac.param.clone(), 1499..=5348);
+
+            let result = mac.switch(true, answer).await;
+
+            let message = result.unwrap_err().to_string();
+            assert!(message.contains("a reboot applies it"), "{message}");
+            assert_eq!(mac.reload_count.get(), 1);
+            assert_eq!(mac.conf(), MAC_SAVED_ON);
+            assert_eq!(mac.is_on(), Some(true));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_mac_driver_without_the_option_is_left_alone() {
+        cc_fs::test_runtime(async {
+            let mut mac = mac("Y\n", false, Reload::TakesSavedOption).await;
+            std::fs::remove_file(&mac.param).unwrap();
+
+            let result = mac.switch(false, |_, _| Ok(())).await;
+
+            assert!(result.is_err());
+            assert!(mac.writes().is_empty());
+            assert!(mac.conf.exists().not());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn init_reports_the_mac_option_only_when_it_can_be_read() {
+        cc_fs::test_runtime(async {
+            for (param_value, reported) in [("Y\n", Some(true)), ("N\n", Some(false)), ("", None)] {
+                let mac = mac(param_value, false, Reload::Fails).await;
+                let (_, driver) = mac.repo.devices.values().next().unwrap();
+                let driver = HwmonDriverInfo {
+                    io: DeviceIo::default(),
+                    ..HwmonDriverInfo::clone(driver)
+                };
+                let mut repo = empty_repo();
+
+                repo.map_into_our_device_model(
+                    vec![driver],
+                    &HashMap::new(),
+                    Duration::from_mins(1),
+                    &IdentityReader::inline(),
+                )
+                .await
+                .unwrap();
+
+                let (device_lock, _) = repo.devices.values().next().unwrap();
+                let info = device_lock.borrow().info.clone();
+                let expected = reported.map(|is_on| crate::device::FanControlToggle {
+                    module: "macsmc_hwmon".to_string(),
+                    is_on,
+                    needs_daemon_restart: true,
+                });
+                assert_eq!(info.fan_control_toggle, expected, "{param_value:?}");
+                assert_eq!(info.thinkpad_fan_control, None);
+            }
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn an_unknown_device_is_not_found() {
+        cc_fs::test_runtime(async {
+            let repo = empty_repo();
+
+            let result = repo
+                .set_fan_control_toggle(&"unknown".to_string(), true)
+                .await;
+
+            let err = result.unwrap_err();
+            assert!(matches!(
+                err.downcast_ref::<CCError>(),
+                Some(CCError::NotFound { .. })
+            ));
         });
     }
 }

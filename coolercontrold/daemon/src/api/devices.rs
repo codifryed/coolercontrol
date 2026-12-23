@@ -23,6 +23,7 @@ use axum::extract::multipart::{Field, MultipartRejection};
 use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
 use axum::http::header;
 use indexmap::IndexMap;
+use log::warn;
 use mime::Mime;
 use schemars::JsonSchema;
 use serde::{de, Deserialize, Deserializer, Serialize};
@@ -304,14 +305,42 @@ pub async fn asetek_type_update(
         .map_err(handle_error)
 }
 
+pub async fn fan_control_toggle_modify(
+    Path(path): Path<DevicePath>,
+    State(AppState { device_handle, .. }): State<AppState>,
+    Json(toggle_request): Json<FanControlToggleRequest>,
+) -> Result<(), CCError> {
+    device_handle
+        .set_fan_control_toggle(path.device_uid, toggle_request.enable)
+        .await
+        .map_err(handle_error)
+}
+
+// DEPRECATED(added 5.3.0, remove 5.5.0): superseded by `fan_control_toggle_modify`.
 pub async fn thinkpad_fan_control_modify(
     State(AppState { device_handle, .. }): State<AppState>,
     Json(fan_control_request): Json<ThinkPadFanControlRequest>,
 ) -> Result<(), CCError> {
+    warn!(
+        "PUT /thinkpad-fan-control is deprecated and will be removed in 5.5.0. Use PUT \
+         /devices/{{device_uid}}/fan-control-toggle instead."
+    );
+    let devices = device_handle.devices_get().await.map_err(handle_error)?;
+    let device_uid = thinkpad_uid(devices)?;
     device_handle
-        .thinkpad_fan_control(fan_control_request.enable)
+        .set_fan_control_toggle(device_uid, fan_control_request.enable)
         .await
         .map_err(handle_error)
+}
+
+fn thinkpad_uid(devices: Vec<DeviceDto>) -> Result<UID, CCError> {
+    devices
+        .into_iter()
+        .find(|device| device.info.thinkpad_fan_control.is_some())
+        .map(|thinkpad| thinkpad.uid)
+        .ok_or_else(|| CCError::NotFound {
+            msg: "No device uses the thinkpad_acpi driver".to_string(),
+        })
 }
 
 pub async fn amd_gpu_overdrive_enable(
@@ -610,6 +639,11 @@ async fn read_image(field: Field<'_>) -> Result<(Mime, Vec<u8>), CCError> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FanControlToggleRequest {
+    enable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThinkPadFanControlRequest {
     enable: bool,
 }
@@ -672,12 +706,41 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repositories::hwmon::fan_control_toggle::FanControlToggleDriver;
     use axum::body::Body;
     use axum::extract::FromRequest;
     use axum::http::Request;
 
     const BOUNDARY: &str = "cc-test-boundary";
     const PNG_BYTES: &str = "fake-png-bytes";
+
+    fn device_with_fan_control_toggle(driver: FanControlToggleDriver) -> DeviceDto {
+        let mut info = DeviceInfo::default();
+        driver.set_info(&mut info, Some(true));
+        DeviceDto {
+            name: driver.module_name().to_string(),
+            system_name: driver.module_name().to_string(),
+            d_type: DeviceType::Hwmon,
+            type_index: 1,
+            uid: driver.module_name().to_string(),
+            lc_info: None,
+            info,
+        }
+    }
+
+    #[test]
+    fn only_a_thinkpad_is_found_for_the_deprecated_endpoint() {
+        let mac = || device_with_fan_control_toggle(FanControlToggleDriver::MacSmc);
+        let thinkpad = device_with_fan_control_toggle(FanControlToggleDriver::ThinkPad);
+
+        let found = thinkpad_uid(vec![mac(), thinkpad]);
+        let mac_only = thinkpad_uid(vec![mac()]);
+        let no_devices = thinkpad_uid(Vec::new());
+
+        assert_eq!(found.unwrap(), "thinkpad_acpi");
+        assert!(matches!(mac_only, Err(CCError::NotFound { .. })));
+        assert!(matches!(no_devices, Err(CCError::NotFound { .. })));
+    }
 
     fn text_part(name: &str, value: &str) -> String {
         format!(

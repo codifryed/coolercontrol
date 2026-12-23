@@ -16,11 +16,12 @@ use super::store::CalibrationStore;
 use super::ChannelRef;
 use crate::api::CCError;
 use crate::device::{Duty, UID};
-use crate::repositories::repository::Repository;
+use crate::repositories::repository::{Repository, VoidedWrite};
 use crate::rt;
 use anyhow::Result;
 use log::{debug, warn};
 use std::fmt;
+use std::ops::Not;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -418,9 +419,11 @@ pub async fn complete_kick(
             .write_device_duty(channel.device_uid, channel.channel_name, duty)
             .await
         {
-            warn!(
-                "Calibration sustain write of device duty {duty}% failed for {log_label} - {err}"
-            );
+            if err.is::<VoidedWrite>().not() {
+                warn!(
+                    "Calibration sustain write of device duty {duty}% failed for {log_label} - {err}"
+                );
+            }
         }
     }
 }
@@ -493,7 +496,11 @@ async fn write_walk_step(
         .write_device_duty(channel.device_uid, channel.channel_name, duty)
         .await
     {
-        warn!("Calibration walk-down write of device duty {duty}% failed for {log_label} - {err}");
+        if err.is::<VoidedWrite>().not() {
+            warn!(
+                "Calibration walk-down write of device duty {duty}% failed for {log_label} - {err}"
+            );
+        }
     }
 }
 

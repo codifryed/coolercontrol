@@ -73,6 +73,10 @@ include-name = "PUT /thinkpad-fan-control"
 enabled = false
 
 [[operations]]
+include-name = "PUT /devices/{device_uid}/fan-control-toggle"
+enabled = false
+
+[[operations]]
 include-name = "POST /amd-gpu-overdrive"
 enabled = false
 

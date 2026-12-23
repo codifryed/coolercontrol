@@ -903,14 +903,43 @@ pub struct WriteRecorder {
 impl WriteRecorder {
     /// Any other request is dropped unanswered, which its caller sees as a gone worker.
     pub async fn serve<F: Future>(&mut self, future: F) -> F::Output {
-        let rx = &mut self.rx;
         let writes = &mut self.writes;
+        Self::answer(&mut self.rx, future, |request| {
+            if let Request::Write { path, data, reply } = request {
+                writes.push((path, String::from_utf8_lossy(&data).into_owned()));
+                let _ = reply.send(Ok(()));
+            }
+        })
+        .await
+    }
+
+    /// Reads come from the files, and `accept` answers each write, which reaches no file.
+    pub async fn serve_driver<F: Future>(
+        &mut self,
+        future: F,
+        mut accept: impl FnMut(&Path, &str) -> Result<()>,
+    ) -> F::Output {
+        let writes = &mut self.writes;
+        let fds = cc_fs::SysfsFdCache::default();
+        Self::answer(&mut self.rx, future, |request| match request {
+            Request::Write { path, data, reply } => {
+                let text = String::from_utf8_lossy(&data).into_owned();
+                let _ = reply.send(accept(&path, &text));
+                writes.push((path, text));
+            }
+            other => serve_one(&fds, other),
+        })
+        .await
+    }
+
+    async fn answer<F: Future>(
+        rx: &mut mpsc::Receiver<Request>,
+        future: F,
+        mut serve_request: impl FnMut(Request),
+    ) -> F::Output {
         let serving = async move {
             while let Some(request) = rx.recv().await {
-                if let Request::Write { path, data, reply } = request {
-                    writes.push((path, String::from_utf8_lossy(&data).into_owned()));
-                    let _ = reply.send(Ok(()));
-                }
+                serve_request(request);
             }
             // The device holds the sender, and it outlives this call.
             std::future::pending::<std::convert::Infallible>().await

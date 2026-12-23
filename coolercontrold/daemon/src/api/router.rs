@@ -309,17 +309,20 @@ fn token_routes() -> ApiRouter<AppState> {
 #[allow(clippy::too_many_lines)]
 fn device_routes() -> ApiRouter<AppState> {
     ApiRouter::new()
+        // DEPRECATED(added 5.3.0, remove 5.5.0): superseded by `/devices/{device_uid}/fan-control-toggle`.
         .api_route(
             "/thinkpad-fan-control",
             put_with(devices::thinkpad_fan_control_modify, |o| {
                 o.id("setThinkPadFanControl")
                     .summary("ThinkPad Fan Control")
                     .description(
-                        "Enables/Disables Fan Control for ThinkPads, if acpi driver is present.",
+                        "Deprecated: use PUT /devices/{device_uid}/fan-control-toggle. Does the same for \
+                        the device of the `thinkpad_acpi` driver.",
                     )
                     .tag("device")
                     .security_requirement("CookieAuth")
                     .security_requirement("BearerAuth")
+                    .with(deprecated)
             })
             .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
         )
@@ -588,6 +591,26 @@ fn device_routes() -> ApiRouter<AppState> {
             .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
         )
         .api_route(
+            "/devices/{device_uid}/fan-control-toggle",
+            put_with(devices::fan_control_toggle_modify, |o| {
+                o.id("setDeviceFanControlToggle")
+                    .summary("Device Fan Control")
+                    .description(
+                        "Turns the device's `fan_control_toggle` on or off, now and for every \
+                        later boot. It is an option of the device's kernel module, and a device \
+                        without one answers 400. Turning it off first hands every fan back to the \
+                        firmware, and fails if one cannot be. The fans are then Unmanaged: their \
+                        saved settings are removed. A failure that leaves it on keeps those \
+                        settings and applies them again. When `needs_daemon_restart` is set, \
+                        restart the daemon after a success.",
+                    )
+                    .tag("device")
+                    .security_requirement("CookieAuth")
+                    .security_requirement("BearerAuth")
+            })
+            .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
+        )
+        .api_route(
             "/devices/{device_uid}/asetek690",
             patch_with(devices::asetek_type_update, |o| {
                 o.id("setAsetek690")
@@ -602,6 +625,11 @@ fn device_routes() -> ApiRouter<AppState> {
             })
             .layer(axum::middleware::from_fn(auth::auth_write_middleware)),
         )
+}
+
+fn deprecated(mut operation: TransformOperation) -> TransformOperation {
+    operation.inner_mut().deprecated = true;
+    operation
 }
 
 fn status_routes() -> ApiRouter<AppState> {

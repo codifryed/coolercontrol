@@ -21,7 +21,7 @@ use crate::config::Config;
 use crate::config_health::is_changed_on_disk;
 use crate::device::{
     ChannelAttribute, ChannelExtensionNames, ChannelInfo, ChannelName, DeviceType, DeviceUID, Duty,
-    MAX_CHANNEL_ATTRIBUTES, RPM, UID,
+    FanControlToggle, MAX_CHANNEL_ATTRIBUTES, RPM, UID,
 };
 use crate::engine::commanders::graph::GraphProfileCommander;
 use crate::engine::commanders::lcd::{LcdCommander, DEFAULT_LCD_SHUTDOWN_IMAGE};
@@ -32,13 +32,13 @@ use crate::events::notifier::{self, NotificationHandle, NotificationIcon};
 use crate::overrides::OverridesController;
 use crate::paths;
 use crate::repositories::custom_sensor_attributes::{attribute_forward, forward_attributes};
-use crate::repositories::repository::{DeviceLock, Repository};
+use crate::repositories::repository::{DeviceLock, FanControlToggleChange, Repository};
 use crate::rt;
 use crate::setting::{
     ChannelExtensions, FunctionUID, LcdModeKind, LcdModeName, LcdSettings, LightingSettings,
     Profile, ProfileType, ProfileUID, Setting, SettingKind, TempSource, DEFAULT_FUNCTION_UID,
 };
-use crate::{cc_fs, repositories, AllDevices, Repos};
+use crate::{cc_fs, AllDevices, Repos};
 use anyhow::{anyhow, Context, Result};
 use log::{debug, error, info, log, trace, warn, Level};
 use mime::Mime;
@@ -1194,18 +1194,44 @@ impl Engine {
         }
     }
 
+    /// Ends every scheduled write to the channel, and leaves the hardware as it is.
+    pub fn stop_driving(&self, device_uid: &UID, channel_name: &str) {
+        self.overlay_commander
+            .clear_channel_setting_all_commanders(device_uid, channel_name);
+        self.lcd_commander
+            .clear_channel_setting(device_uid, channel_name);
+        self.graph_commander
+            .forget_write_failures(device_uid, channel_name);
+        // The daemon no longer drives the channel: a kick in flight must not
+        // write its walk-down or sustain duty over the reset, and the next
+        // start from rest must kick again.
+        self.fan_state_map
+            .stop_driving(&ChannelRef::new(device_uid, channel_name));
+    }
+
+    /// For a fan that may have gone back to the firmware while a Profile kept running on it: the
+    /// next tick writes to it again. The driver behind a fan control toggle takes a fan with any
+    /// duty write, so nothing here can fail and end the schedule. Returns whether a Profile runs.
+    pub fn resume_profile(&self, device_uid: &UID, channel_name: &str) -> bool {
+        let channel = DeviceChannelProfileSetting::Graph {
+            device_uid: device_uid.clone(),
+            channel_name: channel_name.to_string(),
+        };
+        let is_scheduled = self
+            .overlay_commander
+            .rewrite_next_tick_all_commanders(&channel);
+        if is_scheduled {
+            // The firmware may have stopped the fan, so it needs a kick again.
+            self.fan_state_map
+                .stop_driving(&ChannelRef::new(device_uid, channel_name));
+        }
+        is_scheduled
+    }
+
     pub async fn set_reset(&self, device_uid: &UID, channel_name: &str) -> Result<()> {
         match self.get_device_repo(device_uid) {
             Ok((_device_lock, repo)) => {
-                self.overlay_commander
-                    .clear_channel_setting_all_commanders(device_uid, channel_name);
-                self.lcd_commander
-                    .clear_channel_setting(device_uid, channel_name);
-                // The daemon no longer drives the channel: a kick in flight must not
-                // write its walk-down or sustain duty over the reset, and the next
-                // start from rest must kick again.
-                self.fan_state_map
-                    .stop_driving(&ChannelRef::new(device_uid, channel_name));
+                self.stop_driving(device_uid, channel_name);
                 repo.apply_setting_reset(device_uid, channel_name)
                     .await
                     .map_err(CCError::external)
@@ -1251,26 +1277,26 @@ impl Engine {
         Ok(())
     }
 
-    pub async fn thinkpad_fan_control(&self, enable: &bool) -> Result<()> {
-        repositories::utils::thinkpad_fan_control(enable)
-            .await
-            .map(|()| {
-                let state = if *enable { "enabled" } else { "disabled" };
-                info!("Successfully {state} ThinkPad Fan Control");
-                Self::set_thinkpad_fan_control_info(&self.all_devices, *enable);
-            })
-            .inspect_err(|err| error!("Error attempting to set ThinkPad Fan Control: {err}"))
+    /// As last known. A device without one is refused.
+    pub fn fan_control_toggle(&self, device_uid: &UID) -> Result<FanControlToggle> {
+        let Some(device_lock) = self.all_devices.get(device_uid) else {
+            let msg = format!("Device: {device_uid}");
+            return Err(CCError::NotFound { msg }.into());
+        };
+        let toggle = device_lock.borrow().info.fan_control_toggle.clone();
+        toggle.ok_or_else(|| {
+            let msg = format!("Device {device_uid} has no fan control toggle");
+            CCError::UserError { msg }.into()
+        })
     }
 
-    /// Keeps the cached device info in sync with the applied `fan_control` option,
-    /// so clients see the new state without a daemon restart.
-    fn set_thinkpad_fan_control_info(all_devices: &AllDevices, enable: bool) {
-        for device in all_devices.values() {
-            let mut device = device.borrow_mut();
-            if device.info.thinkpad_fan_control.is_some() {
-                device.info.thinkpad_fan_control = Some(enable);
-            }
-        }
+    pub async fn set_fan_control_toggle(
+        &self,
+        device_uid: &UID,
+        enable: bool,
+    ) -> Result<FanControlToggleChange> {
+        let (_, repo) = self.get_device_repo(device_uid)?;
+        repo.set_fan_control_toggle(device_uid, enable).await
     }
 
     pub async fn profile_updated(&self, profile_uid: &ProfileUID) {
@@ -2432,52 +2458,38 @@ impl DiagnosisHost for Engine {
 mod tests {
     use super::*;
     use crate::device::{Device, DeviceInfo};
+    use crate::repositories::repository::{RepositoriesBuilder, StubRepo};
     use crate::setting::{LcdModeKind, LcdSettings, Setting, SettingKind};
-    use std::cell::RefCell;
-
-    fn device_with_thinkpad_info(name: &str, thinkpad_fan_control: Option<bool>) -> Device {
-        Device::new(
-            name.to_string(),
-            DeviceType::Hwmon,
-            0,
-            None,
-            DeviceInfo {
-                thinkpad_fan_control,
-                ..Default::default()
-            },
-            Some(name.to_string()),
-            1.0,
-        )
-    }
 
     #[test]
-    fn thinkpad_fan_control_info_updated() {
-        let thinkpad = device_with_thinkpad_info("thinkpad", Some(false));
-        let other = device_with_thinkpad_info("other", None);
-        let all_devices: AllDevices = Rc::new(HashMap::from([
-            (thinkpad.uid.clone(), Rc::new(RefCell::new(thinkpad))),
-            (other.uid.clone(), Rc::new(RefCell::new(other))),
-        ]));
+    fn a_channel_no_longer_driven_has_no_failing_writes() {
+        crate::rt::test_runtime(async {
+            let stub = StubRepo::new(DeviceType::Hwmon);
+            stub.failing_writes.set(true);
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            };
+            let info = DeviceInfo::default();
+            let device = Device::new("dev".into(), DeviceType::Hwmon, 1, None, info, None, 1.0);
+            let device_uid = device.uid.clone();
+            let device_lock = Rc::new(RefCell::new(device));
+            let engine = Engine::new(
+                Rc::new(HashMap::from([(device_uid.clone(), device_lock)])),
+                &Rc::new(repos.build()),
+                Rc::new(Config::init_default_config().unwrap()),
+                Rc::new(CalibrationStore::empty()),
+                Rc::new(FanStateMap::new()),
+                Rc::new(OverridesController::empty()),
+            );
+            let commander = &engine.graph_commander;
+            commander.set_device_speed(&device_uid, "fan1", 40).await;
+            assert!(commander.is_failing(&device_uid, "fan1"));
 
-        Engine::set_thinkpad_fan_control_info(&all_devices, true);
-        for device in all_devices.values() {
-            let device = device.borrow();
-            if device.name == "thinkpad" {
-                assert_eq!(device.info.thinkpad_fan_control, Some(true));
-            } else {
-                assert_eq!(device.info.thinkpad_fan_control, None);
-            }
-        }
+            engine.stop_driving(&device_uid, "fan1");
 
-        Engine::set_thinkpad_fan_control_info(&all_devices, false);
-        for device in all_devices.values() {
-            let device = device.borrow();
-            if device.name == "thinkpad" {
-                assert_eq!(device.info.thinkpad_fan_control, Some(false));
-            } else {
-                assert_eq!(device.info.thinkpad_fan_control, None);
-            }
-        }
+            assert!(commander.is_failing(&device_uid, "fan1").not());
+        });
     }
 
     fn lcd_settings_with_image(image_path: Option<String>) -> LcdSettings {

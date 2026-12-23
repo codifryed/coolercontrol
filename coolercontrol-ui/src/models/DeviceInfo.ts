@@ -22,6 +22,13 @@ export class DriverInfo {
     readonly locations: string[] = []
 }
 
+/** The option of a kernel module that has to be on before the device's fans can be controlled. */
+export interface FanControlToggle {
+    readonly module: string
+    is_on: boolean
+    readonly needs_daemon_restart: boolean
+}
+
 // The daemon may know kinds this client does not yet.
 export enum DeviceDetailKey {
     MANUFACTURER = 'MANUFACTURER',
@@ -91,7 +98,8 @@ export class DeviceInfo {
     readonly profile_max_length: number = 17 // one point per 5 degrees over 20-100
     readonly profile_min_length: number = 2
     readonly model?: string
-    readonly thinkpad_fan_control?: boolean
+    // Present when the device's driver keeps fan control behind an option of its own.
+    readonly fan_control_toggle?: FanControlToggle | null
     readonly amd_gpu_overdrive?: boolean
     // Present on a CPU device that can show a frequency per thread. True when they are on.
     readonly per_thread_freq?: boolean | null
@@ -111,7 +119,6 @@ export class DeviceInfo {
         profile_max_length: number = 17, // one point per 5 degrees over 20-100
         profile_min_length: number = 2,
         model?: string,
-        thinkpad_fan_control?: boolean,
         amd_gpu_overdrive?: boolean,
         driver_info: DriverInfo = new DriverInfo(),
     ) {
@@ -122,7 +129,6 @@ export class DeviceInfo {
         this.profile_max_length = profile_max_length
         this.profile_min_length = profile_min_length
         this.model = model
-        this.thinkpad_fan_control = thinkpad_fan_control
         this.amd_gpu_overdrive = amd_gpu_overdrive
         this.driver_info = driver_info
     }

@@ -886,6 +886,16 @@ pub enum DeviceType {
     ServicePlugin,
 }
 
+/// The option of a kernel module that has to be on before the device's fans can be controlled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FanControlToggle {
+    /// The kernel module that has the option, e.g. `thinkpad_acpi`.
+    pub module: String,
+    pub is_on: bool,
+    /// Whether a change takes full effect only once the daemon has restarted.
+    pub needs_daemon_restart: bool,
+}
+
 /// Needed Device info per device
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceInfo {
@@ -900,9 +910,15 @@ pub struct DeviceInfo {
     pub profile_min_length: u8,
     pub model: Option<String>,
 
-    /// When present, then this is a `ThinkPad` device. True or False indicates whether Fan control
-    /// is enabled for the kernel module and changing values is possible
+    /// Deprecated: use `fan_control_toggle`. When present, then this is a `ThinkPad` device. True
+    /// or False indicates whether Fan control is enabled for the kernel module and changing values
+    /// is possible
+    // DEPRECATED(added 5.3.0, remove 5.5.0): superseded by `fan_control_toggle`.
+    #[schemars(extend("deprecated" = true))]
     pub thinkpad_fan_control: Option<bool>,
+
+    /// When present, then the device's driver keeps fan control behind an option of its own.
+    pub fan_control_toggle: Option<FanControlToggle>,
 
     /// When present, then this is an AMD RDNA3/4 GPU with PMFW fan curve support.
     /// True indicates overdrive is enabled and fan control is available.
@@ -1012,6 +1028,7 @@ impl Default for DeviceInfo {
             profile_min_length: 2,
             model: None,
             thinkpad_fan_control: None,
+            fan_control_toggle: None,
             amd_gpu_overdrive: None,
             per_thread_freq: None,
             driver_info: DriverInfo::default(),

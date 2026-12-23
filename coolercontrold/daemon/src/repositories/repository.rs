@@ -6,10 +6,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::device::health::{FailsafeRef, UnreachableRef};
-use crate::device::{ChannelAttribute, DeviceType, Duty, TimeStats, UID};
+use crate::device::{ChannelAttribute, DeviceType, Duty, FanControlToggle, TimeStats, UID};
 use crate::setting::{LcdSettings, LightingSettings, TempSource};
 use crate::Device;
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use thiserror::Error;
 
@@ -26,6 +26,20 @@ pub fn zero_device_status_histories(devices: &DeviceList, poll_rate: f64) {
             .zero_status_history(timestamp, poll_rate);
     }
 }
+
+/// How an attempt to switch fan control ended. A failed one may already have handed fans back, so
+/// the live state is known either way.
+#[derive(Debug)]
+pub struct FanControlToggleChange {
+    pub toggle: FanControlToggle,
+    pub result: Result<()>,
+}
+
+/// Never reached the device. A Profile takes it quietly, as the user asked for the switch-off, but
+/// no caller may save the speed as applied.
+#[derive(Debug, Error)]
+#[error("Fan control was turned off before the speed was applied")]
+pub struct VoidedWrite;
 
 #[async_trait(?Send)]
 pub trait Repository {
@@ -100,6 +114,18 @@ pub trait Repository {
 
     /// Needed after waking from sleep.
     async fn reinitialize_devices(&self);
+
+    /// Turns the device's `fan_control_toggle` on or off. An `Err` means that no fan was touched.
+    async fn set_fan_control_toggle(
+        &self,
+        _device_uid: &UID,
+        _enable: bool,
+    ) -> Result<FanControlToggleChange> {
+        Err(anyhow!(
+            "{:?} devices have no fan control toggle",
+            self.device_type()
+        ))
+    }
 
     /// Zero histories through this method, not `Device::zero_status_history`, so a repository
     /// that derives state from history age can reset it alongside.
@@ -206,12 +232,17 @@ pub struct StubRepo {
     pub meeting: Option<Rc<tokio::sync::Barrier>>,
     pub finished: Rc<std::cell::Cell<u8>>,
     pub failing_writes: Rc<std::cell::Cell<bool>>,
+    pub voiding_writes: Rc<std::cell::Cell<bool>>,
     pub write_meeting: Option<Rc<tokio::sync::Barrier>>,
     pub written: Rc<std::cell::Cell<u8>>,
     pub on_prepare: Option<Rc<dyn Fn()>>,
     pub prepared: Rc<std::cell::Cell<u8>>,
     pub zeroed: Rc<std::cell::Cell<u8>>,
     pub restored: Rc<std::cell::Cell<u8>>,
+    /// The state before a change. Without one, every change is refused.
+    pub fan_control_toggle: Option<FanControlToggle>,
+    /// The option stays as it is, and the change reports a failure.
+    pub is_fan_control_toggle_stuck: bool,
 }
 
 #[cfg(test)]
@@ -222,12 +253,15 @@ impl StubRepo {
             meeting: None,
             finished: Rc::default(),
             failing_writes: Rc::default(),
+            voiding_writes: Rc::default(),
             write_meeting: None,
             written: Rc::default(),
             on_prepare: None,
             prepared: Rc::default(),
             zeroed: Rc::default(),
             restored: Rc::default(),
+            fan_control_toggle: None,
+            is_fan_control_toggle_stuck: false,
         }
     }
 }
@@ -273,6 +307,26 @@ impl Repository for StubRepo {
         self.restored.set(self.restored.get() + 1);
     }
 
+    async fn set_fan_control_toggle(
+        &self,
+        _: &UID,
+        enable: bool,
+    ) -> Result<FanControlToggleChange> {
+        let mut toggle = self
+            .fan_control_toggle
+            .clone()
+            .ok_or_else(|| anyhow!("simulated failure"))?;
+        if self.is_fan_control_toggle_stuck {
+            let result = Err(anyhow!("simulated failure"));
+            return Ok(FanControlToggleChange { toggle, result });
+        }
+        toggle.is_on = enable;
+        Ok(FanControlToggleChange {
+            toggle,
+            result: Ok(()),
+        })
+    }
+
     async fn zero_status_histories(&self, _poll_rate: f64) {
         self.zeroed.set(self.zeroed.get() + 1);
     }
@@ -282,6 +336,9 @@ impl Repository for StubRepo {
     }
 
     async fn apply_setting_manual_control(&self, _: &UID, _: &str) -> Result<()> {
+        if self.failing_writes.get() {
+            return Err(anyhow!("simulated failure"));
+        }
         Ok(())
     }
 
@@ -291,6 +348,9 @@ impl Repository for StubRepo {
         }
         if self.failing_writes.get() {
             return Err(anyhow::anyhow!("simulated failure"));
+        }
+        if self.voiding_writes.get() {
+            return Err(VoidedWrite.into());
         }
         self.written.set(self.written.get() + 1);
         Ok(())

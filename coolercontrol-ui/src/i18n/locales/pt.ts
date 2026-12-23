@@ -68,7 +68,7 @@ export default {
             alertNotFound: 'Alerta não encontrado para Atualizar',
             settingsUpdated: 'Configurações atualizadas com sucesso e aplicadas ao dispositivo',
             settingsError: 'Ocorreu um erro ao tentar aplicar estas configurações',
-            thinkPadFanControlApplied: 'Controle de Ventilador do ThinkPad aplicado com sucesso',
+            fanControlApplied: 'Controle do Ventilador aplicado com sucesso',
         },
     },
     layout: {
@@ -1646,12 +1646,22 @@ export default {
             overdriveDisable: 'Desativar',
             overdriveDisableHeader: 'Desativar o GPU Overdrive?',
             overdriveRemovedSummary: 'Overdrive removido',
-            thinkPadFanControl: 'Controle do Ventilador',
+            fanControl: 'Controle do Ventilador',
+            fanControlDesc:
+                'Permite que o CoolerControl controle os ventiladores deste dispositivo.\nO driver do kernel mantém o controle do ventilador desabilitado por padrão por razões de segurança.\nAo desativar, os ventiladores passam para "Não gerenciado".',
             thinkPadFanControlDesc:
-                'Habilita o Controle do Ventilador ACPI do ThinkPad.\nO controle do ventilador está desabilitado por padrão por razões de segurança.\nProceda por sua conta e risco.',
+                'Habilita o Controle do Ventilador ACPI do ThinkPad.\nO controle do ventilador está desabilitado por padrão por razões de segurança.\nAo desativar, os ventiladores passam para "Não gerenciado".\nProceda por sua conta e risco.',
             thinkPadFullSpeed: 'Velocidade Máxima',
             thinkPadFullSpeedDesc:
                 'Habilita o modo de velocidade máxima para os ventiladores ThinkPad.\nPermite que os ventiladores girem no máximo absoluto a 100%,\nmas opera os ventiladores fora da especificação com maior desgaste.',
+            macSmcFanControlDesc:
+                'Permite que o CoolerControl controle os ventiladores deste Mac.\nO driver do kernel mantém o controle do ventilador desabilitado por padrão por razões de segurança.\nAlterar esta opção reinicia o daemon e a interface do usuário.',
+            macSmcFanControlEnableHeader: 'Habilitar o Controle do Ventilador?',
+            macSmcFanControlEnableInfo:
+                'Isto habilita uma opção do driver que o kernel marca como insegura. O kernel fica marcado como “tainted” até que você desabilite a opção e reinicie o sistema.\nO firmware do Mac deixa de gerenciar um ventilador que tenha uma velocidade manual ou um Perfil. Uma configuração errada pode superaquecer o Mac.\nNo Apple Silicon, o kernel padrão pode não fornecer uma temperatura de CPU ou GPU que um Perfil possa usar.\nO daemon e a interface do usuário são reiniciados para aplicar a alteração. Deseja continuar?',
+            macSmcFanControlDisableHeader: 'Desabilitar o Controle do Ventilador?',
+            macSmcFanControlDisableInfo:
+                'O firmware do Mac volta a gerenciar todos os ventiladores, e o CoolerControl não pode mais controlá-los.\nOs ventiladores passam para "Não gerenciado".\nO daemon e a interface do usuário são reiniciados para aplicar a alteração. Deseja continuar?',
         },
     },
     auth: {

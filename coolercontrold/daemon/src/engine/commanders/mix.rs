@@ -188,6 +188,20 @@ impl MixProfileCommander {
             .clear_channel_setting(device_uid, channel_name);
     }
 
+    /// See `GraphProfileCommander::rewrite_next_tick`.
+    pub fn rewrite_next_tick(&self, channel: &DeviceChannelProfileSetting) -> bool {
+        let mut is_scheduled = self.graph_commander.rewrite_next_tick(channel);
+        for (mix_profile, device_channels) in self.scheduled_settings.borrow().iter() {
+            if device_channels.contains(channel) {
+                self.output_dedup
+                    .borrow_mut()
+                    .insert(mix_profile.profile_uid.clone(), OutputDedupState::new());
+                is_scheduled = true;
+            }
+        }
+        is_scheduled
+    }
+
     /// This should be called very early, right after the `GraphProfileCommander` processes,
     /// and only once per update cycle.
     ///

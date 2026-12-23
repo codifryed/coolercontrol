@@ -103,33 +103,56 @@ impl ModeController {
         info!("Applying all saved device settings");
         // Only present devices, so settings are not applied to devices that are no longer there.
         for uid in self.all_devices.keys() {
-            match self.config.get_device_settings(uid) {
-                Ok(settings) => {
-                    trace!("Settings for device: {uid} loaded from config file: {settings:?}");
-                    let successful = Rc::clone(&all_successful);
-                    scope.spawn(async move {
-                        for setting in &settings {
-                            if channel_is_available(&self.all_devices, uid, &setting.channel_name)
-                                .not()
-                            {
-                                info!(
-                                    "Skipping the saved setting for a channel the device no \
-                                    longer offers: {}",
-                                    self.engine.log_device_channel(uid, &setting.channel_name)
-                                );
-                                continue;
-                            }
-                            if let Err(err) = self.engine.set_config_setting(uid, setting).await {
-                                error!("Error setting device setting: {err}");
-                                successful.set(false);
-                            }
-                        }
-                    });
+            let successful = Rc::clone(&all_successful);
+            scope.spawn(async move {
+                if self.apply_saved_device_settings(uid).await.not() {
+                    successful.set(false);
                 }
-                Err(err) => {
-                    error!("Error trying to read device settings from config file: {err}");
-                    all_successful.set(false);
-                }
+            });
+        }
+        all_successful
+    }
+
+    /// For fans that went back to the firmware while the daemon kept running. Not bound to
+    /// `apply_on_boot`, since this follows a user's request and not a start.
+    pub async fn reapply_saved_settings(&self, device_uid: &DeviceUID, settings: &[Setting]) {
+        if self.config.health().safe_mode() {
+            info!("Safe mode: saved device settings are not applied.");
+            return;
+        }
+        if self.apply_settings(device_uid, settings).await.not() {
+            self.clear_active_modes().await;
+        }
+    }
+
+    /// Logs each failure, and returns whether there was none.
+    async fn apply_saved_device_settings(&self, device_uid: &DeviceUID) -> bool {
+        let settings = match self.config.get_device_settings(device_uid) {
+            Ok(settings) => settings,
+            Err(err) => {
+                error!("Error trying to read device settings from config file: {err}");
+                return false;
+            }
+        };
+        trace!("Settings for device: {device_uid} loaded from config file: {settings:?}");
+        self.apply_settings(device_uid, &settings).await
+    }
+
+    /// Logs each failure, and returns whether there was none.
+    async fn apply_settings(&self, device_uid: &DeviceUID, settings: &[Setting]) -> bool {
+        let mut all_successful = true;
+        for setting in settings {
+            if channel_is_available(&self.all_devices, device_uid, &setting.channel_name).not() {
+                info!(
+                    "Skipping the saved setting for a channel the device no longer offers: {}",
+                    self.engine
+                        .log_device_channel(device_uid, &setting.channel_name)
+                );
+                continue;
+            }
+            if let Err(err) = self.engine.set_config_setting(device_uid, setting).await {
+                error!("Error setting device setting: {err}");
+                all_successful = false;
             }
         }
         all_successful
@@ -758,7 +781,7 @@ mod tests {
     use crate::calibration::{CalibrationStore, FanStateMap};
     use crate::device::{ChannelInfo, ChannelKind, Device, DeviceInfo, DeviceType, SpeedOptions};
     use crate::overrides::OverridesController;
-    use crate::repositories::repository::Repositories;
+    use crate::repositories::repository::{Repositories, RepositoriesBuilder, StubRepo};
     use crate::setting::{LcdModeKind, LcdSettings, Setting, TempSource};
     use serial_test::serial;
     use tokio_util::sync::CancellationToken;
@@ -793,9 +816,17 @@ mod tests {
     /// A controller with no repositories: every setting that is actually applied fails, which
     /// is what makes a skipped setting distinguishable from an applied one.
     fn mode_controller(all_devices: &AllDevices, config: &Rc<Config>) -> ModeController {
+        mode_controller_over(Repositories::default(), all_devices, config)
+    }
+
+    fn mode_controller_over(
+        repos: Repositories,
+        all_devices: &AllDevices,
+        config: &Rc<Config>,
+    ) -> ModeController {
         let engine = Rc::new(Engine::new(
             Rc::clone(all_devices),
-            &Rc::new(Repositories::default()),
+            &Rc::new(repos),
             Rc::clone(config),
             Rc::new(CalibrationStore::empty()),
             Rc::new(FanStateMap::new()),
@@ -905,6 +936,42 @@ mod tests {
         let contents = cc_fs::test_runtime(read_or_init_mode_config(&path)).unwrap();
         assert!(validate(&contents).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn a_mode_saves_no_fixed_speed_whose_write_is_void() {
+        cc_fs::test_runtime(async {
+            for is_void in [true, false] {
+                let (all_devices, device_uid) = devices_offering("fan1");
+                let config = Rc::new(Config::init_default_config().unwrap());
+                let stub = StubRepo::new(DeviceType::Hwmon);
+                stub.voiding_writes.set(is_void);
+                let repos = RepositoriesBuilder {
+                    hwmon: Some(Rc::new(stub)),
+                    ..Default::default()
+                };
+                let controller = mode_controller_over(repos.build(), &all_devices, &config);
+                let setting = fixed_speed("fan1");
+                let applied = controller.engine.set_config_setting(&device_uid, &setting);
+                assert_eq!(applied.await.is_err(), is_void);
+
+                let mode_settings = HashMap::from([("fan1".to_string(), setting)]);
+                moro_local::async_scope!(|scope| -> Result<()> {
+                    controller.apply_mode_channel_settings(
+                        &device_uid,
+                        &HashMap::new(),
+                        &mode_settings,
+                        scope,
+                    );
+                    Ok(())
+                })
+                .await
+                .unwrap();
+
+                let saved = config.get_device_settings(&device_uid).unwrap();
+                assert_eq!(saved.is_empty(), is_void);
+            }
+        });
     }
 
     #[test]
@@ -1182,8 +1249,9 @@ mod tests {
     }
 
     #[test]
+    #[serial(modes_file)]
     /// The saved setting would fail to apply without a repository, so success means nothing was
-    /// applied.
+    /// applied. A failure would also end the active Mode.
     fn safe_mode_applies_no_saved_settings() {
         use crate::config_health::{ConfigHealth, FileClass, FileProblem};
         cc_fs::test_runtime(async {
@@ -1202,8 +1270,17 @@ mod tests {
             let all_successful =
                 moro_local::async_scope!(|scope| controller.apply_all_saved_device_settings(scope))
                     .await;
+            controller.update_active_modes("active-mode".to_string());
+            controller
+                .reapply_saved_settings(&device_uid, &[fixed_speed("fan1")])
+                .await;
 
             assert!(all_successful.get());
+            let active_modes = controller.get_active_modes();
+            assert_eq!(
+                active_modes.current_mode_uid.as_deref(),
+                Some("active-mode")
+            );
         });
     }
 

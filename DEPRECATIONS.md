@@ -21,12 +21,13 @@ the removal checklist.
 
 ## Deprecated inputs
 
-Older flags, environment variables and config keys a newer form supersedes, still accepted until
-their Remove version. Each site the compiler cannot flag on removal is marked with a
-`// DEPRECATED(added X.Y.0, remove A.B.0): why.` comment pointing here. A user-facing notice names
-the Remove version wherever the daemon can give one.
+Older flags, environment variables, config keys, API endpoints and response fields a newer form
+supersedes, still supported until their Remove version. Each site the compiler cannot flag on
+removal is marked with a `// DEPRECATED(added X.Y.0, remove A.B.0): why.` comment pointing here. A
+user-facing notice names the Remove version wherever the daemon can give one.
 
-| What                                                                                                      | Where                                                                  | Added | Remove |
-| --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ----- | ------ |
-| `--backup` / `-b` flag: superseded by the `backup` subcommand; warns when used                            | `daemon/src/main.rs`                                                   | 5.0.0 | 5.4.0  |
-| `COOLERCONTROL_LOG` env var: superseded by `CC_LOG`, honored only when `CC_LOG` is unset; warns when used | `daemon/src/main.rs`, `daemon/src/logger.rs`, `daemon/src/env_vars.rs` | 2.2.2 | 5.4.0  |
+| What                                                                                                                                                                                              | Where                                                                               | Added | Remove |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----- | ------ |
+| `--backup` / `-b` flag: superseded by the `backup` subcommand; warns when used                                                                                                                    | `daemon/src/main.rs`                                                                | 5.0.0 | 5.4.0  |
+| `COOLERCONTROL_LOG` env var: superseded by `CC_LOG`, honored only when `CC_LOG` is unset; warns when used                                                                                         | `daemon/src/main.rs`, `daemon/src/logger.rs`, `daemon/src/env_vars.rs`              | 2.2.2 | 5.4.0  |
+| `PUT /thinkpad-fan-control` endpoint and `thinkpad_fan_control` device field: superseded by `PUT /devices/{device_uid}/fan-control-toggle` and `fan_control_toggle`; the endpoint warns when used | `daemon/src/api/router.rs`, `daemon/src/api/devices.rs`, `daemon/src/device/mod.rs` | 5.3.0 | 5.5.0  |

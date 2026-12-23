@@ -10,12 +10,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::ops::Not;
-use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::cc_fs;
 use anyhow::{anyhow, Result};
 // The daemon and the detection crate spawn the same shell for the same reason, so the
 // path and its rationale live in one place.
@@ -26,10 +24,6 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
-const THINKPAD_ACPI_CONF_PATH: &str = "/etc/modprobe.d";
-const THINKPAD_ACPI_CONF_FILE: &str = "thinkpad_acpi.conf";
-const RELOAD_THINKPAD_ACPI_MODULE_COMMAND: &str =
-    "modprobe -r thinkpad_acpi && modprobe thinkpad_acpi";
 const MAX_OUTPUT_LENGTH_BYTES: usize = 2_000;
 /// One byte past the limit, which is enough to see that the output was cut.
 const OUTPUT_CAPTURE_BYTES: usize = MAX_OUTPUT_LENGTH_BYTES + 1;
@@ -336,33 +330,11 @@ async fn run_direct_command(
     Ok((exit_code, output.stdout, output.stderr))
 }
 
-/// Reloads the module so the option takes effect at once.
-pub async fn thinkpad_fan_control(enable: &bool) -> Result<()> {
-    let fan_control_option = u8::from(*enable);
-    let thinkpad_acpi_conf_file_path =
-        PathBuf::from(THINKPAD_ACPI_CONF_PATH).join(THINKPAD_ACPI_CONF_FILE);
-    let content = format!("options thinkpad_acpi fan_control={fan_control_option} ");
-    cc_fs::create_dir_all(THINKPAD_ACPI_CONF_PATH).await?;
-    cc_fs::write_string(thinkpad_acpi_conf_file_path, content).await?;
-    let command_result =
-        ShellCommand::new(RELOAD_THINKPAD_ACPI_MODULE_COMMAND, Duration::from_secs(1))
-            .run()
-            .await;
-    match command_result {
-        ShellCommandResult::Error(stderr) => Err(anyhow!(
-            "Error trying to reload the thinkpad_acpi kernel module: {stderr}"
-        )),
-        ShellCommandResult::Success { stdout, stderr } => {
-            debug!("ThinkPad ACPI Modprobe output: {stdout} - {stderr}");
-            if stderr.is_empty() {
-                Ok(())
-            } else {
-                Err(anyhow!(
-                    "Error output received when trying to reload the thinkpad_acpi kernel module: {stderr}"
-                ))
-            }
-        }
-    }
+/// The API answers with the outermost message alone, so that names the cause too. The error stays
+/// as the source, for the code that inspects it.
+pub fn with_cause(err: anyhow::Error, message: &str) -> anyhow::Error {
+    let message = format!("{message}: {err}");
+    err.context(message)
 }
 
 fn limit_output_length(output: &mut String) {
@@ -532,6 +504,7 @@ mod tests {
 mod command_tests {
     use super::*;
     use std::ops::Not;
+    use std::path::PathBuf;
     use std::time::Instant;
 
     const TRUNCATED_OUTPUT_BYTES_MAX: usize = MAX_OUTPUT_LENGTH_BYTES + "... (truncated)".len();

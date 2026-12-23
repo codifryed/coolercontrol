@@ -13,6 +13,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { type Color, DeviceType, getDeviceTypeDisplayName, type UID } from '@/models/Device.ts'
 import { getDeviceDetailLabel, getDriverTypeDisplayName } from '@/models/DeviceInfo.ts'
+import { fanControlToggleDescription, THINKPAD_MODULE } from '@/models/fanControlToggleTexts.ts'
 import {
     overdriveButtonAction,
     overdriveCanDisable,
@@ -171,7 +172,7 @@ watch(
     },
     { immediate: true },
 )
-const isThinkPad = computed(() => device.value?.info?.thinkpad_fan_control != null)
+const fanControlToggle = computed(() => settingsStore.fanControlToggles.get(props.deviceUID))
 const hasPerThreadFreq = computed(() => device.value?.info?.per_thread_freq != null)
 
 const deviceExtensions = computed(() => ccSetting.value?.extensions)
@@ -237,9 +238,9 @@ const onEnableOverdrive = () =>
     )
 const onDisableOverdrive = () => runOverdrive(deviceActions.disableAmdOverdrive)
 
-const thinkPadFanControl = computed({
-    get: () => settingsStore.thinkPadFanControlEnabled,
-    set: (value: boolean) => deviceActions.applyThinkPadFanControl(value),
+const fanControlOn = computed({
+    get: () => fanControlToggle.value?.is_on ?? false,
+    set: (value: boolean) => deviceActions.setFanControlToggle(props.deviceUID, value),
 })
 const thinkPadFullSpeed = computed({
     // persisted automatically through the global CC settings watcher
@@ -468,22 +469,20 @@ const enableDevice = openManageSensors
                             </span>
                         </div>
                     </template>
-                    <template v-if="isThinkPad">
+                    <template v-if="fanControlToggle != null">
                         <UiSeparator v-if="isLiquidctl || isAmdGpuWithOverdrive" />
                         <div class="flex items-center justify-between gap-8 px-4 py-3">
                             <span class="flex items-center gap-2 text-base text-text-color">
                                 <HelpIcon
-                                    :text="
-                                        t(
-                                            'components.deviceExtensionSettings.thinkPadFanControlDesc',
-                                        )
-                                    "
+                                    :text="t(fanControlToggleDescription(fanControlToggle.module))"
                                     :size="1.125"
                                 />
-                                {{ t('components.deviceExtensionSettings.thinkPadFanControl') }}
+                                {{ t('components.deviceExtensionSettings.fanControl') }}
                             </span>
-                            <UiSwitch v-model="thinkPadFanControl" />
+                            <UiSwitch v-model="fanControlOn" />
                         </div>
+                    </template>
+                    <template v-if="fanControlToggle?.module === THINKPAD_MODULE">
                         <UiSeparator />
                         <div class="flex items-center justify-between gap-8 px-4 py-3">
                             <span class="flex items-center gap-2 text-base text-text-color">
@@ -501,7 +500,9 @@ const enableDevice = openManageSensors
                         </div>
                     </template>
                     <template v-if="hasPerThreadFreq">
-                        <UiSeparator v-if="isLiquidctl || isAmdGpuWithOverdrive || isThinkPad" />
+                        <UiSeparator
+                            v-if="isLiquidctl || isAmdGpuWithOverdrive || fanControlToggle != null"
+                        />
                         <div class="flex items-center justify-between gap-8 px-4 py-3">
                             <span class="flex items-center gap-2 text-base text-text-color">
                                 <HelpIcon
@@ -521,7 +522,10 @@ const enableDevice = openManageSensors
                     <UiSeparator
                         v-if="
                             hasCommandDelay &&
-                            (isLiquidctl || isAmdGpuWithOverdrive || isThinkPad || hasPerThreadFreq)
+                            (isLiquidctl ||
+                                isAmdGpuWithOverdrive ||
+                                fanControlToggle != null ||
+                                hasPerThreadFreq)
                         "
                     />
                     <div

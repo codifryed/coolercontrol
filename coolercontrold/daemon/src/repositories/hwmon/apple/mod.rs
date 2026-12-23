@@ -22,13 +22,14 @@ use crate::repositories::hwmon::fans;
 use crate::repositories::hwmon::hwmon_repo::{
     HwmonChannelCapabilities, HwmonChannelInfo, HwmonChannelType, HwmonDriverInfo,
 };
-use anyhow::{anyhow, Context, Result};
+use crate::repositories::utils::with_cause;
+use anyhow::{Context, Result};
 use log::log_enabled;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Not;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,23 +97,46 @@ impl AppleDriver {
     /// Every fan the driver exposes, including ones the user has disabled. An error is the
     /// caller's to log: the repository does, the hardware report does not.
     pub async fn init_fans(self, base_path: &Path, io: &DeviceIo) -> Result<Vec<HwmonChannelInfo>> {
+        let refuses_writes = self.refuses_writes(base_path, io).await;
         let mut fans = match self {
             Self::IntelLegacy => AppleSmcLegacy::init_fans(base_path, io).await,
             Self::IntelLinux73 => AppleSmc73::init_fans(base_path, io).await,
-            Self::Silicon => MacSmcHwmon::init_fans(base_path, io).await,
+            Self::Silicon => MacSmcHwmon::init_fans(base_path, refuses_writes, io).await,
         }?;
         for fan in &mut fans {
-            // A fan that can be driven has no read-only control file, so only the rest are asked.
+            // A fan that can be driven is not locked, so only the rest are asked.
             if fan.caps.is_fan_controllable() {
                 continue;
             }
-            let read_only_files = self.read_only_control_files(base_path, fan.number);
-            if read_only_files.is_empty().not() {
+            let is_locked = if refuses_writes {
+                self.has_control_file(base_path, fan.number)
+            } else {
+                self.read_only_control_files(base_path, fan.number)
+                    .is_empty()
+                    .not()
+            };
+            if is_locked {
                 fan.caps
                     .insert(HwmonChannelCapabilities::APPLE_SMC_READ_ONLY);
             }
         }
         Ok(fans)
+    }
+
+    /// Whether the driver turns down every write whatever the mode of its files.
+    async fn refuses_writes(self, base_path: &Path, io: &DeviceIo) -> bool {
+        match self {
+            Self::IntelLegacy | Self::IntelLinux73 => false,
+            Self::Silicon => macsmc_hwmon::fan_control_is_off(base_path, io).await,
+        }
+    }
+
+    /// The module option that turns fan control on, for a driver that has one.
+    pub fn fan_control_param(self, base_path: &Path) -> Option<PathBuf> {
+        match self {
+            Self::IntelLegacy | Self::IntelLinux73 => None,
+            Self::Silicon => Some(macsmc_hwmon::fan_control_param(base_path)),
+        }
     }
 
     /// The files the daemon writes to control one fan, as the text either side of its number.
@@ -122,6 +146,12 @@ impl AppleDriver {
             Self::IntelLinux73 => &[("fan", "_target"), ("pwm", "_enable")],
             Self::Silicon => &[("fan", "_target")],
         }
+    }
+
+    fn has_control_file(self, base_path: &Path, channel_number: u8) -> bool {
+        self.control_files().iter().any(|(prefix, suffix)| {
+            cc_fs::exists(base_path.join(format!("{prefix}{channel_number}{suffix}")))
+        })
     }
 
     /// Any one of them keeps the fan from being controlled.
@@ -258,6 +288,11 @@ impl AppleFans {
         self.taken_fans.borrow().contains(&channel_number)
     }
 
+    /// For a fan whose driver refused every write, so it was never taken.
+    pub fn forget_taken(&self, channel_number: u8) {
+        self.taken_fans.borrow_mut().remove(&channel_number);
+    }
+
     /// Marked before the write, since a write that fails part way has still changed the fan.
     fn mark_taken(&self, channel_number: u8) {
         self.taken_fans.borrow_mut().insert(channel_number);
@@ -280,7 +315,7 @@ pub fn diagnose_fan(device_name: &str, channel: &HwmonChannelInfo) -> Option<Cha
     }
     debug_assert!(
         (channel.caps.is_fan_controllable() && channel.caps.is_apple_smc_read_only()).not(),
-        "a fan with a read-only control file cannot be controllable"
+        "a fan its driver has locked cannot be controllable"
     );
     if channel.caps.is_apple_smc_read_only() {
         return Some(support::diagnose_read_only_driver_channel());
@@ -309,7 +344,10 @@ pub async fn read_rpm(path: &Path, io: &DeviceIo) -> Option<RPM> {
 pub async fn write_number(path: &Path, value: u32, io: &DeviceIo) -> Result<()> {
     io.write_value(path, value.to_string().into_bytes())
         .await
-        .map_err(|err| anyhow!("Unable to write {value} to {}: {err}", path.display()))
+        .map_err(|err| {
+            let message = format!("Unable to write {value} to {}", path.display());
+            with_cause(err, &message)
+        })
 }
 
 /// A fan is controllable when `files_allow_control` says so and its speed reads, since the duty
@@ -410,6 +448,13 @@ mod tests {
             cc_fs::write(dir.join(file), value.as_bytes().to_vec())
                 .await
                 .unwrap();
+        }
+    }
+
+    async fn seed_fan_control(dir: &Path, value: Option<&str>) {
+        if let Some(value) = value {
+            let param = AppleDriver::Silicon.fan_control_param(dir).unwrap();
+            seed(param.parent().unwrap(), &[("fan_control", value)]).await;
         }
     }
 
@@ -662,6 +707,65 @@ mod tests {
             for (driver, file, state) in missing {
                 assert_eq!(state, (false, false, vec![]), "{driver:?} without {file}");
             }
+        });
+    }
+
+    /// The module option as it reads, or absent, against the mode the target file has.
+    #[test]
+    #[serial]
+    fn a_silicon_fan_is_locked_by_the_option_or_the_file_mode() {
+        cc_fs::test_runtime(async {
+            let io = DeviceIo::default();
+            let cases = [
+                (Some("Y\n"), 0o644, true),
+                (Some("Y\n"), 0o444, false),
+                (Some("N\n"), 0o644, false),
+                (Some("N\n"), 0o444, false),
+                (None, 0o644, true),
+                (None, 0o444, false),
+            ];
+
+            let mut results = Vec::with_capacity(cases.len());
+            for (option, mode, controllable) in cases {
+                let tmp = tempfile::tempdir().unwrap();
+                let dir = tmp.path().to_path_buf();
+                let (files, _) = complete_fan(AppleDriver::Silicon);
+                seed(&dir, files).await;
+                seed_fan_control(&dir, option).await;
+                cc_fs::set_permissions(dir.join("fan1_target"), Permissions::from_mode(mode))
+                    .await
+                    .unwrap();
+                let (is_controllable, is_locked, read_only_files) =
+                    fan1_state(AppleDriver::Silicon, &dir, &io).await;
+                results.push((
+                    (option, mode),
+                    controllable,
+                    is_controllable,
+                    is_locked,
+                    read_only_files.is_empty(),
+                ));
+            }
+
+            for (case, expected, is_controllable, is_locked, is_file_writable) in results {
+                assert_eq!(is_controllable, expected, "{case:?}");
+                assert_eq!(is_locked, expected.not(), "{case:?}");
+                assert_eq!(is_file_writable, case.1 == 0o644, "{case:?}");
+            }
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn the_option_does_not_lock_a_fan_without_a_target_file() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().to_path_buf();
+            seed(&dir, &[("fan1_input", "1500")]).await;
+            seed_fan_control(&dir, Some("N\n")).await;
+
+            let state = fan1_state(AppleDriver::Silicon, &dir, &DeviceIo::default()).await;
+
+            assert_eq!(state, (false, false, vec![]));
         });
     }
 

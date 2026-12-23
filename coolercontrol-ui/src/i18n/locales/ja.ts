@@ -66,7 +66,7 @@ export default {
             alertNotFound: '更新するアラートが見つかりません',
             settingsUpdated: '設定が正常に更新され、デバイスに適用されました',
             settingsError: '設定の適用中にエラーが発生しました',
-            thinkPadFanControlApplied: 'ThinkPadファン制御が正常に適用されました',
+            fanControlApplied: 'ファン制御が正常に適用されました',
         },
     },
     layout: {
@@ -1632,12 +1632,22 @@ export default {
             overdriveDisable: '無効にする',
             overdriveDisableHeader: 'GPU オーバードライブを無効にしますか?',
             overdriveRemovedSummary: 'オーバードライブを削除しました',
-            thinkPadFanControl: 'ファン制御',
+            fanControl: 'ファン制御',
+            fanControlDesc:
+                'CoolerControlがこのデバイスのファンを制御できるようにします。\nカーネルドライバーは安全上の理由からファン制御をデフォルトで無効にしています。\nオフにすると、ファンは「未管理」に設定されます。',
             thinkPadFanControlDesc:
-                'ThinkPad ACPIファン制御を有効にします。\nファン制御は安全上の理由からデフォルトで無効になっています。\n自己責任で続行してください。',
+                'ThinkPad ACPIファン制御を有効にします。\nファン制御は安全上の理由からデフォルトで無効になっています。\nオフにすると、ファンは「未管理」に設定されます。\n自己責任で続行してください。',
             thinkPadFullSpeed: 'フルスピード',
             thinkPadFullSpeedDesc:
                 'ThinkPadファンのフルスピードモードを有効にします。\n100%時にファンを絶対最大回転数まで回すことができますが、\n仕様外の動作となり摩耗が増加します。',
+            macSmcFanControlDesc:
+                'CoolerControlがこのMacのファンを制御できるようにします。\nカーネルドライバーは安全上の理由からファン制御をデフォルトで無効にしています。\n変更するとデーモンとUIが再起動します。',
+            macSmcFanControlEnableHeader: 'ファン制御を有効にしますか？',
+            macSmcFanControlEnableInfo:
+                'カーネルが安全でないとみなすドライバーオプションを有効にします。オプションを無効にしてシステムを再起動するまで、カーネルは「tainted」と記録されます。\n手動速度またはプロファイルを設定したファンは、Macのファームウェアでは管理されなくなります。設定を誤るとMacが過熱するおそれがあります。\nApple Siliconでは、プロファイルに使えるCPUやGPUの温度を標準のカーネルが提供しない場合があります。\n変更を適用するためにデーモンとUIが再起動します。続行しますか？',
+            macSmcFanControlDisableHeader: 'ファン制御を無効にしますか？',
+            macSmcFanControlDisableInfo:
+                'すべてのファンの管理がMacのファームウェアに戻り、CoolerControlからは制御できなくなります。\nファンは「未管理」に設定されます。\n変更を適用するためにデーモンとUIが再起動します。続行しますか？',
         },
     },
     auth: {
