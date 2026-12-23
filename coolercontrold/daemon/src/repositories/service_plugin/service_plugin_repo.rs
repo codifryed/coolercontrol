@@ -892,32 +892,18 @@ impl ServicePluginRepo {
         cc_device_setting: Option<CCDeviceSettings>,
         poll_rate: f64,
     ) {
-        let delay = cc_device_setting
-            .as_ref()
-            .map_or(0, |s| s.extensions.delay_millis);
-        if let Err(err) = service.client.initialize_device(device_uid).await {
-            error!(
-                "Error initializing device {device_uid} from Service {}. Skipping. - {err}",
-                service.id
-            );
-            devices_to_remove.borrow_mut().push(device_uid.clone());
-            return;
-        }
-        apply_device_command_delay(delay).await;
-        let Ok((mut channel_statuses, mut temp_statuses)) = service.client.status(device_uid).await
+        let Some((mut channel_statuses, mut temp_statuses)) =
+            Self::initialize_and_read(device_uid, service, cc_device_setting.as_ref()).await
         else {
-            error!(
-                "Error getting device status for {device_uid} from Service {}. Skipping.",
-                service.id
-            );
             devices_to_remove.borrow_mut().push(device_uid.clone());
             return;
         };
-        apply_device_command_delay(delay).await;
-        if device.borrow().info.channels.is_empty()
-            && channel_statuses.is_empty()
-            && temp_statuses.is_empty()
-        {
+        let declares_nothing = {
+            let device_lock = device.borrow();
+            device_lock.info.channels.is_empty() && device_lock.info.temps.is_empty()
+        };
+        let reports_nothing = channel_statuses.is_empty() && temp_statuses.is_empty();
+        if declares_nothing && reports_nothing {
             debug!(
                 "Device {device_uid} from Service {} has no channels or temps. Skipping.",
                 service.id
@@ -941,17 +927,13 @@ impl ServicePluginRepo {
                 .retain(|name, _info| disabled_channels.contains(name).not());
         }
 
-        // Seeded from the full declared sensor set (info), so a plugin sensor missing from
-        // a later poll still resolves to a failsafe value instead of vanishing.
-        let (seed_channels, seed_temps) =
-            synthesize_failsafe_seed(&device.borrow().info, &channel_statuses, &temp_statuses);
-        let (channel_failsafes, temp_failsafes) =
-            failsafe::create_failsafe_data(&seed_channels, &seed_temps);
-        if let Some(fsd) = FailsafeStatusData::new(channel_failsafes, temp_failsafes) {
-            failsafe_statuses
-                .borrow_mut()
-                .insert(device_uid.clone(), fsd);
-        }
+        Self::seed_failsafes(
+            device_uid,
+            &device.borrow().info,
+            &channel_statuses,
+            &temp_statuses,
+            &failsafe_statuses,
+        );
         let preload_data = PreloadData {
             channels: channel_statuses.clone(),
             temps: temp_statuses.clone(),
@@ -967,6 +949,51 @@ impl ServicePluginRepo {
         device
             .borrow_mut()
             .initialize_status_history_with(status, poll_rate);
+    }
+
+    async fn initialize_and_read(
+        device_uid: &DeviceUID,
+        service: &DeviceServiceConnection,
+        cc_device_setting: Option<&CCDeviceSettings>,
+    ) -> Option<(Vec<ChannelStatus>, Vec<TempStatus>)> {
+        let delay = cc_device_setting.map_or(0, |s| s.extensions.delay_millis);
+        if let Err(err) = service.client.initialize_device(device_uid).await {
+            error!(
+                "Error initializing device {device_uid} from Service {}. Skipping. - {err}",
+                service.id
+            );
+            return None;
+        }
+        apply_device_command_delay(delay).await;
+        let Ok(statuses) = service.client.status(device_uid).await else {
+            error!(
+                "Error getting device status for {device_uid} from Service {}. Skipping.",
+                service.id
+            );
+            return None;
+        };
+        apply_device_command_delay(delay).await;
+        Some(statuses)
+    }
+
+    fn seed_failsafes(
+        device_uid: &DeviceUID,
+        info: &DeviceInfo,
+        channel_statuses: &[ChannelStatus],
+        temp_statuses: &[TempStatus],
+        failsafe_statuses: &RefCell<HashMap<DeviceUID, FailsafeStatusData>>,
+    ) {
+        // Seeded from the full declared sensor set (info), so a plugin sensor missing from
+        // a later poll still resolves to a failsafe value instead of vanishing.
+        let (seed_channels, seed_temps) =
+            synthesize_failsafe_seed(info, channel_statuses, temp_statuses);
+        let (channel_failsafes, temp_failsafes) =
+            failsafe::create_failsafe_data(&seed_channels, &seed_temps);
+        if let Some(fsd) = FailsafeStatusData::new(channel_failsafes, temp_failsafes) {
+            failsafe_statuses
+                .borrow_mut()
+                .insert(device_uid.clone(), fsd);
+        }
     }
 
     /// A whole-device read failure marks nothing fresh, so every sensor moves toward its
@@ -2032,6 +2059,97 @@ mod tests {
                 assert!(refused.is_ok());
 
                 assert!(image.await.is_err());
+            });
+        }
+    }
+
+    mod init {
+        use super::super::{DeviceServiceConnection, ServicePluginRepo};
+        use super::device_info_with;
+        use crate::device::{Device, DeviceInfo, DeviceType};
+        use crate::repositories::service_plugin::client_proxy::{
+            DeviceServiceClientHandle, DeviceServiceRequest,
+        };
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        use std::ops::Not;
+        use std::rc::Rc;
+
+        struct InitOutcome {
+            kept: bool,
+            has_failsafe: bool,
+        }
+
+        async fn init_without_readings(info: DeviceInfo) -> InitOutcome {
+            let (client, mut requests) = DeviceServiceClientHandle::for_test();
+            let service = Rc::new(DeviceServiceConnection {
+                id: "plugin".to_string(),
+                version: "1.0.0".to_string(),
+                client,
+            });
+            let device = Device::new(
+                "plugin device".to_string(),
+                DeviceType::ServicePlugin,
+                1,
+                None,
+                info,
+                None,
+                1.0,
+            );
+            let device_uid = device.uid.clone();
+            let device = Rc::new(RefCell::new(device));
+            let devices_to_remove = Rc::new(RefCell::new(Vec::new()));
+            let failsafe_statuses = Rc::new(RefCell::new(HashMap::new()));
+            let plugin = async {
+                let Some(DeviceServiceRequest::InitializeDevice { respond_to, .. }) =
+                    requests.recv().await
+                else {
+                    panic!("expected an initialize device request");
+                };
+                assert!(respond_to.send(Ok(())).is_ok());
+                let Some(DeviceServiceRequest::Status { respond_to, .. }) = requests.recv().await
+                else {
+                    panic!("expected a status request");
+                };
+                assert!(respond_to.send(Ok((Vec::new(), Vec::new()))).is_ok());
+            };
+
+            tokio::join!(
+                ServicePluginRepo::init_single_device(
+                    &device_uid,
+                    &device,
+                    &service,
+                    Rc::clone(&devices_to_remove),
+                    Rc::new(RefCell::new(HashMap::new())),
+                    Rc::clone(&failsafe_statuses),
+                    None,
+                    1.0,
+                ),
+                plugin
+            );
+
+            let kept = devices_to_remove.borrow().is_empty();
+            let has_failsafe = failsafe_statuses.borrow().contains_key(&device_uid);
+            InitOutcome { kept, has_failsafe }
+        }
+
+        #[test]
+        fn a_device_whose_declared_temps_have_no_reading_yet_is_kept() {
+            crate::rt::test_runtime(async {
+                let info = device_info_with(vec![], vec!["sensor.living_room"]);
+                let outcome = init_without_readings(info).await;
+                assert!(outcome.kept);
+                assert!(outcome.has_failsafe);
+            });
+        }
+
+        #[test]
+        fn a_device_that_declares_nothing_is_dropped() {
+            crate::rt::test_runtime(async {
+                let info = device_info_with(vec![], vec![]);
+                let outcome = init_without_readings(info).await;
+                assert!(outcome.kept.not());
+                assert!(outcome.has_failsafe.not());
             });
         }
     }
