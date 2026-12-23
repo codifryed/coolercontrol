@@ -25,7 +25,7 @@ use nvml_wrapper::Nvml;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, Semaphore};
 
 use crate::api::CCError;
 use crate::config::Config;
@@ -666,6 +666,7 @@ impl GpuNVidia {
                     hotspot_pci_bus,
                     read_plan_parts: std::cell::OnceCell::new(),
                     taken_channels,
+                    nvidia_settings_permit: Semaphore::const_new(1),
                 }),
             );
             devices.insert(uid, device);
@@ -1265,6 +1266,7 @@ impl GpuNVidia {
                             hotspot_pci_bus: None,
                             read_plan_parts: std::cell::OnceCell::new(),
                             taken_channels,
+                            nvidia_settings_permit: Semaphore::const_new(1),
                         }),
                     );
                     devices.insert(uid, device);
@@ -1452,15 +1454,23 @@ impl GpuNVidia {
             "nvidia-settings -c :{0} -a \"[gpu:{1}]/GPUFanControlState=0\"",
             nvidia_info.display_id, nvidia_info.gpu_index
         );
-        self.send_command_to_nvidia_settings(&command).await
+        self.send_command_to_nvidia_settings(nvidia_info, &command)
+            .await
     }
 
-    async fn send_command_to_nvidia_settings(&self, command: &str) -> Result<()> {
+    async fn send_command_to_nvidia_settings(
+        &self,
+        nvidia_info: &NvidiaDeviceInfo,
+        command: &str,
+    ) -> Result<()> {
         let xauthority_path = self.xauthority_path.borrow().clone().unwrap_or_default();
-        let command_result = ShellCommand::new(command, COMMAND_TIMEOUT_DEFAULT)
-            .env("XAUTHORITY", &xauthority_path)
-            .run()
-            .await;
+        let command_result = {
+            let _permit = nvidia_info.nvidia_settings_permit.acquire().await?;
+            ShellCommand::new(command, COMMAND_TIMEOUT_DEFAULT)
+                .env("XAUTHORITY", &xauthority_path)
+                .run()
+                .await
+        };
         match command_result {
             Error(stderr) => {
                 if stderr.contains("Authorization required")
@@ -1523,7 +1533,8 @@ impl GpuNVidia {
                 " -a \"[fan:{fan_index}]/GPUTargetFanSpeed={fixed_speed}\""
             ));
         }
-        self.send_command_to_nvidia_settings(&command).await
+        self.send_command_to_nvidia_settings(nvidia_info, &command)
+            .await
     }
 
     pub fn failsafing(&self) -> Vec<FailsafeRef> {
@@ -1624,6 +1635,9 @@ pub struct NvidiaDeviceInfo {
     read_plan_parts: std::cell::OnceCell<NvmlReadPlanParts>,
     /// Fans the daemon has driven, so a reset leaves every other fan alone.
     pub taken_channels: TakenChannels,
+    /// Each `nvidia-settings` command is a process of its own, so a GPU's run one at a time, first
+    /// come first served: a reset started beside a duty could land before it.
+    nvidia_settings_permit: Semaphore,
 }
 
 impl NvidiaDeviceInfo {
@@ -1670,6 +1684,16 @@ impl NvidiaDeviceInfo {
             hotspot_pci_bus: None,
             read_plan_parts: std::cell::OnceCell::new(),
             taken_channels: TakenChannels::default(),
+            nvidia_settings_permit: Semaphore::const_new(1),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn for_test_with_fan(gpu_index: GpuIndex) -> Self {
+        Self {
+            fan_indices: vec![0],
+            fan_ranges: HashMap::from([(0, NvidiaFanRange::default())]),
+            ..Self::for_test(gpu_index)
         }
     }
 
@@ -2406,6 +2430,56 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "gated-tests")]
+    fn nvidia_settings_commands_for_one_gpu_run_one_after_another() {
+        crate::rt::test_runtime(async {
+            crate::sidecar::ensure_test_handle();
+            let (repo, uid, _rx) = repo_with_two_fans(false);
+            let nv_info = &repo.nvidia_device_infos[&uid];
+            let tmp = tempfile::tempdir().unwrap();
+            let log = tmp.path().join("log");
+            let slow_duty = format!("sleep 0.1; echo duty >> {}", log.display());
+            let reset = format!("echo reset >> {}", log.display());
+
+            let (first, second) = futures_util::join!(
+                repo.send_command_to_nvidia_settings(nv_info, &slow_duty),
+                repo.send_command_to_nvidia_settings(nv_info, &reset),
+            );
+
+            assert!(first.is_ok(), "{first:?}");
+            assert!(second.is_ok(), "{second:?}");
+            assert_eq!(std::fs::read_to_string(&log).unwrap(), "duty\nreset\n");
+        });
+    }
+
+    /// The first command waits for a file that only the second one, on another GPU, creates.
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn nvidia_settings_commands_for_two_gpus_run_side_by_side() {
+        crate::rt::test_runtime(async {
+            crate::sidecar::ensure_test_handle();
+            let (repo, uid, _rx) = repo_with_two_fans(false);
+            let nv_info = &repo.nvidia_device_infos[&uid];
+            let other_nv_info = NvidiaDeviceInfo::for_test(1);
+            let tmp = tempfile::tempdir().unwrap();
+            let marker = tmp.path().join("marker");
+            let waits = format!(
+                "for _ in 1 2 3 4 5; do [ -e {0} ] && exit 0; sleep 0.1; done; exit 1",
+                marker.display()
+            );
+            let creates = format!("touch {}", marker.display());
+
+            let (first, second) = futures_util::join!(
+                repo.send_command_to_nvidia_settings(nv_info, &waits),
+                repo.send_command_to_nvidia_settings(&other_nv_info, &creates),
+            );
+
+            assert!(first.is_ok(), "{first:?}");
+            assert!(second.is_ok(), "{second:?}");
+        });
+    }
+
+    #[test]
     fn cli_fan_duty_without_xauthority_is_an_error() {
         crate::rt::test_runtime(async {
             let (repo, uid, _rx) = repo_with_two_fans(false);
@@ -2559,6 +2633,7 @@ mod tests {
             hotspot_pci_bus: None,
             read_plan_parts: std::cell::OnceCell::new(),
             taken_channels: TakenChannels::default(),
+            nvidia_settings_permit: Semaphore::const_new(1),
         }
     }
 
@@ -2613,6 +2688,7 @@ mod tests {
             hotspot_pci_bus: None,
             read_plan_parts: std::cell::OnceCell::new(),
             taken_channels: TakenChannels::default(),
+            nvidia_settings_permit: Semaphore::const_new(1),
         });
         let readings = NvmlReadings {
             gpu_temp: Some(61),
@@ -2849,6 +2925,7 @@ mod tests {
             hotspot_pci_bus: None,
             read_plan_parts: std::cell::OnceCell::new(),
             taken_channels: TakenChannels::default(),
+            nvidia_settings_permit: Semaphore::const_new(1),
         });
         let readings = NvmlReadings {
             gpu_temp: Some(55),

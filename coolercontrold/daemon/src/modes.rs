@@ -7,6 +7,7 @@ use std::ops::Not;
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
+use futures_util::future::{join, join_all};
 use log::{debug, error, info, trace, warn};
 use moro_local::Scope;
 use serde::{Deserialize, Serialize};
@@ -115,6 +116,8 @@ impl ModeController {
 
     /// For fans that went back to the firmware while the daemon kept running. Not bound to
     /// `apply_on_boot`, since this follows a user's request and not a start.
+    ///
+    /// The caller read `settings` under `Engine::lock_settings` and still holds it.
     pub async fn reapply_saved_settings(&self, device_uid: &DeviceUID, settings: &[Setting]) {
         if self.config.health().safe_mode() {
             info!("Safe mode: saved device settings are not applied.");
@@ -127,6 +130,7 @@ impl ModeController {
 
     /// Logs each failure, and returns whether there was none.
     async fn apply_saved_device_settings(&self, device_uid: &DeviceUID) -> bool {
+        let _settings_lock = self.engine.lock_settings(device_uid).await;
         let settings = match self.config.get_device_settings(device_uid) {
             Ok(settings) => settings,
             Err(err) => {
@@ -223,10 +227,11 @@ impl ModeController {
         if active_modes_changed.not() {
             return;
         }
+        // Before the save, during which a Mode may become active.
+        self.broadcast_active_mode(None, None, None);
         if let Err(err) = self.save_modes_data().await {
             error!("Error saving mode data: {err}");
         }
-        self.broadcast_active_mode(None, None, None);
     }
 
     fn update_active_modes(&self, mode_uid: UID) {
@@ -253,139 +258,93 @@ impl ModeController {
             }
         }
         debug!("Activating mode: {} ID:{mode_uid}", mode.name);
-        moro_local::async_scope!(|scope| -> Result<()> {
-            // devices that have been disabled are simply skipped.
-            for device_uid in self.all_devices.keys() {
-                let Some(mode_device_settings) = mode.all_device_settings.get(device_uid) else {
-                    self.reset_device_settings(device_uid, scope)?;
-                    continue;
-                };
-                let mut saved_device_settings_map: HashMap<ChannelName, Setting> = HashMap::new();
-                for setting in self.config.get_device_settings(device_uid)? {
-                    saved_device_settings_map.insert(setting.channel_name.clone(), setting);
-                }
-                self.reset_unset_mode_channels(
-                    device_uid,
-                    &saved_device_settings_map,
-                    mode_device_settings,
-                    scope,
-                );
-                self.apply_mode_channel_settings(
-                    device_uid,
-                    &saved_device_settings_map,
-                    mode_device_settings,
-                    scope,
-                );
-            }
-            Ok(())
-        })
-        .await?;
+        // Only present devices: disabled ones are simply skipped.
+        let device_uids = self.all_devices.keys();
+        let applied_settings =
+            join_all(device_uids.map(|device_uid| self.apply_mode_to_device(&mode, device_uid)))
+                .await
+                .into_iter()
+                .collect::<Result<Vec<_>>>()?;
         self.config.save_config_file().await?;
-        self.update_active_modes(mode_uid.clone());
+        // A setting changed since then ends the Mode, as it does at any other time.
+        let is_still_applied = applied_settings.iter().all(|(device_uid, settings)| {
+            self.config
+                .get_device_settings(device_uid)
+                .is_ok_and(|current_settings| &current_settings == settings)
+        });
+        // Broadcast before the save, during which the Mode may end.
+        if is_still_applied {
+            self.update_active_modes(mode_uid.clone());
+            self.broadcast_active_mode(
+                Some(&mode.uid),
+                Some(&mode.name),
+                self.active_modes.borrow().previous.as_ref(),
+            );
+        } else {
+            self.active_modes.borrow_mut().clear();
+            self.broadcast_active_mode(None, None, None);
+        }
         self.save_modes_data().await?;
-        self.broadcast_active_mode(
-            Some(&mode.uid),
-            Some(&mode.name),
-            self.active_modes.borrow().previous.as_ref(),
-        );
         info!("Successfully applied:: Mode: {}", mode.name);
         Ok(())
     }
 
-    fn reset_device_settings<'s>(
+    /// Returns the device with the settings it was left with.
+    async fn apply_mode_to_device<'d>(
         &self,
-        device_uid: &DeviceUID,
-        scope: &'s Scope<'s, 's, Result<()>>,
-    ) -> Result<()> {
-        let saved_device_settings = self.config.get_device_settings(device_uid)?;
-        for setting in saved_device_settings {
-            let engine = Rc::clone(&self.engine);
-            let config = Rc::clone(&self.config);
-            let device_uid = device_uid.clone();
-            let channel_name = setting.channel_name.clone();
-            let reset_setting = Setting {
-                channel_name: setting.channel_name,
-                kind: SettingKind::Reset {
-                    reset_to_default: true,
-                },
-            };
-            scope.spawn(async move {
-                debug!("Applying RESET Mode Setting: {reset_setting:?} to device: {device_uid}");
-                if let Err(err) = engine.set_reset(&device_uid, &channel_name).await {
-                    error!("Error setting device setting: {err}");
-                }
-                config.set_device_setting(&device_uid, &reset_setting);
-            });
-        }
-        Ok(())
+        mode: &Mode,
+        device_uid: &'d DeviceUID,
+    ) -> Result<(&'d DeviceUID, Vec<Setting>)> {
+        let _settings_lock = self.engine.lock_settings(device_uid).await;
+        let saved_settings = self.config.get_device_settings(device_uid)?;
+        let mode_settings = mode.all_device_settings.get(device_uid);
+        // No setting in a Mode means defaults, so a channel the Mode lacks is reset.
+        let resets = saved_settings
+            .iter()
+            .map(|setting| &setting.channel_name)
+            .filter(|channel_name| {
+                mode_settings.is_none_or(|settings| settings.contains_key(*channel_name).not())
+            })
+            .map(|channel_name| self.reset_mode_channel(device_uid, channel_name));
+        let changes = mode_settings
+            .into_iter()
+            .flat_map(HashMap::values)
+            .filter(|setting| saved_settings.contains(setting).not())
+            .map(|setting| self.apply_mode_setting(device_uid, setting));
+        join(join_all(resets), join_all(changes)).await;
+        Ok((device_uid, self.config.get_device_settings(device_uid)?))
     }
 
-    fn reset_unset_mode_channels<'s>(
-        &self,
-        device_uid: &DeviceUID,
-        saved_device_settings_map: &HashMap<ChannelName, Setting>,
-        mode_device_settings: &HashMap<ChannelName, Setting>,
-        scope: &'s Scope<'s, 's, Result<()>>,
-    ) {
-        for saved_setting_channel_name in saved_device_settings_map.keys() {
-            if mode_device_settings
-                .contains_key(saved_setting_channel_name)
-                .not()
-            {
-                // No setting in a Mode means defaults, so a channel the Mode lacks is reset.
-                let engine = Rc::clone(&self.engine);
-                let config = Rc::clone(&self.config);
-                let device_uid = device_uid.clone();
-                let channel_name = saved_setting_channel_name.clone();
-                let reset_setting = Setting {
-                    channel_name: channel_name.clone(),
-                    kind: SettingKind::Reset {
-                        reset_to_default: true,
-                    },
-                };
-                scope.spawn(async move {
-                    debug!("Applying Mode Setting: {reset_setting:?} to device: {device_uid}");
-                    if let Err(err) = engine.set_reset(&device_uid, &channel_name).await {
-                        error!("Error resetting device setting for Mode: {err}");
-                    }
-                    config.set_device_setting(&device_uid, &reset_setting);
-                });
-            }
+    async fn reset_mode_channel(&self, device_uid: &DeviceUID, channel_name: &ChannelName) {
+        let reset_setting = Setting {
+            channel_name: channel_name.clone(),
+            kind: SettingKind::Reset {
+                reset_to_default: true,
+            },
+        };
+        debug!("Applying RESET Mode Setting: {reset_setting:?} to device: {device_uid}");
+        if let Err(err) = self.engine.set_reset(device_uid, channel_name).await {
+            error!("Error resetting device setting for Mode: {err}");
         }
+        self.config.set_device_setting(device_uid, &reset_setting);
     }
 
-    fn apply_mode_channel_settings<'s>(
-        &self,
-        device_uid: &DeviceUID,
-        saved_device_settings_map: &HashMap<ChannelName, Setting>,
-        mode_device_settings: &HashMap<ChannelName, Setting>,
-        scope: &'s Scope<'s, 's, Result<()>>,
-    ) {
-        for (channel_name, setting) in mode_device_settings {
-            if saved_device_settings_map.get(channel_name) == Some(setting) {
-                continue;
-            }
-            if channel_is_available(&self.all_devices, device_uid, channel_name).not() {
-                warn!(
-                    "This Mode contains a Channel: {channel_name} that the device no longer \
-                    offers. Please update your Mode to remove this channel."
-                );
-                continue;
-            }
-            let engine = Rc::clone(&self.engine);
-            let config = Rc::clone(&self.config);
-            let device_uid = device_uid.clone();
-            let setting = setting.clone();
-            scope.spawn(async move {
-                debug!("Applying Mode Setting: {setting:?} to device: {device_uid}");
-                if let Err(err) = engine.set_config_setting(&device_uid, &setting).await {
-                    error!("Error applying setting device setting for Mode: {err}");
-                    return; // don't save setting if it wasn't successfully applied
-                }
-                debug!("Device Setting Applied: {setting:?}");
-                config.set_device_setting(&device_uid, &setting);
-            });
+    async fn apply_mode_setting(&self, device_uid: &DeviceUID, setting: &Setting) {
+        let channel_name = &setting.channel_name;
+        if channel_is_available(&self.all_devices, device_uid, channel_name).not() {
+            warn!(
+                "This Mode contains a Channel: {channel_name} that the device no longer \
+                offers. Please update your Mode to remove this channel."
+            );
+            return;
         }
+        debug!("Applying Mode Setting: {setting:?} to device: {device_uid}");
+        if let Err(err) = self.engine.set_config_setting(device_uid, setting).await {
+            error!("Error applying setting device setting for Mode: {err}");
+            return; // don't save setting if it wasn't successfully applied
+        }
+        debug!("Device Setting Applied: {setting:?}");
+        self.config.set_device_setting(device_uid, setting);
     }
 
     fn broadcast_active_mode(
@@ -781,12 +740,21 @@ mod tests {
     use crate::calibration::{CalibrationStore, FanStateMap};
     use crate::device::{ChannelInfo, ChannelKind, Device, DeviceInfo, DeviceType, SpeedOptions};
     use crate::overrides::OverridesController;
-    use crate::repositories::repository::{Repositories, RepositoriesBuilder, StubRepo};
+    use crate::repositories::repository::{
+        DeviceLock, Repositories, RepositoriesBuilder, StubRepo,
+    };
     use crate::setting::{LcdModeKind, LcdSettings, Setting, TempSource};
     use serial_test::serial;
     use tokio_util::sync::CancellationToken;
 
     fn devices_offering(channel_name: &str) -> (AllDevices, DeviceUID) {
+        let device = device_offering(channel_name, 0);
+        let device_uid = device.borrow().uid.clone();
+        let devices = HashMap::from([(device_uid.clone(), device)]);
+        (Rc::new(devices), device_uid)
+    }
+
+    fn device_offering(channel_name: &str, type_index: u8) -> DeviceLock {
         let mut info = DeviceInfo::default();
         info.channels.insert(
             channel_name.to_string(),
@@ -798,19 +766,40 @@ mod tests {
                 }),
             },
         );
-        let device = Rc::new(RefCell::new(Device::new(
+        Rc::new(RefCell::new(Device::new(
             "Test Device".to_string(),
             DeviceType::Hwmon,
-            0,
+            type_index,
             None,
             info,
             None,
             1.0,
-        )));
-        let device_uid = device.borrow().uid.clone();
-        let mut devices = HashMap::new();
-        devices.insert(device_uid.clone(), device);
-        (Rc::new(devices), device_uid)
+        )))
+    }
+
+    /// A Mode with a fixed speed of 50 on `fan1` of each device.
+    fn insert_mode(controller: &ModeController) -> UID {
+        let settings = HashMap::from([("fan1".to_string(), fixed_speed("fan1"))]);
+        let device_uids = controller.all_devices.keys();
+        let mode = Mode {
+            uid: "fast".to_string(),
+            name: "Fast".to_string(),
+            all_device_settings: device_uids
+                .map(|uid| (uid.clone(), settings.clone()))
+                .collect(),
+        };
+        let mode_uid = mode.uid.clone();
+        controller.modes.borrow_mut().insert(mode_uid.clone(), mode);
+        mode_uid
+    }
+
+    fn unmanaged(channel_name: &str) -> Setting {
+        Setting {
+            channel_name: channel_name.to_string(),
+            kind: SettingKind::Reset {
+                reset_to_default: true,
+            },
+        }
     }
 
     /// A controller with no repositories: every setting that is actually applied fails, which
@@ -955,22 +944,94 @@ mod tests {
                 let applied = controller.engine.set_config_setting(&device_uid, &setting);
                 assert_eq!(applied.await.is_err(), is_void);
 
-                let mode_settings = HashMap::from([("fan1".to_string(), setting)]);
-                moro_local::async_scope!(|scope| -> Result<()> {
-                    controller.apply_mode_channel_settings(
-                        &device_uid,
-                        &HashMap::new(),
-                        &mode_settings,
-                        scope,
-                    );
-                    Ok(())
-                })
-                .await
-                .unwrap();
+                let mode_uid = insert_mode(&controller);
+                let mode = controller.get_mode(&mode_uid).unwrap();
+                let (_, left_with) = controller
+                    .apply_mode_to_device(&mode, &device_uid)
+                    .await
+                    .unwrap();
 
                 let saved = config.get_device_settings(&device_uid).unwrap();
                 assert_eq!(saved.is_empty(), is_void);
+                assert_eq!(left_with, saved);
             }
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_mode_is_active_unless_a_channel_changed_since_it_was_applied() {
+        cc_fs::test_runtime(async {
+            for is_changed in [false, true] {
+                let devices = [0, 1].map(|index| device_offering("fan1", index));
+                let [first_uid, second_uid] = [0, 1].map(|i| devices[i].borrow().uid.clone());
+                let all_devices: AllDevices = Rc::new(
+                    devices
+                        .into_iter()
+                        .map(|device| {
+                            let uid = device.borrow().uid.clone();
+                            (uid, device)
+                        })
+                        .collect(),
+                );
+                let config = Rc::new(Config::init_default_config().unwrap());
+                let repos = RepositoriesBuilder {
+                    hwmon: Some(Rc::new(StubRepo::new(DeviceType::Hwmon))),
+                    ..Default::default()
+                };
+                let controller = mode_controller_over(repos.build(), &all_devices, &config);
+                let mode_uid = insert_mode(&controller);
+                // Keeps the Mode from its second device.
+                let change_in_progress = controller.engine.lock_settings(&second_uid).await;
+                let change_first_device = async {
+                    crate::rt::sleep(std::time::Duration::from_millis(5)).await;
+                    let applied = config.get_device_settings(&first_uid).unwrap();
+                    assert_eq!(applied, vec![fixed_speed("fan1")]);
+                    if is_changed {
+                        config.set_device_setting(&first_uid, &unmanaged("fan1"));
+                    }
+                    drop(change_in_progress);
+                };
+
+                let (activated, ()) =
+                    futures_util::join!(controller.activate_mode(&mode_uid), change_first_device);
+
+                assert!(activated.is_ok(), "{activated:?}");
+                let active_mode = controller.get_active_modes().current_mode_uid;
+                assert_eq!(active_mode, is_changed.not().then_some(mode_uid));
+                let first = config.get_device_settings(&first_uid).unwrap();
+                assert_eq!(first.is_empty(), is_changed);
+            }
+        });
+    }
+
+    #[test]
+    fn a_start_applies_the_settings_saved_by_the_change_before_it() {
+        cc_fs::test_runtime(async {
+            let (all_devices, device_uid) = devices_offering("fan1");
+            let config = Rc::new(Config::init_default_config().unwrap());
+            config.set_device_setting(&device_uid, &fixed_speed("fan1"));
+            let stub = StubRepo::new(DeviceType::Hwmon);
+            let written = Rc::clone(&stub.written);
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            };
+            let controller = mode_controller_over(repos.build(), &all_devices, &config);
+            let change_in_progress = controller.engine.lock_settings(&device_uid).await;
+            let end_change = async {
+                crate::rt::sleep(std::time::Duration::from_millis(5)).await;
+                config.set_device_setting(&device_uid, &unmanaged("fan1"));
+                drop(change_in_progress);
+            };
+
+            let (is_successful, ()) = futures_util::join!(
+                controller.apply_saved_device_settings(&device_uid),
+                end_change
+            );
+
+            assert!(is_successful);
+            assert_eq!(written.get(), 0);
         });
     }
 

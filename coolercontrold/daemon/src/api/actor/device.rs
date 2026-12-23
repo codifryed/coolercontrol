@@ -178,6 +178,7 @@ impl DeviceActor {
     /// last duty with nothing to drive it.
     async fn set_fan_control_toggle(&self, device_uid: &DeviceUID, enable: bool) -> Result<()> {
         let last_known = self.engine.fan_control_toggle(device_uid)?;
+        let _settings_lock = self.engine.lock_settings(device_uid).await;
         let mut driven_fans = self.config.get_device_settings(device_uid)?;
         driven_fans.retain(|setting| {
             matches!(
@@ -447,6 +448,7 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                         orientation,
                         mode: LcdModeKind::from_name(mode, Some(image_path), None, None),
                     };
+                    let _settings_lock = self.engine.lock_settings(&device_uid).await;
                     self.engine
                         .set_lcd(
                             &device_uid,
@@ -480,6 +482,7 @@ impl ApiActor<DeviceMessage> for DeviceActor {
             } => {
                 let result = async {
                     self.verify_channel_available(&device_uid, &channel_name)?;
+                    let _settings_lock = self.engine.lock_settings(&device_uid).await;
                     self.engine
                         .set_fixed_speed(&device_uid, &channel_name, duty)
                         .await?;
@@ -501,6 +504,7 @@ impl ApiActor<DeviceMessage> for DeviceActor {
             } => {
                 let result = async {
                     self.verify_channel_available(&device_uid, &channel_name)?;
+                    let _settings_lock = self.engine.lock_settings(&device_uid).await;
                     let applied = self
                         .engine
                         .set_profile(&device_uid, &channel_name, &profile_uid)
@@ -527,6 +531,13 @@ impl ApiActor<DeviceMessage> for DeviceActor {
             } => {
                 let result = async {
                     self.verify_channel_available(&device_uid, &channel_name)?;
+                    // An external tool's frame is not saved, so it needs no lock. It can still wait
+                    // for one, behind an earlier message to this actor.
+                    let _settings_lock = if log_success {
+                        self.engine.lock_settings(&device_uid).await
+                    } else {
+                        None
+                    };
                     self.engine
                         .set_lcd(&device_uid, &channel_name, &lcd_settings, log_success)
                         .await?;
@@ -548,6 +559,7 @@ impl ApiActor<DeviceMessage> for DeviceActor {
             } => {
                 let result = async {
                     self.verify_channel_available(&device_uid, &channel_name)?;
+                    let _settings_lock = self.engine.lock_settings(&device_uid).await;
                     self.engine
                         .set_lighting(&device_uid, &channel_name, &lighting_settings)
                         .await?;
@@ -583,6 +595,7 @@ impl ApiActor<DeviceMessage> for DeviceActor {
             } => {
                 let result = async {
                     self.verify_channel_available(&device_uid, &channel_name)?;
+                    let _settings_lock = self.engine.lock_settings(&device_uid).await;
                     let applied = self.engine.set_reset(&device_uid, &channel_name).await;
                     let config_setting = Setting {
                         channel_name,
@@ -1038,13 +1051,15 @@ mod tests {
     use crate::api::devices;
     use crate::calibration::{CalibrationStore, FanStateMap};
     use crate::device::{
-        ChannelInfo, ChannelKind, DeviceInfo, DeviceType, SpeedOptions, Status, TempInfo,
-        TempStatus,
+        ChannelInfo, ChannelKind, DeviceInfo, DeviceType, LcdMode, LcdModeType, SpeedOptions,
+        Status, TempInfo, TempStatus,
     };
     use crate::events::amd_gpu_overdrive::OverdriveState;
     use crate::listeners::power_profile::PowerProfiles;
     use crate::repositories::hwmon::fan_control_toggle::FanControlToggleDriver;
-    use crate::repositories::repository::{Repositories, RepositoriesBuilder, StubRepo};
+    use crate::repositories::repository::{
+        DeviceLock, Repositories, RepositoriesBuilder, StubRepo,
+    };
     use crate::setting::{
         Profile, ProfileKind, ProfileMixFunctionType, TempSource, DEFAULT_PROFILE_UID,
     };
@@ -1473,6 +1488,183 @@ mod tests {
                 assert!(result.is_ok(), "{result:?}");
                 assert_eq!(saved, expected, "{driver:?} {enable}");
                 assert_eq!(is_mode_active, enable, "{driver:?} {enable}");
+            }
+        });
+    }
+
+    /// The Mode's write to the fan waits while fan control is turned off.
+    #[test]
+    #[serial(modes_file)]
+    fn fan_control_turned_off_during_a_mode_leaves_the_fan_unmanaged() {
+        crate::rt::test_runtime(async {
+            let driver = FanControlToggleDriver::ThinkPad;
+            let barrier = Rc::new(tokio::sync::Barrier::new(2));
+            let stub = StubRepo {
+                write_meeting: Some(Rc::clone(&barrier)),
+                ..switchable_fan(driver, true)
+            };
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            };
+            let (actor, config, modes_controller, device_uid) = actor_with_fan(repos.build()).await;
+            driver.set_info(
+                &mut actor.all_devices[&device_uid].borrow_mut().info,
+                Some(true),
+            );
+            let fixed_speed = |speed_fixed| Setting {
+                channel_name: "fan1".to_string(),
+                kind: SettingKind::SpeedFixed { speed_fixed },
+            };
+            config.set_device_setting(&device_uid, &fixed_speed(50));
+            let mode = modes_controller.create_mode("Fast".to_string()).await;
+            config.set_device_setting(&device_uid, &fixed_speed(40));
+            modes_controller.clear_active_modes().await;
+            let mode_uid = mode.unwrap().uid;
+            let let_write_go = async {
+                crate::rt::sleep(std::time::Duration::from_millis(5)).await;
+                barrier.wait().await;
+            };
+
+            let (activated, turned_off, ()) = futures_util::join!(
+                modes_controller.activate_mode(&mode_uid),
+                actor.set_fan_control_toggle(&device_uid, false),
+                let_write_go,
+            );
+
+            assert!(activated.is_ok(), "{activated:?}");
+            assert!(turned_off.is_ok(), "{turned_off:?}");
+            assert!(config.get_device_settings(&device_uid).unwrap().is_empty());
+            assert!(is_mode_active(&modes_controller).not());
+        });
+    }
+
+    fn add_lcd_and_lighting(device: &DeviceLock) {
+        let lcd_mode = LcdMode {
+            name: "liquid".to_string(),
+            frontend_name: "Liquid".to_string(),
+            brightness: false,
+            orientation: false,
+            image: false,
+            colors_min: 0,
+            colors_max: 0,
+            type_: LcdModeType::Liquidctl,
+        };
+        let lcd = ChannelKind::Lcd {
+            modes: vec![lcd_mode],
+            info: None,
+        };
+        let lighting = ChannelKind::Lighting(Vec::new());
+        for (channel_name, kind) in [("lcd", lcd), ("ring", lighting)] {
+            let channel = ChannelInfo { label: None, kind };
+            let channels = &mut device.borrow_mut().info.channels;
+            channels.insert(channel_name.to_string(), channel);
+        }
+    }
+
+    fn lcd_settings(mode: LcdModeKind) -> LcdSettings {
+        LcdSettings {
+            brightness: None,
+            orientation: None,
+            mode,
+        }
+    }
+
+    fn lighting_settings(mode: &str) -> LightingSettings {
+        LightingSettings {
+            mode: mode.to_string(),
+            speed: None,
+            backward: None,
+            colors: Vec::new(),
+        }
+    }
+
+    fn change_message(
+        change: &str,
+        device_uid: DeviceUID,
+        channel_name: String,
+        profile_uid: ProfileUID,
+    ) -> (DeviceMessage, oneshot::Receiver<Result<()>>) {
+        let (respond_to, answer) = oneshot::channel();
+        let message = match change {
+            "Manual" => DeviceMessage::DeviceSettingManual {
+                device_uid,
+                channel_name,
+                duty: 60,
+                respond_to,
+            },
+            "Profile" => DeviceMessage::DeviceSettingProfile {
+                device_uid,
+                channel_name,
+                profile_uid,
+                respond_to,
+            },
+            "LCD" => DeviceMessage::DeviceSettingLCD {
+                device_uid,
+                channel_name,
+                lcd_settings: lcd_settings(LcdModeKind::Liquid),
+                log_success: true,
+                respond_to,
+            },
+            "Lighting" => DeviceMessage::DeviceSettingLighting {
+                device_uid,
+                channel_name,
+                lighting_settings: lighting_settings("fixed"),
+                respond_to,
+            },
+            _ => DeviceMessage::DeviceSettingReset {
+                device_uid,
+                channel_name,
+                respond_to,
+            },
+        };
+        (message, answer)
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_setting_waits_for_the_change_before_it() {
+        crate::rt::test_runtime(async {
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(StubRepo::new(DeviceType::Hwmon))),
+                ..Default::default()
+            };
+            let (mut actor, config, _, device_uid) = actor_with_fan(repos.build()).await;
+            let [profile_uid, ..] = save_profiles(&config, &device_uid);
+            add_lcd_and_lighting(&actor.all_devices[&device_uid]);
+            let fixed = SettingKind::SpeedFixed { speed_fixed: 40 };
+            let lcd = lcd_settings(LcdModeKind::None);
+            let lighting = lighting_settings("off");
+            for (change, channel_name, saved_kind) in [
+                ("Manual", "fan1", fixed.clone()),
+                ("Profile", "fan1", fixed.clone()),
+                ("Reset", "fan1", fixed),
+                ("LCD", "lcd", SettingKind::Lcd { lcd }),
+                ("Lighting", "ring", SettingKind::Lighting { lighting }),
+            ] {
+                let saved = Setting {
+                    channel_name: channel_name.to_string(),
+                    kind: saved_kind,
+                };
+                let (message, answer) = change_message(
+                    change,
+                    device_uid.clone(),
+                    channel_name.to_string(),
+                    profile_uid.clone(),
+                );
+                let engine = Rc::clone(&actor.engine);
+                let change_in_progress = engine.lock_settings(&device_uid).await;
+                let end_change = async {
+                    crate::rt::sleep(std::time::Duration::from_millis(5)).await;
+                    config.set_device_setting(&device_uid, &saved);
+                    drop(change_in_progress);
+                };
+
+                futures_util::join!(actor.handle_message(message), end_change);
+
+                assert!(answer.await.unwrap().is_ok(), "{change}");
+                let settings = config.get_device_settings(&device_uid).unwrap();
+                assert!(settings.contains(&saved).not(), "{change}");
             }
         });
     }

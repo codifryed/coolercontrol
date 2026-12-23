@@ -27,9 +27,8 @@ pub use batch::{BatchBeginError, BatchEntry, BatchEntryPhase, CalibrationBatchSt
 pub use curve::DutySample;
 pub use curve::{effective_speed_options, Calibration, CalibrationWarning, CurveKind};
 pub use diagnoser::{
-    others_over_limit_note, run_diagnosis, DiagnosisFailure, DiagnosisHost, DiagnosisPhase,
-    DiagnosisProgress, DiagnosisSettings, HottestTemp, SettingsSnapshot, SnapshotKind,
-    CALIBRATION_TEMP_HINT,
+    others_over_limit_note, run_diagnosis, ChannelSnapshot, DiagnosisFailure, DiagnosisHost,
+    DiagnosisPhase, DiagnosisProgress, DiagnosisSettings, HottestTemp, CALIBRATION_TEMP_HINT,
 };
 pub use dispatch::{dispatch, RepoWriter};
 pub use registry::DiagnosisRegistry;

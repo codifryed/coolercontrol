@@ -95,8 +95,8 @@ pub enum AppliedDuty {
         kick: Duty,
         sustain: Duty,
     },
-    /// Calibrated channel with a kick in flight: nothing was written, the
-    /// kick now settles at `sustain`.
+    /// Calibrated channel with a kick queued or in flight: nothing was written,
+    /// the kick now settles at `sustain`.
     Retargeted {
         sustain: Duty,
     },
@@ -109,6 +109,11 @@ impl AppliedDuty {
     /// applied.
     pub fn was_skipped(self) -> bool {
         self == Self::Skipped
+    }
+
+    /// Such a dispatch says nothing about whether the device takes writes.
+    pub fn wrote_nothing(self) -> bool {
+        matches!(self, Self::Skipped | Self::Retargeted { .. })
     }
 
     pub fn describe(self, true_duty: Duty) -> AppliedDutyLog {
@@ -266,16 +271,8 @@ async fn dispatch_mapped(
     let mapped = plan.mapped;
     let entry = state.entry(&channel);
     match entry.state {
-        FanState::Off => {
-            start_kick(state, writer, channel, entry, mapped, true_duty).await?;
-            Ok(DispatchOutcome::SustainPending {
-                kick_duration_ms: plan.kick_duration_ms,
-                kick_duty: mapped.kick,
-                sustain_duty: mapped.sustain,
-                walk_enabled: plan.walk_after_kick,
-            })
-        }
-        FanState::Kicking { .. } => {
+        FanState::Off => start_kick(state, writer, channel, entry, plan, true_duty).await,
+        FanState::KickQueued { .. } | FanState::Kicking { .. } => {
             update_kick_target(state, channel, entry, mapped.sustain, true_duty);
             Ok(DispatchOutcome::Done(AppliedDuty::Retargeted {
                 sustain: mapped.sustain,
@@ -309,18 +306,25 @@ async fn handle_write_zero(
         .await
 }
 
+/// Only the channel's current kick may move its state on once its write is answered. A newer change
+/// may have replaced it by then: a takeover, another kick, write-zero, a reset or a diagnosis
+/// start. A replaced kick starts no sustain, as hwmon also answers `Ok` for a write that a newer
+/// one replaced before it reached the fan.
 async fn start_kick(
     state: &Rc<FanStateMap>,
     writer: &Rc<impl DutyWriter + 'static>,
     channel: ChannelRef<'_>,
     prior: ChannelEntry,
-    mapped: MappedDuty,
+    plan: DispatchPlan,
     true_duty: Duty,
-) -> Result<()> {
+) -> Result<DispatchOutcome> {
+    let mapped = plan.mapped;
+    let kick_id = state.next_kick_id();
     state.replace(
         channel,
         ChannelEntry {
-            state: FanState::Kicking {
+            state: FanState::KickQueued {
+                kick_id,
                 sustain_target: mapped.sustain,
             },
             under_diagnosis: prior.under_diagnosis,
@@ -330,26 +334,46 @@ async fn start_kick(
     let written = writer
         .write_device_duty(channel.device_uid, channel.channel_name, mapped.kick)
         .await;
-    if written.is_err() {
-        // The caller schedules no sustain task on an error, so nothing else leaves `Kicking`.
-        // Skipped when the entry moved on during the write (write-zero, diagnosis start).
-        let current = state.entry(&channel);
-        if current.state.is_kicking() {
-            state.replace(
-                channel,
-                ChannelEntry {
-                    state: FanState::Off,
-                    under_diagnosis: current.under_diagnosis,
-                    commanded_true_duty: prior.commanded_true_duty,
-                },
-            );
-        }
+    let current = state.entry(&channel);
+    let latest_target = match current.state {
+        FanState::KickQueued {
+            kick_id: current_id,
+            sustain_target,
+        } if current_id == kick_id => Some(sustain_target),
+        _ => None,
+    };
+    if let Some(sustain_target) = latest_target {
+        let answered = if written.is_ok() {
+            ChannelEntry {
+                state: FanState::Kicking { sustain_target },
+                ..current
+            }
+        } else {
+            ChannelEntry {
+                state: FanState::Off,
+                commanded_true_duty: prior.commanded_true_duty,
+                ..current
+            }
+        };
+        state.replace(channel, answered);
     }
-    written
+    written?;
+    if latest_target.is_none() {
+        return Ok(DispatchOutcome::Done(AppliedDuty::Kick {
+            kick: mapped.kick,
+            sustain: mapped.sustain,
+        }));
+    }
+    Ok(DispatchOutcome::SustainPending {
+        kick_duration_ms: plan.kick_duration_ms,
+        kick_duty: mapped.kick,
+        sustain_duty: mapped.sustain,
+        walk_enabled: plan.walk_after_kick,
+    })
 }
 
 /// Only the pending sustain target changes, so a target that oscillates
-/// mid-kick does not re-kick.
+/// during a kick does not re-kick.
 fn update_kick_target(
     state: &Rc<FanStateMap>,
     channel: ChannelRef<'_>,
@@ -357,12 +381,19 @@ fn update_kick_target(
     new_sustain: Duty,
     true_duty: Duty,
 ) {
+    let retargeted = match prior.state {
+        FanState::KickQueued { kick_id, .. } => FanState::KickQueued {
+            kick_id,
+            sustain_target: new_sustain,
+        },
+        FanState::Off | FanState::Kicking { .. } | FanState::On => FanState::Kicking {
+            sustain_target: new_sustain,
+        },
+    };
     state.replace(
         channel,
         ChannelEntry {
-            state: FanState::Kicking {
-                sustain_target: new_sustain,
-            },
+            state: retargeted,
             under_diagnosis: prior.under_diagnosis,
             commanded_true_duty: Some(true_duty),
         },
@@ -410,7 +441,7 @@ pub async fn complete_kick(
                 );
                 Some(sustain_target)
             }
-            FanState::Off | FanState::On => None,
+            FanState::Off | FanState::KickQueued { .. } | FanState::On => None,
         }
     };
     if let Some(duty) = target {
@@ -442,7 +473,7 @@ enum WalkStep {
 fn next_walk_step(channel_state: FanState, walk_position: Duty) -> WalkStep {
     let target = match channel_state {
         FanState::Kicking { sustain_target } => sustain_target,
-        FanState::Off | FanState::On => return WalkStep::Abort,
+        FanState::Off | FanState::KickQueued { .. } | FanState::On => return WalkStep::Abort,
     };
     if target >= walk_position {
         return WalkStep::Finalize;
@@ -514,6 +545,7 @@ mod tests {
     use crate::device::RPM;
     use chrono::Local;
     use std::cell::RefCell;
+    use tokio::sync::oneshot;
 
     fn build_curve<F: FnMut(usize) -> RPM>(mut rpm_at: F) -> Vec<DutySample> {
         (0..21usize)
@@ -806,6 +838,124 @@ mod tests {
                     );
                 })
                 .await;
+        });
+    }
+
+    /// Answers its first write only when told to, and every later one at once.
+    struct LateFirstAnswer {
+        first_answer: RefCell<Option<oneshot::Receiver<Result<()>>>>,
+        duties: RefCell<Vec<Duty>>,
+    }
+
+    impl DutyWriter for LateFirstAnswer {
+        async fn write_device_duty(&self, _: &UID, _: &str, device_duty: Duty) -> Result<()> {
+            self.duties.borrow_mut().push(device_duty);
+            let first_answer = self.first_answer.borrow_mut().take();
+            match first_answer {
+                Some(answer) => answer.await.expect("the test answers"),
+                None => Ok(()),
+            }
+        }
+    }
+
+    #[test]
+    fn a_speed_set_while_a_kick_is_unanswered_reaches_the_fan() {
+        crate::rt::test_runtime(async {
+            for (is_reset_between, is_first_void) in
+                [(false, true), (false, false), (true, true), (true, false)]
+            {
+                let state = Rc::new(FanStateMap::new());
+                let store = CalibrationStore::empty();
+                let device_uid = "dev-a".to_string();
+                let key = k("dev-a", "fan1");
+                store.insert_unsaved(key.clone(), smooth_cal());
+                let (answer_first, first_answer) = oneshot::channel();
+                let writer = Rc::new(LateFirstAnswer {
+                    first_answer: RefCell::new(Some(first_answer)),
+                    duties: RefCell::default(),
+                });
+                let newer_change = async {
+                    if is_reset_between {
+                        state.stop_driving(&key);
+                    } else {
+                        // As the engine does when a setting takes the fan over.
+                        state.end_queued_kick(&key);
+                    }
+                    let first_written = if is_first_void {
+                        Err(VoidedWrite.into())
+                    } else {
+                        Ok(())
+                    };
+                    answer_first.send(first_written).unwrap();
+                    dispatch(&state, &store, &writer, &device_uid, "fan1", 70).await
+                };
+
+                let older = dispatch(&state, &store, &writer, &device_uid, "fan1", 50);
+                let (older, newer) = futures_util::join!(older, newer_change);
+                complete_kick(&state, &writer, (&key).into(), LABEL).await;
+
+                let mapped = smooth_cal().true_to_device(70).expect("smooth");
+                assert_eq!(older.is_err(), is_first_void);
+                assert!(newer.is_ok(), "{newer:?}");
+                assert_eq!(writer.duties.borrow().last(), Some(&mapped.sustain));
+                let entry = state.entry(&key);
+                assert_eq!(entry.state, FanState::On);
+                assert_eq!(entry.commanded_true_duty, Some(70));
+            }
+        });
+    }
+
+    #[test]
+    fn duties_during_an_unanswered_kick_only_move_its_sustain() {
+        crate::rt::test_runtime(async {
+            tokio::time::pause();
+            for is_written in [true, false] {
+                let state = Rc::new(FanStateMap::new());
+                let store = CalibrationStore::empty();
+                let device_uid = "dev-a".to_string();
+                let key = k("dev-a", "fan1");
+                store.insert_unsaved(key.clone(), smooth_cal());
+                let (answer_first, first_answer) = oneshot::channel();
+                let writer = Rc::new(LateFirstAnswer {
+                    first_answer: RefCell::new(Some(first_answer)),
+                    duties: RefCell::default(),
+                });
+                let ticks = async {
+                    for true_duty in [60, 70] {
+                        let ticked =
+                            dispatch(&state, &store, &writer, &device_uid, "fan1", true_duty);
+                        let sustain = smooth_cal().true_to_device(true_duty).unwrap().sustain;
+                        let applied = ticked.await.unwrap();
+                        assert_eq!(applied, AppliedDuty::Retargeted { sustain });
+                        assert!(applied.wrote_nothing());
+                    }
+                    let answer = if is_written {
+                        Ok(())
+                    } else {
+                        Err(anyhow::anyhow!("simulated failure"))
+                    };
+                    answer_first.send(answer).unwrap();
+                };
+
+                let kick = dispatch(&state, &store, &writer, &device_uid, "fan1", 50);
+                let (kicked, ()) = futures_util::join!(kick, ticks);
+                // Virtual time, long past the kick window and the walk-down.
+                rt::sleep(Duration::from_secs(600)).await;
+
+                assert_eq!(kicked.is_ok(), is_written);
+                let duties = writer.duties.borrow();
+                assert_eq!(duties[0], smooth_cal().true_to_device(50).unwrap().kick);
+                let entry = state.entry(&key);
+                if is_written {
+                    let sustain = smooth_cal().true_to_device(70).unwrap().sustain;
+                    assert_eq!(duties.last(), Some(&sustain));
+                    assert_eq!(entry.state, FanState::On);
+                    assert_eq!(entry.commanded_true_duty, Some(70));
+                } else {
+                    assert_eq!(duties.len(), 1);
+                    assert_eq!(entry, ChannelEntry::default_off());
+                }
+            }
         });
     }
 

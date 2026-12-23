@@ -35,10 +35,10 @@ pub struct FanControlToggleChange {
     pub result: Result<()>,
 }
 
-/// Never reached the device. A Profile takes it quietly, as the user asked for the switch-off, but
-/// no caller may save the speed as applied.
+/// Never reached the device. A Profile takes it quietly, as the user asked for the newer change,
+/// but no caller may save the speed as applied.
 #[derive(Debug, Error)]
-#[error("Fan control was turned off before the speed was applied")]
+#[error("The speed was not applied: a newer change to the fan replaced it")]
 pub struct VoidedWrite;
 
 #[async_trait(?Send)]
@@ -235,6 +235,9 @@ pub struct StubRepo {
     pub voiding_writes: Rc<std::cell::Cell<bool>>,
     pub write_meeting: Option<Rc<tokio::sync::Barrier>>,
     pub written: Rc<std::cell::Cell<u8>>,
+    pub last_duty: Rc<std::cell::Cell<Option<u8>>>,
+    pub manual_controls: Rc<std::cell::Cell<u8>>,
+    pub failing_manual_controls: Rc<std::cell::Cell<bool>>,
     pub on_prepare: Option<Rc<dyn Fn()>>,
     pub prepared: Rc<std::cell::Cell<u8>>,
     pub zeroed: Rc<std::cell::Cell<u8>>,
@@ -256,6 +259,9 @@ impl StubRepo {
             voiding_writes: Rc::default(),
             write_meeting: None,
             written: Rc::default(),
+            last_duty: Rc::default(),
+            manual_controls: Rc::default(),
+            failing_manual_controls: Rc::default(),
             on_prepare: None,
             prepared: Rc::default(),
             zeroed: Rc::default(),
@@ -336,13 +342,14 @@ impl Repository for StubRepo {
     }
 
     async fn apply_setting_manual_control(&self, _: &UID, _: &str) -> Result<()> {
-        if self.failing_writes.get() {
+        if self.failing_writes.get() || self.failing_manual_controls.get() {
             return Err(anyhow!("simulated failure"));
         }
+        self.manual_controls.set(self.manual_controls.get() + 1);
         Ok(())
     }
 
-    async fn apply_setting_speed_fixed(&self, _: &UID, _: &str, _: u8) -> Result<()> {
+    async fn apply_setting_speed_fixed(&self, _: &UID, _: &str, duty: u8) -> Result<()> {
         if let Some(write_meeting) = &self.write_meeting {
             write_meeting.wait().await;
         }
@@ -353,6 +360,7 @@ impl Repository for StubRepo {
             return Err(VoidedWrite.into());
         }
         self.written.set(self.written.get() + 1);
+        self.last_duty.set(Some(duty));
         Ok(())
     }
 

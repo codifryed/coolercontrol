@@ -13,7 +13,6 @@ use super::state::FanStateMap;
 use super::store::CalibrationStore;
 use super::ChannelKey;
 use crate::device::{ChannelName, DeviceUID, Duty, RPM, UID};
-use crate::setting::ProfileUID;
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::Local;
@@ -104,24 +103,18 @@ pub enum DiagnosisFailure {
     PersistFailed(String),
 }
 
+/// What a restore needs from before the sweep. Not the channel's setting: a restore applies the
+/// one saved by then, as it may have changed during the sweep.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SettingsSnapshot {
+pub struct ChannelSnapshot {
     pub device_uid: DeviceUID,
     pub channel_name: ChannelName,
-    pub kind: SnapshotKind,
-    /// Device duty before the sweep, `None` for a manual channel. A
-    /// reset hands control back but leaves the duty where the sweep put
-    /// it, so a restore that ends in a reset writes this first.
+    /// Device duty before the sweep. A reset hands control back but
+    /// leaves the duty where the sweep put it, so a restore that ends in
+    /// a reset writes this first.
     /// Approximate on a smooth-calibrated channel: mapped back from
     /// true-duty, it may land higher, at the sustain floor.
     pub prior_device_duty: Option<Duty>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum SnapshotKind {
-    None,
-    Manual(Duty),
-    Profile(ProfileUID),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -210,9 +203,9 @@ pub trait DiagnosisHost {
     /// Also counts how many sensors are at or above `limit_celsius`.
     async fn hottest_temp(&self, limit_celsius: f64) -> HottestTemp;
 
-    fn snapshot_setting(&self, device_uid: &UID, channel_name: &str) -> SettingsSnapshot;
+    fn snapshot_channel(&self, device_uid: &UID, channel_name: &str) -> ChannelSnapshot;
 
-    async fn restore_setting(&self, snapshot: &SettingsSnapshot) -> Result<()>;
+    async fn restore_setting(&self, snapshot: &ChannelSnapshot) -> Result<()>;
 
     /// Abstracted so tests can no-op the wall-clock waits.
     async fn sleep_millis(&self, millis: u32);
@@ -236,7 +229,7 @@ pub async fn run_diagnosis<H: DiagnosisHost + ?Sized>(
     let key: ChannelKey = (device_uid.clone(), channel_name.clone());
     run_preflight(host, settings, &device_uid, &channel_name).await?;
 
-    let snapshot = host.snapshot_setting(&device_uid, &channel_name);
+    let snapshot = host.snapshot_channel(&device_uid, &channel_name);
     state.begin_diagnosis(key.clone());
 
     // Before any duty write: a channel left in automatic mode rejects or
@@ -327,7 +320,7 @@ async fn abort_diagnosis<H: DiagnosisHost + ?Sized>(
     host: &H,
     state: &FanStateMap,
     key: ChannelKey,
-    snapshot: &SettingsSnapshot,
+    snapshot: &ChannelSnapshot,
     failure: DiagnosisFailure,
 ) -> Result<Calibration, DiagnosisFailure> {
     debug_assert!(matches!(
@@ -376,7 +369,7 @@ async fn finalize_diagnosis<H: DiagnosisHost + ?Sized>(
     state: &FanStateMap,
     store: &CalibrationStore,
     key: ChannelKey,
-    snapshot: &SettingsSnapshot,
+    snapshot: &ChannelSnapshot,
     device_uid: &DeviceUID,
     channel_name: &ChannelName,
     sweep_data: SweepData,
@@ -1136,8 +1129,8 @@ mod tests {
         temp: Cell<f64>,
         temp_after_step: Cell<Option<(usize, f64)>>,
         step_counter: Cell<usize>,
-        snapshots_taken: RefCell<Vec<SettingsSnapshot>>,
-        restores_applied: RefCell<Vec<SettingsSnapshot>>,
+        snapshots_taken: RefCell<Vec<ChannelSnapshot>>,
+        restores_applied: RefCell<Vec<ChannelSnapshot>>,
         restore_should_fail: Cell<bool>,
         fail_write_at_step: Cell<Option<usize>>,
         progress_events: RefCell<Vec<DiagnosisProgress>>,
@@ -1347,18 +1340,17 @@ mod tests {
             }
         }
 
-        fn snapshot_setting(&self, device_uid: &UID, channel_name: &str) -> SettingsSnapshot {
-            let snapshot = SettingsSnapshot {
+        fn snapshot_channel(&self, device_uid: &UID, channel_name: &str) -> ChannelSnapshot {
+            let snapshot = ChannelSnapshot {
                 device_uid: device_uid.clone(),
                 channel_name: channel_name.to_string(),
-                kind: SnapshotKind::Manual(50),
                 prior_device_duty: None,
             };
             self.snapshots_taken.borrow_mut().push(snapshot.clone());
             snapshot
         }
 
-        async fn restore_setting(&self, snapshot: &SettingsSnapshot) -> Result<()> {
+        async fn restore_setting(&self, snapshot: &ChannelSnapshot) -> Result<()> {
             if self.restore_should_fail.get() {
                 return Err(anyhow!("simulated restore failure"));
             }
@@ -2090,10 +2082,10 @@ mod tests {
                 async fn hottest_temp(&self, limit_celsius: f64) -> HottestTemp {
                     self.inner.hottest_temp(limit_celsius).await
                 }
-                fn snapshot_setting(&self, d: &UID, c: &str) -> SettingsSnapshot {
-                    self.inner.snapshot_setting(d, c)
+                fn snapshot_channel(&self, d: &UID, c: &str) -> ChannelSnapshot {
+                    self.inner.snapshot_channel(d, c)
                 }
-                async fn restore_setting(&self, s: &SettingsSnapshot) -> Result<()> {
+                async fn restore_setting(&self, s: &ChannelSnapshot) -> Result<()> {
                     self.inner.restore_setting(s).await
                 }
                 async fn sleep_millis(&self, m: u32) {
@@ -2677,10 +2669,10 @@ mod tests {
                 async fn hottest_temp(&self, limit_celsius: f64) -> HottestTemp {
                     self.inner.hottest_temp(limit_celsius).await
                 }
-                fn snapshot_setting(&self, d: &UID, c: &str) -> SettingsSnapshot {
-                    self.inner.snapshot_setting(d, c)
+                fn snapshot_channel(&self, d: &UID, c: &str) -> ChannelSnapshot {
+                    self.inner.snapshot_channel(d, c)
                 }
-                async fn restore_setting(&self, s: &SettingsSnapshot) -> Result<()> {
+                async fn restore_setting(&self, s: &ChannelSnapshot) -> Result<()> {
                     self.inner.restore_setting(s).await
                 }
                 async fn sleep_millis(&self, m: u32) {

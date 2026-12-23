@@ -319,6 +319,8 @@ async fn wake_from_sleep(
 ) -> Result<bool> {
     // Restores the unit's deadline, which the sleep arm widened.
     watchdog.ping();
+    // Not after the pause, as a sweep could finish during it.
+    engine.cancel_calibrations_after_sleep();
     let startup_delay = config
         .get_settings()?
         .startup_delay
@@ -336,6 +338,8 @@ async fn wake_from_sleep(
         info!("The system is going to sleep again; re-initializing after the next wake instead.");
         return Ok(false);
     }
+    // Again, for one started during the pause: re-applying a setting skips a swept fan.
+    engine.cancel_calibrations_after_sleep();
     engine.restore_devices_after_sleep().await;
     watchdog.ping();
     if config.get_settings()?.apply_on_boot {
@@ -417,9 +421,19 @@ impl LCDUpdateTrigger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device::DeviceType;
+    use crate::calibration::{CalibrationStore, ChannelKey, DiagnosisFailure, FanStateMap};
+    use crate::device::{
+        ChannelInfo, ChannelKind, ChannelStatus, Device, DeviceInfo, DeviceType, SpeedOptions,
+        Status,
+    };
+    use crate::listeners::power_profile::PowerProfiles;
+    use crate::overrides::OverridesController;
+    use crate::repositories::repository::DeviceLock;
     use crate::repositories::repository::{RepositoriesBuilder, Repository, StubRepo};
-    use std::cell::Cell;
+    use crate::setting::{Setting, SettingKind};
+    use serial_test::serial;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
     use tokio::sync::Barrier;
 
     /// Two repos whose preloads each wait for the other at `meeting`.
@@ -570,6 +584,110 @@ mod tests {
         assert_eq!(warm_preload_allocations(&one_repo), 3);
         assert_eq!(warm_preload_allocations(&two_repos), 4);
         assert_eq!(warm_preload_allocations(&six_repos), 8);
+    }
+
+    fn fan_turning_at(rpm: u32) -> DeviceLock {
+        let speed_options = SpeedOptions {
+            fixed_enabled: true,
+            ..Default::default()
+        };
+        let mut info = DeviceInfo::default();
+        info.channels.insert(
+            "fan1".to_string(),
+            ChannelInfo {
+                label: None,
+                kind: ChannelKind::Speed(speed_options),
+            },
+        );
+        let mut device = Device::new("fan".into(), DeviceType::Hwmon, 0, None, info, None, 1.0);
+        let mut status = Status::default();
+        status.channels.push(ChannelStatus {
+            name: "fan1".to_string(),
+            rpm: Some(rpm),
+            ..Default::default()
+        });
+        device.set_status(status);
+        Rc::new(RefCell::new(device))
+    }
+
+    fn engine_with_saved_speed(
+        all_devices: &AllDevices,
+        repos: &Repos,
+        (device_uid, channel_name): &ChannelKey,
+        speed_fixed: u8,
+    ) -> (Rc<Config>, Rc<Engine>) {
+        let config = Rc::new(Config::init_default_config().unwrap());
+        let saved = Setting {
+            channel_name: channel_name.clone(),
+            kind: SettingKind::SpeedFixed { speed_fixed },
+        };
+        config.set_device_setting(device_uid, &saved);
+        let engine = Engine::new(
+            Rc::clone(all_devices),
+            repos,
+            Rc::clone(&config),
+            Rc::new(CalibrationStore::empty()),
+            Rc::new(FanStateMap::new()),
+            Rc::new(OverridesController::empty()),
+        );
+        (config, Rc::new(engine))
+    }
+
+    /// A sweep of a spinning fan first lets it slow down for 3 s, and notices the wake only after
+    /// the settings were re-applied. That of a fan at rest notices at once.
+    #[test]
+    #[serial(modes_file)]
+    fn a_wake_ends_a_sweep_and_its_fan_gets_the_saved_speed_back() {
+        for (rpm, is_swept_after_wake) in [(0, false), (900, true)] {
+            let stub = StubRepo::new(DeviceType::Hwmon);
+            let manual_controls = Rc::clone(&stub.manual_controls);
+            let last_duty = Rc::clone(&stub.last_duty);
+            let repos: Repos = Rc::new(
+                RepositoriesBuilder {
+                    hwmon: Some(Rc::new(stub)),
+                    ..Default::default()
+                }
+                .build(),
+            );
+            let device = fan_turning_at(rpm);
+            let key = (device.borrow().uid.clone(), "fan1".to_string());
+            let all_devices: AllDevices = Rc::new(HashMap::from([(key.0.clone(), device)]));
+            let (config, engine) = engine_with_saved_speed(&all_devices, &repos, &key, 40);
+
+            rt::test_runtime(async {
+                let mode_controller = ModeController::init(
+                    Rc::clone(&config),
+                    all_devices,
+                    Rc::clone(&engine),
+                    PowerProfiles::default(),
+                );
+                let mode_controller = Rc::new(mode_controller.await.unwrap());
+                tokio::time::pause();
+                let sweep = engine.start_calibration_diagnosis(key.0.clone(), key.1.clone());
+                let wake = async {
+                    rt::sleep(Duration::from_millis(100)).await;
+                    assert_eq!(manual_controls.get(), 1, "the sweep is running");
+                    let sleep_listener = SleepListener::deaf();
+                    let watchdog = Watchdog::disabled();
+                    let woke = wake_from_sleep(
+                        &config,
+                        &engine,
+                        &mode_controller,
+                        &sleep_listener,
+                        &watchdog,
+                    )
+                    .await;
+                    assert!(woke.unwrap());
+                    assert_eq!(engine.is_calibration_in_progress(&key), is_swept_after_wake);
+                };
+
+                let (outcome, ()) = futures_util::join!(sweep, wake);
+
+                assert_eq!(outcome.unwrap_err(), DiagnosisFailure::Cancelled);
+                assert!(manual_controls.get() > 1);
+                assert_eq!(last_duty.get(), Some(40));
+            });
+        }
     }
 
     /// A repo with a slow sleep preparation must already be covered by the widened deadline.

@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use strum::{Display, EnumString};
 use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
 use crate::device::{ChannelAttribute, DeviceType, Duty, MAX_CHANNEL_ATTRIBUTES, UID};
@@ -114,6 +115,9 @@ pub struct GpuRepo {
     device_read_permit_timeout: Duration,
 
     device_write_permit_timeout: Duration,
+
+    /// Once cancelled, only the shutdown reset writes to a fan.
+    shutdown_token: CancellationToken,
 }
 
 impl GpuRepo {
@@ -134,7 +138,19 @@ impl GpuRepo {
             device_permits: HashMap::new(),
             device_read_permit_timeout,
             device_write_permit_timeout,
+            shutdown_token: CancellationToken::new(),
         }
+    }
+
+    /// Asked after the wait for a permit, as the shutdown may begin during it.
+    fn skips_change_at_shutdown(&self, device_uid: &UID, channel_name: &str) -> bool {
+        let is_shutting_down = self.shutdown_token.is_cancelled();
+        if is_shutting_down {
+            debug!(
+                "GPU change skipped during shutdown: device: {device_uid} channel: {channel_name}"
+            );
+        }
+        is_shutting_down
     }
 
     /// `None` in tests, which skips publishing.
@@ -504,7 +520,12 @@ impl Repository for GpuRepo {
         out
     }
 
+    async fn abort_pending(&self) {
+        self.shutdown_token.cancel();
+    }
+
     async fn shutdown(&self) -> Result<()> {
+        self.shutdown_token.cancel();
         for (uid, device_lock) in &self.gpus_amd.amd_devices {
             let channel_names: Vec<String> =
                 device_lock.borrow().info.channels.keys().cloned().collect();
@@ -532,6 +553,19 @@ impl Repository for GpuRepo {
     }
 
     async fn apply_setting_reset(&self, device_uid: &UID, channel_name: &str) -> Result<()> {
+        // NVIDIA needs none: a fan is taken before its write queues, and writes land in turn.
+        let _amd_permit = if self.is_amd_device(device_uid) {
+            Some(
+                self.get_amd_permit_with_write_timeout(device_uid, channel_name)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        if self.skips_change_at_shutdown(device_uid, channel_name) {
+            return Ok(());
+        }
+        // Not before the permit: the write that held it may have taken the fan.
         if self.is_channel_taken(device_uid, channel_name).not() {
             debug!("Leaving GPU device: {device_uid} channel: {channel_name} as it is: not taken");
             return Ok(());
@@ -540,9 +574,6 @@ impl Repository for GpuRepo {
             "Applying GPU device: {device_uid} channel: {channel_name}; Resetting to Automatic fan control"
         );
         let result = if self.is_amd_device(device_uid) {
-            let _device_permit = self
-                .get_amd_permit_with_write_timeout(device_uid, channel_name)
-                .await?;
             self.gpus_amd
                 .reset_amd_to_default(device_uid, channel_name)
                 .await
@@ -581,10 +612,16 @@ impl Repository for GpuRepo {
             let _device_permit = self
                 .get_amd_permit_with_write_timeout(device_uid, channel_name)
                 .await?;
+            if self.skips_change_at_shutdown(device_uid, channel_name) {
+                return Ok(());
+            }
             self.gpus_amd
                 .set_amd_duty(device_uid, channel_name, speed_fixed)
                 .await
         } else {
+            if self.skips_change_at_shutdown(device_uid, channel_name) {
+                return Ok(());
+            }
             self.gpus_nvidia
                 .set_fan_duty(device_uid, channel_name, speed_fixed)
                 .await
@@ -631,6 +668,9 @@ impl Repository for GpuRepo {
         let _device_permit = self
             .get_amd_permit_with_write_timeout(device_uid, channel_name)
             .await?;
+        if self.skips_change_at_shutdown(device_uid, channel_name) {
+            return Ok(());
+        }
         let result = self
             .gpus_amd
             .set_amd_fan_curve(device_uid, speed_profile)
@@ -1052,6 +1092,31 @@ mod nvml_status_tests {
             assert_eq!(device.borrow().poll_time.stats_ms().count, 0);
         });
     }
+
+    #[test]
+    fn an_nvidia_change_after_the_shutdown_began_sends_nothing() {
+        cc_fs::test_runtime(async {
+            let mut repo = GpuRepo::new(Rc::new(Config::init_default_config().unwrap()), false);
+            let uid = "nvidia-gpu".to_string();
+            let (io, mut sent) = NvmlIo::for_test("test-gpu");
+            repo.gpus_nvidia.insert_nvml_io_for_test(0, io);
+            let nv_info = Rc::new(NvidiaDeviceInfo::for_test_with_fan(0));
+            repo.gpus_nvidia
+                .nvidia_device_infos
+                .insert(uid.clone(), Rc::clone(&nv_info));
+
+            repo.abort_pending().await;
+            let duty = repo.apply_setting_speed_fixed(&uid, "fan1", 50).await;
+            let is_taken = nv_info.taken_channels.is_taken("fan1");
+            nv_info.taken_channels.mark("fan1");
+            let reset = repo.apply_setting_reset(&uid, "fan1").await;
+
+            assert!(duty.is_ok(), "{duty:?}");
+            assert!(is_taken.not());
+            assert!(reset.is_ok(), "{reset:?}");
+            assert!(sent.try_recv().is_err());
+        });
+    }
 }
 
 #[cfg(test)]
@@ -1066,6 +1131,7 @@ mod amd_taken_channel_tests {
     };
     use serial_test::serial;
     use std::cell::RefCell;
+    use std::future::Future;
     use std::path::{Path, PathBuf};
 
     const FAN: &str = "fan1";
@@ -1194,6 +1260,85 @@ mod amd_taken_channel_tests {
             recorder.serve(repo.shutdown()).await.unwrap();
 
             assert_eq!(recorder.writes().last(), Some(&(curve, "r\n".to_owned())));
+        });
+    }
+
+    /// Runs `change` against `repo` while a write already holds the device, and lets that write
+    /// go only once `change` waits behind it.
+    async fn after_a_write_in_progress<T>(
+        repo: &GpuRepo,
+        uid: &UID,
+        while_waiting: impl Future<Output = ()>,
+        change: impl Future<Output = T>,
+    ) -> T {
+        let write_in_progress = repo.device_permits[uid].acquire().await.unwrap();
+        let end_write = async {
+            rt::sleep(Duration::from_millis(1)).await;
+            while_waiting.await;
+            drop(write_in_progress);
+        };
+        // In this order: `change` queues first.
+        futures_util::join!(change, end_write).0
+    }
+
+    #[test]
+    fn a_reset_reaches_a_fan_taken_by_the_write_before_it() {
+        cc_fs::test_runtime(async {
+            let (io, mut recorder) = DeviceIo::recording_for_test();
+            let curve = PathBuf::from("/fake/fan_curve");
+            let (repo, uid) = repo_with(pmfw_card(io, curve.clone(), true));
+            let first_duty = async {
+                repo.gpus_amd.set_amd_duty(&uid, FAN, 50).await.unwrap();
+            };
+
+            let reset = recorder
+                .serve(after_a_write_in_progress(
+                    &repo,
+                    &uid,
+                    first_duty,
+                    repo.apply_setting_reset(&uid, FAN),
+                ))
+                .await;
+
+            assert!(reset.is_ok(), "{reset:?}");
+            assert_eq!(recorder.writes().last(), Some(&(curve, "r\n".to_owned())));
+        });
+    }
+
+    #[test]
+    fn a_change_that_waited_into_the_shutdown_writes_nothing() {
+        cc_fs::test_runtime(async {
+            let (io, mut recorder) = DeviceIo::recording_for_test();
+            let (repo, uid) = repo_with(pmfw_card(io, PathBuf::from("/fake/fan_curve"), true));
+            // Only a taken fan has anything to reset.
+            let hwmon = &repo.gpus_amd.amd_driver_infos[&uid].hwmon;
+            hwmon.taken_channels.mark_device();
+            let temp_source = TempSource {
+                device_uid: uid.clone(),
+                temp_name: TEMP_FOR_FAN_CURVE.to_string(),
+            };
+            let curve = [(30.0, 20), (80.0, 100)];
+            let changes = async {
+                futures_util::join!(
+                    repo.apply_setting_speed_fixed(&uid, FAN, 50),
+                    repo.apply_setting_speed_profile(&uid, FAN, &temp_source, &curve),
+                    repo.apply_setting_reset(&uid, FAN),
+                )
+            };
+
+            let (duty, profile, reset) = recorder
+                .serve(after_a_write_in_progress(
+                    &repo,
+                    &uid,
+                    repo.abort_pending(),
+                    changes,
+                ))
+                .await;
+
+            assert!(duty.is_ok(), "{duty:?}");
+            assert!(profile.is_ok(), "{profile:?}");
+            assert!(reset.is_ok(), "{reset:?}");
+            assert_eq!(recorder.writes(), []);
         });
     }
 

@@ -5,7 +5,9 @@ use crate::device::{Duty, UID};
 use crate::engine::commanders::graph::GraphProfileCommander;
 use crate::engine::commanders::mix::MixProfileCommander;
 use crate::engine::commanders::{spawn_duty_writes, DutyBuffer, OutputDedupState};
-use crate::engine::{utils, ChannelDuty, DeviceChannelProfileSetting, ScheduledChannel};
+use crate::engine::{
+    end_schedule, utils, ChannelDuty, DeviceChannelProfileSetting, ScheduledChannel,
+};
 use crate::setting::{Offset, Profile, ProfileType, ProfileUID};
 use anyhow::anyhow;
 use log::error;
@@ -80,7 +82,7 @@ impl OverlayProfileCommander {
         {
             // We replace the existing NormalizedOverlayProfile if it exists to make sure it's
             // internal settings are up to date
-            existing_device_channels.insert(Rc::new(device_channel));
+            existing_device_channels.insert(ScheduledChannel::new(device_channel));
             settings_lock.insert(
                 Rc::new(normalized_overlay_setting),
                 existing_device_channels,
@@ -96,7 +98,7 @@ impl OverlayProfileCommander {
                 .insert(overlay_profile.uid.clone(), OutputDedupState::new());
         } else {
             let mut new_device_channels = HashSet::new();
-            new_device_channels.insert(Rc::new(device_channel));
+            new_device_channels.insert(ScheduledChannel::new(device_channel));
             settings_lock.insert(Rc::new(normalized_overlay_setting), new_device_channels);
             self.process_output_cache
                 .borrow_mut()
@@ -142,7 +144,7 @@ impl OverlayProfileCommander {
         };
         let mut scheduled_settings_lock = self.scheduled_settings.borrow_mut();
         for (overlay_profile, device_channels) in scheduled_settings_lock.iter_mut() {
-            device_channels.remove(&device_channel);
+            end_schedule(device_channels, &device_channel);
             if device_channels.is_empty() {
                 overlay_profile_to_remove.replace(Rc::clone(overlay_profile));
                 self.process_output_cache
@@ -242,7 +244,7 @@ impl OverlayProfileCommander {
             for device_channel in device_channels {
                 // We only apply Overlay Profiles directly applied to fan channels
                 if let DeviceChannelProfileSetting::Overlay { .. } = **device_channel {
-                    duties.push((Rc::clone(device_channel), duty_to_set));
+                    duties.push((device_channel.clone(), duty_to_set));
                 }
             }
         }
@@ -332,7 +334,7 @@ mod tests {
         commander
             .scheduled_settings
             .borrow_mut()
-            .insert(profile, HashSet::from([Rc::new(channel)]));
+            .insert(profile, HashSet::from([ScheduledChannel::new(channel)]));
         commander
             .process_output_cache
             .borrow_mut()
@@ -355,6 +357,19 @@ mod tests {
 
         assert_eq!(by_device(&first)["dev1"], vec![("fan1".to_string(), 50)]);
         assert!(second.is_empty(), "an unchanged duty is applied once");
+    }
+
+    #[test]
+    fn clearing_a_channel_ends_the_schedule_of_a_collected_duty() {
+        let commander = commander_with_o1(Some(50));
+        let mut duties = Vec::new();
+        commander.collect_duties_to_apply(&mut duties);
+        let (channel, _) = &duties[0];
+        assert!(channel.has_ended().not());
+
+        commander.clear_channel_setting_all_commanders(&"dev1".to_string(), "fan1");
+
+        assert!(channel.has_ended());
     }
 
     #[test]

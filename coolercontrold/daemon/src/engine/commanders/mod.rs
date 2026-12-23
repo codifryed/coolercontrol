@@ -113,23 +113,24 @@ pub fn by_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::ScheduledChannel;
 
     #[test]
     fn a_given_back_buffer_keeps_its_room_and_drops_its_channels() {
         let buffer = DutyBuffer::default();
-        let channel = std::rc::Rc::new(crate::engine::DeviceChannelProfileSetting::Graph {
+        let channel = ScheduledChannel::new(crate::engine::DeviceChannelProfileSetting::Graph {
             device_uid: "dev1".to_string(),
             channel_name: "fan1".to_string(),
         });
         let mut duties = buffer.take();
-        duties.push((std::rc::Rc::clone(&channel), 50));
+        duties.push((channel.clone(), 50));
 
         buffer.give_back(duties);
         let duties = buffer.take();
 
         assert!(duties.is_empty());
         assert!(duties.capacity() >= 1);
-        assert_eq!(std::rc::Rc::strong_count(&channel), 1);
+        assert_eq!(std::rc::Rc::strong_count(&channel.0), 1);
     }
 
     #[test]

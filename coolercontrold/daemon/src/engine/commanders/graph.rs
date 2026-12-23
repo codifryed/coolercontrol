@@ -19,8 +19,8 @@ use crate::engine::processors::functions::{
 };
 use crate::engine::processors::profiles::GraphProcessor;
 use crate::engine::{
-    utils, ChannelDuty, DeviceChannelProfileSetting, NormalizedGraphProfile, Processor,
-    ScheduledChannel, SpeedProfileData,
+    end_schedule, utils, ChannelDuty, DeviceChannelProfileSetting, NormalizedGraphProfile,
+    Processor, ScheduledChannel, SpeedProfileData,
 };
 use crate::repositories::repository::VoidedWrite;
 use crate::setting::{Function, FunctionUID, Profile, ProfileType, ProfileUID};
@@ -162,7 +162,7 @@ impl GraphProfileCommander {
         {
             // We replace the existing NormalizedGraphProfile if it exists to make sure it's
             // internal settings are up-to-date
-            existing_device_channels.insert(Rc::new(device_channel));
+            existing_device_channels.insert(ScheduledChannel::new(device_channel));
             settings_lock.insert(
                 Rc::new(normalized_profile_setting),
                 existing_device_channels,
@@ -178,7 +178,7 @@ impl GraphProfileCommander {
                 .init_state(&profile.uid);
         } else {
             let mut new_device_channels = HashSet::new();
-            new_device_channels.insert(Rc::new(device_channel));
+            new_device_channels.insert(ScheduledChannel::new(device_channel));
             settings_lock.insert(Rc::new(normalized_profile_setting), new_device_channels);
             self.processors.fun_safety_latch.init_state(&profile.uid);
             self.processors
@@ -203,7 +203,7 @@ impl GraphProfileCommander {
         };
         let mut scheduled_settings_lock = self.scheduled_settings.borrow_mut();
         for (profile, device_channels) in scheduled_settings_lock.iter_mut() {
-            device_channels.remove(&device_channel_setting);
+            end_schedule(device_channels, &device_channel_setting);
             if device_channels.is_empty() {
                 self.processors
                     .fun_safety_latch
@@ -276,6 +276,10 @@ impl GraphProfileCommander {
             debug_assert!(device_duties.is_empty().not(), "every chunk holds a duty");
             async move {
                 for (channel, duty) in device_duties {
+                    // Something else may have taken the channel over during an earlier write.
+                    if channel.has_ended() {
+                        continue;
+                    }
                     self.set_device_speed(channel.device_uid(), channel.channel_name(), *duty)
                         .await;
                 }
@@ -299,7 +303,7 @@ impl GraphProfileCommander {
                 // can also schedule Overlay Member Profiles and Mix Member Profiles,
                 // which need to be handled properly upstream.
                 if let DeviceChannelProfileSetting::Graph { .. } = **device_channel {
-                    duties.push((Rc::clone(device_channel), duty_to_set));
+                    duties.push((device_channel.clone(), duty_to_set));
                 }
             }
         }
@@ -358,8 +362,8 @@ impl GraphProfileCommander {
                     .log_device_channel(device_uid, channel_name),
                 applied.describe(duty_to_set)
             );
-            if applied.was_skipped() {
-                // Nothing was written, so a run of failures has not ended.
+            if applied.wrote_nothing() {
+                // So a run of failures has not ended.
                 return;
             }
         }
@@ -558,7 +562,7 @@ mod tests {
             device_uid: device_uid.clone(),
             channel_name: channel_name.to_string(),
         };
-        (Rc::new(channel), duty)
+        (ScheduledChannel::new(channel), duty)
     }
 
     #[test]
@@ -578,6 +582,61 @@ mod tests {
         crate::rt::poll_to_end(commander.apply_duties(&mut duties));
 
         assert_eq!(written.get(), 3);
+    }
+
+    #[test]
+    fn a_channel_whose_schedule_ended_gets_no_duty() {
+        // The first write waits at a barrier, and the other channel's schedule ends meanwhile.
+        crate::rt::test_runtime(async {
+            let written = Rc::new(Cell::new(0));
+            let barrier = Rc::new(tokio::sync::Barrier::new(2));
+            let repo = StubRepo {
+                write_meeting: Some(Rc::clone(&barrier)),
+                written: Rc::clone(&written),
+                ..StubRepo::new(DeviceType::Hwmon)
+            };
+            let (commander, device_uids) = commander_over_hwmon_devices(1, repo);
+            let profile = Rc::new(NormalizedGraphProfile::default());
+            let mut duties = vec![
+                graph_duty(&device_uids[0], FAN, 40),
+                graph_duty(&device_uids[0], PUMP, 60),
+            ];
+            let scheduled = duties.iter().map(|(channel, _)| channel.clone()).collect();
+            commander
+                .scheduled_settings
+                .borrow_mut()
+                .insert(profile, scheduled);
+            let end_both_schedules = async {
+                crate::rt::sleep(std::time::Duration::from_millis(5)).await;
+                commander.clear_channel_setting(&device_uids[0], FAN);
+                commander.clear_channel_setting(&device_uids[0], PUMP);
+                barrier.wait().await;
+            };
+
+            let writes = commander.apply_duties(&mut duties);
+            // A second write would wait at the barrier forever.
+            futures_util::join!(writes, end_both_schedules);
+
+            assert_eq!(written.get(), 1);
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn skipping_an_ended_channel_allocates_nothing() {
+        let repo = StubRepo::new(DeviceType::Hwmon);
+        let (commander, device_uids) = commander_over_hwmon_devices(1, repo);
+        let mut duties = vec![graph_duty(&device_uids[0], FAN, 40)];
+        let mut scheduled = HashSet::from([duties[0].0.clone()]);
+        let channel = duties[0].0.clone();
+        end_schedule(&mut scheduled, &channel);
+
+        let ((), allocations) = crate::alloc_count::count_allocations(|| {
+            crate::rt::poll_to_end(commander.apply_duties(&mut duties));
+        });
+
+        // The join, as with a duty to write.
+        assert_eq!(allocations, 1);
     }
 
     #[test]
@@ -758,7 +817,7 @@ mod tests {
         commander
             .scheduled_settings
             .borrow_mut()
-            .insert(profile, HashSet::from([Rc::new(channel)]));
+            .insert(profile, HashSet::from([ScheduledChannel::new(channel)]));
         commander
             .process_output_cache
             .borrow_mut()
