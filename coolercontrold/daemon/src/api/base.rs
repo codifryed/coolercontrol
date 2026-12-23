@@ -13,7 +13,8 @@ use anyhow::Result;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::header::{
-    ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, ETAG, VARY,
+    ACCEPT_ENCODING, ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH,
+    CONTENT_TYPE, ETAG, VARY,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
@@ -102,7 +103,6 @@ where
 
     fn call(&mut self, request: axum::http::Request<ReqBody>) -> Self::Future {
         let gzipped = gzip_variant(self.variants, request.uri().path());
-        // Only a file with a copy needs the header parsed.
         let accepts_gzip = gzipped.is_some() && accepts_gzip(request.headers());
         PrecompressedFuture {
             inner: self.inner.call(request),
@@ -160,7 +160,7 @@ fn swap_in_gzip(
     if matches!(status, StatusCode::OK | StatusCode::NOT_MODIFIED).not() {
         return response;
     }
-    // The client gets, or already holds, the gzip copy. Replaced in place, so no allocation.
+    // Replaced in place, so no allocation.
     if let Some(etag) = response.headers_mut().get_mut(ETAG) {
         *etag = ETAG_GZIP;
     }
@@ -269,6 +269,7 @@ const CACHE_PINNED: HeaderValue = HeaderValue::from_static("public, max-age=3153
 const CACHE_REVALIDATE: HeaderValue = HeaderValue::from_static("no-cache");
 const TYPE_CSS: HeaderValue = HeaderValue::from_static("text/css; charset=utf-8");
 const TYPE_JS: HeaderValue = HeaderValue::from_static("text/javascript; charset=utf-8");
+const ANY_ORIGIN: HeaderValue = HeaderValue::from_static("*");
 
 /// Derived from the path alone, because what the fallback serves is fixed at compile time by
 /// `include_dir!`.
@@ -291,9 +292,7 @@ impl CachePolicy {
         }
         match path {
             "/" | "/index.html" => Self::Document,
-            // Everything else comes from public/ under a name that never changes, so
-            // pinning it would strand clients on the build that first cached it. The
-            // fallback answers If-Modified-Since with a 304, so revalidating costs a
+            // The fallback answers If-Modified-Since with a 304, so revalidating costs a
             // conditional request rather than the body.
             _ => Self::Revalidate,
         }
@@ -345,12 +344,15 @@ where
         debug_assert!(path.starts_with('/'), "an axum request path is absolute");
         let policy = CachePolicy::for_path(path);
         let content_type = text_content_type(path);
-        // Cloned for the document alone, the only response that carries it.
+        // Sandboxed plugin pages fetch fonts as `Origin: null`, which the credentialed CORS
+        // layer must never allow. Hashed fonts are public, so any origin may read them.
+        let allow_origin = (policy == CachePolicy::Pinned && is_font(path)).then_some(ANY_ORIGIN);
         let document_csp = (policy == CachePolicy::Document).then(|| self.document_csp.clone());
         CacheHeadersFuture {
             inner: self.inner.call(request),
             policy,
             content_type,
+            allow_origin,
             document_csp,
         }
     }
@@ -362,6 +364,7 @@ pin_project! {
         inner: F,
         policy: CachePolicy,
         content_type: Option<HeaderValue>,
+        allow_origin: Option<HeaderValue>,
         document_csp: Option<HeaderValue>,
     }
 }
@@ -379,6 +382,7 @@ where
             &mut response,
             *this.policy,
             this.content_type.take(),
+            this.allow_origin.take(),
             this.document_csp.take(),
         );
         Poll::Ready(Ok(response))
@@ -399,10 +403,17 @@ fn text_content_type(path: &str) -> Option<HeaderValue> {
     None
 }
 
+fn is_font(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("woff2"))
+}
+
 fn apply_cache_headers(
     response: &mut Response,
     policy: CachePolicy,
     content_type: Option<HeaderValue>,
+    allow_origin: Option<HeaderValue>,
     document_csp: Option<HeaderValue>,
 ) {
     debug_assert_eq!(
@@ -418,6 +429,10 @@ fn apply_cache_headers(
     }
     if let Some(document_csp) = document_csp {
         headers.insert(CSP_HEADER, document_csp);
+    }
+    // The CORS layer outside replaces it with the request's origin when it allows that one.
+    if let Some(allow_origin) = allow_origin {
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin);
     }
     let cache_value = match policy {
         CachePolicy::Document | CachePolicy::Revalidate => CACHE_REVALIDATE,
@@ -823,10 +838,13 @@ mod tests {
             include_dir::DirEntry::File(include_dir::File::new("index.html", b"INDEX")),
             include_dir::DirEntry::Dir(Dir::new(
                 "assets",
-                &[include_dir::DirEntry::File(include_dir::File::new(
-                    "assets/app.js",
-                    b"APP",
-                ))],
+                &[
+                    include_dir::DirEntry::File(include_dir::File::new("assets/app.js", b"APP")),
+                    include_dir::DirEntry::File(include_dir::File::new(
+                        "assets/font.woff2",
+                        b"FONT",
+                    )),
+                ],
             )),
         ],
     );
@@ -1198,5 +1216,116 @@ mod tests {
             .unwrap_or_default();
         assert!(content_type.starts_with("text/css").not());
         assert!(content_type.starts_with("text/javascript").not());
+    }
+
+    const FONT_PATH: &str = "/assets/ibm-plex-sans-latin-400-abc123.woff2";
+    const LISTENER_PORT: u16 = 11987;
+    const LISTENER_ORIGIN: &str = "http://localhost:11987";
+
+    fn listener_cors_layer() -> tower_http::cors::CorsLayer {
+        let listener = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, LISTENER_PORT);
+        crate::api::cors_layer(Some(listener), None, std::sync::Arc::default())
+    }
+
+    /// The CORS layer wraps the fallback in the served stack, so it has the last word.
+    async fn cors_headers(
+        path: &str,
+        origin: Option<&str>,
+    ) -> (Vec<HeaderValue>, Option<HeaderValue>) {
+        let fallback = with_document_csp(
+            Router::new()
+                .route(FONT_PATH, get(|| async { "font" }))
+                .route("/assets/app-abc123.js", get(|| async { "js" })),
+        );
+        let app = tower::ServiceBuilder::new()
+            .layer(listener_cors_layer())
+            .service(fallback);
+        let mut request = http::Request::get(path);
+        if let Some(origin) = origin {
+            request = request.header(http::header::ORIGIN, origin);
+        }
+        let response = app
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        let allow_origin = headers
+            .get_all(http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .iter()
+            .cloned()
+            .collect();
+        let allow_credentials = headers
+            .get(http::header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+            .cloned();
+        (allow_origin, allow_credentials)
+    }
+
+    /// A sandboxed plugin page fetches the UI's fonts as `Origin: null`.
+    #[tokio::test]
+    async fn hashed_fonts_are_readable_by_any_origin_without_credentials() {
+        for origin in [None, Some("null"), Some("http://example.com")] {
+            assert_eq!(
+                cors_headers(FONT_PATH, origin).await,
+                (vec![ANY_ORIGIN], None),
+                "origin {origin:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_allowed_origin_reads_fonts_as_itself_with_credentials() {
+        assert_eq!(
+            cors_headers(FONT_PATH, Some(LISTENER_ORIGIN)).await,
+            (
+                vec![HeaderValue::from_static(LISTENER_ORIGIN)],
+                Some(HeaderValue::from_static("true"))
+            )
+        );
+    }
+
+    /// Qt WebEngine shares one cache entry between the UI and the plugin page, so the 304 must
+    /// replace the cached origin.
+    #[tokio::test]
+    async fn a_revalidated_font_names_who_may_read_it() {
+        let app = tower::ServiceBuilder::new()
+            .layer(listener_cors_layer())
+            .service(static_files(&TEST_FILES, &TEST_VARIANTS, default_csp()));
+        let request = |origin: &str| {
+            http::Request::get("/assets/font.woff2").header(http::header::ORIGIN, origin)
+        };
+        let first = request(LISTENER_ORIGIN).body(Body::empty()).unwrap();
+        let first = app.clone().oneshot(first).await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let etag = &first.headers()[ETAG];
+
+        for (origin, allow_origin, allow_credentials) in [
+            ("null", "*", None),
+            (LISTENER_ORIGIN, LISTENER_ORIGIN, Some("true")),
+        ] {
+            let revalidation = request(origin)
+                .header(http::header::IF_NONE_MATCH, etag)
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(revalidation).await.unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+            let headers = response.headers();
+            assert_eq!(headers[ACCESS_CONTROL_ALLOW_ORIGIN], allow_origin);
+            assert_eq!(
+                headers
+                    .get(http::header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+                    .map(|value| value.to_str().unwrap()),
+                allow_credentials,
+                "origin {origin}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn other_assets_are_not_shared_with_a_null_origin() {
+        assert_eq!(
+            cors_headers("/assets/app-abc123.js", Some("null")).await,
+            (vec![], None)
+        );
     }
 }

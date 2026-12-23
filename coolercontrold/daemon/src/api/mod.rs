@@ -226,8 +226,8 @@ pub async fn start_server<'s>(
         safe_mode: config.health().safe_mode(),
     };
 
-    // Run all API servers on the shared sidecar thread. The builder closure captures only `Send`
-    // data and is invoked on the sidecar to construct the `!Send` server future.
+    // The builder closure captures only `Send` data and is invoked on the sidecar to construct
+    // the `!Send` server future.
     crate::sidecar::handle()
         .spawn(move || run_all_api_servers(server_config, expired_deletion_store));
     Ok(())
@@ -405,7 +405,6 @@ async fn create_api_server(addr: SocketAddr, config: ApiServerConfig) -> Result<
     Ok(())
 }
 
-/// The stack takes axum's request body, and the server hands it hyper's.
 fn from_hyper<S>(service: S) -> tower::util::MapRequest<S, fn(HyperRequest) -> Request> {
     tower::util::MapRequest::new(service, |request: HyperRequest| {
         request.map(axum::body::Body::new)
@@ -1021,17 +1020,17 @@ fn cors_layer(
     }
     assert!(listener_ports.len() <= 2);
 
+    let allows_origin = move |origin: &HeaderValue, _req: &Parts| {
+        origin
+            .to_str()
+            .is_ok_and(|s| is_origin_allowed(s, &allowed_hosts, &listener_ports, &exact_origins))
+    };
     cors::CorsLayer::new()
-        .allow_credentials(true)
+        // Tied to the origin, so the `*` that public fonts carry never goes out with it.
+        .allow_credentials(cors::AllowCredentials::predicate(allows_origin.clone()))
         .allow_headers(cors::AllowHeaders::mirror_request())
         .allow_methods(cors::AllowMethods::mirror_request())
-        .allow_origin(cors::AllowOrigin::predicate(
-            move |origin: &HeaderValue, _req: &Parts| {
-                origin.to_str().is_ok_and(|s| {
-                    is_origin_allowed(s, &allowed_hosts, &listener_ports, &exact_origins)
-                })
-            },
-        ))
+        .allow_origin(cors::AllowOrigin::predicate(allows_origin))
         .max_age(Duration::from_secs(60) * 5)
 }
 
@@ -2217,7 +2216,6 @@ mod tests {
             assert!(schemas[name].is_object(), "{name} is in the spec");
             serde_json::from_value(schemas[name]["required"].clone()).unwrap_or_default()
         };
-        // Always sent.
         assert!(required("Status").contains(&"timestamp".to_string()));
         // Sent only when non-empty.
         assert!(required("Status").contains(&"temps".to_string()).not());
