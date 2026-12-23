@@ -17,7 +17,7 @@ import io
 import math
 import pathlib
 
-__VERSION__ = "11"
+__VERSION__ = "12"
 
 try:
     import cairosvg
@@ -259,7 +259,8 @@ def symbolic(alert):
             ],
         ),
         "  <defs>",
-        '    <style type="text/css">',
+        # KDE recolours only a style with this id.
+        '    <style type="text/css" id="current-color-scheme">',
         "        .ColorScheme-Text { color:#fcfcfc; }",
         "    </style>",
     ]
