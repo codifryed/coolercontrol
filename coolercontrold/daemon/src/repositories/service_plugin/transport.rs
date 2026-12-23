@@ -27,10 +27,17 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
+use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tonic::Status;
+
+/// Bounds one TCP connection attempt, the TLS handshake included, which a remote that drops
+/// packets would otherwise hold for the kernel's SYN retries, over two minutes. It leaves
+/// room for one SYN retransmission, which Linux sends after 1 s. tonic does not apply it to a
+/// Unix socket, whose connect never waits: it succeeds or fails at once.
+pub const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// On first contact with an unpinned TCP peer this records the peer's fingerprint, so a
 /// later change is refused rather than silently accepted.
@@ -51,6 +58,7 @@ pub async fn connect(
         // Plaintext h2c. A Unix socket is already scoped to this machine by the kernel;
         // a TCP peer reaching here has no token to protect.
         ConnectionType::Uds(_) | ConnectionType::Tcp(_) => Endpoint::try_from(address.to_string())?
+            .connect_timeout(CONNECT_ATTEMPT_TIMEOUT)
             .connect()
             .await
             .with_context(|| format!("Connecting to device service at {address}")),
@@ -148,7 +156,8 @@ async fn build_channel(
     config: Arc<ClientConfig>,
 ) -> Result<Channel> {
     let endpoint = Endpoint::try_from(address.to_string())
-        .with_context(|| format!("Parsing device service address {address}"))?;
+        .with_context(|| format!("Parsing device service address {address}"))?
+        .connect_timeout(CONNECT_ATTEMPT_TIMEOUT);
     let host = host_of(tcp_address);
     let target = tcp_address.to_string();
     endpoint
@@ -507,6 +516,64 @@ mod tests {
             message.contains("refused our credentials").not(),
             "{message}"
         );
+    }
+
+    #[cfg(feature = "gated-tests")]
+    use crate::repositories::service_plugin::client::credential_tests::manifest_in;
+    #[cfg(feature = "gated-tests")]
+    use crate::repositories::service_plugin::client::DeviceServiceClient;
+
+    /// Far past `CONNECT_ATTEMPT_TIMEOUT`, so an attempt that ends on it was never bounded.
+    #[cfg(feature = "gated-tests")]
+    const GUARD: Duration = Duration::from_secs(10);
+
+    /// A peer whose packets are dropped, built on loopback: once a listener's accept queue
+    /// is full, Linux drops every new SYN, so the next connect waits on retransmissions.
+    #[cfg(feature = "gated-tests")]
+    async fn peer_that_drops_packets() -> (tokio::net::TcpListener, TcpStream) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        // A backlog of 0 queues one connection, which is never accepted.
+        let listener = socket.listen(0).unwrap();
+        let queued = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        (listener, queued)
+    }
+
+    #[cfg(feature = "gated-tests")]
+    fn assert_attempt_ends_at_its_timeout(tls: bool) {
+        crate::rt::test_runtime(async {
+            let (listener, _queued) = peer_that_drops_packets().await;
+            let plugin_dir = tempfile::tempdir().unwrap();
+            let address = ConnectionType::Tcp(listener.local_addr().unwrap().to_string());
+            let manifest = ServiceManifest {
+                tls: Some(tls),
+                ..manifest_in(address, plugin_dir.path().to_path_buf())
+            };
+            let plan = trust::LinkPlan::resolve(&manifest).await;
+            let address = DeviceServiceClient::address_from_manifest(&manifest, &plan).unwrap();
+            let started = std::time::Instant::now();
+
+            let attempt = tokio::time::timeout(GUARD, connect(&manifest, &address, &plan, false))
+                .await
+                .expect("the attempt must end on its own timeout");
+
+            assert!(attempt.is_err());
+            assert!(started.elapsed() >= CONNECT_ATTEMPT_TIMEOUT);
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_plain_attempt_to_a_peer_that_drops_packets_ends_at_its_timeout() {
+        assert_attempt_ends_at_its_timeout(false);
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_tls_attempt_to_a_peer_that_drops_packets_ends_at_its_timeout() {
+        assert_attempt_ends_at_its_timeout(true);
     }
 
     #[test]

@@ -71,6 +71,17 @@ pub fn credential_refusal(err: &anyhow::Error) -> Option<String> {
     reason
 }
 
+/// Typed so the bring-up can tell silence apart from an error the plugin returned.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "TIMEOUT Device Service Plugin {service_id}; waiting to {action}. There may be significant \
+     issues handling this device service plugin due to lag."
+)]
+pub struct NoReply {
+    service_id: ServiceId,
+    action: String,
+}
+
 type PluginClient = device_service_client::DeviceServiceClient<PluginChannel>;
 
 #[derive(Debug)]
@@ -292,12 +303,11 @@ impl DeviceServiceClient {
         timeout(self.service_wait_timeout, call)
             .await
             .unwrap_or_else(|_| {
-                Err(anyhow!(
-                    "TIMEOUT Device Service Plugin {}; waiting to {}. There may be significant \
-                     issues handling this device service plugin due to lag.",
-                    self.service_id,
-                    action()
-                ))
+                Err(NoReply {
+                    service_id: self.service_id.clone(),
+                    action: action(),
+                }
+                .into())
             })
     }
 
@@ -837,6 +847,15 @@ fn safe_u8(value: u32, value_name: &str) -> u8 {
 }
 
 #[cfg(test)]
+impl DeviceServiceClient {
+    pub fn over_channel(service_id: ServiceId, channel: tonic::transport::Channel) -> Self {
+        let channel = transport::ExplainRefusals::new(channel, service_id.clone());
+        let grpc_client = device_service_client::DeviceServiceClient::new(channel);
+        Self::new(service_id, 1.0, grpc_client, None)
+    }
+}
+
+#[cfg(test)]
 mod wait_timeout_tests {
     use super::*;
 
@@ -855,7 +874,7 @@ mod wait_timeout_tests {
 }
 
 #[cfg(test)]
-mod credential_tests {
+pub mod credential_tests {
     use super::*;
     use crate::repositories::service_plugin::service_manifest::ServiceType;
     use std::ops::Not;
@@ -871,7 +890,7 @@ mod credential_tests {
 
     /// A manifest whose directory really exists, so the token file can be created or left
     /// absent and `LinkPlan::resolve` reads the same thing the daemon would.
-    fn manifest_in(address: ConnectionType, path: PathBuf) -> ServiceManifest {
+    pub fn manifest_in(address: ConnectionType, path: PathBuf) -> ServiceManifest {
         ServiceManifest {
             id: "test_service".to_string(),
             service_type: ServiceType::Device,
@@ -1128,7 +1147,10 @@ mod credential_tests {
         }
 
         // The timeout arm of `health` never sees a status at all.
-        let timeout = anyhow!("TIMEOUT Device Service Plugin test_service");
+        let timeout = anyhow::Error::new(NoReply {
+            service_id: "test_service".to_owned(),
+            action: "get health status".to_owned(),
+        });
         assert_eq!(credential_refusal(&timeout), None);
     }
 }
@@ -1320,9 +1342,7 @@ mod stub_plugin_tests {
             .connect()
             .await
             .expect("the stub accepts");
-        let channel = transport::ExplainRefusals::new(channel, "stub".to_string());
-        let grpc_client = device_service_client::DeviceServiceClient::new(channel);
-        let client = DeviceServiceClient::new("stub".to_string(), 1.0, grpc_client, None);
+        let client = DeviceServiceClient::over_channel("stub".to_string(), channel);
         client
             .with_device_ids(vec![(device_uid.to_string(), "stub-device".to_string())])
             .await;
@@ -1344,7 +1364,7 @@ mod stub_plugin_tests {
         let error = result
             .expect("the deadline must end the call")
             .expect_err("a silent plugin answers nothing");
-        assert!(error.to_string().starts_with("TIMEOUT"), "{error}");
+        assert!(error.is::<NoReply>(), "{error}");
         assert!(started.elapsed() >= DEADLINE);
     }
 

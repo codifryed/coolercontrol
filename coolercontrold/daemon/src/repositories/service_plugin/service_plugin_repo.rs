@@ -24,9 +24,12 @@ use crate::repositories::service_plugin::service_management::manager::{
 use crate::repositories::service_plugin::service_management::{
     delete_plugin_user, ServiceId, ServiceIdExt,
 };
-use crate::repositories::service_plugin::service_manifest::{EnvVar, ServiceManifest, ServiceType};
+use crate::repositories::service_plugin::service_manifest::{
+    ConnectionType, EnvVar, ServiceManifest, ServiceType,
+};
+use crate::repositories::service_plugin::transport::CONNECT_ATTEMPT_TIMEOUT;
 use crate::repositories::utils::apply_device_command_delay;
-use crate::rt::{sleep, sleep_until};
+use crate::rt::{sleep, sleep_until, timeout};
 use crate::setting::{CCDeviceSettings, LcdSettings, LightingSettings, TempSource};
 use crate::{cc_fs, ENV_CC_LOG};
 use anyhow::{anyhow, Context, Result};
@@ -50,7 +53,16 @@ use crate::paths;
 pub const SERVICE_MANIFEST_FILE_NAME: &str = "manifest.toml";
 pub const CC_PLUGIN_USER: &str = "cc-plugin-user";
 const TIMEOUT_SERVICE_START_SECONDS: usize = 5;
-const TIMEOUT_SERVICE_CONNECTION_SECONDS: usize = 10;
+/// Bounds a device plugin's connection attempts, health check and device listing together.
+/// Startup waits for every plugin, so this is what an unreachable or silent one costs it.
+const BRING_UP_DEADLINE: Duration = Duration::from_secs(10);
+const CONNECT_RETRY_DELAY: Duration = Duration::from_secs(1);
+// A remote whose network comes up after the daemon at boot needs a retry inside the deadline.
+const _: () = assert!(
+    CONNECT_ATTEMPT_TIMEOUT.as_secs() + CONNECT_RETRY_DELAY.as_secs() < BRING_UP_DEADLINE.as_secs()
+);
+// Every other repository waits on plugin startup, which may take 20 s at most.
+const _: () = assert!(TIMEOUT_SERVICE_START_SECONDS as u64 + BRING_UP_DEADLINE.as_secs() <= 20);
 const TIMEOUT_API_UP_SECONDS: u64 = 60; // We have a 30-second max startup delay
 /// Spacing between health attempts while a plugin comes up, so that
 /// `TIMEOUT_SERVICE_START_SECONDS` attempts really do span that many seconds.
@@ -64,6 +76,65 @@ const _: () = assert!(HEALTH_RETRY_DELAY.as_secs() == 1);
 /// The first such call starts the clock, so that time spent on other repositories' images is not
 /// charged to the plugins.
 const LCD_STOP_BUDGET: Duration = Duration::from_secs(2);
+
+/// How far a bring-up got, for the error when `BRING_UP_DEADLINE` ends it.
+enum BringUpStage {
+    Connecting {
+        last_error: Option<anyhow::Error>,
+    },
+    Answering {
+        last_error: Option<anyhow::Error>,
+    },
+    /// A listing error ends the bring-up at once, so none is pending at the deadline.
+    Listing,
+}
+
+/// A peer that answered with errors is not called silent: the error is what to fix.
+fn bring_up_failure_message(
+    service_id: &ServiceId,
+    address: &ConnectionType,
+    stage: BringUpStage,
+) -> String {
+    let deadline_secs = BRING_UP_DEADLINE.as_secs();
+    match stage {
+        BringUpStage::Connecting { last_error } => {
+            let cause = last_error.map_or_else(String::new, |err| format!(" - {err:?}"));
+            format!(
+                "Could not establish a connection to the plugin service: {service_id} within \
+                 {deadline_secs} seconds. Make sure it is running and the socket: {address:?} \
+                 is accessible{cause}"
+            )
+        }
+        BringUpStage::Answering {
+            last_error: Some(err),
+        } => format!(
+            "Plugin service {service_id} accepted the connection but did not report healthy \
+             within {deadline_secs} seconds. Make sure {address:?} is the address of its device \
+             service - {err:?}"
+        ),
+        BringUpStage::Answering { last_error: None } => format!(
+            "Plugin service {service_id} accepted the connection but did not answer within \
+             {deadline_secs} seconds. Make sure {address:?} is the address of its device \
+             service."
+        ),
+        BringUpStage::Listing => format!(
+            "Plugin service {service_id} reported healthy but did not list its devices within \
+             {deadline_secs} seconds."
+        ),
+    }
+}
+
+fn health_give_up_message(service_id: &ServiceId, last_error: Option<&anyhow::Error>) -> String {
+    match last_error {
+        Some(err) => format!(
+            "Plugin service {service_id} did not report healthy within \
+             {TIMEOUT_SERVICE_START_SECONDS} seconds - {err:?}"
+        ),
+        None => format!(
+            "Service {service_id} did not start within {TIMEOUT_SERVICE_START_SECONDS} seconds"
+        ),
+    }
+}
 
 #[derive(Debug)]
 struct DeviceServiceConnection {
@@ -403,137 +474,211 @@ impl ServicePluginRepo {
         vec![EnvVar::new(ENV_CC_LOG, &level).expect("ENV_CC_LOG is a valid env name")]
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// Every plugin gets an entry, with or without a connection: the plugin controller takes
+    /// a plugin missing here for one found after startup.
+    async fn initialize_services(
+        manifests: HashMap<ServiceId, ServiceManifest>,
+        disabled_plugins: &HashSet<ServiceId>,
+        service_manager: &Manager,
+        devices: &RefCell<HashMap<DeviceUID, (DeviceLock, Rc<DeviceServiceConnection>)>>,
+        poll_rate: f64,
+        tls_strict: bool,
+        api_up_token: &CancellationToken,
+    ) -> HashMap<ServiceId, (Option<Rc<DeviceServiceConnection>>, ServiceManifest)> {
+        let services = RefCell::new(HashMap::with_capacity(manifests.len()));
+        moro_local::async_scope!(|service_init_scope| {
+            for (service_id, service_manifest) in manifests {
+                if disabled_plugins.contains(&service_id) {
+                    info!("Skipping disabled plugin: {service_id}");
+                    services
+                        .borrow_mut()
+                        .insert(service_id, (None, service_manifest));
+                    continue;
+                }
+                let services = &services;
+                let api_up_token = api_up_token.clone();
+                service_init_scope.spawn(async move {
+                    let connection = Self::initialize_service(
+                        &service_id,
+                        &service_manifest,
+                        service_manager,
+                        devices,
+                        poll_rate,
+                        tls_strict,
+                        api_up_token,
+                    )
+                    .await;
+                    services
+                        .borrow_mut()
+                        .insert(service_id, (connection, service_manifest));
+                });
+            }
+        })
+        .await;
+        services.into_inner()
+    }
+
+    /// None for an integration plugin, and for a device plugin that could not be brought up,
+    /// whose reason is logged here.
     async fn initialize_service(
-        service_id: ServiceId,
-        service_manifest: ServiceManifest,
-        service_manager: Rc<Manager>,
-        services: Rc<
-            RefCell<HashMap<ServiceId, (Option<Rc<DeviceServiceConnection>>, ServiceManifest)>>,
-        >,
-        devices: Rc<RefCell<HashMap<DeviceUID, (DeviceLock, Rc<DeviceServiceConnection>)>>>,
+        service_id: &ServiceId,
+        service_manifest: &ServiceManifest,
+        service_manager: &Manager,
+        devices: &RefCell<HashMap<DeviceUID, (DeviceLock, Rc<DeviceServiceConnection>)>>,
         poll_rate: f64,
         tls_strict: bool,
         api_up_token: CancellationToken,
-    ) {
-        // The definition is overwritten in place rather than removed and re-added. Removing
-        // it stops the service and unlinks its script, and under OpenRC a stop that has not
-        // finished leaves a supervised process the missing script can no longer address, so
-        // the start below would add a second one. `restart` further down applies the new
-        // definition to a service that is already up.
-        if let Some(definition) = Self::service_definition(&service_id, &service_manifest) {
-            if let Err(e) = service_manager.add(definition).await {
-                error!(
-                    "Error adding plugin service. This service {service_id} will be skipped: {e}"
-                );
-                return;
-            }
-            let owner = (service_manager.is_systemd() || service_manager.is_open_rc()).then_some(
-                if service_manifest.privileged {
-                    "root"
-                } else {
-                    CC_PLUGIN_USER
-                },
-            );
-            secure_plugin_files(&service_manifest, owner).await;
+    ) -> Option<Rc<DeviceServiceConnection>> {
+        if Self::install_service_definition(service_id, service_manifest, service_manager)
+            .await
+            .not()
+        {
+            return None;
         }
         match service_manifest.service_type {
             ServiceType::Integration => {
                 if service_manifest.is_managed() {
-                    Self::start_integration_service(&service_id, &service_manager, api_up_token);
+                    Self::start_integration_service(service_id, service_manager, api_up_token);
                 }
-                // Integration services may not have client connection, but are possibly still managed
-                services
-                    .borrow_mut()
-                    .insert(service_id, (None, service_manifest));
-                return;
+                return None;
             }
             ServiceType::Device => {
                 if service_manifest.is_managed() {
-                    if let Err(err) = service_manager.restart(&service_id).await {
+                    if let Err(err) = service_manager.restart(service_id).await {
                         error!(
                             "Error starting plugin service. This service {service_id} will be skipped: {err}"
                         );
-                        let _ = service_manager.remove(&service_id).await;
-                        return;
+                        remove_service(service_manager, service_id).await;
+                        return None;
                     }
                 }
             }
         }
         if service_manifest.is_managed() {
-            let mut wait_secs = 0;
-            while wait_secs < TIMEOUT_SERVICE_START_SECONDS {
-                // It takes a moment for the status to come up, also for service crashing.
-                sleep(Duration::from_secs(1)).await;
-                match service_manager.status(&service_id).await {
-                    Ok(ServiceStatus::Running) => {
-                        info!(
-                            "Plugin service {} is running.",
-                            service_id.to_service_name()
-                        );
-                        break;
-                    }
-                    Ok(status) => debug!(
-                        "Service {service_id} not yet running after {}s: {status:?}",
-                        wait_secs + 1
-                    ),
-                    Err(err) => debug!(
-                        "Service {service_id} status check failed after {}s: {err}",
-                        wait_secs + 1
-                    ),
-                }
-                wait_secs += 1;
-            }
-            if wait_secs == TIMEOUT_SERVICE_START_SECONDS {
-                let final_status = service_manager.status(&service_id).await;
-                error!(
-                    "Service {service_id} did not start within {TIMEOUT_SERVICE_START_SECONDS} \
-                     seconds (final status: {final_status:?}). This service will be skipped."
-                );
-                let _ = service_manager.remove(&service_id).await;
-                return;
+            if Self::wait_for_running(service_id, service_manager)
+                .await
+                .not()
+            {
+                remove_service(service_manager, service_id).await;
+                return None;
             }
         }
-        let mut connect_wait_secs = 0;
-        'connection: loop {
-            match DeviceServiceClientHandle::connect(&service_manifest, poll_rate, tls_strict).await
-            {
-                Ok(client) => {
-                    let Some(device_service_conn) =
-                        Self::register_device_service(&service_id, client, &devices).await
-                    else {
-                        if service_manifest.is_managed() {
-                            let _ = service_manager.remove(&service_id).await;
-                        }
-                        return;
-                    };
-                    services
-                        .borrow_mut()
-                        .insert(service_id, (Some(device_service_conn), service_manifest));
-                    break 'connection;
+        let connection = Self::connect_device_service(service_id, devices, || {
+            DeviceServiceClientHandle::connect(service_manifest, poll_rate, tls_strict)
+        })
+        .await
+        .unwrap_or_else(|stage| {
+            let address = &service_manifest.address;
+            error!("{}", bring_up_failure_message(service_id, address, stage));
+            None
+        });
+        if connection.is_none() && service_manifest.is_managed() {
+            remove_service(service_manager, service_id).await;
+        }
+        connection
+    }
+
+    /// False when the service must be skipped, its reason logged here.
+    async fn install_service_definition(
+        service_id: &ServiceId,
+        service_manifest: &ServiceManifest,
+        service_manager: &Manager,
+    ) -> bool {
+        // The definition is overwritten in place rather than removed and re-added. Removing
+        // it stops the service and unlinks its script, and under OpenRC a stop that has not
+        // finished leaves a supervised process the missing script can no longer address, so
+        // the start that follows would add a second one. `restart` applies the new definition
+        // to a service that is already up.
+        let Some(definition) = Self::service_definition(service_id, service_manifest) else {
+            return true;
+        };
+        if let Err(e) = service_manager.add(definition).await {
+            error!("Error adding plugin service. This service {service_id} will be skipped: {e}");
+            return false;
+        }
+        let owner = (service_manager.is_systemd() || service_manager.is_open_rc()).then_some(
+            if service_manifest.privileged {
+                "root"
+            } else {
+                CC_PLUGIN_USER
+            },
+        );
+        secure_plugin_files(service_manifest, owner).await;
+        true
+    }
+
+    /// Whether the service reports Running within `TIMEOUT_SERVICE_START_SECONDS`. Why it did
+    /// not is logged here.
+    async fn wait_for_running(service_id: &ServiceId, service_manager: &Manager) -> bool {
+        for wait_secs in 1..=TIMEOUT_SERVICE_START_SECONDS {
+            // It takes a moment for the status to come up, also for service crashing.
+            sleep(Duration::from_secs(1)).await;
+            match service_manager.status(service_id).await {
+                Ok(ServiceStatus::Running) => {
+                    info!(
+                        "Plugin service {} is running.",
+                        service_id.to_service_name()
+                    );
+                    return true;
+                }
+                Ok(status) => {
+                    debug!("Service {service_id} not yet running after {wait_secs}s: {status:?}");
                 }
                 Err(err) => {
-                    connect_wait_secs += 1;
-                    if connect_wait_secs < TIMEOUT_SERVICE_CONNECTION_SECONDS {
+                    debug!("Service {service_id} status check failed after {wait_secs}s: {err}");
+                }
+            }
+        }
+        let final_status = service_manager.status(service_id).await;
+        error!(
+            "Service {service_id} did not start within {TIMEOUT_SERVICE_START_SECONDS} \
+             seconds (final status: {final_status:?}). This service will be skipped."
+        );
+        false
+    }
+
+    /// Retries the connection until `BRING_UP_DEADLINE`, since a remote's network can come up
+    /// after the daemon at boot. None when the plugin is unusable, its reason logged. Err is the
+    /// stage the deadline cut short, for the caller to report.
+    async fn connect_device_service<Connect>(
+        service_id: &ServiceId,
+        devices: &RefCell<HashMap<DeviceUID, (DeviceLock, Rc<DeviceServiceConnection>)>>,
+        connect: impl Fn() -> Connect,
+    ) -> Result<Option<Rc<DeviceServiceConnection>>, BringUpStage>
+    where
+        Connect: Future<Output = Result<DeviceServiceClientHandle>>,
+    {
+        let mut stage = BringUpStage::Connecting { last_error: None };
+        let mut health_error = None;
+        let bring_up = async {
+            let client = loop {
+                match connect().await {
+                    Ok(client) => break client,
+                    Err(err) => {
                         info!(
                             "Could not establish a connection to the plugin service: {service_id}. Retrying..."
                         );
-                        sleep(Duration::from_secs(1)).await;
-                    } else {
-                        error!(
-                            "Could not establish a connection to the plugin service: {service_id} \
-                             Make sure it is running and the socket: {:?} is accessible - {err:?}",
-                            service_manifest.address
-                        );
-                        if service_manifest.is_managed() {
-                            let _ = service_manager.remove(&service_id).await;
-                        }
-                        info!("Plugin Service {} stopped.", service_id.to_service_name());
-                        break 'connection;
+                        stage = BringUpStage::Connecting {
+                            last_error: Some(err),
+                        };
+                        sleep(CONNECT_RETRY_DELAY).await;
                     }
                 }
-            }
-        }
+            };
+            stage = BringUpStage::Answering { last_error: None };
+            let version =
+                Self::await_service_health(service_id, &client, &mut health_error).await?;
+            stage = BringUpStage::Listing;
+            Self::register_device_service(service_id, client, version, devices).await
+        };
+        timeout(BRING_UP_DEADLINE, bring_up)
+            .await
+            .map_err(|_| match stage {
+                BringUpStage::Answering { .. } => BringUpStage::Answering {
+                    last_error: health_error,
+                },
+                stage => stage,
+            })
     }
 
     /// None when the service is unusable; the caller removes a managed one so it cannot outlive
@@ -541,10 +686,10 @@ impl ServicePluginRepo {
     async fn register_device_service(
         service_id: &ServiceId,
         client: DeviceServiceClientHandle,
+        version: String,
         devices: &RefCell<HashMap<DeviceUID, (DeviceLock, Rc<DeviceServiceConnection>)>>,
     ) -> Option<Rc<DeviceServiceConnection>> {
         assert!(service_id.is_empty().not());
-        let version = Self::await_service_health(service_id, &client).await?;
         let devices_response = match client.list_devices().await {
             Ok(devices_response) => devices_response,
             Err(err) => {
@@ -579,15 +724,19 @@ impl ServicePluginRepo {
         Some(device_service_conn)
     }
 
-    /// The service's version once it reports healthy. None when it never does.
+    /// The service's version once it reports healthy. None when it never does. `last_error`
+    /// holds the latest error the service returned, for when the bring-up deadline cuts the
+    /// retries short.
     async fn await_service_health(
         service_id: &ServiceId,
         client: &DeviceServiceClientHandle,
+        last_error: &mut Option<anyhow::Error>,
     ) -> Option<String> {
         let mut retries = 0;
         while retries < TIMEOUT_SERVICE_START_SECONDS {
             match client.health().await {
                 Ok(response) => {
+                    *last_error = None;
                     match response.status() {
                         health_response::Status::Ok => {
                             debug!("Service {} is healthy", response.name);
@@ -620,6 +769,10 @@ impl ServicePluginRepo {
                         return None;
                     }
                     debug!("Health request returned status: {err:#}, retrying...");
+                    // A request that got no reply says nothing about the service's health.
+                    if err.is::<client::NoReply>().not() {
+                        *last_error = Some(err);
+                    }
                     retries += 1;
                     assert!(retries <= TIMEOUT_SERVICE_START_SECONDS);
                     // Spaced so the count really is a count of seconds.
@@ -628,7 +781,10 @@ impl ServicePluginRepo {
             }
         }
         assert_eq!(retries, TIMEOUT_SERVICE_START_SECONDS);
-        error!("Service {service_id} did not start within {TIMEOUT_SERVICE_START_SECONDS} seconds");
+        error!(
+            "{}",
+            health_give_up_message(service_id, last_error.as_ref())
+        );
         None
     }
 
@@ -969,6 +1125,21 @@ impl ServicePluginRepo {
         Rc::clone(&self.runtime_plugins)
     }
 
+    /// The enabled device plugins the daemon could not bring up at startup. A disabled one
+    /// has no connection either.
+    pub fn failed_device_plugins(&self) -> HashSet<ServiceId> {
+        let disabled = self.config.get_disabled_plugins();
+        self.services
+            .iter()
+            .filter(|(service_id, (connection, manifest))| {
+                connection.is_none()
+                    && manifest.service_type == ServiceType::Device
+                    && disabled.contains(service_id).not()
+            })
+            .map(|(service_id, _)| service_id.clone())
+            .collect()
+    }
+
     pub fn get_plugins(&self) -> HashMap<ServiceId, ServiceManifest> {
         let mut plugins = HashMap::new();
         for (service_id, (_, service_manifest)) in &self.services {
@@ -997,8 +1168,6 @@ impl Repository for ServicePluginRepo {
         debug!("Starting Device Service Plugins Initialization");
         let start_initialization = Instant::now();
         // We use Rc to load things concurrently, then move them into the main struct
-        let service_manager = Rc::new(self.service_manager.clone());
-        let services = Rc::new(RefCell::new(HashMap::new()));
         let devices = Rc::new(RefCell::new(HashMap::new()));
         let preloaded_statuses = Rc::new(RefCell::new(HashMap::new()));
         let failsafe_statuses = Rc::new(RefCell::new(HashMap::new()));
@@ -1013,34 +1182,15 @@ impl Repository for ServicePluginRepo {
         }
         let disabled_plugins: HashSet<String> =
             self.config.get_disabled_plugins().into_iter().collect();
-        moro_local::async_scope!(|service_init_scope| {
-            for (service_id, service_manifest) in Self::find_service_manifests().await {
-                if disabled_plugins.contains(&service_id) {
-                    info!("Skipping disabled plugin: {service_id}");
-                    services
-                        .borrow_mut()
-                        .insert(service_id, (None, service_manifest));
-                    continue;
-                }
-                let service_manager = Rc::clone(&service_manager);
-                let services = Rc::clone(&services);
-                let devices = Rc::clone(&devices);
-                let api_up_token = self.api_up_token.clone();
-                service_init_scope.spawn(async move {
-                    Self::initialize_service(
-                        service_id,
-                        service_manifest,
-                        service_manager,
-                        services,
-                        devices,
-                        poll_rate,
-                        tls_strict,
-                        api_up_token,
-                    )
-                    .await;
-                });
-            }
-        })
+        self.services = Self::initialize_services(
+            Self::find_service_manifests().await,
+            &disabled_plugins,
+            &self.service_manager,
+            &devices,
+            poll_rate,
+            tls_strict,
+            &self.api_up_token,
+        )
         .await;
 
         let devices_to_remove = Rc::new(RefCell::new(Vec::new()));
@@ -1056,9 +1206,6 @@ impl Repository for ServicePluginRepo {
             devices.borrow_mut().remove(device_uid);
         }
 
-        self.services = Rc::into_inner(services)
-            .expect("All services references should be gone")
-            .into_inner();
         self.devices = Rc::into_inner(devices)
             .expect("All devices references should be gone")
             .into_inner();
@@ -1486,7 +1633,12 @@ mod tests {
         use crate::repositories::service_plugin::client_proxy::{
             DeviceServiceClientHandle, DeviceServiceRequest,
         };
-        use crate::repositories::service_plugin::service_management::manager::Manager;
+        use crate::repositories::service_plugin::plugin_controller::{
+            PluginController, FAILED_AT_STARTUP,
+        };
+        use crate::repositories::service_plugin::service_management::manager::{
+            Manager, ServiceStatus,
+        };
         use crate::repositories::service_plugin::service_manifest::{
             ConnectionType, ServiceManifest, ServiceType,
         };
@@ -1495,7 +1647,7 @@ mod tests {
         use anyhow::anyhow;
         use futures_util::future::poll_immediate;
         use std::cell::{Cell, RefCell};
-        use std::collections::HashMap;
+        use std::collections::{HashMap, HashSet};
         use std::path::PathBuf;
         use std::pin::pin;
         use std::rc::Rc;
@@ -1609,6 +1761,69 @@ mod tests {
                 lcd_stop_deadline: Cell::new(None),
             };
             (repo, device_uid, requests)
+        }
+
+        /// A disabled or integration plugin has no connection either, and neither failed.
+        #[test]
+        fn only_an_enabled_device_plugin_without_a_connection_failed() {
+            let (mut repo, _device_uid, _requests) = repo_with_silent_device();
+            for (id, service_type) in [
+                ("failed", ServiceType::Device),
+                ("disabled", ServiceType::Device),
+                ("integration", ServiceType::Integration),
+            ] {
+                let manifest = ServiceManifest {
+                    id: id.to_string(),
+                    service_type,
+                    ..manifest()
+                };
+                repo.services.insert(id.to_string(), (None, manifest));
+            }
+            repo.config.set_disabled_plugins(&["disabled".to_string()]);
+
+            let failed = repo.failed_device_plugins();
+
+            assert_eq!(failed, HashSet::from(["failed".to_string()]));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_device_plugin_that_fails_bring_up_reports_the_failure() {
+            let plugin_dir = tempfile::tempdir().unwrap();
+            let unreachable = ServiceManifest {
+                id: "unreachable".to_string(),
+                address: ConnectionType::None,
+                path: plugin_dir.path().to_path_buf(),
+                ..manifest()
+            };
+            let (mut repo, _device_uid, _requests) = repo_with_silent_device();
+
+            let services = ServicePluginRepo::initialize_services(
+                HashMap::from([(unreachable.id.clone(), unreachable)]),
+                &HashSet::new(),
+                &Manager::Disabled,
+                &RefCell::new(HashMap::new()),
+                1.0,
+                false,
+                &CancellationToken::new(),
+            )
+            .await;
+            repo.services.extend(services);
+            let controller = PluginController::new(
+                &repo,
+                Rc::clone(&repo.config),
+                Manager::Disabled,
+                false,
+                false,
+            );
+
+            assert_eq!(
+                repo.failed_device_plugins(),
+                HashSet::from(["unreachable".to_string()])
+            );
+            assert_eq!(
+                controller.get_plugin_status("unreachable").await.unwrap(),
+                ServiceStatus::Stopped(Some(FAILED_AT_STARTUP.to_string()))
+            );
         }
 
         // The main loop's scope ends before any repository shuts down, so a stuck preload
@@ -1823,7 +2038,6 @@ mod tests {
 
     mod register {
         use super::super::ServicePluginRepo;
-        use crate::grpc_api::device_service::v1::{health_response, HealthResponse};
         use crate::repositories::service_plugin::client_proxy::{
             DeviceServiceClientHandle, DeviceServiceRequest,
         };
@@ -1837,17 +2051,6 @@ mod tests {
                 let (client, mut requests) = DeviceServiceClientHandle::for_test();
                 let devices = RefCell::new(HashMap::new());
                 let plugin = async move {
-                    let Some(DeviceServiceRequest::Health { respond_to }) = requests.recv().await
-                    else {
-                        panic!("expected a health request");
-                    };
-                    let healthy = HealthResponse {
-                        name: "plugin".to_owned(),
-                        version: "1.0.0".to_owned(),
-                        status: health_response::Status::Ok.into(),
-                        uptime_seconds: 1,
-                    };
-                    assert!(respond_to.send(Ok(healthy)).is_ok());
                     let Some(DeviceServiceRequest::ListDevices { respond_to }) =
                         requests.recv().await
                     else {
@@ -1858,13 +2061,384 @@ mod tests {
 
                 let service_id = "plugin".to_owned();
                 let (registered, ()) = tokio::join!(
-                    ServicePluginRepo::register_device_service(&service_id, client, &devices),
+                    ServicePluginRepo::register_device_service(
+                        &service_id,
+                        client,
+                        "1.0.0".to_owned(),
+                        &devices,
+                    ),
                     plugin
                 );
 
                 assert!(registered.is_none());
                 assert!(devices.borrow().is_empty());
             });
+        }
+    }
+
+    mod bring_up {
+        use super::super::{
+            bring_up_failure_message, health_give_up_message, BringUpStage, ServicePluginRepo,
+            BRING_UP_DEADLINE, CONNECT_RETRY_DELAY,
+        };
+        use crate::grpc_api::device_service::v1::{health_response, HealthResponse};
+        use crate::repositories::service_plugin::client::DeviceServiceClient;
+        use crate::repositories::service_plugin::client_proxy::tests::stub_dispatch;
+        use crate::repositories::service_plugin::client_proxy::{
+            DeviceServiceClientHandle, DeviceServiceRequest,
+        };
+        use crate::repositories::service_plugin::service_manifest::ConnectionType;
+        use anyhow::{anyhow, Result};
+        use hyper_util::rt::TokioIo;
+        use std::cell::{Cell, RefCell};
+        use std::collections::HashMap;
+        use std::future::{pending, ready, Ready};
+        use std::ops::Not;
+        use tokio::task::LocalSet;
+        use tokio::time::{timeout, Instant};
+        use tonic::transport::{Endpoint, Uri};
+
+        fn address() -> ConnectionType {
+            ConnectionType::Tcp("192.0.2.1:11987".to_owned())
+        }
+
+        fn connect_once(
+            client: &RefCell<Option<DeviceServiceClientHandle>>,
+        ) -> Ready<Result<DeviceServiceClientHandle>> {
+            ready(
+                client
+                    .take()
+                    .ok_or_else(|| anyhow!("connected once already")),
+            )
+        }
+
+        /// The ending of a bring-up that gave up: at the deadline, not before it and not a
+        /// retry later.
+        fn assert_ended_at_the_deadline(started: Instant) {
+            let elapsed = started.elapsed();
+            assert!(elapsed >= BRING_UP_DEADLINE, "{elapsed:?}");
+            assert!(
+                elapsed < BRING_UP_DEADLINE + CONNECT_RETRY_DELAY,
+                "{elapsed:?}"
+            );
+        }
+
+        #[test]
+        fn a_peer_that_answered_with_errors_is_reported_with_the_last_one() {
+            let stage = BringUpStage::Answering {
+                last_error: Some(anyhow!("status: Unavailable")),
+            };
+
+            let message = bring_up_failure_message(&"remote".to_owned(), &address(), stage);
+
+            assert!(message.contains("status: Unavailable"), "{message}");
+            assert!(message.contains("did not answer").not(), "{message}");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_health_error_is_kept_for_the_bring_up_report() {
+            let (client, mut requests) = DeviceServiceClientHandle::for_test();
+            let plugin = async move {
+                while let Some(request) = requests.recv().await {
+                    let DeviceServiceRequest::Health { respond_to } = request else {
+                        panic!("expected a health request");
+                    };
+                    assert!(respond_to.send(Err(anyhow!("status: Unavailable"))).is_ok());
+                }
+            };
+            let mut last_error = None;
+
+            let (version, ()) = tokio::join!(
+                async {
+                    let version = ServicePluginRepo::await_service_health(
+                        &"remote".to_owned(),
+                        &client,
+                        &mut last_error,
+                    )
+                    .await;
+                    drop(client);
+                    version
+                },
+                plugin
+            );
+
+            assert!(version.is_none());
+            let last_error = last_error.expect("the failed attempt is kept");
+            assert!(
+                last_error.to_string().contains("Unavailable"),
+                "{last_error}"
+            );
+        }
+
+        #[test]
+        fn a_service_that_gave_up_with_errors_is_reported_with_the_last_one() {
+            let err = anyhow!("status: Unimplemented");
+
+            let message = health_give_up_message(&"remote".to_owned(), Some(&err));
+
+            assert!(message.contains("status: Unimplemented"), "{message}");
+            assert!(message.contains("did not start").not(), "{message}");
+        }
+
+        /// Its retries run out before the deadline, so no bring-up stage reports it.
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_whose_health_always_fails_gives_up_before_the_deadline() {
+            let (client, mut requests) = DeviceServiceClientHandle::for_test();
+            let client = RefCell::new(Some(client));
+            let plugin = async move {
+                while let Some(request) = requests.recv().await {
+                    let DeviceServiceRequest::Health { respond_to } = request else {
+                        panic!("expected a health request");
+                    };
+                    assert!(respond_to
+                        .send(Err(anyhow!("status: Unimplemented")))
+                        .is_ok());
+                }
+            };
+            let service_id = "remote".to_owned();
+            let devices = RefCell::new(HashMap::new());
+            let started = Instant::now();
+
+            let (connection, ()) = tokio::join!(
+                ServicePluginRepo::connect_device_service(&service_id, &devices, || {
+                    connect_once(&client)
+                }),
+                plugin
+            );
+
+            assert!(matches!(connection, Ok(None)));
+            assert!(devices.borrow().is_empty());
+            assert!(
+                started.elapsed() < BRING_UP_DEADLINE,
+                "{:?}",
+                started.elapsed()
+            );
+        }
+
+        /// The client's own request timeout fires before the deadline, so a silent peer must
+        /// not leave that timeout behind as if it were the peer's answer.
+        #[tokio::test(start_paused = true)]
+        async fn a_silent_peer_leaves_no_health_error_at_the_deadline() {
+            let connector = tower::service_fn(|_: Uri| {
+                let (ours, theirs) = tokio::io::duplex(64 * 1024);
+                // Dropped, its end would read as a closed connection rather than silence.
+                tokio::spawn(async move {
+                    let _held = theirs;
+                    pending::<()>().await;
+                });
+                ready(Ok::<_, std::io::Error>(TokioIo::new(ours)))
+            });
+            let channel = Endpoint::from_static("http://silent.test")
+                .connect_with_connector(connector)
+                .await
+                .expect("the silent peer accepts");
+            let service_id = "silent".to_owned();
+            let mut last_error = None;
+
+            LocalSet::new()
+                .run_until(async {
+                    let client = DeviceServiceClientHandle::over_client(
+                        DeviceServiceClient::over_channel(service_id.clone(), channel),
+                    );
+                    let health = ServicePluginRepo::await_service_health(
+                        &service_id,
+                        &client,
+                        &mut last_error,
+                    );
+                    let outcome = timeout(BRING_UP_DEADLINE, health).await;
+                    assert!(outcome.is_err(), "a silent peer never reports healthy");
+                })
+                .await;
+
+            assert!(last_error.is_none(), "{last_error:?}");
+        }
+
+        #[test]
+        fn a_peer_that_never_answered_is_reported_as_silent() {
+            let stage = BringUpStage::Answering { last_error: None };
+
+            let message = bring_up_failure_message(&"remote".to_owned(), &address(), stage);
+
+            assert!(message.contains("did not answer"), "{message}");
+        }
+
+        #[test]
+        fn a_healthy_peer_that_never_listed_is_not_reported_as_silent() {
+            let message =
+                bring_up_failure_message(&"remote".to_owned(), &address(), BringUpStage::Listing);
+
+            assert!(
+                message.contains("reported healthy but did not list its devices"),
+                "{message}"
+            );
+            assert!(message.contains("did not answer").not(), "{message}");
+        }
+
+        /// What a remote whose packets are dropped looks like when nothing bounds the attempt.
+        #[tokio::test(start_paused = true)]
+        async fn a_connection_that_never_answers_gives_up_at_the_deadline() {
+            let devices = RefCell::new(HashMap::new());
+            let started = Instant::now();
+
+            let connection = ServicePluginRepo::connect_device_service(
+                &"remote".to_owned(),
+                &devices,
+                pending::<Result<DeviceServiceClientHandle>>,
+            )
+            .await;
+
+            assert!(matches!(connection, Err(BringUpStage::Connecting { .. })));
+            assert_ended_at_the_deadline(started);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_that_accepts_and_stays_silent_gives_up_at_the_deadline() {
+            let (client, _unanswered) = DeviceServiceClientHandle::for_test();
+            let client = RefCell::new(Some(client));
+            let devices = RefCell::new(HashMap::new());
+            let started = Instant::now();
+
+            let connection =
+                ServicePluginRepo::connect_device_service(&"remote".to_owned(), &devices, || {
+                    connect_once(&client)
+                })
+                .await;
+
+            assert!(matches!(
+                connection,
+                Err(BringUpStage::Answering { last_error: None })
+            ));
+            assert!(devices.borrow().is_empty());
+            assert_ended_at_the_deadline(started);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_that_errs_then_stays_silent_is_reported_with_its_error() {
+            let (client, mut requests) = DeviceServiceClientHandle::for_test();
+            let client = RefCell::new(Some(client));
+            let plugin = async move {
+                let Some(DeviceServiceRequest::Health { respond_to }) = requests.recv().await
+                else {
+                    panic!("expected a health request");
+                };
+                assert!(respond_to
+                    .send(Err(anyhow!("status: Unimplemented")))
+                    .is_ok());
+                // Dropped, the reply channel would end the request with an error.
+                let Some(DeviceServiceRequest::Health {
+                    respond_to: _unanswered,
+                }) = requests.recv().await
+                else {
+                    panic!("expected a second health request");
+                };
+                pending::<()>().await;
+            };
+            let service_id = "remote".to_owned();
+            let devices = RefCell::new(HashMap::new());
+            let started = Instant::now();
+
+            let connection = tokio::select! {
+                connection = ServicePluginRepo::connect_device_service(
+                    &service_id,
+                    &devices,
+                    || connect_once(&client),
+                ) => connection,
+                () = plugin => unreachable!("the plugin never answers again"),
+            };
+
+            let Err(BringUpStage::Answering {
+                last_error: Some(last_error),
+            }) = connection
+            else {
+                panic!("expected an answering stage with the health error");
+            };
+            assert!(
+                last_error.to_string().contains("Unimplemented"),
+                "{last_error}"
+            );
+            assert!(devices.borrow().is_empty());
+            assert_ended_at_the_deadline(started);
+        }
+
+        /// A listing the client's own request timeout does not end before the deadline.
+        #[tokio::test(start_paused = true)]
+        async fn a_healthy_peer_that_never_lists_gives_up_while_listing() {
+            let (client, mut requests) = DeviceServiceClientHandle::for_test();
+            let client = RefCell::new(Some(client));
+            let plugin = async move {
+                let Some(DeviceServiceRequest::Health { respond_to }) = requests.recv().await
+                else {
+                    panic!("expected a health request");
+                };
+                let healthy = HealthResponse {
+                    status: health_response::Status::Ok.into(),
+                    ..HealthResponse::default()
+                };
+                assert!(respond_to.send(Ok(healthy)).is_ok());
+                // Dropped, the reply channel would end the listing with an error.
+                let Some(DeviceServiceRequest::ListDevices {
+                    respond_to: _unanswered,
+                }) = requests.recv().await
+                else {
+                    panic!("expected a list devices request");
+                };
+                pending::<()>().await;
+            };
+            let service_id = "remote".to_owned();
+            let devices = RefCell::new(HashMap::new());
+            let started = Instant::now();
+
+            let connection = tokio::select! {
+                connection = ServicePluginRepo::connect_device_service(
+                    &service_id,
+                    &devices,
+                    || connect_once(&client),
+                ) => connection,
+                () = plugin => unreachable!("the plugin never finishes listing"),
+            };
+
+            assert!(matches!(connection, Err(BringUpStage::Listing)));
+            assert!(devices.borrow().is_empty());
+            assert_ended_at_the_deadline(started);
+        }
+
+        /// A remote whose network comes up after the daemon at boot.
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_that_refuses_twice_then_accepts_is_connected() {
+            let (client, mut requests) = DeviceServiceClientHandle::for_test();
+            let client = RefCell::new(Some(client));
+            let attempts = Cell::new(0_u32);
+            let connect = || {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() <= 2 {
+                    ready(Err(anyhow!("Connection refused")))
+                } else {
+                    connect_once(&client)
+                }
+            };
+            let plugin = async move {
+                stub_dispatch(&mut requests, &mut Vec::new()).await;
+            };
+            let devices = RefCell::new(HashMap::new());
+            let started = Instant::now();
+
+            let (connected, ()) = tokio::join!(
+                async {
+                    // Dropping the connection ends the plugin's request loop.
+                    let connection = ServicePluginRepo::connect_device_service(
+                        &"remote".to_owned(),
+                        &devices,
+                        connect,
+                    )
+                    .await;
+                    matches!(connection, Ok(Some(_)))
+                },
+                plugin
+            );
+
+            assert!(connected);
+            assert_eq!(attempts.get(), 3);
+            assert!(started.elapsed() < BRING_UP_DEADLINE);
         }
     }
 

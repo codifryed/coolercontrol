@@ -65,6 +65,9 @@ const _: () = assert!(START_SETTLE_CHECKS > 0);
 
 /// Devices are registered once, when the daemon starts.
 const RESTART_TO_LOAD_DEVICES: &str = "Restart the daemon to load this plugin's devices";
+pub const FAILED_AT_STARTUP: &str =
+    "Failed to start or connect when the daemon started. See the daemon log, then restart the \
+     daemon to retry";
 
 #[derive(Clone, Copy)]
 enum StartAction {
@@ -84,6 +87,7 @@ pub struct PluginController<M: ServiceManager = Manager> {
     reported_problems: RefCell<HashSet<String>>,
     /// The plugins disabled when the daemon started, whose devices were not loaded.
     disabled_at_startup: HashSet<ServiceId>,
+    failed_at_startup: HashSet<ServiceId>,
     /// The plugins whose manifest on disk, as of the last rescan, only a daemon restart
     /// applies.
     stale_manifests: RefCell<HashSet<ServiceId>>,
@@ -107,6 +111,7 @@ impl PluginController {
             reported_problems: RefCell::new(HashSet::new()),
             // The repository has just read the same list to skip these.
             disabled_at_startup: config.get_disabled_plugins().into_iter().collect(),
+            failed_at_startup: service_plugin_repo.failed_device_plugins(),
             stale_manifests: RefCell::new(HashSet::new()),
             config: Some(config),
             service_manager,
@@ -122,6 +127,7 @@ impl PluginController {
             runtime_plugins: Rc::new(RefCell::new(Vec::new())),
             reported_problems: RefCell::new(HashSet::new()),
             disabled_at_startup: HashSet::new(),
+            failed_at_startup: HashSet::new(),
             stale_manifests: RefCell::new(HashSet::new()),
             config: None,
             service_manager: Manager::Disabled,
@@ -256,9 +262,13 @@ impl<M: ServiceManager> PluginController<M> {
         // Only registered plugins are noted, and none is ever unregistered.
         assert!(self.stale_manifests.borrow().len() <= self.plugins.borrow().len());
         let is_enabled = self.is_plugin_disabled(&manifest.id).not();
+        // A plugin that failed at startup has no devices to load or unload, and its status
+        // already says a restart retries it.
         if manifest.service_type == ServiceType::Device {
-            if self.was_loaded_at_startup(&manifest.id) != is_enabled {
-                return true;
+            if self.failed_at_startup.contains(&manifest.id).not() {
+                if self.was_loaded_at_startup(&manifest.id) != is_enabled {
+                    return true;
+                }
             }
         }
         if is_enabled.not() {
@@ -426,6 +436,11 @@ impl<M: ServiceManager> PluginController<M> {
             return Ok(ServiceStatus::Stopped(Some(
                 RESTART_TO_LOAD_DEVICES.to_string(),
             )));
+        }
+        if self.failed_at_startup.contains(&manifest.id)
+            && self.is_plugin_disabled(&manifest.id).not()
+        {
+            return Ok(ServiceStatus::Stopped(Some(FAILED_AT_STARTUP.to_string())));
         }
         if manifest.is_managed().not() {
             return Ok(ServiceStatus::Unmanaged);
@@ -1266,6 +1281,7 @@ mod tests {
             runtime_plugins: Rc::new(RefCell::new(Vec::new())),
             reported_problems: RefCell::new(HashSet::new()),
             disabled_at_startup: config.get_disabled_plugins().into_iter().collect(),
+            failed_at_startup: HashSet::new(),
             stale_manifests: RefCell::new(HashSet::new()),
             config: Some(config),
             service_manager: manager,
@@ -1747,6 +1763,57 @@ mod tests {
             controller.reported_problems.borrow().len(),
             REPORTED_PROBLEMS_MAX
         );
+    }
+
+    /// It was loaded at startup, so a rescan must not take it for one found since, which
+    /// would report it as new and as waiting for a restart to load it.
+    #[test]
+    fn a_device_plugin_that_failed_at_startup_reports_the_failure() {
+        crate::rt::test_runtime(async {
+            let plugins_dir = tempfile::tempdir().unwrap();
+            write_manifest(plugins_dir.path(), "remote", "device", "down at startup");
+            let config = Rc::new(Config::init_default_config().unwrap());
+            let mut controller =
+                controller_with(config, FakeManager::new([ServiceStatus::Running]));
+            controller.failed_at_startup.insert("remote".to_string());
+            let registered = ServicePluginRepo::read_manifest(&plugins_dir.path().join("remote"))
+                .await
+                .unwrap();
+            controller.register(registered);
+
+            controller.discover_plugins_in(plugins_dir.path()).await;
+
+            let manifest = controller.manifest("remote").unwrap();
+            assert!(controller.is_restart_required(&manifest).not());
+            assert!(controller.is_runtime_plugin("remote").not());
+            assert_eq!(
+                controller.get_plugin_status("remote").await.unwrap(),
+                ServiceStatus::Stopped(Some(FAILED_AT_STARTUP.to_string()))
+            );
+        });
+    }
+
+    #[test]
+    fn disabling_a_device_plugin_that_failed_at_startup_needs_no_restart() {
+        crate::rt::test_runtime(async {
+            let plugins_dir = tempfile::tempdir().unwrap();
+            write_manifest(plugins_dir.path(), "remote", "device", "down at startup");
+            let config = Rc::new(Config::init_default_config().unwrap());
+            let mut controller = controller_with(
+                Rc::clone(&config),
+                FakeManager::new([ServiceStatus::Running]),
+            );
+            controller.failed_at_startup.insert("remote".to_string());
+            let registered = ServicePluginRepo::read_manifest(&plugins_dir.path().join("remote"))
+                .await
+                .unwrap();
+            controller.register(registered);
+
+            config.set_disabled_plugins(&["remote".to_string()]);
+
+            let manifest = controller.manifest("remote").unwrap();
+            assert!(controller.is_restart_required(&manifest).not());
+        });
     }
 
     #[test]
