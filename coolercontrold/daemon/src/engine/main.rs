@@ -21,7 +21,7 @@ use crate::config::Config;
 use crate::config_health::is_changed_on_disk;
 use crate::device::{
     ChannelAttribute, ChannelExtensionNames, ChannelInfo, ChannelName, DeviceType, DeviceUID, Duty,
-    FanControlToggle, MAX_CHANNEL_ATTRIBUTES, RPM, UID,
+    FanControlToggle, SpeedOptions, MAX_CHANNEL_ATTRIBUTES, RPM, UID,
 };
 use crate::engine::commanders::graph::GraphProfileCommander;
 use crate::engine::commanders::lcd::{LcdCommander, DEFAULT_LCD_SHUTDOWN_IMAGE};
@@ -37,8 +37,8 @@ use crate::repositories::repository::{
 };
 use crate::rt;
 use crate::setting::{
-    ChannelExtensions, FunctionUID, LcdModeKind, LcdModeName, LcdSettings, LightingSettings,
-    Profile, ProfileType, ProfileUID, Setting, SettingKind, TempSource, DEFAULT_FUNCTION_UID,
+    ChannelExtensions, LcdModeKind, LcdModeName, LcdSettings, LightingSettings, Profile,
+    ProfileType, ProfileUID, Setting, SettingKind, TempSource, DEFAULT_FUNCTION_UID,
 };
 use crate::{cc_fs, AllDevices, Repos};
 use anyhow::{anyhow, Context, Result};
@@ -223,10 +223,6 @@ impl Engine {
     ) -> Result<()> {
         match self.get_device_repo(device_uid) {
             Ok((device_lock, repo)) => {
-                self.overlay_commander
-                    .clear_channel_setting_all_commanders(device_uid, channel_name);
-                self.take_manual_control(repo, device_uid, channel_name)
-                    .await?;
                 let device_type = device_lock.borrow().d_type;
                 let writer = self
                     .duty_writers_by_type
@@ -234,14 +230,24 @@ impl Engine {
                     .with_context(|| {
                         format!("No calibration writer for device type {device_type:?}")
                     })?;
-                calibration::dispatch(
-                    &self.fan_state_map,
-                    &self.calibration_store,
-                    writer,
-                    device_uid,
-                    channel_name,
-                    speed_fixed,
-                )
+                self.hand_over(device_uid, channel_name, async {
+                    self.take_manual_control(repo, device_uid, channel_name)
+                        .await?;
+                    let written = calibration::dispatch(
+                        &self.fan_state_map,
+                        &self.calibration_store,
+                        writer,
+                        device_uid,
+                        channel_name,
+                        speed_fixed,
+                    )
+                    .await;
+                    if let Err(refusal) = &written {
+                        self.restore_firmware_control(device_uid, channel_name, None, refusal)
+                            .await;
+                    }
+                    written
+                })
                 .await
                 .map(|applied| {
                     let outcome = if applied.was_skipped() {
@@ -285,6 +291,201 @@ impl Engine {
         self.fan_state_map
             .end_queued_kick(&ChannelRef::new(device_uid, channel_name));
         Ok(())
+    }
+
+    /// Pauses the channel's Profile for `writes`, and ends it only once the device accepted them.
+    /// Ended by a refused change, it would leave the fan at its last duty, whatever its temps do.
+    async fn hand_over<T>(
+        &self,
+        device_uid: &UID,
+        channel_name: &str,
+        writes: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let channel = DeviceChannelProfileSetting::key(device_uid, channel_name);
+        self.graph_commander.pause(channel.clone());
+        let written = writes.await;
+        self.graph_commander.unpause(&channel);
+        if written.is_ok() {
+            self.overlay_commander
+                .clear_channel_setting_all_commanders(device_uid, channel_name);
+        } else {
+            self.overlay_commander
+                .rewrite_next_tick_all_commanders(&channel);
+        }
+        written
+    }
+
+    /// Refused writes may have ended the firmware's control of the fan already, and with no Profile
+    /// scheduled nothing would drive it. The saved setting is the one from before the change, as
+    /// `lock_settings` describes, unless that very setting was refused: then a retry is no help.
+    async fn restore_firmware_control(
+        &self,
+        device_uid: &UID,
+        channel_name: &str,
+        refused_profile_uid: Option<&ProfileUID>,
+        refusal: &anyhow::Error,
+    ) {
+        // A void write means that a newer change drives the fan.
+        if refusal.is::<VoidedWrite>() {
+            return;
+        }
+        let channel = DeviceChannelProfileSetting::key(device_uid, channel_name);
+        if self
+            .overlay_commander
+            .is_scheduled_by_any_commander(&channel)
+        {
+            return;
+        }
+        let restored = match self.saved_fan_setting(device_uid, channel_name) {
+            None => self.set_reset(device_uid, channel_name).await,
+            Some(Setting {
+                kind: SettingKind::Profile { profile_uid },
+                ..
+            }) if Some(&profile_uid) != refused_profile_uid => {
+                self.restore_firmware_profile(device_uid, channel_name, &profile_uid)
+                    .await
+            }
+            Some(_) => return,
+        };
+        if let Err(err) = restored {
+            warn!(
+                "{} may stay at its last speed, as the setting from before a refused change could \
+                 not be restored. Apply the setting again. - {err}",
+                self.log_device_channel(device_uid, channel_name)
+            );
+        }
+    }
+
+    /// Does nothing for a Profile that the firmware does not run.
+    async fn restore_firmware_profile(
+        &self,
+        device_uid: &UID,
+        channel_name: &str,
+        profile_uid: &ProfileUID,
+    ) -> Result<()> {
+        let profiles = self.config.get_profiles().await?;
+        let Some(profile) = profiles.iter().find(|p| &p.uid == profile_uid) else {
+            return Ok(());
+        };
+        if profile.p_type() == ProfileType::Default {
+            return self.set_reset(device_uid, channel_name).await;
+        }
+        let Some(temp_source) = self.hw_curve_source(device_uid, channel_name, profile)? else {
+            return Ok(());
+        };
+        let (_, repo) = self.get_device_repo(device_uid)?;
+        self.apply_hw_curve_profile(device_uid, channel_name, profile, temp_source, repo)
+            .await
+    }
+
+    /// A refused edit of the running Profile is scheduled all the same: it is saved already, and
+    /// the fan was taken over before.
+    async fn drive_by_profile(
+        &self,
+        repo: &Rc<dyn Repository>,
+        device_uid: &UID,
+        channel_name: &str,
+        profile: &Profile,
+        schedule: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        // This could potentially take significant time for slow devices:
+        let takeover = self.take_manual_control(repo, device_uid, channel_name);
+        let taken = self.hand_over(device_uid, channel_name, takeover).await;
+        if taken.is_err() {
+            if self
+                .runs_saved_profile(device_uid, channel_name, &profile.uid)
+                .not()
+            {
+                return taken;
+            }
+            self.overlay_commander
+                .clear_channel_setting_all_commanders(device_uid, channel_name);
+        }
+        schedule()?;
+        taken
+    }
+
+    fn runs_saved_profile(
+        &self,
+        device_uid: &UID,
+        channel_name: &str,
+        profile_uid: &ProfileUID,
+    ) -> bool {
+        let is_saved = self
+            .saved_fan_setting(device_uid, channel_name)
+            .is_some_and(|saved| {
+                matches!(saved.kind, SettingKind::Profile { profile_uid: uid } if &uid == profile_uid)
+            });
+        let channel = DeviceChannelProfileSetting::key(device_uid, channel_name);
+        is_saved
+            && self
+                .overlay_commander
+                .is_scheduled_by_any_commander(&channel)
+    }
+
+    /// Checked before the fan is taken, as an unusable Profile must not end the running one.
+    fn verify_schedulable<'p>(
+        &self,
+        device_uid: &UID,
+        channel_name: &str,
+        profiles: impl IntoIterator<Item = &'p Profile>,
+    ) -> Result<()> {
+        profiles
+            .into_iter()
+            .filter(|profile| profile.p_type() == ProfileType::Graph)
+            .try_for_each(|graph| {
+                self.graph_commander
+                    .verify_schedulable(device_uid, channel_name, graph)
+            })
+    }
+
+    /// The API lets a member be edited to a kind that its Mix cannot schedule.
+    fn verify_mix_schedulable(
+        &self,
+        device_uid: &UID,
+        channel_name: &str,
+        mix: &Profile,
+        members: &[Profile],
+        sub_members: &HashMap<ProfileUID, Vec<Profile>>,
+    ) -> Result<()> {
+        let member_kinds = [ProfileType::Graph, ProfileType::Fixed, ProfileType::Mix];
+        verify_mix_members(mix, members, &member_kinds)?;
+        for member in members {
+            if member.p_type() == ProfileType::Mix {
+                let sub_members = sub_members.get(&member.uid).map_or(&[][..], Vec::as_slice);
+                // Mixes nest one level deep.
+                let sub_member_kinds = [ProfileType::Graph, ProfileType::Fixed];
+                verify_mix_members(member, sub_members, &sub_member_kinds)?;
+            }
+        }
+        let sub_members = sub_members.values().flatten();
+        self.verify_schedulable(device_uid, channel_name, members.iter().chain(sub_members))
+    }
+
+    fn verify_overlay_schedulable(
+        &self,
+        device_uid: &UID,
+        channel_name: &str,
+        overlay: &Profile,
+        member: &Profile,
+        member_members: &[Profile],
+        sub_members: &HashMap<ProfileUID, Vec<Profile>>,
+    ) -> Result<()> {
+        match member.p_type() {
+            ProfileType::Graph => self.verify_schedulable(device_uid, channel_name, [member]),
+            ProfileType::Mix => self.verify_mix_schedulable(
+                device_uid,
+                channel_name,
+                member,
+                member_members,
+                sub_members,
+            ),
+            ProfileType::Default | ProfileType::Fixed | ProfileType::Overlay => Err(anyhow!(
+                "The member '{}' of Overlay Profile '{}' must be a Graph or Mix Profile",
+                member.name,
+                overlay.name
+            )),
+        }
     }
 
     pub async fn set_profile(
@@ -352,45 +553,71 @@ impl Engine {
             .into());
         }
         let (device_lock, repo) = self.get_device_repo(device_uid)?;
-        let speed_options = device_lock
-            .borrow()
-            .info
-            .channels
-            .get(channel_name)
-            .with_context(|| "Looking for Channel Info")?
-            .speed_options()
-            .cloned()
-            .with_context(|| "Looking for Channel Speed Options")?;
-        let temp_source = profile.temp_source().unwrap();
-        let channel_supports_hw_curve = speed_options.extension.is_some_and(|s| {
-            s == ChannelExtensionNames::AutoHWCurve || s == ChannelExtensionNames::AmdRdnaGpu
-        });
-        let hw_curve_enabled = self.is_hw_curve_enabled(device_uid, channel_name)?;
-        self.overlay_commander
-            .clear_channel_setting_all_commanders(device_uid, channel_name);
-        if channel_supports_hw_curve
-            // specific internal temp channels are verified by the device repos
-            && &temp_source.device_uid == device_uid
-            && hw_curve_enabled
-        {
-            self.apply_hw_curve_profile(device_uid, channel_name, profile, temp_source, repo)
-                .await
+        let speed_options = speed_options_of(device_lock, channel_name)?;
+        if let Some(temp_source) = self.hw_curve_source(device_uid, channel_name, profile)? {
+            self.hand_over(device_uid, channel_name, async {
+                let written = self
+                    .apply_hw_curve_profile(device_uid, channel_name, profile, temp_source, repo)
+                    .await;
+                if let Err(refusal) = &written {
+                    let refused_uid = Some(&profile.uid);
+                    self.restore_firmware_control(device_uid, channel_name, refused_uid, refusal)
+                        .await;
+                }
+                written
+            })
+            .await
         } else if speed_options.fixed_enabled {
-            self.take_manual_control(repo, device_uid, channel_name)
-                .await?;
-            self.graph_commander.schedule_setting(
-                DeviceChannelProfileSetting::Graph {
-                    device_uid: device_uid.clone(),
-                    channel_name: channel_name.to_string(),
-                },
-                profile,
-            )
+            self.verify_schedulable(device_uid, channel_name, [profile])?;
+            self.drive_by_profile(repo, device_uid, channel_name, profile, || {
+                self.graph_commander.schedule_setting(
+                    DeviceChannelProfileSetting::Graph {
+                        device_uid: device_uid.clone(),
+                        channel_name: channel_name.to_string(),
+                    },
+                    profile,
+                )
+            })
+            .await
         } else {
             Err(CCError::UserError {
                 msg: format!("Speed Profiles not enabled for this device: {device_uid}"),
             }
             .into())
         }
+    }
+
+    /// The temp source of a Graph Profile that the channel's firmware runs, `None` for any other.
+    fn hw_curve_source<'p>(
+        &self,
+        device_uid: &UID,
+        channel_name: &str,
+        profile: &'p Profile,
+    ) -> Result<Option<&'p TempSource>> {
+        if self.is_hw_curve_enabled(device_uid, channel_name)?.not() {
+            return Ok(None);
+        }
+        let (device_lock, _) = self.get_device_repo(device_uid)?;
+        let supports_hw_curve = device_lock
+            .borrow()
+            .info
+            .channels
+            .get(channel_name)
+            .and_then(ChannelInfo::speed_options)
+            .and_then(|options| options.extension.as_ref())
+            .is_some_and(|name| {
+                matches!(
+                    name,
+                    ChannelExtensionNames::AutoHWCurve | ChannelExtensionNames::AmdRdnaGpu
+                )
+            });
+        if supports_hw_curve.not() || profile.speed_profile().is_none() {
+            return Ok(None);
+        }
+        // Specific internal temp channels are verified by the device repos.
+        Ok(profile
+            .temp_source()
+            .filter(|source| &source.device_uid == device_uid))
     }
 
     async fn apply_hw_curve_profile(
@@ -408,7 +635,7 @@ impl Engine {
         // The firmware owns the channel now, so the dispatcher's
         // kick/sustain state for it is stale.
         self.fan_state_map.forget(&key);
-        // Present: `set_graph_profile` rejects a profile without one before reaching here.
+        // Present: `hw_curve_source` returns no source for a Profile without one.
         let speed_profile = profile.speed_profile().unwrap();
         // A calibrated channel's curve is drawn in true-duty, which the
         // firmware cannot interpret. Functions are time-domain and can't
@@ -442,91 +669,34 @@ impl Engine {
         channel_name: &str,
         profile: &Profile,
     ) -> Result<()> {
-        if profile.member_profile_uids().is_empty() {
-            return Err(anyhow!("Mix Profile should have member profiles"));
-        }
-        if profile.mix_function_type().is_none() {
-            return Err(anyhow!("Mix Profile should have a mix function type"));
-        }
         let (device_lock, repo) = self.get_device_repo(device_uid)?;
-        let speed_options = device_lock
-            .borrow()
-            .info
-            .channels
-            .get(channel_name)
-            .with_context(|| "Looking for Channel Info")?
-            .speed_options()
-            .cloned()
-            .with_context(|| "Looking for Channel Speed Options")?;
+        let speed_options = speed_options_of(device_lock, channel_name)?;
         let member_profiles = self
             .get_ordered_member_profiles(profile.member_profile_uids())
             .await?;
-        let all_function_uids = self
-            .config
-            .get_functions()
-            .await?
-            .into_iter()
-            .map(|f| f.uid)
-            .collect::<Vec<FunctionUID>>();
-        let mut member_sub_profiles: HashMap<ProfileUID, Vec<Profile>> =
-            HashMap::with_capacity(member_profiles.len());
-        for member in &member_profiles {
-            if member.p_type() == ProfileType::Mix {
-                let sub_members = self
-                    .get_ordered_member_profiles(member.member_profile_uids())
-                    .await?;
-                if sub_members
-                    .iter()
-                    .any(|p| p.p_type() != ProfileType::Graph && p.p_type() != ProfileType::Fixed)
-                {
-                    return Err(anyhow!(
-                        "Mix member '{}' contains non-Graph/Fixed sub-members \
-                         (multi-level nesting not allowed)",
-                        member.name
-                    ));
-                }
-                if sub_members
-                    .iter()
-                    .filter(|p| p.p_type() == ProfileType::Graph)
-                    .any(|p| all_function_uids.contains(&p.function_uid).not())
-                {
-                    return Err(anyhow!(
-                        "All sub-member Profile Functions should be present"
-                    ));
-                }
-                member_sub_profiles.insert(member.uid.clone(), sub_members);
-            }
-        }
-        let member_profile_functions_all_present = member_profiles
-            .iter()
-            .filter(|p| p.p_type() == ProfileType::Graph)
-            .all(|p| all_function_uids.contains(&p.function_uid));
-        if member_profile_functions_all_present.not() {
-            return Err(anyhow!("All Member Profile Functions should be present"));
-        }
+        let member_sub_profiles = self.sub_members_of(&member_profiles).await?;
+        self.verify_functions_present(&member_profiles, &member_sub_profiles)
+            .await?;
         if speed_options.fixed_enabled {
-            self.overlay_commander
-                .clear_channel_setting_all_commanders(device_uid, channel_name);
-            // This could potentially take significant time for slow devices:
-            self.take_manual_control(repo, device_uid, channel_name)
-                .await
-                .inspect_err(|err| {
-                    error!(
-                        "Failed to enable manual control for Mix Profile: {}. \
-                        Profile scheduling has been disabled for {} | {err}",
-                        profile.name,
-                        self.overrides.log_channel_name(device_uid, channel_name)
-                    );
-                })?;
-            self.mix_commander.schedule_setting(
-                DeviceChannelProfileSetting::Mix {
-                    device_uid: device_uid.clone(),
-                    channel_name: channel_name.to_string(),
-                },
+            self.verify_mix_schedulable(
+                device_uid,
+                channel_name,
                 profile,
-                member_profiles,
+                &member_profiles,
                 &member_sub_profiles,
-            )
+            )?;
+            self.drive_by_profile(repo, device_uid, channel_name, profile, || {
+                self.mix_commander.schedule_setting(
+                    DeviceChannelProfileSetting::Mix {
+                        device_uid: device_uid.clone(),
+                        channel_name: channel_name.to_string(),
+                    },
+                    profile,
+                    member_profiles,
+                    &member_sub_profiles,
+                )
+            })
+            .await
         } else {
             Err(CCError::UserError {
                 msg: format!("Device Control not enabled for this device: {device_uid}"),
@@ -541,27 +711,9 @@ impl Engine {
         channel_name: &str,
         profile: &Profile,
     ) -> Result<()> {
-        if profile.member_profile_uids().len() != 1 {
-            return Err(anyhow!("Overlay Profile should one member profile"));
-        }
-        let Some(offset_profile) = profile.offset_profile() else {
-            return Err(anyhow!("Overlay Profile should have an offset profile"));
-        };
-        if offset_profile.is_empty() {
-            return Err(anyhow!(
-                "Overlay Profile offset profiles should have at least one duty/offset pair"
-            ));
-        }
+        verify_overlay_complete(profile)?;
         let (device_lock, repo) = self.get_device_repo(device_uid)?;
-        let speed_options = device_lock
-            .borrow()
-            .info
-            .channels
-            .get(channel_name)
-            .with_context(|| "Looking for Channel Info")?
-            .speed_options()
-            .cloned()
-            .with_context(|| "Looking for Channel Speed Options")?;
+        let speed_options = speed_options_of(device_lock, channel_name)?;
         let member_profile = self
             .config
             .get_profiles()
@@ -572,42 +724,29 @@ impl Engine {
         let member_profile_members = self
             .get_ordered_member_profiles(member_profile.member_profile_uids())
             .await?;
-        let mut member_sub_profiles: HashMap<ProfileUID, Vec<Profile>> =
-            HashMap::with_capacity(member_profile_members.len());
-        if member_profile.p_type() == ProfileType::Mix {
-            for sub_member in &member_profile_members {
-                if sub_member.p_type() == ProfileType::Mix {
-                    let sub_sub_members = self
-                        .get_ordered_member_profiles(sub_member.member_profile_uids())
-                        .await?;
-                    member_sub_profiles.insert(sub_member.uid.clone(), sub_sub_members);
-                }
-            }
-        }
+        let member_sub_profiles = self.sub_members_of(&member_profile_members).await?;
         if speed_options.fixed_enabled {
-            self.overlay_commander
-                .clear_channel_setting_all_commanders(device_uid, channel_name);
-            // This could potentially take significant time for slow devices:
-            self.take_manual_control(repo, device_uid, channel_name)
-                .await
-                .inspect_err(|err| {
-                    error!(
-                        "Failed to enable manual control for Overlay Profile: {}. \
-                        Profile scheduling has been disabled for {} | {err}",
-                        profile.name,
-                        self.overrides.log_channel_name(device_uid, channel_name)
-                    );
-                })?;
-            self.overlay_commander.schedule_setting(
-                DeviceChannelProfileSetting::Overlay {
-                    device_uid: device_uid.clone(),
-                    channel_name: channel_name.to_string(),
-                },
+            self.verify_overlay_schedulable(
+                device_uid,
+                channel_name,
                 profile,
                 &member_profile,
-                member_profile_members,
+                &member_profile_members,
                 &member_sub_profiles,
-            )
+            )?;
+            self.drive_by_profile(repo, device_uid, channel_name, profile, || {
+                self.overlay_commander.schedule_setting(
+                    DeviceChannelProfileSetting::Overlay {
+                        device_uid: device_uid.clone(),
+                        channel_name: channel_name.to_string(),
+                    },
+                    profile,
+                    &member_profile,
+                    member_profile_members,
+                    &member_sub_profiles,
+                )
+            })
+            .await
         } else {
             Err(CCError::UserError {
                 msg: format!("Device Control not enabled for this device: {device_uid}"),
@@ -615,6 +754,47 @@ impl Engine {
             .into())
         }
     }
+
+    /// The members of each Mix among `members`, by its uid.
+    async fn sub_members_of(
+        &self,
+        members: &[Profile],
+    ) -> Result<HashMap<ProfileUID, Vec<Profile>>> {
+        let mut sub_members = HashMap::with_capacity(members.len());
+        for member in members {
+            if member.p_type() == ProfileType::Mix {
+                let members = self
+                    .get_ordered_member_profiles(member.member_profile_uids())
+                    .await?;
+                sub_members.insert(member.uid.clone(), members);
+            }
+        }
+        Ok(sub_members)
+    }
+
+    async fn verify_functions_present(
+        &self,
+        members: &[Profile],
+        sub_members: &HashMap<ProfileUID, Vec<Profile>>,
+    ) -> Result<()> {
+        let functions = self.config.get_functions().await?;
+        let lacks_function = |profile: &Profile| {
+            profile.p_type() == ProfileType::Graph
+                && functions
+                    .iter()
+                    .all(|function| function.uid != profile.function_uid)
+        };
+        if sub_members.values().flatten().any(lacks_function) {
+            return Err(anyhow!(
+                "All sub-member Profile Functions should be present"
+            ));
+        }
+        if members.iter().any(lacks_function) {
+            return Err(anyhow!("All Member Profile Functions should be present"));
+        }
+        Ok(())
+    }
+
     pub async fn set_lcd(
         &self,
         device_uid: &UID,
@@ -1246,12 +1426,9 @@ impl Engine {
 
     /// For a fan that may have gone back to the firmware while a Profile kept running on it: the
     /// next tick writes to it again. The driver behind a fan control toggle takes a fan with any
-    /// duty write, so nothing here can fail and end the schedule. Returns whether a Profile runs.
+    /// duty write, so nothing here can fail. Returns whether a Profile runs.
     pub fn resume_profile(&self, device_uid: &UID, channel_name: &str) -> bool {
-        let channel = DeviceChannelProfileSetting::Graph {
-            device_uid: device_uid.clone(),
-            channel_name: channel_name.to_string(),
-        };
+        let channel = DeviceChannelProfileSetting::key(device_uid, channel_name);
         let is_scheduled = self
             .overlay_commander
             .rewrite_next_tick_all_commanders(&channel);
@@ -1338,59 +1515,70 @@ impl Engine {
     }
 
     pub async fn profile_updated(&self, profile_uid: &ProfileUID) {
-        let mut affected_mix_profiles = self
-            .get_profiles_affected_by(profile_uid, ProfileType::Mix)
+        self.reapply_profiles(HashSet::from([profile_uid.clone()]))
             .await;
-        // Single-level nesting means one extra pass for parent Mixes suffices.
-        if affected_mix_profiles.is_empty().not() {
-            let child_mix_uids: Vec<ProfileUID> = affected_mix_profiles
-                .iter()
-                .map(|p| p.uid.clone())
-                .collect();
-            let parent_mixes: Vec<Profile> = self
-                .config
-                .get_profiles()
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|p| {
-                    p.p_type() == ProfileType::Mix
-                        && p.member_profile_uids()
-                            .iter()
-                            .any(|uid| child_mix_uids.contains(uid))
-                })
-                .collect();
-            affected_mix_profiles.extend(parent_mixes);
+    }
+
+    /// Applies the Profiles, and every Profile built on them, where a channel is set to one.
+    async fn reapply_profiles(&self, changed: HashSet<ProfileUID>) {
+        if changed.is_empty() {
+            return;
         }
-        let affected_overlay_profiles = self
-            .get_profiles_affected_by(profile_uid, ProfileType::Overlay)
-            .await;
+        let affected = self.with_dependents(changed).await;
         for device_uid in self.all_devices.keys() {
             let _settings_lock = self.lock_settings(device_uid).await;
-            if let Ok(config_settings) = self.config.get_device_settings(device_uid) {
-                for setting in config_settings {
-                    let SettingKind::Profile {
-                        profile_uid: ref setting_profile_uid,
-                    } = setting.kind
-                    else {
-                        continue;
-                    };
-                    if setting_profile_uid == profile_uid {
-                        self.set_profile(device_uid, &setting.channel_name, profile_uid)
-                            .await
-                            .ok();
-                    } else if affected_mix_profiles
-                        .iter()
-                        .chain(&affected_overlay_profiles)
-                        .any(|p| &p.uid == setting_profile_uid)
-                    {
-                        self.set_profile(device_uid, &setting.channel_name, setting_profile_uid)
-                            .await
-                            .ok();
-                    }
+            let Ok(config_settings) = self.config.get_device_settings(device_uid) else {
+                continue;
+            };
+            for setting in config_settings {
+                let SettingKind::Profile { profile_uid } = &setting.kind else {
+                    continue;
+                };
+                if affected.contains(profile_uid).not() {
+                    continue;
+                }
+                let channel_name = &setting.channel_name;
+                let applied = self.set_profile(device_uid, channel_name, profile_uid);
+                if let Err(err) = applied.await {
+                    error!(
+                        "Error applying the changed Profile: {} to {} | {err}",
+                        self.log_profile_name(profile_uid).await,
+                        self.log_device_channel(device_uid, channel_name)
+                    );
                 }
             }
         }
+    }
+
+    async fn log_profile_name(&self, profile_uid: &ProfileUID) -> String {
+        let mut profiles = self
+            .config
+            .get_profiles()
+            .await
+            .unwrap_or_default()
+            .into_iter();
+        profiles
+            .find(|profile| &profile.uid == profile_uid)
+            .map_or_else(|| profile_uid.clone(), |profile| profile.name)
+    }
+
+    /// The Profiles and every Profile built on them, however many layers up.
+    async fn with_dependents(&self, mut affected: HashSet<ProfileUID>) -> HashSet<ProfileUID> {
+        let profiles = self.config.get_profiles().await.unwrap_or_default();
+        // Each pass climbs at least one layer, and there are fewer layers than Profiles.
+        for _ in 0..profiles.len() {
+            let count_before = affected.len();
+            for profile in &profiles {
+                let mut members = profile.member_profile_uids().iter();
+                if members.any(|uid| affected.contains(uid)) {
+                    affected.insert(profile.uid.clone());
+                }
+            }
+            if affected.len() == count_before {
+                break;
+            }
+        }
+        affected
     }
 
     pub async fn profile_deleted(&self, profile_uid: &UID) -> Result<()> {
@@ -1435,108 +1623,70 @@ impl Engine {
             }
             self.config.update_profile(mix_profile.clone())?;
         }
-        for device_uid in self.all_devices.keys() {
-            let _settings_lock = self.lock_settings(device_uid).await;
-            if let Ok(config_settings) = self.config.get_device_settings(device_uid) {
-                for setting in config_settings {
-                    let SettingKind::Profile {
-                        profile_uid: ref setting_profile_uid,
-                    } = setting.kind
-                    else {
-                        continue;
-                    };
-                    if setting_profile_uid == profile_uid {
-                        let default_setting = Setting {
-                            channel_name: setting.channel_name,
-                            kind: SettingKind::Reset {
-                                reset_to_default: true,
-                            },
-                        };
-                        self.config.set_device_setting(device_uid, &default_setting);
-                        self.set_reset(device_uid, &default_setting.channel_name)
-                            .await
-                            .ok();
-                    } else if affected_mix_profiles
-                        .iter()
-                        .any(|p| &p.uid == setting_profile_uid)
-                    {
-                        self.set_profile(device_uid, &setting.channel_name, setting_profile_uid)
-                            .await?;
-                    }
-                }
-            }
-        }
+        self.reset_channels_set_to(profile_uid).await;
+        let changed_mix_uids = affected_mix_profiles.into_iter().map(|p| p.uid).collect();
+        self.reapply_profiles(changed_mix_uids).await;
         Ok(())
     }
 
-    pub async fn function_updated(&self, function_uid: &UID) {
-        let affected_profiles = self
-            .config
-            .get_profiles()
-            .await
-            .unwrap_or(Vec::new())
-            .into_iter()
-            .filter(|profile| &profile.function_uid == function_uid)
-            .collect::<Vec<Profile>>();
-        if affected_profiles.is_empty() {
-            return;
-        }
-        let affected_mix_profiles = self
-            .config
-            .get_profiles()
-            .await
-            .unwrap_or_else(|_| Vec::new())
-            .into_iter()
-            .filter(|profile| {
-                profile.p_type() == ProfileType::Mix
-                    && profile
-                        .member_profile_uids()
-                        .iter()
-                        .any(|p_uid| affected_profiles.iter().any(|p| &p.uid == p_uid))
-            })
-            .collect::<Vec<_>>();
+    async fn reset_channels_set_to(&self, profile_uid: &ProfileUID) {
         for device_uid in self.all_devices.keys() {
             let _settings_lock = self.lock_settings(device_uid).await;
-            if let Ok(config_settings) = self.config.get_device_settings(device_uid) {
-                for setting in config_settings {
-                    let SettingKind::Profile {
-                        profile_uid: setting_profile_uid,
-                    } = setting.kind
-                    else {
-                        continue;
-                    };
-
-                    if affected_profiles
-                        .iter()
-                        .chain(affected_mix_profiles.iter())
-                        .any(|p| p.uid == setting_profile_uid)
-                    {
-                        self.set_profile(device_uid, &setting.channel_name, &setting_profile_uid)
-                            .await
-                            .ok();
-                    }
+            let Ok(config_settings) = self.config.get_device_settings(device_uid) else {
+                continue;
+            };
+            for setting in config_settings {
+                let is_set_to_profile = matches!(
+                    &setting.kind,
+                    SettingKind::Profile { profile_uid: uid } if uid == profile_uid
+                );
+                if is_set_to_profile.not() {
+                    continue;
+                }
+                let default_setting = Setting {
+                    channel_name: setting.channel_name,
+                    kind: SettingKind::Reset {
+                        reset_to_default: true,
+                    },
+                };
+                self.config.set_device_setting(device_uid, &default_setting);
+                let channel_name = &default_setting.channel_name;
+                if let Err(err) = self.set_reset(device_uid, channel_name).await {
+                    error!(
+                        "Error resetting {} after its Profile was deleted | {err}",
+                        self.log_device_channel(device_uid, channel_name)
+                    );
                 }
             }
         }
     }
 
-    pub async fn function_deleted(&self, function_uid: &UID) {
-        let mut affected_profiles = self
+    pub async fn function_updated(&self, function_uid: &UID) {
+        let changed = self
             .config
             .get_profiles()
             .await
-            .unwrap_or_else(|_| Vec::new())
+            .unwrap_or_default()
             .into_iter()
             .filter(|profile| &profile.function_uid == function_uid)
-            .collect::<Vec<Profile>>();
-        for profile in &mut affected_profiles {
+            .map(|profile| profile.uid)
+            .collect();
+        self.reapply_profiles(changed).await;
+    }
+
+    pub async fn function_deleted(&self, function_uid: &UID) {
+        let mut affected_profiles = self.config.get_profiles().await.unwrap_or_default();
+        affected_profiles.retain(|profile| &profile.function_uid == function_uid);
+        let mut changed = HashSet::with_capacity(affected_profiles.len());
+        for mut profile in affected_profiles {
             profile.function_uid = DEFAULT_FUNCTION_UID.to_string();
             if let Err(err) = self.config.update_profile(profile.clone()) {
                 error!("Error updating Profile: {profile:?} {err}");
                 continue;
             }
-            self.profile_updated(&profile.uid).await;
+            changed.insert(profile.uid);
         }
+        self.reapply_profiles(changed).await;
     }
 
     /// The Profiles and LCD settings that read the Custom Sensor, each named for the user.
@@ -1613,23 +1763,6 @@ impl Engine {
             member_profiles.push(all_profiles.swap_remove(index));
         }
         Ok(member_profiles)
-    }
-
-    async fn get_profiles_affected_by(
-        &self,
-        changed_profile_uid: &UID,
-        profile_type: ProfileType,
-    ) -> Vec<Profile> {
-        self.config
-            .get_profiles()
-            .await
-            .unwrap_or_else(|_| Vec::new())
-            .into_iter()
-            .filter(|profile| {
-                profile.p_type() == profile_type
-                    && profile.member_profile_uids().contains(changed_profile_uid)
-            })
-            .collect::<Vec<_>>()
     }
 
     fn is_hw_curve_enabled(&self, device_uid: &UID, channel_name: &str) -> Result<bool> {
@@ -1791,10 +1924,14 @@ impl Engine {
         );
         // Re-dispatch the saved setting so the fan picks up the
         // uncalibrated duty without waiting for the next user action.
-        // Errors are non-fatal; the periodic loop retries.
         let _settings_lock = self.lock_settings(&key.0).await;
         if let Ok(setting) = self.config.get_device_channel_settings(&key.0, &key.1) {
-            let _ = self.set_config_setting(&key.0, &setting).await;
+            if let Err(err) = self.set_config_setting(&key.0, &setting).await {
+                error!(
+                    "Error applying the saved setting of {} without its calibration | {err}",
+                    self.log_device_channel(&key.0, &key.1)
+                );
+            }
         }
         Ok(existed)
     }
@@ -2260,6 +2397,58 @@ fn describe_failure(failure: &DiagnosisFailure) -> String {
         DiagnosisFailure::RestoreFailed(msg) => format!("restore failed: {msg}"),
         DiagnosisFailure::PersistFailed(msg) => format!("could not save calibration: {msg}"),
     }
+}
+
+fn speed_options_of(device_lock: &DeviceLock, channel_name: &str) -> Result<SpeedOptions> {
+    device_lock
+        .borrow()
+        .info
+        .channels
+        .get(channel_name)
+        .with_context(|| "Looking for Channel Info")?
+        .speed_options()
+        .cloned()
+        .with_context(|| "Looking for Channel Speed Options")
+}
+
+fn verify_overlay_complete(overlay: &Profile) -> Result<()> {
+    if overlay.member_profile_uids().len() != 1 {
+        return Err(anyhow!("Overlay Profile should one member profile"));
+    }
+    let Some(offset_profile) = overlay.offset_profile() else {
+        return Err(anyhow!("Overlay Profile should have an offset profile"));
+    };
+    if offset_profile.is_empty() {
+        return Err(anyhow!(
+            "Overlay Profile offset profiles should have at least one duty/offset pair"
+        ));
+    }
+    Ok(())
+}
+
+fn verify_mix_members(
+    mix: &Profile,
+    members: &[Profile],
+    member_kinds: &[ProfileType],
+) -> Result<()> {
+    if members.is_empty() {
+        return Err(anyhow!("Mix Profile should have member profiles"));
+    }
+    if mix.mix_function_type().is_none() {
+        return Err(anyhow!("Mix Profile should have a mix function type"));
+    }
+    let unusable = members
+        .iter()
+        .find(|member| member_kinds.contains(&member.p_type()).not());
+    if let Some(member) = unusable {
+        return Err(anyhow!(
+            "Mix Profile '{}' cannot use its member '{}': it is of type {:?}",
+            mix.name,
+            member.name,
+            member.p_type()
+        ));
+    }
+    Ok(())
 }
 
 fn settings_locks_for(all_devices: &AllDevices) -> HashMap<DeviceUID, Mutex<()>> {

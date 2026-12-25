@@ -1170,63 +1170,180 @@ mod engine_tests {
         set_speeds.borrow().clone()
     }
 
-    /// A channel set to `parent_kind` over member `graph` picks up an edit to the member.
-    async fn assert_member_edit_reaches_channel(parent_kind: impl Fn(ProfileUID) -> ProfileKind) {
-        let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
-        let fan = create_controllable_fan(&device, "fan1");
-        let temp = create_temp(&device, "temp1");
-        let device_uid = device.borrow().uid.clone();
-        let graph = flat_graph_profile(&config, &device_uid, &temp, 50);
-        let parent = Profile {
-            uid: Uuid::new_v4().to_string(),
-            name: "Parent".to_string(),
-            kind: parent_kind(graph.clone()),
-            ..Default::default()
+    fn mix_of(member_profile_uids: Vec<ProfileUID>) -> ProfileKind {
+        ProfileKind::Mix {
+            member_profile_uids,
+            mix_function_type: Some(ProfileMixFunctionType::Max),
+        }
+    }
+
+    /// An Overlay that offsets by nothing.
+    fn overlay_on(member_profile_uids: Vec<ProfileUID>) -> ProfileKind {
+        ProfileKind::Overlay {
+            member_profile_uids,
+            offset_profile: Some(vec![(0, 0), (100, 0)]),
+        }
+    }
+
+    type Layer = fn(Vec<ProfileUID>) -> ProfileKind;
+
+    /// Every way to build on a Profile, lowest layer first.
+    const LAYERINGS: [&[Layer]; 5] = [
+        &[mix_of],
+        &[overlay_on],
+        &[mix_of, mix_of],
+        &[mix_of, overlay_on],
+        &[mix_of, mix_of, overlay_on],
+    ];
+
+    /// Sets `channel_name` to the top Profile of `layers`, built on `members`.
+    async fn set_layered_profile(
+        engine: &Engine,
+        config: &Config,
+        device_uid: &DeviceUID,
+        channel_name: &str,
+        layers: &[Layer],
+        members: Vec<ProfileUID>,
+    ) {
+        let top = layers.iter().fold(members, |members, layer| {
+            vec![create_profile_of_kind(config, layer(members))]
+        });
+        let setting = Setting {
+            channel_name: channel_name.to_string(),
+            kind: SettingKind::Profile {
+                profile_uid: top[0].clone(),
+            },
         };
-        config.set_profile(parent.clone()).unwrap();
+        config.set_device_setting(device_uid, &setting);
         engine
-            .set_profile(&device_uid, &fan, &parent.uid)
+            .set_config_setting(device_uid, &setting)
             .await
             .unwrap();
-        config.set_device_setting(
-            &device_uid,
-            &Setting {
-                channel_name: fan.clone(),
-                kind: SettingKind::Profile {
-                    profile_uid: parent.uid.clone(),
-                },
-            },
-        );
-        set_temp_status(&device, &temp, 40.0);
-        assert_eq!(tick(&engine, &set_speeds).await, vec![50]);
-
-        set_flat_curve(&config, &graph, 80).await;
-        engine.profile_updated(&graph).await;
-        set_temp_status(&device, &temp, 40.0);
-
-        assert_eq!(tick(&engine, &set_speeds).await, vec![80]);
     }
 
     #[test]
     #[serial]
-    fn member_edit_reaches_a_channel_on_its_mix() {
-        cc_fs::test_runtime(assert_member_edit_reaches_channel(|graph| {
-            ProfileKind::Mix {
-                member_profile_uids: vec![graph],
-                mix_function_type: Some(ProfileMixFunctionType::Max),
+    fn a_profile_edit_reaches_every_channel_built_on_it() {
+        cc_fs::test_runtime(async {
+            for (case, layers) in LAYERINGS.into_iter().enumerate() {
+                let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
+                let fan = create_controllable_fan(&device, "fan1");
+                let temp = create_temp(&device, "temp1");
+                let device_uid = device.borrow().uid.clone();
+                let graph = flat_graph_profile(&config, &device_uid, &temp, 50);
+                let members = vec![graph.clone()];
+                set_layered_profile(&engine, &config, &device_uid, &fan, layers, members).await;
+                set_temp_status(&device, &temp, 40.0);
+                assert_eq!(tick(&engine, &set_speeds).await, vec![50], "{case}");
+
+                set_flat_curve(&config, &graph, 80).await;
+                engine.profile_updated(&graph).await;
+                set_temp_status(&device, &temp, 40.0);
+
+                assert_eq!(tick(&engine, &set_speeds).await, vec![80], "{case}");
             }
-        }));
+        });
     }
 
     #[test]
     #[serial]
-    fn member_edit_reaches_a_channel_on_its_overlay() {
-        cc_fs::test_runtime(assert_member_edit_reaches_channel(|graph| {
-            ProfileKind::Overlay {
-                member_profile_uids: vec![graph],
-                offset_profile: Some(vec![(0, 0), (100, 0)]),
+    fn a_function_edit_reaches_every_channel_built_on_it() {
+        cc_fs::test_runtime(async {
+            for (case, layers) in LAYERINGS.into_iter().enumerate() {
+                let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
+                let fan = create_controllable_fan(&device, "fan1");
+                let temp = create_temp(&device, "temp1");
+                let device_uid = device.borrow().uid.clone();
+                let function_uid = create_identity_function(&config, 2, 100);
+                let graph = create_graph_profile_with_temp_source_and_function(
+                    &config,
+                    vec![(0.0, 0), (100.0, 100)],
+                    TempSource {
+                        device_uid: device_uid.clone(),
+                        temp_name: temp.clone(),
+                    },
+                    &function_uid,
+                );
+                set_layered_profile(&engine, &config, &device_uid, &fan, layers, vec![graph]).await;
+                set_temp_status(&device, &temp, 40.0);
+                assert_eq!(tick(&engine, &set_speeds).await, vec![40], "{case}");
+
+                let mut function = config.get_function(&function_uid).unwrap();
+                function.step_size_max = 10;
+                config.update_function(function).unwrap();
+                engine.function_updated(&function_uid).await;
+                set_temp_status(&device, &temp, 40.0);
+                // The first duty after a change has no step limit.
+                tick(&engine, &set_speeds).await;
+                set_temp_status(&device, &temp, 80.0);
+
+                assert_eq!(tick(&engine, &set_speeds).await, vec![50], "{case}");
             }
-        }));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_deleted_function_applies_each_fan_once() {
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let fan = create_controllable_fan(&h.device, "fan1");
+            let temp = create_temp(&h.device, "temp1");
+            let device_uid = h.device.borrow().uid.clone();
+            let function_uid = create_identity_function(&h.config, 2, 10);
+            let members: Vec<ProfileUID> = (0..5)
+                .map(|_| {
+                    let temp_source = TempSource {
+                        device_uid: device_uid.clone(),
+                        temp_name: temp.clone(),
+                    };
+                    let points = vec![(0.0, 0), (100.0, 100)];
+                    create_graph_profile_with_temp_source_and_function(
+                        &h.config,
+                        points,
+                        temp_source,
+                        &function_uid,
+                    )
+                })
+                .collect();
+            let layers: &[Layer] = &[mix_of, overlay_on];
+            set_layered_profile(&h.engine, &h.config, &device_uid, &fan, layers, members).await;
+            let handovers_before = h.handover_count.get();
+
+            h.engine.function_deleted(&function_uid).await;
+
+            assert_eq!(h.handover_count.get(), handovers_before + 1);
+            let profiles = h.config.get_profiles().await.unwrap();
+            assert!(profiles
+                .iter()
+                .all(|profile| profile.function_uid != function_uid));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_deleted_mix_member_leaves_every_channel_built_on_the_mix() {
+        cc_fs::test_runtime(async {
+            let on_a_mix = LAYERINGS.into_iter().filter(|layers| layers.len() > 1);
+            for (case, layers) in std::iter::once(LAYERINGS[0]).chain(on_a_mix).enumerate() {
+                let (device, engine, config, set_speeds, _should_fail) = setup_single_device();
+                let fan = create_controllable_fan(&device, "fan1");
+                let temp = create_temp(&device, "temp1");
+                let device_uid = device.borrow().uid.clone();
+                let kept = flat_graph_profile(&config, &device_uid, &temp, 50);
+                let deleted = flat_graph_profile(&config, &device_uid, &temp, 80);
+                let members = vec![kept, deleted.clone()];
+                set_layered_profile(&engine, &config, &device_uid, &fan, layers, members).await;
+                set_temp_status(&device, &temp, 40.0);
+                assert_eq!(tick(&engine, &set_speeds).await, vec![80], "{case}");
+
+                engine.profile_deleted(&deleted).await.unwrap();
+                config.delete_profile(&deleted).unwrap();
+                set_temp_status(&device, &temp, 40.0);
+
+                assert_eq!(tick(&engine, &set_speeds).await, vec![50], "{case}");
+            }
+        });
     }
 
     #[test]

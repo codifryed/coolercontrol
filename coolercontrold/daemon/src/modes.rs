@@ -159,7 +159,11 @@ impl ModeController {
                 continue;
             }
             if let Err(err) = self.engine.set_config_setting(device_uid, setting).await {
-                error!("Error setting device setting: {err}");
+                error!(
+                    "Error setting device setting for {}: {err}",
+                    self.engine
+                        .log_device_channel(device_uid, &setting.channel_name)
+                );
                 all_successful = false;
             }
         }
@@ -420,7 +424,10 @@ impl ModeController {
         }
         debug!("Applying Mode Setting: {setting:?} to device: {device_uid}");
         if let Err(err) = self.engine.set_config_setting(device_uid, setting).await {
-            error!("Error applying setting device setting for Mode: {err}");
+            error!(
+                "Error applying device setting for Mode to {}: {err}",
+                self.engine.log_device_channel(device_uid, channel_name)
+            );
             self.remember_refused(device_uid, channel_name);
             if let SettingKind::Profile { profile_uid } = &setting.kind {
                 if self.config.is_default_profile(profile_uid).await {

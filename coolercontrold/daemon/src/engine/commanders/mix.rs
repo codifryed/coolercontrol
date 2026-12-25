@@ -165,10 +165,7 @@ impl MixProfileCommander {
 
     pub fn clear_channel_setting(&self, device_uid: &UID, channel_name: &str) {
         let mut mix_profiles_to_remove: Vec<Rc<NormalizedMixProfile>> = Vec::new();
-        let device_channel = DeviceChannelProfileSetting::Mix {
-            device_uid: device_uid.clone(),
-            channel_name: channel_name.to_string(),
-        };
+        let device_channel = DeviceChannelProfileSetting::key(device_uid, channel_name);
         let mut scheduled_settings_lock = self.scheduled_settings.borrow_mut();
         for (mix_profile, device_channels) in scheduled_settings_lock.iter_mut() {
             end_schedule(device_channels, &device_channel);
@@ -201,6 +198,14 @@ impl MixProfileCommander {
             }
         }
         is_scheduled
+    }
+
+    pub fn is_scheduled(&self, channel: &DeviceChannelProfileSetting) -> bool {
+        let scheduled = self.scheduled_settings.borrow();
+        scheduled
+            .values()
+            .any(|channels| channels.contains(channel))
+            || self.graph_commander.is_scheduled(channel)
     }
 
     /// This should be called very early, right after the `GraphProfileCommander` processes,

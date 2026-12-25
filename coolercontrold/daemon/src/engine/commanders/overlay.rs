@@ -138,10 +138,7 @@ impl OverlayProfileCommander {
 
     pub fn clear_channel_setting_all_commanders(&self, device_uid: &UID, channel_name: &str) {
         let mut overlay_profile_to_remove: Option<Rc<NormalizedOverlayProfile>> = None;
-        let device_channel = DeviceChannelProfileSetting::Overlay {
-            device_uid: device_uid.clone(),
-            channel_name: channel_name.to_string(),
-        };
+        let device_channel = DeviceChannelProfileSetting::key(device_uid, channel_name);
         let mut scheduled_settings_lock = self.scheduled_settings.borrow_mut();
         for (overlay_profile, device_channels) in scheduled_settings_lock.iter_mut() {
             end_schedule(device_channels, &device_channel);
@@ -175,6 +172,14 @@ impl OverlayProfileCommander {
             }
         }
         is_scheduled
+    }
+
+    pub fn is_scheduled_by_any_commander(&self, channel: &DeviceChannelProfileSetting) -> bool {
+        let scheduled = self.scheduled_settings.borrow();
+        scheduled
+            .values()
+            .any(|channels| channels.contains(channel))
+            || self.mix_commander.is_scheduled(channel)
     }
 
     /// This should be called very early, right after the `GraphProfileCommander`
