@@ -1068,7 +1068,9 @@ fn mode_routes() -> ApiRouter<AppState> {
                 o.id("activateMode").summary("Activate Mode")
                     .description(
                         "Activates the Mode with the given Mode UID. \
-                    This applies all of this Mode's device settings."
+                    This applies all of this Mode's device settings. When a device refuses \
+                    one, the others stay applied, no Mode is active, and the answer is a 502 \
+                    that names the channels. Activating the Mode again retries them."
                     )
                     .tag("mode")
                     .security_requirement("CookieAuth")

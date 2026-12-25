@@ -32,6 +32,9 @@ pub struct ModeController {
     modes: RefCell<HashMap<UID, Mode>>,
     mode_order: RefCell<Vec<UID>>,
     active_modes: RefCell<ActiveModes>,
+    /// Whose last change by a Mode was refused. The saved setting may not drive them, so only this
+    /// tells a Mode to send its own again.
+    refused_channels: RefCell<HashMap<DeviceUID, HashSet<ChannelName>>>,
     mode_handle: RefCell<Option<ModeHandle>>,
     power_profiles: PowerProfiles,
     /// When startup found the Modes file invalid: no Modes, and no saves.
@@ -55,6 +58,7 @@ impl ModeController {
             modes: RefCell::new(HashMap::new()),
             mode_order: RefCell::new(Vec::new()),
             active_modes: RefCell::new(ActiveModes::new()),
+            refused_channels: RefCell::new(HashMap::new()),
             mode_handle: RefCell::new(None),
             power_profiles,
         };
@@ -238,6 +242,8 @@ impl ModeController {
         self.active_modes.borrow_mut().mode_activated(mode_uid);
     }
 
+    /// A Mode with a refused setting keeps what was applied, but is not active: activating an
+    /// active Mode does nothing, which would leave no way to retry.
     pub async fn activate_mode(&self, mode_uid: &UID) -> Result<()> {
         let Some(mode) = self.modes.borrow().get(mode_uid).cloned() else {
             return Err(CCError::NotFound {
@@ -260,20 +266,27 @@ impl ModeController {
         debug!("Activating mode: {} ID:{mode_uid}", mode.name);
         // Only present devices: disabled ones are simply skipped.
         let device_uids = self.all_devices.keys();
-        let applied_settings =
+        let applied_devices =
             join_all(device_uids.map(|device_uid| self.apply_mode_to_device(&mode, device_uid)))
                 .await
                 .into_iter()
                 .collect::<Result<Vec<_>>>()?;
         self.config.save_config_file().await?;
+        let mut refused_channels = applied_devices
+            .iter()
+            .flat_map(|device| &device.refused_channels)
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        // The settings map has no order of its own.
+        refused_channels.sort_unstable();
         // A setting changed since then ends the Mode, as it does at any other time.
-        let is_still_applied = applied_settings.iter().all(|(device_uid, settings)| {
+        let is_still_applied = applied_devices.iter().all(|device| {
             self.config
-                .get_device_settings(device_uid)
-                .is_ok_and(|current_settings| &current_settings == settings)
+                .get_device_settings(device.device_uid)
+                .is_ok_and(|current_settings| current_settings == device.settings)
         });
         // Broadcast before the save, during which the Mode may end.
-        if is_still_applied {
+        if is_still_applied && refused_channels.is_empty() {
             self.update_active_modes(mode_uid.clone());
             self.broadcast_active_mode(
                 Some(&mode.uid),
@@ -285,37 +298,91 @@ impl ModeController {
             self.broadcast_active_mode(None, None, None);
         }
         self.save_modes_data().await?;
+        if refused_channels.is_empty().not() {
+            return Err(CCError::ExternalError {
+                msg: format!(
+                    "Mode \"{}\" was only partly applied. Not applied to: {}. \
+                    Activate it again to retry.",
+                    mode.name,
+                    refused_channels.join(", ")
+                ),
+            }
+            .into());
+        }
         info!("Successfully applied:: Mode: {}", mode.name);
         Ok(())
     }
 
-    /// Returns the device with the settings it was left with.
     async fn apply_mode_to_device<'d>(
         &self,
         mode: &Mode,
         device_uid: &'d DeviceUID,
-    ) -> Result<(&'d DeviceUID, Vec<Setting>)> {
+    ) -> Result<AppliedDevice<'d>> {
         let _settings_lock = self.engine.lock_settings(device_uid).await;
         let saved_settings = self.config.get_device_settings(device_uid)?;
         let mode_settings = mode.all_device_settings.get(device_uid);
+        let refused_channels = self.refused_channels_of(device_uid);
         // No setting in a Mode means defaults, so a channel the Mode lacks is reset.
-        let resets = saved_settings
+        let channels_to_reset = saved_settings
             .iter()
             .map(|setting| &setting.channel_name)
+            .chain(&refused_channels)
             .filter(|channel_name| {
                 mode_settings.is_none_or(|settings| settings.contains_key(*channel_name).not())
             })
+            .collect::<HashSet<_>>();
+        let resets = channels_to_reset
+            .into_iter()
             .map(|channel_name| self.reset_mode_channel(device_uid, channel_name));
         let changes = mode_settings
             .into_iter()
             .flat_map(HashMap::values)
-            .filter(|setting| saved_settings.contains(setting).not())
+            .filter(|setting| {
+                saved_settings.contains(setting).not()
+                    || refused_channels.contains(&setting.channel_name)
+            })
             .map(|setting| self.apply_mode_setting(device_uid, setting));
-        join(join_all(resets), join_all(changes)).await;
-        Ok((device_uid, self.config.get_device_settings(device_uid)?))
+        let (mut results, change_results) = join(join_all(resets), join_all(changes)).await;
+        results.extend(change_results);
+        let refused_channels = results
+            .into_iter()
+            .filter_map(Result::err)
+            .map(|Refused(channel_name)| self.engine.channel_display_name(device_uid, channel_name))
+            .collect();
+        Ok(AppliedDevice {
+            device_uid,
+            settings: self.config.get_device_settings(device_uid)?,
+            refused_channels,
+        })
     }
 
-    async fn reset_mode_channel(&self, device_uid: &DeviceUID, channel_name: &ChannelName) {
+    fn refused_channels_of(&self, device_uid: &DeviceUID) -> HashSet<ChannelName> {
+        self.refused_channels
+            .borrow()
+            .get(device_uid)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn remember_refused(&self, device_uid: &DeviceUID, channel_name: &ChannelName) {
+        self.refused_channels
+            .borrow_mut()
+            .entry(device_uid.clone())
+            .or_default()
+            .insert(channel_name.clone());
+    }
+
+    fn forget_refused(&self, device_uid: &DeviceUID, channel_name: &ChannelName) {
+        if let Some(refused) = self.refused_channels.borrow_mut().get_mut(device_uid) {
+            refused.remove(channel_name);
+        }
+    }
+
+    async fn reset_mode_channel<'c>(
+        &self,
+        device_uid: &DeviceUID,
+        channel_name: &'c ChannelName,
+    ) -> Result<(), Refused<'c>> {
         let reset_setting = Setting {
             channel_name: channel_name.clone(),
             kind: SettingKind::Reset {
@@ -323,28 +390,50 @@ impl ModeController {
             },
         };
         debug!("Applying RESET Mode Setting: {reset_setting:?} to device: {device_uid}");
-        if let Err(err) = self.engine.set_reset(device_uid, channel_name).await {
-            error!("Error resetting device setting for Mode: {err}");
-        }
+        let reset = self.engine.set_reset(device_uid, channel_name).await;
         self.config.set_device_setting(device_uid, &reset_setting);
+        let Err(err) = reset else {
+            self.forget_refused(device_uid, channel_name);
+            return Ok(());
+        };
+        error!("Error resetting device setting for Mode: {err}");
+        if channel_is_available(&self.all_devices, device_uid, channel_name).not() {
+            self.forget_refused(device_uid, channel_name);
+            return Ok(());
+        }
+        self.remember_refused(device_uid, channel_name);
+        Err(Refused(channel_name))
     }
 
-    async fn apply_mode_setting(&self, device_uid: &DeviceUID, setting: &Setting) {
+    async fn apply_mode_setting<'c>(
+        &self,
+        device_uid: &DeviceUID,
+        setting: &'c Setting,
+    ) -> Result<(), Refused<'c>> {
         let channel_name = &setting.channel_name;
         if channel_is_available(&self.all_devices, device_uid, channel_name).not() {
             warn!(
                 "This Mode contains a Channel: {channel_name} that the device no longer \
                 offers. Please update your Mode to remove this channel."
             );
-            return;
+            return Ok(());
         }
         debug!("Applying Mode Setting: {setting:?} to device: {device_uid}");
         if let Err(err) = self.engine.set_config_setting(device_uid, setting).await {
             error!("Error applying setting device setting for Mode: {err}");
-            return; // don't save setting if it wasn't successfully applied
+            self.remember_refused(device_uid, channel_name);
+            if let SettingKind::Profile { profile_uid } = &setting.kind {
+                if self.config.is_default_profile(profile_uid).await {
+                    // As for a refused reset, a start must not bring the old Profile back.
+                    self.config.set_device_setting(device_uid, setting);
+                }
+            }
+            return Err(Refused(channel_name));
         }
         debug!("Device Setting Applied: {setting:?}");
+        self.forget_refused(device_uid, channel_name);
         self.config.set_device_setting(device_uid, setting);
+        Ok(())
     }
 
     fn broadcast_active_mode(
@@ -659,6 +748,15 @@ pub fn channel_is_available(
         .is_some_and(|device| device.borrow().info.channels.contains_key(channel_name))
 }
 
+struct AppliedDevice<'d> {
+    device_uid: &'d DeviceUID,
+    settings: Vec<Setting>,
+    /// In the user's names.
+    refused_channels: Vec<String>,
+}
+
+struct Refused<'c>(&'c ChannelName);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Mode {
     pub uid: UID,
@@ -743,7 +841,7 @@ mod tests {
     use crate::repositories::repository::{
         DeviceLock, Repositories, RepositoriesBuilder, StubRepo,
     };
-    use crate::setting::{LcdModeKind, LcdSettings, Setting, TempSource};
+    use crate::setting::{LcdModeKind, LcdSettings, Setting, TempSource, DEFAULT_PROFILE_UID};
     use serial_test::serial;
     use tokio_util::sync::CancellationToken;
 
@@ -777,20 +875,23 @@ mod tests {
         )))
     }
 
-    /// A Mode with a fixed speed of 50 on `fan1` of each device.
     fn insert_mode(controller: &ModeController) -> UID {
-        let settings = HashMap::from([("fan1".to_string(), fixed_speed("fan1"))]);
+        insert_mode_with(controller, "fast", &fixed_speed("fan1"))
+    }
+
+    /// The setting on its channel of each device.
+    fn insert_mode_with(controller: &ModeController, uid: &str, setting: &Setting) -> UID {
+        let settings = HashMap::from([(setting.channel_name.clone(), setting.clone())]);
         let device_uids = controller.all_devices.keys();
         let mode = Mode {
-            uid: "fast".to_string(),
-            name: "Fast".to_string(),
+            uid: uid.to_string(),
+            name: uid.to_string(),
             all_device_settings: device_uids
                 .map(|uid| (uid.clone(), settings.clone()))
                 .collect(),
         };
-        let mode_uid = mode.uid.clone();
-        controller.modes.borrow_mut().insert(mode_uid.clone(), mode);
-        mode_uid
+        controller.modes.borrow_mut().insert(uid.to_string(), mode);
+        uid.to_string()
     }
 
     fn unmanaged(channel_name: &str) -> Setting {
@@ -828,6 +929,7 @@ mod tests {
             modes: RefCell::new(HashMap::new()),
             mode_order: RefCell::new(Vec::new()),
             active_modes: RefCell::new(ActiveModes::new()),
+            refused_channels: RefCell::new(HashMap::new()),
             mode_handle: RefCell::new(None),
             power_profiles: PowerProfiles::default(),
             config_file: StoreFile::new(paths::mode_config_file(), config.health()),
@@ -946,14 +1048,14 @@ mod tests {
 
                 let mode_uid = insert_mode(&controller);
                 let mode = controller.get_mode(&mode_uid).unwrap();
-                let (_, left_with) = controller
+                let applied = controller
                     .apply_mode_to_device(&mode, &device_uid)
                     .await
                     .unwrap();
 
                 let saved = config.get_device_settings(&device_uid).unwrap();
                 assert_eq!(saved.is_empty(), is_void);
-                assert_eq!(left_with, saved);
+                assert_eq!(applied.settings, saved);
             }
         });
     }
@@ -1002,6 +1104,280 @@ mod tests {
                 let first = config.get_device_settings(&first_uid).unwrap();
                 assert_eq!(first.is_empty(), is_changed);
             }
+        });
+    }
+
+    fn is_external_error(result: &Result<()>) -> bool {
+        let err = result.as_ref().err();
+        err.and_then(|err| err.downcast_ref::<CCError>())
+            .is_some_and(|err| matches!(err, CCError::ExternalError { .. }))
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_mode_with_a_refused_speed_is_active_only_after_a_retry() {
+        cc_fs::test_runtime(async {
+            let (all_devices, device_uid) = devices_offering("fan1");
+            let config = Rc::new(Config::init_default_config().unwrap());
+            let stub = StubRepo::new(DeviceType::Hwmon);
+            let is_failing = Rc::clone(&stub.failing_writes);
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            };
+            let controller = mode_controller_over(repos.build(), &all_devices, &config);
+            let mode_uid = insert_mode(&controller);
+            controller.update_active_modes("mode-before".to_string());
+
+            is_failing.set(true);
+            let refused = controller.activate_mode(&mode_uid).await;
+            assert!(is_external_error(&refused), "{refused:?}");
+            assert_eq!(controller.get_active_modes().current_mode_uid, None);
+            let saved = config.get_device_settings(&device_uid).unwrap();
+            assert!(saved.is_empty(), "{saved:?}");
+
+            is_failing.set(false);
+            let retried = controller.activate_mode(&mode_uid).await;
+            assert!(retried.is_ok(), "{retried:?}");
+            let active_mode = controller.get_active_modes().current_mode_uid;
+            assert_eq!(active_mode, Some(mode_uid));
+            let saved = config.get_device_settings(&device_uid).unwrap();
+            assert_eq!(saved, vec![fixed_speed("fan1")]);
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_partly_refused_mode_names_only_the_refused_channel() {
+        cc_fs::test_runtime(async {
+            let accepting = device_offering("fan1", 0);
+            accepting.borrow_mut().name = "Accepting".to_string();
+            let refusing = device_offering("fan1", 1);
+            refusing.borrow_mut().name = "Refusing".to_string();
+            refusing.borrow_mut().d_type = DeviceType::GPU;
+            let [accepting_uid, refusing_uid] =
+                [&accepting, &refusing].map(|device| device.borrow().uid.clone());
+            let all_devices: AllDevices = Rc::new(HashMap::from([
+                (accepting_uid.clone(), accepting),
+                (refusing_uid.clone(), refusing),
+            ]));
+            let config = Rc::new(Config::init_default_config().unwrap());
+            let accepting_stub = StubRepo::new(DeviceType::Hwmon);
+            let accepted_writes = Rc::clone(&accepting_stub.written);
+            let refusing_stub = StubRepo::new(DeviceType::GPU);
+            let is_failing = Rc::clone(&refusing_stub.failing_writes);
+            is_failing.set(true);
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(accepting_stub)),
+                gpu: Some(Rc::new(refusing_stub)),
+                ..Default::default()
+            };
+            let controller = mode_controller_over(repos.build(), &all_devices, &config);
+            let mode_uid = insert_mode(&controller);
+
+            let refused = controller.activate_mode(&mode_uid).await;
+
+            assert!(is_external_error(&refused), "{refused:?}");
+            let message = refused.unwrap_err().to_string();
+            assert!(message.contains("Refusing | fan1"), "{message}");
+            assert!(message.contains("Accepting").not(), "{message}");
+            let saved = config.get_device_settings(&accepting_uid).unwrap();
+            assert_eq!(saved, vec![fixed_speed("fan1")]);
+            let saved = config.get_device_settings(&refusing_uid).unwrap();
+            assert!(saved.is_empty(), "{saved:?}");
+            assert_eq!(accepted_writes.get(), 1);
+
+            is_failing.set(false);
+            controller.activate_mode(&mode_uid).await.unwrap();
+            assert_eq!(accepted_writes.get(), 1, "Only what is missing is sent");
+            let saved = config.get_device_settings(&refusing_uid).unwrap();
+            assert_eq!(saved, vec![fixed_speed("fan1")]);
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn the_mode_before_a_refused_one_sends_its_setting_again() {
+        cc_fs::test_runtime(async {
+            let (all_devices, device_uid) = devices_offering("fan1");
+            let config = Rc::new(Config::init_default_config().unwrap());
+            let stub = StubRepo::new(DeviceType::Hwmon);
+            let is_failing = Rc::clone(&stub.failing_writes);
+            let written = Rc::clone(&stub.written);
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            };
+            let controller = mode_controller_over(repos.build(), &all_devices, &config);
+            let before = insert_mode(&controller);
+            let faster = Setting {
+                channel_name: "fan1".to_string(),
+                kind: SettingKind::SpeedFixed { speed_fixed: 80 },
+            };
+            let refused = insert_mode_with(&controller, "faster", &faster);
+            controller.activate_mode(&before).await.unwrap();
+            assert_eq!(written.get(), 1);
+
+            is_failing.set(true);
+            assert!(is_external_error(&controller.activate_mode(&refused).await));
+            let saved = config.get_device_settings(&device_uid).unwrap();
+            assert_eq!(saved, vec![fixed_speed("fan1")]);
+
+            is_failing.set(false);
+            controller.activate_mode(&before).await.unwrap();
+            assert_eq!(written.get(), 2, "The refused change stopped the saved one");
+
+            controller.active_modes.borrow_mut().clear();
+            controller.activate_mode(&before).await.unwrap();
+            assert_eq!(written.get(), 2, "An accepted setting is not sent again");
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_mode_with_a_refused_reset_sends_it_again_on_a_retry() {
+        cc_fs::test_runtime(async {
+            let (all_devices, device_uid) = devices_offering("fan1");
+            let config = Rc::new(Config::init_default_config().unwrap());
+            config.set_device_setting(&device_uid, &fixed_speed("fan1"));
+            let stub = StubRepo::new(DeviceType::Hwmon);
+            let is_failing = Rc::clone(&stub.failing_resets);
+            let resets = Rc::clone(&stub.resets);
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            };
+            let controller = mode_controller_over(repos.build(), &all_devices, &config);
+            let mode_uid = insert_mode(&controller);
+            let mode = controller.get_mode(&mode_uid).unwrap();
+            let all_unmanaged = Mode {
+                all_device_settings: HashMap::new(),
+                ..mode
+            };
+            controller
+                .modes
+                .borrow_mut()
+                .insert(mode_uid.clone(), all_unmanaged);
+
+            is_failing.set(true);
+            let refused = controller.activate_mode(&mode_uid).await;
+            assert!(is_external_error(&refused), "{refused:?}");
+            assert_eq!(controller.get_active_modes().current_mode_uid, None);
+            // A start must not bring the old speed back.
+            assert!(config.get_device_settings(&device_uid).unwrap().is_empty());
+
+            is_failing.set(false);
+            let retried = controller.activate_mode(&mode_uid).await;
+            assert!(retried.is_ok(), "{retried:?}");
+            assert_eq!(resets.get(), 1);
+            let active_mode = controller.get_active_modes().current_mode_uid;
+            assert_eq!(active_mode, Some(mode_uid.clone()));
+
+            controller.active_modes.borrow_mut().clear();
+            controller.activate_mode(&mode_uid).await.unwrap();
+            assert_eq!(resets.get(), 1, "An accepted reset is not sent again");
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_refused_default_profile_is_saved_and_sent_again_on_a_retry() {
+        cc_fs::test_runtime(async {
+            let (all_devices, device_uid) = devices_offering("fan1");
+            let config = Rc::new(Config::init_default_config().unwrap());
+            config.set_device_setting(&device_uid, &fixed_speed("fan1"));
+            let stub = StubRepo::new(DeviceType::Hwmon);
+            let is_failing = Rc::clone(&stub.failing_resets);
+            let resets = Rc::clone(&stub.resets);
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            };
+            let controller = mode_controller_over(repos.build(), &all_devices, &config);
+            let default_profile = Setting {
+                channel_name: "fan1".to_string(),
+                kind: SettingKind::Profile {
+                    profile_uid: DEFAULT_PROFILE_UID.to_string(),
+                },
+            };
+            let mode_uid = insert_mode_with(&controller, "default", &default_profile);
+
+            is_failing.set(true);
+            assert!(is_external_error(
+                &controller.activate_mode(&mode_uid).await
+            ));
+            assert_eq!(controller.get_active_modes().current_mode_uid, None);
+            // A start must not bring the old speed back.
+            let saved = config.get_device_settings(&device_uid).unwrap();
+            assert_eq!(saved, vec![default_profile]);
+
+            is_failing.set(false);
+            controller.activate_mode(&mode_uid).await.unwrap();
+            assert_eq!(resets.get(), 1);
+            let active_mode = controller.get_active_modes().current_mode_uid;
+            assert_eq!(active_mode, Some(mode_uid));
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_refused_channel_the_device_lost_is_not_reset_again() {
+        cc_fs::test_runtime(async {
+            let (all_devices, device_uid) = devices_offering("fan1");
+            let config = Rc::new(Config::init_default_config().unwrap());
+            config.set_device_setting(&device_uid, &fixed_speed("fan1"));
+            let stub = StubRepo::new(DeviceType::Hwmon);
+            stub.failing_resets.set(true);
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            };
+            let controller = mode_controller_over(repos.build(), &all_devices, &config);
+            let mode_uid = "all-unmanaged".to_string();
+            let mode = Mode {
+                uid: mode_uid.clone(),
+                name: mode_uid.clone(),
+                all_device_settings: HashMap::new(),
+            };
+            controller.modes.borrow_mut().insert(mode_uid.clone(), mode);
+            let refused = controller.activate_mode(&mode_uid).await;
+            assert!(is_external_error(&refused), "{refused:?}");
+            assert!(controller.refused_channels_of(&device_uid).contains("fan1"));
+
+            all_devices[&device_uid]
+                .borrow_mut()
+                .info
+                .channels
+                .remove("fan1");
+            let activated = controller.activate_mode(&mode_uid).await;
+
+            assert!(activated.is_ok(), "{activated:?}");
+            assert!(controller.refused_channels_of(&device_uid).is_empty());
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_channel_the_device_lacks_keeps_no_mode_from_being_active() {
+        cc_fs::test_runtime(async {
+            let (all_devices, device_uid) = devices_offering("fan2");
+            let config = Rc::new(Config::init_default_config().unwrap());
+            config.set_device_setting(&device_uid, &fixed_speed("gone"));
+            let stub = StubRepo::new(DeviceType::Hwmon);
+            stub.failing_writes.set(true);
+            stub.failing_resets.set(true);
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            };
+            let controller = mode_controller_over(repos.build(), &all_devices, &config);
+            let mode_uid = insert_mode(&controller);
+
+            let activated = controller.activate_mode(&mode_uid).await;
+
+            assert!(activated.is_ok(), "{activated:?}");
+            let active_mode = controller.get_active_modes().current_mode_uid;
+            assert_eq!(active_mode, Some(mode_uid));
         });
     }
 
@@ -1232,6 +1608,8 @@ mod tests {
 
             assert!(received.is_none(), "No broadcast for a no-op clear");
             let contents = std::fs::read_to_string(paths::mode_config_file()).unwrap();
+            // The next test loads this file.
+            std::fs::remove_file(paths::mode_config_file()).unwrap();
             assert_eq!(contents, sentinel, "The Modes file is not rewritten");
         });
     }

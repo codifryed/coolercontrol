@@ -196,11 +196,15 @@ impl Config {
     }
 
     /// A save lands in the per-process test sandbox, next to the sandbox's own config files but
-    /// never on them.
+    /// never on them. Each config has its own files: a store refuses to save over a file that
+    /// another test changed.
     #[cfg(test)]
     pub fn init_default_config() -> Result<Self> {
-        let path = crate::paths::config_dir().join("default-config.toml");
-        let path_ui = crate::paths::config_dir().join("default-config-ui.json");
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT_ID: AtomicU32 = AtomicU32::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = crate::paths::config_dir().join(format!("default-config-{id}.toml"));
+        let path_ui = crate::paths::config_dir().join(format!("default-config-ui-{id}.json"));
         let config_content = String::from_utf8(DEFAULT_CONFIG_FILE_BYTES.to_vec())?;
         let document = config_content
             .parse::<DocumentMut>()
@@ -231,6 +235,11 @@ impl Config {
         self.ui_file = StoreFile::new(self.ui_file.path(), &health);
         self.health = Rc::new(health);
         self
+    }
+
+    #[cfg(test)]
+    pub fn file_path(&self) -> &Path {
+        self.file.path()
     }
 
     pub fn generation(&self) -> u64 {
@@ -2013,6 +2022,14 @@ impl Config {
                 .for_each(|p| p.name = "Unmanaged".to_string());
         }
         Ok(profiles)
+    }
+
+    pub async fn is_default_profile(&self, profile_uid: &ProfileUID) -> bool {
+        self.get_profiles().await.is_ok_and(|profiles| {
+            profiles
+                .iter()
+                .any(|p| &p.uid == profile_uid && p.p_type() == ProfileType::Default)
+        })
     }
 
     fn get_current_profiles(&self) -> Result<Vec<Profile>> {

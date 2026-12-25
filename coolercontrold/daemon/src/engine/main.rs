@@ -1576,14 +1576,23 @@ impl Engine {
         Ok(users)
     }
 
-    fn device_display_name(&self, device_uid: &str) -> String {
-        let device_uid = device_uid.to_string();
-        let raw_name = self.all_devices.get(&device_uid).map_or_else(
+    pub fn channel_display_name(&self, device_uid: &DeviceUID, channel_name: &str) -> String {
+        let raw_name = self.raw_device_name(device_uid);
+        self.overrides
+            .resolve_device_channel(device_uid, &raw_name, channel_name)
+    }
+
+    fn device_display_name(&self, device_uid: &DeviceUID) -> String {
+        let raw_name = self.raw_device_name(device_uid);
+        // Sanitized: the name lands in a refusal, which is logged.
+        self.overrides.resolve_device_label(device_uid, &raw_name)
+    }
+
+    fn raw_device_name(&self, device_uid: &DeviceUID) -> String {
+        self.all_devices.get(device_uid).map_or_else(
             || "a disconnected device".to_string(),
             |device| device.borrow().name.clone(),
-        );
-        // Sanitized: the name lands in a refusal, which is logged.
-        self.overrides.resolve_device_label(&device_uid, &raw_name)
+        )
     }
 
     async fn get_ordered_member_profiles(

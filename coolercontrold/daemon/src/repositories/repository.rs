@@ -238,6 +238,8 @@ pub struct StubRepo {
     pub last_duty: Rc<std::cell::Cell<Option<u8>>>,
     pub manual_controls: Rc<std::cell::Cell<u8>>,
     pub failing_manual_controls: Rc<std::cell::Cell<bool>>,
+    pub failing_resets: Rc<std::cell::Cell<bool>>,
+    pub resets: Rc<std::cell::Cell<u8>>,
     pub on_prepare: Option<Rc<dyn Fn()>>,
     pub prepared: Rc<std::cell::Cell<u8>>,
     pub zeroed: Rc<std::cell::Cell<u8>>,
@@ -262,6 +264,8 @@ impl StubRepo {
             last_duty: Rc::default(),
             manual_controls: Rc::default(),
             failing_manual_controls: Rc::default(),
+            failing_resets: Rc::default(),
+            resets: Rc::default(),
             on_prepare: None,
             prepared: Rc::default(),
             zeroed: Rc::default(),
@@ -338,6 +342,10 @@ impl Repository for StubRepo {
     }
 
     async fn apply_setting_reset(&self, _: &UID, _: &str) -> Result<()> {
+        if self.failing_resets.get() {
+            return Err(anyhow!("simulated failure"));
+        }
+        self.resets.set(self.resets.get() + 1);
         Ok(())
     }
 
