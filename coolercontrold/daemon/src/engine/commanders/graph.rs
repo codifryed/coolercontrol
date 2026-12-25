@@ -103,6 +103,8 @@ pub struct GraphProfileCommander {
     fan_state_map: Rc<FanStateMap>,
     write_failure_log: RefCell<WriteFailureLog>,
     duty_buffer: DutyBuffer,
+    /// Being handed to another setting, so no Profile may write to them.
+    paused_channels: RefCell<HashSet<DeviceChannelProfileSetting>>,
 }
 
 impl GraphProfileCommander {
@@ -137,6 +139,7 @@ impl GraphProfileCommander {
             fan_state_map,
             write_failure_log: RefCell::new(WriteFailureLog::default()),
             duty_buffer: DutyBuffer::default(),
+            paused_channels: RefCell::new(HashSet::new()),
         }
     }
 
@@ -192,15 +195,21 @@ impl GraphProfileCommander {
         Ok(())
     }
 
+    /// `schedule_setting` fails as this does, such as when the temp source's device is gone.
+    pub fn verify_schedulable(
+        &self,
+        device_uid: &DeviceUID,
+        channel_name: &str,
+        profile: &Profile,
+    ) -> Result<()> {
+        self.normalize_profile_setting(device_uid, channel_name, profile)
+            .map(drop)
+    }
+
     pub fn clear_channel_setting(&self, device_uid: &DeviceUID, channel_name: &str) {
         // The mix commander schedules multiple profiles for the same channel.
         let mut profiles_to_remove = HashSet::new();
-        let device_channel_setting = DeviceChannelProfileSetting::Graph {
-            // device_uid and channel_name are used to identify the setting, the
-            // DeviceChannelProfileSetting variant is irrelevant for the hash.
-            device_uid: device_uid.clone(),
-            channel_name: channel_name.to_string(),
-        };
+        let device_channel_setting = DeviceChannelProfileSetting::key(device_uid, channel_name);
         let mut scheduled_settings_lock = self.scheduled_settings.borrow_mut();
         for (profile, device_channels) in scheduled_settings_lock.iter_mut() {
             end_schedule(device_channels, &device_channel_setting);
@@ -237,6 +246,21 @@ impl GraphProfileCommander {
             }
         }
         is_scheduled
+    }
+
+    pub fn is_scheduled(&self, channel: &DeviceChannelProfileSetting) -> bool {
+        let scheduled = self.scheduled_settings.borrow();
+        scheduled
+            .values()
+            .any(|channels| channels.contains(channel))
+    }
+
+    pub fn pause(&self, channel: DeviceChannelProfileSetting) {
+        self.paused_channels.borrow_mut().insert(channel);
+    }
+
+    pub fn unpause(&self, channel: &DeviceChannelProfileSetting) {
+        self.paused_channels.borrow_mut().remove(channel);
     }
 
     /// This should be called first and only once per update cycle.
@@ -277,7 +301,7 @@ impl GraphProfileCommander {
             async move {
                 for (channel, duty) in device_duties {
                     // Something else may have taken the channel over during an earlier write.
-                    if channel.has_ended() {
+                    if channel.has_ended() || self.paused_channels.borrow().contains(&**channel) {
                         continue;
                     }
                     self.set_device_speed(channel.device_uid(), channel.channel_name(), *duty)

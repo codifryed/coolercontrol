@@ -195,7 +195,7 @@ impl DeviceActor {
             if is_untouched || waits_for_restart {
                 return result;
             }
-            // Applying a running Profile anew could fail, which would end it.
+            // A running Profile needs no takeover, which could fail and clear the Mode.
             driven_fans.retain(|fan| {
                 let is_running = self.engine.resume_profile(device_uid, &fan.channel_name);
                 is_running.not()
@@ -278,6 +278,16 @@ impl DeviceActor {
             error!("Unable to save the Unmanaged setting after a failed hand-back: {save_err}");
         }
         Err(hand_back_err)
+    }
+
+    /// The answer alone would leave a device's refusal out of the log.
+    fn log_profile_failure(&self, device_uid: &DeviceUID, channel_name: &str, err: &anyhow::Error) {
+        if is_expected_refusal(err).not() {
+            error!(
+                "Error applying a Profile to {}: {err}",
+                self.engine.log_device_channel(device_uid, channel_name)
+            );
+        }
     }
 
     /// A setting names its device and channel in the request path, so one that is not there
@@ -499,6 +509,9 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                         .engine
                         .set_profile(&device_uid, &channel_name, &profile_uid)
                         .await;
+                    if let Err(err) = &applied {
+                        self.log_profile_failure(&device_uid, &channel_name, err);
+                    }
                     if applied.is_err() && self.config.is_default_profile(&profile_uid).await.not()
                     {
                         return applied;
@@ -1049,7 +1062,7 @@ mod tests {
     use crate::listeners::power_profile::PowerProfiles;
     use crate::repositories::hwmon::fan_control_toggle::FanControlToggleDriver;
     use crate::repositories::repository::{
-        DeviceLock, Repositories, RepositoriesBuilder, StubRepo,
+        DeviceLock, Repositories, RepositoriesBuilder, Repository, StubRepo,
     };
     use crate::setting::{
         Profile, ProfileKind, ProfileMixFunctionType, TempSource, DEFAULT_PROFILE_UID,
@@ -1314,6 +1327,23 @@ mod tests {
                 device_uid: device_uid.clone(),
                 channel_name: "fan1".to_string(),
                 profile_uid: profile_uid.to_string(),
+                respond_to,
+            })
+            .await;
+        rx.await.unwrap()
+    }
+
+    async fn send_manual(
+        actor: &mut DeviceActor,
+        device_uid: &DeviceUID,
+        duty: Duty,
+    ) -> Result<()> {
+        let (respond_to, rx) = oneshot::channel();
+        actor
+            .handle_message(DeviceMessage::DeviceSettingManual {
+                device_uid: device_uid.clone(),
+                channel_name: "fan1".to_string(),
+                duty,
                 respond_to,
             })
             .await;
@@ -1739,18 +1769,27 @@ mod tests {
         });
     }
 
+    fn flat_graph(temp_device_uid: &DeviceUID, duty: Duty) -> Profile {
+        Profile {
+            uid: "graph".to_string(),
+            name: "graph".to_string(),
+            kind: ProfileKind::Graph {
+                speed_profile: Some(vec![(0.0, duty), (100.0, duty)]),
+                temp_source: Some(TempSource {
+                    device_uid: temp_device_uid.clone(),
+                    temp_name: "temp1".to_string(),
+                }),
+                temp_min: None,
+                temp_max: None,
+            },
+            ..Default::default()
+        }
+    }
+
     /// Flat curves, so the duty does not depend on the temp. The Mix has the Graph as its member,
     /// and the Overlay offsets the Mix by nothing.
     fn save_profiles(config: &Config, device_uid: &DeviceUID) -> [ProfileUID; 3] {
-        let graph = ProfileKind::Graph {
-            speed_profile: Some(vec![(0.0, 40), (100.0, 40)]),
-            temp_source: Some(TempSource {
-                device_uid: device_uid.clone(),
-                temp_name: "temp1".to_string(),
-            }),
-            temp_min: None,
-            temp_max: None,
-        };
+        let graph = flat_graph(device_uid, 40).kind;
         let mix = ProfileKind::Mix {
             member_profile_uids: vec!["graph".to_string()],
             mix_function_type: Some(ProfileMixFunctionType::Max),
@@ -1856,6 +1895,526 @@ mod tests {
                         assert_eq!(config.get_device_settings(&device_uid).unwrap().len(), 1);
                     }
                 }
+            }
+        });
+    }
+
+    /// Some devices refuse the takeover, others take it and refuse the duty.
+    #[test]
+    #[serial(modes_file)]
+    fn a_running_profile_outlives_a_refused_speed() {
+        crate::rt::test_runtime(async {
+            for profile_index in 0..3 {
+                for refuses_takeover in [true, false] {
+                    let case = format!("{profile_index} {refuses_takeover}");
+                    let stub = StubRepo::new(DeviceType::Hwmon);
+                    let failing = if refuses_takeover {
+                        Rc::clone(&stub.failing_manual_controls)
+                    } else {
+                        Rc::clone(&stub.failing_duties)
+                    };
+                    let (last_duty, written) =
+                        (Rc::clone(&stub.last_duty), Rc::clone(&stub.written));
+                    let repos = RepositoriesBuilder {
+                        hwmon: Some(Rc::new(stub)),
+                        ..Default::default()
+                    };
+                    let (mut actor, config, _, device_uid) = actor_with_fan(repos.build()).await;
+                    let profiles = save_profiles(&config, &device_uid);
+                    send_profile(&mut actor, &device_uid, &profiles[profile_index])
+                        .await
+                        .unwrap();
+                    tick(&actor).await;
+                    assert_eq!(written.get(), 1, "{case}");
+                    failing.set(true);
+
+                    let refused = send_manual(&mut actor, &device_uid, 80).await;
+                    failing.set(false);
+                    tick(&actor).await;
+
+                    assert!(refused.is_err(), "{case}");
+                    assert_eq!(written.get(), 2, "{case}");
+                    assert_eq!(last_duty.get(), Some(40), "{case}");
+
+                    send_manual(&mut actor, &device_uid, 80).await.unwrap();
+                    tick(&actor).await;
+                    assert_eq!(
+                        last_duty.get(),
+                        Some(80),
+                        "an accepted speed ends it: {case}"
+                    );
+                }
+            }
+        });
+    }
+
+    /// Has the firmware of `fan1` run the Graph Profiles applied to it.
+    fn enable_hw_curve(actor: &DeviceActor, config: &Config, device_uid: &DeviceUID) {
+        use crate::device::ChannelExtensionNames;
+        use crate::setting::{CCChannelSettings, CCDeviceSettings, ChannelExtensions};
+        let mut device = actor.all_devices[device_uid].borrow_mut();
+        let fan = device.info.channels.get_mut("fan1").unwrap();
+        fan.kind = ChannelKind::Speed(SpeedOptions {
+            extension: Some(ChannelExtensionNames::AutoHWCurve),
+            ..fan.speed_options().unwrap().clone()
+        });
+        let fan_settings = CCChannelSettings {
+            extension: Some(ChannelExtensions::AutoHWCurve {
+                auto_hw_curve_enabled: true,
+            }),
+            ..Default::default()
+        };
+        let mut settings = CCDeviceSettings::default();
+        settings
+            .channel_settings
+            .insert("fan1".to_string(), fan_settings);
+        config.set_cc_settings_for_device(device_uid, &settings);
+    }
+
+    enum Refusal {
+        Duty,
+        VoidDuty,
+        Takeover,
+        Curve,
+        CurveAndItsRestore,
+        Edit,
+    }
+
+    async fn assert_fan_given_back(
+        case: usize,
+        running: Option<&str>,
+        refusal: &Refusal,
+        curves: &[Duty],
+        resets: u8,
+    ) {
+        let stub = Rc::new(StubRepo::new(DeviceType::Hwmon));
+        let repos = RepositoriesBuilder {
+            hwmon: Some(Rc::clone(&stub) as Rc<dyn Repository>),
+            ..Default::default()
+        };
+        let (mut actor, config, _, device_uid) = actor_with_fan(repos.build()).await;
+        enable_hw_curve(&actor, &config, &device_uid);
+        save_profiles(&config, &device_uid);
+        let other = Profile {
+            uid: "other".to_string(),
+            ..flat_graph(&device_uid, 70)
+        };
+        config.set_profile(other).unwrap();
+        if let Some(profile_uid) = running {
+            send_profile(&mut actor, &device_uid, profile_uid)
+                .await
+                .unwrap();
+        }
+        let saved_before = config.get_device_settings(&device_uid).unwrap();
+
+        match refusal {
+            Refusal::Duty => stub.failing_duties.set(true),
+            Refusal::VoidDuty => stub.voiding_writes.set(true),
+            Refusal::Takeover => stub.failing_manual_controls.set(true),
+            Refusal::Curve | Refusal::Edit => stub.failing_curves.set(1),
+            Refusal::CurveAndItsRestore => stub.failing_curves.set(2),
+        }
+        match refusal {
+            Refusal::Duty | Refusal::VoidDuty | Refusal::Takeover => {
+                let result = send_manual(&mut actor, &device_uid, 80).await;
+                assert!(result.is_err(), "{case}");
+            }
+            Refusal::Curve | Refusal::CurveAndItsRestore => {
+                let result = send_profile(&mut actor, &device_uid, "other").await;
+                assert!(result.is_err(), "{case}");
+            }
+            Refusal::Edit => {
+                config.update_profile(flat_graph(&device_uid, 60)).unwrap();
+                actor.engine.profile_updated(&"graph".to_string()).await;
+            }
+        }
+
+        let given: Vec<Duty> = stub.curves.borrow().iter().map(|c| c[0].1).collect();
+        assert_eq!(given, curves, "{case}");
+        assert_eq!(stub.resets.get(), resets, "{case}");
+        let saved_after = config.get_device_settings(&device_uid).unwrap();
+        assert_eq!(saved_after, saved_before, "{case}");
+    }
+
+    /// The firmware runs the fan, and its takeover succeeds before the write is refused.
+    #[test]
+    #[serial(modes_file)]
+    fn a_refused_change_gives_the_fan_back_to_the_firmware() {
+        let (unmanaged, default) = (None, Some(DEFAULT_PROFILE_UID));
+        let firmware = Some("graph");
+        crate::rt::test_runtime(async {
+            // The curves the device was given, by their flat duty, and its resets.
+            for (case, (running, refusal, curves, resets)) in [
+                (unmanaged, Refusal::Duty, vec![], 1),
+                (unmanaged, Refusal::VoidDuty, vec![], 0),
+                (unmanaged, Refusal::Takeover, vec![], 0),
+                (unmanaged, Refusal::Curve, vec![70], 1),
+                // Applying it is the first reset.
+                (default, Refusal::Duty, vec![], 2),
+                (firmware, Refusal::Duty, vec![40, 40], 0),
+                (firmware, Refusal::VoidDuty, vec![40], 0),
+                (firmware, Refusal::Takeover, vec![40], 0),
+                (firmware, Refusal::Curve, vec![40, 70, 40], 0),
+                (firmware, Refusal::CurveAndItsRestore, vec![40, 70, 40], 0),
+                // The curve from before the edit is gone.
+                (firmware, Refusal::Edit, vec![40, 60], 0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_fan_given_back(case, running, &refusal, &curves, resets).await;
+            }
+        });
+    }
+
+    /// The fan's firmware curves are turned on only once the Profile runs, so the daemon runs it.
+    #[test]
+    #[serial(modes_file)]
+    fn a_running_profile_outlives_a_refused_firmware_curve() {
+        crate::rt::test_runtime(async {
+            for running in ["graph", "mix", "overlay"] {
+                let stub = Rc::new(StubRepo::new(DeviceType::Hwmon));
+                let repos = RepositoriesBuilder {
+                    hwmon: Some(Rc::clone(&stub) as Rc<dyn Repository>),
+                    ..Default::default()
+                };
+                let (mut actor, config, _, device_uid) = actor_with_fan(repos.build()).await;
+                save_profiles(&config, &device_uid);
+                send_profile(&mut actor, &device_uid, running)
+                    .await
+                    .unwrap();
+                enable_hw_curve(&actor, &config, &device_uid);
+                let curve = Profile {
+                    uid: "curve".to_string(),
+                    ..flat_graph(&device_uid, 70)
+                };
+                config.set_profile(curve).unwrap();
+                tick(&actor).await;
+                assert_eq!(stub.written.get(), 1, "{running}");
+                stub.failing_curves.set(1);
+
+                let refused = send_profile(&mut actor, &device_uid, "curve").await;
+                tick(&actor).await;
+
+                assert!(refused.is_err(), "{running}");
+                assert_eq!(stub.curves.borrow().len(), 1, "{running}");
+                assert_eq!(stub.resets.get(), 0, "{running}");
+                assert_eq!(stub.written.get(), 2, "{running}");
+                assert_eq!(stub.last_duty.get(), Some(40), "{running}");
+
+                send_profile(&mut actor, &device_uid, "curve")
+                    .await
+                    .unwrap();
+                tick(&actor).await;
+                assert!(
+                    actor.engine.resume_profile(&device_uid, "fan1").not(),
+                    "an accepted curve ends it: {running}"
+                );
+                assert_eq!(stub.written.get(), 2, "{running}");
+            }
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_refused_speed_leaves_the_saved_speed_alone() {
+        crate::rt::test_runtime(async {
+            let stub = StubRepo::new(DeviceType::Hwmon);
+            let (failing, resets) = (Rc::clone(&stub.failing_duties), Rc::clone(&stub.resets));
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            };
+            let (mut actor, _, _, device_uid) = actor_with_fan(repos.build()).await;
+            send_manual(&mut actor, &device_uid, 50).await.unwrap();
+            failing.set(true);
+
+            let refused = send_manual(&mut actor, &device_uid, 80).await;
+
+            assert!(refused.is_err());
+            assert_eq!(resets.get(), 0, "the firmware did not drive it before");
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_running_profile_writes_nothing_during_a_change() {
+        crate::rt::test_runtime(async {
+            for profile_index in 0..3 {
+                let write_meeting = Rc::new(tokio::sync::Barrier::new(2));
+                let stub = StubRepo {
+                    write_meeting: Some(Rc::clone(&write_meeting)),
+                    ..StubRepo::new(DeviceType::Hwmon)
+                };
+                let (last_duty, written) = (Rc::clone(&stub.last_duty), Rc::clone(&stub.written));
+                let repos = RepositoriesBuilder {
+                    hwmon: Some(Rc::new(stub)),
+                    ..Default::default()
+                };
+                let (mut actor, config, _, device_uid) = actor_with_fan(repos.build()).await;
+                let profiles = save_profiles(&config, &device_uid);
+                send_profile(&mut actor, &device_uid, &profiles[profile_index])
+                    .await
+                    .unwrap();
+
+                let change = actor.engine.set_fixed_speed(&device_uid, "fan1", 80);
+                let tick_during_change = async {
+                    tick(&actor).await;
+                    assert_eq!(written.get(), 0, "{profile_index}");
+                    write_meeting.wait().await;
+                };
+                let (changed, ()) = tokio::join!(change, tick_during_change);
+
+                changed.unwrap();
+                assert_eq!(written.get(), 1);
+                assert_eq!(last_duty.get(), Some(80));
+            }
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_running_profile_outlives_a_refused_profile() {
+        crate::rt::test_runtime(async {
+            for (running, refused) in [(0, 1), (1, 2), (2, 0)] {
+                let stub = StubRepo::new(DeviceType::Hwmon);
+                let failing = Rc::clone(&stub.failing_manual_controls);
+                let written = Rc::clone(&stub.written);
+                let repos = RepositoriesBuilder {
+                    hwmon: Some(Rc::new(stub)),
+                    ..Default::default()
+                };
+                let (mut actor, config, _, device_uid) = actor_with_fan(repos.build()).await;
+                let profiles = save_profiles(&config, &device_uid);
+                failing.set(true);
+                let first = send_profile(&mut actor, &device_uid, &profiles[running]).await;
+                assert!(first.is_err());
+                assert!(
+                    actor.engine.resume_profile(&device_uid, "fan1").not(),
+                    "a fan that was not taken over is left to the firmware"
+                );
+                failing.set(false);
+                send_profile(&mut actor, &device_uid, &profiles[running])
+                    .await
+                    .unwrap();
+                tick(&actor).await;
+                assert_eq!(written.get(), 1);
+                failing.set(true);
+
+                let result = send_profile(&mut actor, &device_uid, &profiles[refused]).await;
+                tick(&actor).await;
+
+                assert!(result.is_err());
+                assert_eq!(written.get(), 2, "{running} runs on after {refused}");
+                let saved = config.get_device_settings(&device_uid).unwrap();
+                assert!(matches!(
+                    &saved[..],
+                    [Setting { kind: SettingKind::Profile { profile_uid }, .. }]
+                        if *profile_uid == profiles[running]
+                ));
+            }
+        });
+    }
+
+    /// The edit is saved whatever the device answers.
+    #[test]
+    #[serial(modes_file)]
+    fn a_refused_edit_of_the_running_profile_still_drives_the_fan() {
+        crate::rt::test_runtime(async {
+            for (profile_index, edited_index) in [(0, 0), (1, 0), (2, 1)] {
+                let stub = StubRepo::new(DeviceType::Hwmon);
+                let failing = Rc::clone(&stub.failing_manual_controls);
+                let last_duty = Rc::clone(&stub.last_duty);
+                let repos = RepositoriesBuilder {
+                    hwmon: Some(Rc::new(stub)),
+                    ..Default::default()
+                };
+                let (mut actor, config, _, device_uid) = actor_with_fan(repos.build()).await;
+                let profiles = save_profiles(&config, &device_uid);
+                send_profile(&mut actor, &device_uid, &profiles[profile_index])
+                    .await
+                    .unwrap();
+                tick(&actor).await;
+                assert_eq!(last_duty.get(), Some(40));
+                failing.set(true);
+
+                let edited = flat_graph(&device_uid, 60);
+                config.update_profile(edited).unwrap();
+                actor.engine.profile_updated(&profiles[edited_index]).await;
+                tick(&actor).await;
+
+                assert_eq!(last_duty.get(), Some(60), "{profile_index}");
+            }
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_refusing_fan_does_not_stop_a_profile_from_being_deleted() {
+        crate::rt::test_runtime(async {
+            let stub = StubRepo::new(DeviceType::Hwmon);
+            let failing = Rc::clone(&stub.failing_manual_controls);
+            let last_duty = Rc::clone(&stub.last_duty);
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            };
+            let (mut actor, config, _, device_uid) = actor_with_fan(repos.build()).await;
+            let [graph, mix, _] = save_profiles(&config, &device_uid);
+            let deleted = Profile {
+                uid: "deleted".to_string(),
+                ..flat_graph(&device_uid, 80)
+            };
+            config.set_profile(deleted.clone()).unwrap();
+            let both = ProfileKind::Mix {
+                member_profile_uids: vec![graph, deleted.uid.clone()],
+                mix_function_type: Some(ProfileMixFunctionType::Max),
+            };
+            config
+                .update_profile(Profile {
+                    uid: mix.clone(),
+                    name: mix.clone(),
+                    kind: both,
+                    ..Default::default()
+                })
+                .unwrap();
+            send_profile(&mut actor, &device_uid, &mix).await.unwrap();
+            tick(&actor).await;
+            assert_eq!(last_duty.get(), Some(80));
+
+            failing.set(true);
+            let result = actor.engine.profile_deleted(&deleted.uid).await;
+            tick(&actor).await;
+
+            assert!(result.is_ok());
+            assert_eq!(last_duty.get(), Some(40));
+        });
+    }
+
+    #[test]
+    #[serial(modes_file)]
+    fn a_running_profile_outlives_one_without_its_temp_source() {
+        crate::rt::test_runtime(async {
+            let stub = StubRepo::new(DeviceType::Hwmon);
+            let (manual_controls, written) =
+                (Rc::clone(&stub.manual_controls), Rc::clone(&stub.written));
+            let repos = RepositoriesBuilder {
+                hwmon: Some(Rc::new(stub)),
+                ..Default::default()
+            };
+            let (mut actor, config, _, device_uid) = actor_with_fan(repos.build()).await;
+            for profile_uid in save_profiles(&config, &device_uid) {
+                config.update_profile(flat_graph(&device_uid, 40)).unwrap();
+                send_manual(&mut actor, &device_uid, 80).await.unwrap();
+                send_profile(&mut actor, &device_uid, &profile_uid)
+                    .await
+                    .unwrap();
+                tick(&actor).await;
+                let (taken_before, written_before) = (manual_controls.get(), written.get());
+
+                let lost = flat_graph(&"lost device".to_string(), 60);
+                config.update_profile(lost).unwrap();
+                let result = send_profile(&mut actor, &device_uid, &profile_uid).await;
+
+                assert!(result.is_err(), "{profile_uid}");
+                assert_eq!(manual_controls.get(), taken_before, "{profile_uid}");
+                assert!(
+                    actor.engine.resume_profile(&device_uid, "fan1"),
+                    "{profile_uid}"
+                );
+                tick(&actor).await;
+                assert_eq!(written.get(), written_before + 1, "{profile_uid}");
+            }
+        });
+    }
+
+    async fn assert_profile_outlives_member_edit(
+        case: usize,
+        parent: ProfileKind,
+        edited: ProfileKind,
+    ) {
+        let stub = StubRepo::new(DeviceType::Hwmon);
+        let manual_controls = Rc::clone(&stub.manual_controls);
+        let (last_duty, written) = (Rc::clone(&stub.last_duty), Rc::clone(&stub.written));
+        let repos = RepositoriesBuilder {
+            hwmon: Some(Rc::new(stub)),
+            ..Default::default()
+        };
+        let (mut actor, config, _, device_uid) = actor_with_fan(repos.build()).await;
+        save_profiles(&config, &device_uid);
+        let other = Profile {
+            uid: "other".to_string(),
+            ..flat_graph(&device_uid, 60)
+        };
+        let parent = Profile {
+            uid: "parent".to_string(),
+            name: "parent".to_string(),
+            kind: parent,
+            ..Default::default()
+        };
+        for profile in [other, parent] {
+            config.set_profile(profile).unwrap();
+        }
+        send_profile(&mut actor, &device_uid, "parent")
+            .await
+            .unwrap();
+        tick(&actor).await;
+        assert_eq!(written.get(), 1, "{case}");
+        let taken_before = manual_controls.get();
+
+        let edited = Profile {
+            kind: edited,
+            ..flat_graph(&device_uid, 40)
+        };
+        config.update_profile(edited).unwrap();
+        actor.engine.profile_updated(&"graph".to_string()).await;
+        let applied_again = send_profile(&mut actor, &device_uid, "parent").await;
+
+        assert!(applied_again.is_err(), "{case}");
+        assert_eq!(manual_controls.get(), taken_before, "{case}");
+        assert!(actor.engine.resume_profile(&device_uid, "fan1"), "{case}");
+        tick(&actor).await;
+        assert_eq!(written.get(), 2, "{case}");
+        assert_eq!(last_duty.get(), Some(40), "{case}");
+    }
+
+    /// The API lets a member be edited to a kind that the Profiles built on it cannot schedule.
+    #[test]
+    #[serial(modes_file)]
+    fn a_running_profile_outlives_a_member_of_an_unusable_kind() {
+        let fixed = || ProfileKind::Fixed {
+            speed_fixed: Some(60),
+        };
+        let overlay = || ProfileKind::Overlay {
+            member_profile_uids: vec!["other".to_string()],
+            offset_profile: Some(vec![(0, 0), (100, 0)]),
+        };
+        let mix = || ProfileKind::Mix {
+            member_profile_uids: vec!["graph".to_string()],
+            mix_function_type: Some(ProfileMixFunctionType::Max),
+        };
+        let overlay_on_graph = || ProfileKind::Overlay {
+            member_profile_uids: vec!["graph".to_string()],
+            offset_profile: Some(vec![(0, 0), (100, 0)]),
+        };
+        let overlay_on_mix = || ProfileKind::Overlay {
+            member_profile_uids: vec!["mix".to_string()],
+            offset_profile: Some(vec![(0, 0), (100, 0)]),
+        };
+        crate::rt::test_runtime(async {
+            for (case, (parent, edited)) in [
+                (overlay_on_graph(), fixed()),
+                (overlay_on_graph(), ProfileKind::Default),
+                (overlay_on_graph(), overlay()),
+                (mix(), ProfileKind::Default),
+                (mix(), overlay()),
+                (overlay_on_mix(), ProfileKind::Default),
+                (overlay_on_mix(), overlay()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_profile_outlives_member_edit(case, parent, edited).await;
             }
         });
     }

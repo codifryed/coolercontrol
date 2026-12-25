@@ -238,7 +238,12 @@ pub struct StubRepo {
     pub last_duty: Rc<std::cell::Cell<Option<u8>>>,
     pub manual_controls: Rc<std::cell::Cell<u8>>,
     pub failing_manual_controls: Rc<std::cell::Cell<bool>>,
+    pub failing_duties: Rc<std::cell::Cell<bool>>,
     pub failing_resets: Rc<std::cell::Cell<bool>>,
+    /// How many of the next firmware curves are refused.
+    pub failing_curves: Rc<std::cell::Cell<u8>>,
+    /// The refused ones too.
+    pub curves: Rc<std::cell::RefCell<Vec<Vec<(f64, u8)>>>>,
     pub resets: Rc<std::cell::Cell<u8>>,
     pub on_prepare: Option<Rc<dyn Fn()>>,
     pub prepared: Rc<std::cell::Cell<u8>>,
@@ -264,7 +269,10 @@ impl StubRepo {
             last_duty: Rc::default(),
             manual_controls: Rc::default(),
             failing_manual_controls: Rc::default(),
+            failing_duties: Rc::default(),
             failing_resets: Rc::default(),
+            failing_curves: Rc::default(),
+            curves: Rc::default(),
             resets: Rc::default(),
             on_prepare: None,
             prepared: Rc::default(),
@@ -361,7 +369,7 @@ impl Repository for StubRepo {
         if let Some(write_meeting) = &self.write_meeting {
             write_meeting.wait().await;
         }
-        if self.failing_writes.get() {
+        if self.failing_writes.get() || self.failing_duties.get() {
             return Err(anyhow::anyhow!("simulated failure"));
         }
         if self.voiding_writes.get() {
@@ -377,8 +385,14 @@ impl Repository for StubRepo {
         _: &UID,
         _: &str,
         _: &TempSource,
-        _: &[(f64, u8)],
+        curve: &[(f64, u8)],
     ) -> Result<()> {
+        self.curves.borrow_mut().push(curve.to_vec());
+        let failing_count = self.failing_curves.get();
+        if failing_count > 0 {
+            self.failing_curves.set(failing_count - 1);
+            return Err(anyhow!("simulated failure"));
+        }
         Ok(())
     }
 

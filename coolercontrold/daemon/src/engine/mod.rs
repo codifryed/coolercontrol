@@ -105,6 +105,14 @@ pub enum DeviceChannelProfileSetting {
 }
 
 impl DeviceChannelProfileSetting {
+    /// Finds whatever is scheduled on the channel: the variant takes no part in equality or hash.
+    pub fn key(device_uid: &DeviceUID, channel_name: &str) -> Self {
+        Self::Graph {
+            device_uid: device_uid.clone(),
+            channel_name: channel_name.to_string(),
+        }
+    }
+
     pub fn device_uid(&self) -> &DeviceUID {
         match self {
             DeviceChannelProfileSetting::Mix { device_uid, .. }
