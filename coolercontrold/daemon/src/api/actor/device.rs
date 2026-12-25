@@ -15,8 +15,7 @@ use crate::modes::{channel_is_available, ModeController};
 use crate::overrides::OverridesController;
 use crate::repositories::gpu::amd_overdrive::OverdriveSetup;
 use crate::setting::{
-    LcdModeKind, LcdModeName, LcdSettings, LightingSettings, ProfileType, ProfileUID, Setting,
-    SettingKind,
+    LcdModeKind, LcdModeName, LcdSettings, LightingSettings, ProfileUID, Setting, SettingKind,
 };
 use crate::AllDevices;
 use anyhow::Result;
@@ -293,15 +292,6 @@ impl DeviceActor {
         .into())
     }
 
-    /// Whether applying this Profile hands the channel back, as Unmanaged does.
-    async fn is_default_profile(&self, profile_uid: &ProfileUID) -> bool {
-        self.config.get_profiles().await.is_ok_and(|profiles| {
-            profiles
-                .iter()
-                .any(|p| &p.uid == profile_uid && p.p_type() == ProfileType::Default)
-        })
-    }
-
     /// A `log=false` LCD write comes from an external tool pushing frames. It owns the screen
     /// but is never saved, so the user's own setting survives and their Mode stays active.
     async fn save_lcd_setting(
@@ -509,7 +499,8 @@ impl ApiActor<DeviceMessage> for DeviceActor {
                         .engine
                         .set_profile(&device_uid, &channel_name, &profile_uid)
                         .await;
-                    if applied.is_err() && self.is_default_profile(&profile_uid).await.not() {
+                    if applied.is_err() && self.config.is_default_profile(&profile_uid).await.not()
+                    {
                         return applied;
                     }
                     let config_setting = Setting {
@@ -1678,8 +1669,9 @@ mod tests {
                 hwmon: Some(Rc::new(switchable_fan(driver, true))),
                 ..Default::default()
             };
-            let unsaveable =
-                safe_mode_config(&crate::paths::config_dir().join("default-config.toml"));
+            let config = Config::init_default_config().unwrap();
+            let config_file = config.file_path().to_path_buf();
+            let unsaveable = safe_mode_config(config, &config_file);
             let (actor, config, modes_controller, device_uid) =
                 actor_with_fan_and_config(repos.build(), unsaveable).await;
             driver.set_info(
@@ -1788,7 +1780,7 @@ mod tests {
         ticked.unwrap();
     }
 
-    fn safe_mode_config(broken_file: &std::path::Path) -> Config {
+    fn safe_mode_config(config: Config, broken_file: &std::path::Path) -> Config {
         use crate::config_health::{ConfigHealth, FileClass, FileProblem};
         let health = ConfigHealth::new(vec![FileProblem {
             name: "broken file".to_string(),
@@ -1797,7 +1789,7 @@ mod tests {
             error: "broken".to_string(),
         }]);
         assert!(health.safe_mode());
-        Config::init_default_config().unwrap().with_health(health)
+        config.with_health(health)
     }
 
     /// The device refuses every write while fan control is switched, so applying the Profile anew
@@ -1825,7 +1817,10 @@ mod tests {
                             ..Default::default()
                         };
                         let config = if is_safe_mode {
-                            safe_mode_config(std::path::Path::new("unused.json"))
+                            safe_mode_config(
+                                Config::init_default_config().unwrap(),
+                                std::path::Path::new("unused.json"),
+                            )
                         } else {
                             Config::init_default_config().unwrap()
                         };
