@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import logging as log
+import math
 import os
 import queue
 import signal
@@ -17,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -51,7 +53,7 @@ from liquidctl.driver.commander_pro import CommanderPro
 from liquidctl.driver.corsair_hid_psu import CorsairHidPsu
 from liquidctl.driver.hydro_platinum import HydroPlatinum
 from liquidctl.driver.kraken2 import Kraken2
-from liquidctl.driver.kraken3 import KrakenZ3
+from liquidctl.driver.kraken3 import KrakenX3, KrakenZ3
 from liquidctl.driver.smart_device import SmartDevice, SmartDevice2
 from liquidctl.error import NotSupportedByDriver, Timeout
 from liquidctl.pmbus import CommandCode as CMD
@@ -532,6 +534,179 @@ def patch_corsair_psu_report_drain() -> bool:
         return False
     CorsairHidPsu._exec = _exec_resyncing_reads
     log.debug("Corsair PSU commands patched to resynchronize their reads")
+    return True
+
+
+_KRAKEN_REPORT_LENGTH = 64
+# The second byte is 0x02 on the X models and 0x01 on the others. The kernel's `nzxt-kraken3`
+# also goes by the first alone.
+_KRAKEN_STATUS_REPORT_ID = 0x75
+# How long to look for the status once another report came in its place. The cooler answers within
+# milliseconds, and its fan writes wait until the read ends.
+_KRAKEN_RESYNC_SECS = 0.25
+# The X models are not asked for a status. They send one every 0.5s, so the next can be as far off.
+_KRAKEN_X3_RESYNC_SECS = 0.75
+# Polls without a status report before a cooler that never sent one is no longer searched for it.
+# Its status looks different, and each search holds up its fan writes.
+_KRAKEN_MAX_FALLBACKS = 3
+# A poll that starts this soon after our last command can meet its reply, which liquidctl does not
+# always read.
+_KRAKEN_OWN_REPLY_SECS = 0.1
+
+_ORIGINAL_KRAKEN_WRITE = getattr(KrakenX3, "_write", None)
+
+
+class _ConflictWatch:
+    """Decides when another program's replies amount to a conflict, and when it is over.
+
+    Skipping those replies also hides the jumping temperatures that give a conflict away, so it has
+    to be reported. Only the start and the end are: a start without an end is one still going.
+    """
+
+    # One stray reply is not worth a message, for example from a tool that was run once.
+    STARTS_AFTER_POLLS = 3
+    STARTS_WITHIN_SECS = 60
+    # Such a tool can take seconds and touch several polls in a row, so those count as one.
+    COUNTS_AGAIN_AFTER_SECS = 5
+    # Long enough that a program which only talks now and then stays one conflict.
+    ENDS_AFTER_SECS = 600
+
+    __slots__ = ("active", "_affected_at")
+
+    def __init__(self) -> None:
+        self.active: bool = False
+        self._affected_at: deque = deque(maxlen=self.STARTS_AFTER_POLLS)
+
+    def record(self, now: float, affected: bool) -> bool:
+        """Takes one status poll. Returns whether a conflict started or ended with it."""
+        was_active = self.active
+        if affected:
+            # Seconds since the last counted poll, to skip those of the same burst.
+            if (
+                self._affected_at
+                and now - self._affected_at[-1] < self.COUNTS_AGAIN_AFTER_SECS
+            ):
+                return False
+            self._affected_at.append(now)
+            # Seconds from the oldest counted poll still kept to this one.
+            spread_secs = now - self._affected_at[0]
+            if (
+                len(self._affected_at) == self.STARTS_AFTER_POLLS
+                and spread_secs <= self.STARTS_WITHIN_SECS
+            ):
+                self.active = True
+        # Seconds since the last counted poll, to end a conflict that went quiet.
+        elif self.active and now - self._affected_at[-1] >= self.ENDS_AFTER_SECS:
+            self.active = False
+            self._affected_at.clear()
+        return self.active != was_active
+
+
+def _report_conflict_changes(driver, now, affected) -> None:
+    if not hasattr(driver, "_cc_conflict"):
+        driver._cc_conflict = _ConflictWatch()
+    if not driver._cc_conflict.record(now, affected):
+        return
+    if driver._cc_conflict.active:
+        log.info(
+            f"Another program is sending commands to {driver.description} directly. This can "
+            f"delay its readings, and disturb its LCD and lighting. To avoid it, close that "
+            f"program or have it use the CoolerControl API. A message will follow when it stops."
+        )
+    else:
+        # Whole minutes, because the limit is in seconds.
+        log.info(
+            f"No other program has disturbed the readings of {driver.description} for "
+            f"{_ConflictWatch.ENDS_AFTER_SECS // 60} minutes."
+        )
+
+
+def _write_noting_the_time(self, data):
+    self._cc_written_at = time.monotonic()
+    return _ORIGINAL_KRAKEN_WRITE(self, data)
+
+
+def _read_kraken_status_report(device, resync_secs, skipped):
+    """Reads up to the next status report, adding the reports before it to `skipped`.
+
+    Skipping is safe: hidraw gives each opener its own queue, so a report that answers someone
+    else's command is a copy, and dropping our copy takes nothing from them.
+    """
+    report = device.read(_KRAKEN_REPORT_LENGTH)
+    # One end time for all further reads, so a stream of reports cannot extend it.
+    deadline = time.monotonic() + resync_secs
+    while report[0] != _KRAKEN_STATUS_REPORT_ID:
+        skipped.append(report)
+        # Seconds left, in whole ms. hidapi blocks forever on a negative timeout.
+        timeout_ms = int((deadline - time.monotonic()) * 1000)
+        if timeout_ms <= 0:
+            raise Timeout()
+        report = device.read(_KRAKEN_REPORT_LENGTH, timeout=timeout_ms)
+    return report
+
+
+def _reading_a_status_report(get_status_directly, resync_secs):
+    """Has liquidctl's own status parser read a status report rather than the next report.
+
+    Any other program that talks to the cooler puts its replies in our queue, and one read as a
+    status is a plausible low temperature that a fan curve acts on.
+
+    `_read` is replaced only for the call: every other command reads its reply through it. Jobs
+    for a device run one at a time, so nothing else reads meanwhile.
+    """
+
+    def get_matched_status(self):
+        now = time.monotonic()
+        # Seconds since our last command, taken before asking for the status is one.
+        own_reply_due = (
+            now - getattr(self, "_cc_written_at", -math.inf) < _KRAKEN_OWN_REPLY_SECS
+        )
+        skipped = []
+        confirmed = hasattr(self, "_cc_status_id_confirmed")
+        fallbacks = getattr(self, "_cc_status_fallbacks", 0)
+        search = confirmed or fallbacks < _KRAKEN_MAX_FALLBACKS
+        search_secs = resync_secs if search else 0
+
+        def read_status():
+            try:
+                report = _read_kraken_status_report(self.device, search_secs, skipped)
+            except Timeout:
+                # A model whose status looks different keeps working as with liquidctl alone.
+                if skipped and not confirmed:
+                    self._cc_status_fallbacks = fallbacks + 1
+                    return skipped[0]
+                raise
+            self._cc_status_id_confirmed = True
+            return report
+
+        self._read = read_status
+        try:
+            return get_status_directly(self)
+        finally:
+            del self._read
+            affected = (
+                bool(skipped)
+                and not own_reply_due
+                and hasattr(self, "_cc_status_id_confirmed")
+            )
+            _report_conflict_changes(self, now, affected)
+
+    return get_matched_status
+
+
+def patch_kraken_status_read() -> bool:
+    drivers = {KrakenX3: _KRAKEN_X3_RESYNC_SECS, KrakenZ3: _KRAKEN_RESYNC_SECS}
+    if _ORIGINAL_KRAKEN_WRITE is None or any(
+        "_get_status_directly" not in vars(driver) for driver in drivers
+    ):
+        log.warning("liquidctl's Kraken status read has moved; status check unpatched")
+        return False
+    for driver, resync_secs in drivers.items():
+        driver._get_status_directly = _reading_a_status_report(
+            driver._get_status_directly, resync_secs
+        )
+    KrakenX3._write = _write_noting_the_time
+    log.debug("Kraken status reads patched to skip other reports")
     return True
 
 
@@ -2481,6 +2656,7 @@ def main() -> None:
     patch_kraken_lcd_packing()
     patch_kraken_lcd_transfer()
     patch_corsair_psu_report_drain()
+    patch_kraken_status_read()
     patch_commander_st_report_length()
     device_service = DeviceService()
     # We call liquidctl to find all devices, so that we can adjust the number of threads needed
