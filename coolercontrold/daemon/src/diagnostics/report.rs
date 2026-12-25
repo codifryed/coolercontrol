@@ -1033,8 +1033,15 @@ fn finding_label(finding: &SystemFinding) -> String {
             "{chip_name}: detected, but no loaded driver serves it (expected {expected_driver})"
         ),
         SystemFinding::DriverFoundNoDevice { chip_name, driver } => {
-            format!("{chip_name}: detected, but {driver} found no usable device on it")
+            format!(
+                "{chip_name}: detected, but the firmware left its sensors disabled, so {driver} \
+                 could not use it"
+            )
         }
+        SystemFinding::ChipUnsupportedByDriver { chip_name, driver } => format!(
+            "{chip_name}: detected, but the installed {driver} does not appear to support it \
+             (a newer kernel or an out-of-tree driver may)"
+        ),
         SystemFinding::Blacklisted { driver } => format!("{driver}: blacklisted, not loaded"),
         SystemFinding::SignatureRejected { driver } => {
             format!("{driver}: installed, module signature rejected by the kernel")
@@ -1134,16 +1141,20 @@ mod tests {
     }
 
     #[test]
-    fn driver_found_no_device_names_the_driver() {
-        let label = finding_label(&SystemFinding::DriverFoundNoDevice {
-            chip_name: "ITE IT8613E Super IO Sensors".to_string(),
-            driver: "it87".to_string(),
+    fn only_an_unsupported_chip_label_suggests_another_driver() {
+        let chip_name = "ITE IT8613E Super IO Sensors".to_string();
+        let driver = "it87".to_string();
+        let unsupported = finding_label(&SystemFinding::ChipUnsupportedByDriver {
+            chip_name: chip_name.clone(),
+            driver: driver.clone(),
         });
-        assert!(label.contains("it87 found no usable device"), "{label}");
-        assert!(
-            label.contains("no loaded driver serves it").not(),
-            "{label}"
-        );
+        assert!(unsupported.contains("installed it87"), "{unsupported}");
+        assert!(unsupported.contains("out-of-tree"), "{unsupported}");
+
+        let disabled = finding_label(&SystemFinding::DriverFoundNoDevice { chip_name, driver });
+        assert!(disabled.contains("firmware"), "{disabled}");
+        assert!(disabled.contains("it87"), "{disabled}");
+        assert!(disabled.contains("out-of-tree").not(), "{disabled}");
     }
 
     fn report_device(name: &str, excluded: Option<HwmonExclusion>) -> ReportDevice {
@@ -1530,6 +1541,7 @@ mod tests {
             features: vec!["fan".to_string()],
             module_status: module_status.to_string(),
             active,
+            firmware_disabled: active.not(),
         }
     }
 
@@ -1544,6 +1556,7 @@ mod tests {
             features: vec!["fan".to_string()],
             module_status: "already_loaded".to_string(),
             active: true,
+            firmware_disabled: false,
         });
         let mut compact = String::new();
         write_probe_summary(&mut compact, Some(&detection), false, true);

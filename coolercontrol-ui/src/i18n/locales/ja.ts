@@ -771,7 +771,9 @@ export default {
             findingNoDriverBound:
                 'チップは検出されましたが、対応する読み込み済みドライバーがありません。',
             findingDriverFoundNoDevice:
-                'このチップのドライバーは読み込まれましたが、使用可能なデバイスが見つかりませんでした。',
+                'ファームウェアがこのチップのセンサーを無効のままにしているため、ドライバーはこのチップを使用できませんでした。',
+            findingChipUnsupportedByDriver:
+                'インストール済みのドライバーはこのチップに対応していないようです。より新しいカーネルまたはカーネルツリー外のドライバーが対応している場合があります。',
             findingBlacklisted:
                 'このドライバーはブラックリストに登録されており、読み込まれませんでした。',
             findingSignatureRejected:

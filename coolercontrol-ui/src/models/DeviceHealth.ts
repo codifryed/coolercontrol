@@ -63,6 +63,7 @@ export class ChannelVerdictRef {
 export enum SystemFindingKind {
     NoDriverBound = 'no_driver_bound',
     DriverFoundNoDevice = 'driver_found_no_device',
+    ChipUnsupportedByDriver = 'chip_unsupported_by_driver',
     Blacklisted = 'blacklisted',
     SignatureRejected = 'signature_rejected',
     BlockedByEnvironment = 'blocked_by_environment',
@@ -158,7 +159,7 @@ export class DeviceHealthDTO {
     system_findings: Array<SystemFinding> = []
 }
 
-/** The app never names a module or a fix: maintainers can correct docs without a release. */
+/** The app never says which module to install or how: docs can be corrected without a release. */
 const DOCS_BASE = 'https://docs.coolercontrol.org/hardware-support.html'
 
 const APPLE_DOCS = 'https://docs.coolercontrol.org/devices/apple.html'
@@ -188,6 +189,12 @@ export function verdictDocsLink(
     const general = generalDocsLink(verdict)
     if (general == null) return general
     return deviceDocsLink(driverName) ?? deviceDocsLink(deviceName) ?? general
+}
+
+export function findingDocsLink(kind: SystemFindingKind): string {
+    return kind === SystemFindingKind.ChipUnsupportedByDriver
+        ? `${DOCS_BASE}#motherboard-fans`
+        : DOCS_BASE
 }
 
 function deviceDocsLink(name?: string): string | undefined {

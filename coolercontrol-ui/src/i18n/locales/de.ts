@@ -786,7 +786,9 @@ export default {
             findingNoDriverBound:
                 'Ein Chip wurde erkannt, aber kein geladener Treiber bedient ihn.',
             findingDriverFoundNoDevice:
-                'Der Treiber für diesen Chip wurde geladen, fand aber kein nutzbares Gerät.',
+                'Die Firmware hat die Sensoren dieses Chips deaktiviert gelassen, daher konnte der Treiber ihn nicht nutzen.',
+            findingChipUnsupportedByDriver:
+                'Der installierte Treiber scheint diesen Chip nicht zu unterstützen. Ein neuerer Kernel oder ein Out-of-Tree-Treiber unterstützt ihn möglicherweise.',
             findingBlacklisted: 'Dieser Treiber steht auf der Blockliste und wurde nicht geladen.',
             findingSignatureRejected:
                 'Dieser Treiber ist installiert, aber der Kernel hat seine Modulsignatur abgelehnt, daher wurde er nicht geladen.',

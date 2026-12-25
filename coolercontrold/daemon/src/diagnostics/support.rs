@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The daemon asserts observations, the docs assert remedies. Nothing in this
-//! module names a kernel module, a module parameter, or a fix, so the guidance
-//! can never go stale against the docs site.
+//! The daemon asserts observations, the docs assert remedies. A finding may say
+//! that another kind of driver could help, but nothing in this module names that
+//! driver, a module parameter, or a command, so the guidance can never go stale
+//! against the docs site.
 //!
 //! Two scopes, deliberately separate. A `ChannelVerdict` explains one fan
 //! channel that hwmon already exposes. A `SystemFinding` explains a chip that
@@ -324,10 +325,14 @@ pub enum SystemFinding {
         chip_name: String,
         expected_driver: String,
     },
-    /// A chip was detected and modprobe ran its driver, but the driver found
-    /// no usable device on it. it87 answers this way when the firmware left the
-    /// chip's sensor device inactive or without a base address.
+    /// A chip was detected, but its driver could not use it because the
+    /// firmware left the chip's sensor device inactive or without a base
+    /// address.
     DriverFoundNoDevice { chip_name: String, driver: String },
+    /// A chip was detected and the firmware set it up, but its driver still
+    /// found no device. The installed version most likely does not know the
+    /// chip, which a newer kernel or an out-of-tree driver may.
+    ChipUnsupportedByDriver { chip_name: String, driver: String },
     /// modprobe refused because the driver is blacklisted.
     Blacklisted { driver: String },
     /// The kernel refused the driver's module signature, as it does under
@@ -367,6 +372,7 @@ pub struct DetectedChipRef<'a> {
     pub name: &'a str,
     pub driver: &'a str,
     pub module_status: &'a str,
+    pub firmware_disabled: bool,
 }
 
 #[allow(clippy::struct_excessive_bools)] // Independent observations, not a state machine.
@@ -409,6 +415,7 @@ pub fn findings_from_detection(
             name: &chip.name,
             driver: &chip.driver,
             module_status: &chip.module_status,
+            firmware_disabled: chip.firmware_disabled,
         })
         .collect::<Vec<_>>();
     let environment = ProbeEnvironment {
@@ -489,19 +496,21 @@ pub fn derive_system_findings(
     findings
 }
 
-/// A driver that turned the chip down has already run, so pointing the user at
-/// another module would send them the wrong way.
+/// Drivers answer `ENODEV` both for a chip they do not know and for one the
+/// firmware left off. The chip's own state is what tells the two apart.
 fn unserved_chip_finding(chip: &DetectedChipRef<'_>) -> SystemFinding {
-    if chip.module_status == cc_detect::module_loader::NO_DEVICE_STATUS {
-        return SystemFinding::DriverFoundNoDevice {
-            chip_name: chip.name.to_string(),
-            driver: chip.driver.to_string(),
+    let chip_name = chip.name.to_string();
+    let driver = chip.driver.to_string();
+    if chip.module_status != cc_detect::module_loader::NO_DEVICE_STATUS {
+        return SystemFinding::NoDriverBound {
+            chip_name,
+            expected_driver: driver,
         };
     }
-    SystemFinding::NoDriverBound {
-        chip_name: chip.name.to_string(),
-        expected_driver: chip.driver.to_string(),
+    if chip.firmware_disabled {
+        return SystemFinding::DriverFoundNoDevice { chip_name, driver };
     }
+    SystemFinding::ChipUnsupportedByDriver { chip_name, driver }
 }
 
 /// Whether a probe could have found something the machine does not already show.
@@ -866,8 +875,13 @@ impl HardwareSupportController {
                      (expected something like {expected_driver})"
                 ),
                 SystemFinding::DriverFoundNoDevice { chip_name, driver } => warn!(
-                    "Hardware support: {chip_name} was detected, but driver {driver} found no \
-                     usable device on it"
+                    "Hardware support: {chip_name} was detected, but the firmware left its \
+                     sensors disabled, so driver {driver} could not use it"
+                ),
+                SystemFinding::ChipUnsupportedByDriver { chip_name, driver } => warn!(
+                    "Hardware support: {chip_name} was detected, but the installed {driver} \
+                     driver does not appear to support it. A newer kernel or an out-of-tree \
+                     driver may."
                 ),
                 SystemFinding::Blacklisted { driver } => {
                     warn!("Hardware support: driver {driver} is blacklisted and was not loaded");
@@ -942,6 +956,7 @@ mod tests {
                         features: Vec::new(),
                         module_status: "detection_only".to_string(),
                         active: true,
+                        firmware_disabled: false,
                     }],
                     blacklisted: Vec::new(),
                     signature_rejected: Vec::new(),
@@ -986,6 +1001,7 @@ mod tests {
                         features: Vec::new(),
                         module_status: "detection_only".to_string(),
                         active: true,
+                        firmware_disabled: false,
                     }],
                     blacklisted: Vec::new(),
                     signature_rejected: Vec::new(),
@@ -1134,6 +1150,7 @@ mod tests {
             name: "Nuvoton NCT6687D eSIO",
             driver: "nct6683",
             module_status: "loaded",
+            firmware_disabled: false,
         }];
         let bound = HashSet::from(["nct6687".to_string()]);
         let findings = derive_system_findings(true, &chips, &[], &clear_environment(), &bound);
@@ -1149,6 +1166,7 @@ mod tests {
             name: "ITE IT8728F Super IO Sensors",
             driver: "it87",
             module_status: "loaded",
+            firmware_disabled: false,
         }];
         let bound = HashSet::from(["k10temp".to_string()]);
         let findings = derive_system_findings(true, &chips, &[], &clear_environment(), &bound);
@@ -1161,24 +1179,39 @@ mod tests {
         );
     }
 
-    /// Issue 662: in-tree it87 knows the IT8613E but refused it, so the
-    /// finding must not send the user after another module.
+    /// Issue 662: in-tree it87 before Linux 7.4 does not know the IT8613E and
+    /// answers as if there were no chip, while the out-of-tree it87 serves it.
     #[test]
-    fn driver_that_found_no_device_reports_it_instead_of_no_driver() {
-        let chips = [DetectedChipRef {
-            name: "ITE IT8613E Super IO Sensors",
-            driver: "it87",
-            module_status: "no_device",
-        }];
-        let bound = HashSet::from(["k10temp".to_string()]);
-        let findings = derive_system_findings(true, &chips, &[], &clear_environment(), &bound);
+    fn no_device_on_an_enabled_chip_reports_an_unsupported_chip() {
         assert_eq!(
-            findings,
+            findings_of_refused_it8613e(false),
+            vec![SystemFinding::ChipUnsupportedByDriver {
+                chip_name: "ITE IT8613E Super IO Sensors".to_string(),
+                driver: "it87".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn no_device_on_a_firmware_disabled_chip_reports_no_device() {
+        assert_eq!(
+            findings_of_refused_it8613e(true),
             vec![SystemFinding::DriverFoundNoDevice {
                 chip_name: "ITE IT8613E Super IO Sensors".to_string(),
                 driver: "it87".to_string(),
             }]
         );
+    }
+
+    fn findings_of_refused_it8613e(firmware_disabled: bool) -> Vec<SystemFinding> {
+        let chips = [DetectedChipRef {
+            name: "ITE IT8613E Super IO Sensors",
+            driver: "it87",
+            module_status: "no_device",
+            firmware_disabled,
+        }];
+        let bound = HashSet::from(["k10temp".to_string()]);
+        derive_system_findings(true, &chips, &[], &clear_environment(), &bound)
     }
 
     #[test]
@@ -1187,6 +1220,7 @@ mod tests {
             name: "ITE IT8613E Super IO Sensors",
             driver: "it87",
             module_status: "no_device",
+            firmware_disabled: false,
         }];
         let bound = HashSet::from(["it87".to_string()]);
         let findings = derive_system_findings(true, &chips, &[], &clear_environment(), &bound);

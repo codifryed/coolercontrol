@@ -760,7 +760,9 @@ export default {
             hardwareReportCopied: '복사됨',
             findingNoDriverBound: '칩이 감지되었지만 이를 처리하는 로드된 드라이버가 없습니다.',
             findingDriverFoundNoDevice:
-                '이 칩의 드라이버가 로드되었지만 사용 가능한 장치를 찾지 못했습니다.',
+                '펌웨어가 이 칩의 센서를 비활성화된 상태로 두어 드라이버가 칩을 사용할 수 없었습니다.',
+            findingChipUnsupportedByDriver:
+                '설치된 드라이버가 이 칩을 지원하지 않는 것으로 보입니다. 최신 커널이나 커널 트리 외부 드라이버가 지원할 수도 있습니다.',
             findingBlacklisted: '이 드라이버는 차단 목록에 있어 로드되지 않았습니다.',
             findingSignatureRejected:
                 '이 드라이버는 설치되어 있지만 커널이 모듈 서명을 거부하여 로드되지 않았습니다.',

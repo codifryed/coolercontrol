@@ -27,6 +27,16 @@ const BASEREG_LSB: u8 = 0x61;
 const SCH56XX_BASEREG_LSB: u8 = 0x66;
 const SCH56XX_BASEREG_MSB: u8 = 0x67;
 
+/// Drivers claim an 8-byte aligned range, so they drop the low three bits
+/// before checking for an unset address.
+const BASE_ADDRESS_MASK: u16 = !0x07;
+
+/// Drivers that skip a chip whose sensor device is switched off. Every other
+/// known driver switches it on itself or does not check.
+const DRIVERS_REFUSING_INACTIVE: [&str; 8] = [
+    "f71805f", "f71882fg", "it87", "pc87360", "pc87427", "sch5627", "sch5636", "vt1211",
+];
+
 pub const SUPERIO_ADDRS: [(u16, u16); 2] = [(0x2E, 0x2F), (0x4E, 0x4F)];
 
 #[derive(Debug, Clone)]
@@ -38,6 +48,22 @@ pub struct DetectedChip {
     pub device_id: u16,
     pub features: Vec<String>,
     pub active: bool,
+}
+
+impl DetectedChip {
+    /// Whether the firmware left the sensor device in a state the chip's driver
+    /// refuses. Says nothing about whether that driver knows the chip.
+    #[must_use]
+    pub fn is_firmware_disabled(&self) -> bool {
+        // The aligned address is what drivers use, so 0x0001 also counts as unset.
+        if self.base_address & BASE_ADDRESS_MASK == 0 {
+            return true;
+        }
+        if self.active {
+            return false;
+        }
+        DRIVERS_REFUSING_INACTIVE.contains(&self.driver.as_str())
+    }
 }
 
 pub fn detect_superio(port_io: &mut dyn PortIo, db: &ChipDatabase) -> Vec<DetectedChip> {
@@ -396,6 +422,75 @@ mod tests {
         // Pad with 0xFF for any remaining reads (fallback families, 2nd address, etc.)
         reads.resize(200, 0xFF);
         MockPortIo::new(reads)
+    }
+
+    fn chip_of(driver: &str, base_address: u16, active: bool) -> DetectedChip {
+        DetectedChip {
+            name: "Test Chip".into(),
+            driver: driver.into(),
+            address: 0x2E,
+            base_address,
+            device_id: 0x8613,
+            features: Vec::new(),
+            active,
+        }
+    }
+
+    #[test]
+    fn chip_without_a_base_address_is_firmware_disabled() {
+        for driver in ["it87", "nct6775"] {
+            for base_address in [0x0000, 0x0007] {
+                assert!(chip_of(driver, base_address, true).is_firmware_disabled());
+            }
+            assert!(chip_of(driver, 0x0008, true).is_firmware_disabled().not());
+            assert!(chip_of(driver, 0x0A30, true).is_firmware_disabled().not());
+        }
+    }
+
+    #[test]
+    fn inactive_chip_is_firmware_disabled_only_if_its_driver_refuses_it() {
+        assert!(chip_of("it87", 0x0A30, false).is_firmware_disabled());
+        assert!(chip_of("sch5627", 0x0A00, false).is_firmware_disabled());
+        assert!(chip_of("nct6775", 0x0290, false)
+            .is_firmware_disabled()
+            .not());
+        assert!(chip_of("nct6687", 0x0A20, false)
+            .is_firmware_disabled()
+            .not());
+    }
+
+    /// A driver missing from both lists would have its inactive chips reported
+    /// as unsupported, so a new one has to be looked up in the kernel source.
+    #[test]
+    fn every_driver_is_classified_by_what_it_does_with_an_inactive_chip() {
+        const DRIVERS_ACCEPTING_INACTIVE: [&str; 8] = [
+            "dme1737",
+            "nct6683",
+            "nct6687",
+            "nct6775",
+            "smsc47b397",
+            "smsc47m1",
+            "w83627ehf",
+            "w83627hf",
+        ];
+        let mut known: Vec<String> = crate::chip_db::compiled_drivers().to_vec();
+        known.extend(
+            all_custom_chips()
+                .into_iter()
+                .flat_map(|(_, chips)| chips)
+                .filter(|chip| chip.entry.has_driver())
+                .map(|chip| chip.entry.driver),
+        );
+        known.sort();
+        known.dedup();
+
+        let mut classified = [
+            DRIVERS_REFUSING_INACTIVE.as_slice(),
+            DRIVERS_ACCEPTING_INACTIVE.as_slice(),
+        ]
+        .concat();
+        classified.sort_unstable();
+        assert_eq!(classified, known);
     }
 
     #[test]

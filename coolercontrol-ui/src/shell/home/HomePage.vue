@@ -28,10 +28,10 @@ import { DeviceType } from '@/models/Device.ts'
 import {
     ChannelVerdict,
     type FailsafeRef,
-    HARDWARE_SUPPORT_DOCS,
     HealthEntityType,
     type SourceRef,
     failsafeKey,
+    findingDocsLink,
     missingSourceKey,
     sourceKey,
     sourceTempDisplayName,
@@ -279,7 +279,7 @@ const supportRows = computed((): Array<SupportRow> => {
             key: `finding/${finding.kind}/${finding.chip_name ?? finding.driver ?? ''}`,
             label: finding.chip_name ?? finding.driver ?? t('views.appInfo.hardwareSupport'),
             detail: findingDetail(finding),
-            href: HARDWARE_SUPPORT_DOCS,
+            href: findingDocsLink(finding.kind),
         })
     }
     for (const ref of settingsStore.healthChannelCapabilities) {

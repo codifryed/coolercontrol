@@ -14201,7 +14201,7 @@
             ]
           },
           {
-            "description": "A chip was detected and modprobe ran its driver, but the driver found\n no usable device on it. it87 answers this way when the firmware left the\n chip's sensor device inactive or without a base address.",
+            "description": "A chip was detected, but its driver could not use it because the\n firmware left the chip's sensor device inactive or without a base\n address.",
             "type": "object",
             "properties": {
               "chip_name": {
@@ -14213,6 +14213,27 @@
               "kind": {
                 "type": "string",
                 "const": "driver_found_no_device"
+              }
+            },
+            "required": [
+              "kind",
+              "chip_name",
+              "driver"
+            ]
+          },
+          {
+            "description": "A chip was detected and the firmware set it up, but its driver still\n found no device. The installed version most likely does not know the\n chip, which a newer kernel or an out-of-tree driver may.",
+            "type": "object",
+            "properties": {
+              "chip_name": {
+                "type": "string"
+              },
+              "driver": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "const": "chip_unsupported_by_driver"
               }
             },
             "required": [
