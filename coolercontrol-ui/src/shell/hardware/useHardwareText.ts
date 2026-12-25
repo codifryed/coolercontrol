@@ -32,6 +32,8 @@ export function useHardwareText() {
                 return t('views.appInfo.findingNoDriverBound')
             case SystemFindingKind.DriverFoundNoDevice:
                 return t('views.appInfo.findingDriverFoundNoDevice')
+            case SystemFindingKind.ChipUnsupportedByDriver:
+                return t('views.appInfo.findingChipUnsupportedByDriver')
             case SystemFindingKind.Blacklisted:
                 return t('views.appInfo.findingBlacklisted')
             case SystemFindingKind.SignatureRejected:

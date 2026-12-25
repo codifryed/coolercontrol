@@ -82,9 +82,10 @@ pub struct DetectedChipInfo {
     pub device_id: String,
     pub features: Vec<String>,
     pub module_status: String,
-    /// Firmware can leave the sensor logical device off: nct6775 then switches
-    /// it on itself, while it87 refuses the chip.
     pub active: bool,
+    /// The firmware left the chip in a state its driver refuses, whether or not
+    /// the driver knows the chip.
+    pub firmware_disabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -258,6 +259,7 @@ fn process_results(
             features: chip.features.clone(),
             module_status,
             active: chip.active,
+            firmware_disabled: chip.is_firmware_disabled(),
         });
     }
 
@@ -368,6 +370,8 @@ mod tests {
         assert_eq!(results.detected_chips[0].module_status, "detection_only");
         assert!(results.detected_chips[0].active);
         assert!(results.detected_chips[1].active.not());
+        assert!(results.detected_chips[0].firmware_disabled.not());
+        assert!(results.detected_chips[1].firmware_disabled);
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -483,6 +487,7 @@ mod tests {
                 features: vec!["fan".into()],
                 module_status: "loaded".into(),
                 active: true,
+                firmware_disabled: false,
             }],
             blacklisted: vec!["nouveau".into()],
             signature_rejected: Vec::new(),

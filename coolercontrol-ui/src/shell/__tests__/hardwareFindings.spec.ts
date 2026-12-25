@@ -4,14 +4,35 @@
 // DeviceHealth's class-transformer decorators need the polyfill.
 import 'reflect-metadata'
 import { describe, expect, it } from 'vitest'
-import { SystemFinding, SystemFindingKind, EnvironmentBlocker } from '@/models/DeviceHealth.ts'
+import { defineComponent, h } from 'vue'
+import { mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
+import en from '@/i18n/locales/en.ts'
+import {
+    EnvironmentBlocker,
+    findingDocsLink,
+    SystemFinding,
+    SystemFindingKind,
+} from '@/models/DeviceHealth.ts'
 import { actionableFindings, hardwareNoticeKind } from '@/shell/hardware/findings.ts'
+import { useHardwareText } from '@/shell/hardware/useHardwareText.ts'
 
 function finding(kind: SystemFindingKind, reason?: EnvironmentBlocker): SystemFinding {
     const value = new SystemFinding()
     value.kind = kind
     value.reason = reason
     return value
+}
+
+function renderedDetail(value: SystemFinding): string {
+    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
+    const Detail = defineComponent({
+        setup() {
+            const { findingDetail } = useHardwareText()
+            return () => h('p', findingDetail(value))
+        },
+    })
+    return mount(Detail, { global: { plugins: [i18n] } }).text()
 }
 
 describe('actionableFindings', () => {
@@ -32,6 +53,20 @@ describe('actionableFindings', () => {
             finding(SystemFindingKind.BlockedByEnvironment, EnvironmentBlocker.SecureBoot),
         ]
         expect(actionableFindings(findings)).toHaveLength(3)
+    })
+})
+
+describe('chip unsupported by its driver', () => {
+    it('is actionable and shows its own detail text', () => {
+        const unsupported = finding(SystemFindingKind.ChipUnsupportedByDriver)
+        expect(actionableFindings([unsupported])).toHaveLength(1)
+        expect(renderedDetail(unsupported)).toBe(en.views.appInfo.findingChipUnsupportedByDriver)
+    })
+
+    it('links to the motherboard drivers, unlike a chip the firmware left off', () => {
+        const unsupported = findingDocsLink(SystemFindingKind.ChipUnsupportedByDriver)
+        expect(unsupported).toMatch(/#motherboard-fans$/)
+        expect(findingDocsLink(SystemFindingKind.DriverFoundNoDevice)).not.toContain('#')
     })
 })
 
