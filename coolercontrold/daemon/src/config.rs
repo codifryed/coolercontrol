@@ -124,7 +124,6 @@ impl Config {
         if let Err(err) = config.drop_repeated_mix_members().await {
             warn!("Dropping repeated Mix profile members failed: {err}");
         }
-        config.record_ui_file().await;
         Ok(config)
     }
 
@@ -266,6 +265,16 @@ impl Config {
     }
     /// Refused when the file changed on disk since it was loaded: see `StoreFile`.
     pub async fn save_config_file(&self) -> Result<()> {
+        let contents = self.prepare_save()?;
+        self.file.write(contents).await
+    }
+
+    pub async fn save_config_file_at_shutdown(&self) -> Result<()> {
+        let contents = self.prepare_save()?;
+        self.file.write_quietly(contents).await
+    }
+
+    fn prepare_save(&self) -> Result<String> {
         self.file.ensure_usable()?;
         // The in-memory document was already mutated by the caller, so bump the
         // generation even if the disk write below fails.
@@ -275,12 +284,13 @@ impl Config {
             error!("Config Document is empty. Something has gone wrong, saving aborted.");
             return Err(anyhow!("Config Document is empty. Saving aborted."));
         }
-        self.file.write(document_content).await
+        Ok(document_content)
     }
 
-    /// Records the UI file as startup found it, so a later save can tell a change on
-    /// disk, such as a restore, from its own last write.
-    async fn record_ui_file(&self) {
+    /// Records the UI file as startup left it, so a later save can tell a change on
+    /// disk, such as a restore, from its own last write. Runs once the devices are
+    /// detected, which can move UIDs in the file, and before the API serves it.
+    pub async fn record_ui_file(&self) {
         if self.ui_file.is_usable().not() {
             return;
         }
@@ -4630,6 +4640,7 @@ mod tests {
             )
             .await
             .unwrap();
+            config.record_ui_file().await;
             // Its own writes are tracked.
             config
                 .save_ui_config_file("{\"a\":2}".to_string())
@@ -4663,6 +4674,87 @@ mod tests {
         });
     }
 
+    // Device detection moves UIDs in the file after the config loads.
+    #[test]
+    fn ui_save_works_after_a_uid_migration_at_startup() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path_ui = tmp.path().join("config-ui.json");
+            std::fs::write(&path_ui, format!("{{\"uid\":\"{LEGACY_UID}\"}}")).unwrap();
+            let config = Config::load_at(
+                tmp.path().join("config.toml"),
+                path_ui.clone(),
+                Rc::default(),
+                None,
+            )
+            .await
+            .unwrap();
+            let moved = crate::device::uid::migrate_uid_in_file(
+                &path_ui,
+                &LEGACY_UID.to_string(),
+                &CURRENT_UID.to_string(),
+            )
+            .await
+            .unwrap();
+            assert!(moved);
+
+            config.save_ui_config_file("{}".to_string()).await.unwrap();
+
+            assert_eq!(std::fs::read_to_string(&path_ui).unwrap(), "{}");
+        });
+    }
+
+    #[test]
+    fn ui_save_guards_the_file_recorded_after_a_uid_migration() {
+        cc_fs::test_runtime(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let path_ui = tmp.path().join("config-ui.json");
+            std::fs::write(&path_ui, format!("{{\"uid\":\"{LEGACY_UID}\"}}")).unwrap();
+            let config = Config::load_at(
+                tmp.path().join("config.toml"),
+                path_ui.clone(),
+                Rc::default(),
+                None,
+            )
+            .await
+            .unwrap();
+            let moved = crate::device::uid::migrate_uid_in_file(
+                &path_ui,
+                &LEGACY_UID.to_string(),
+                &CURRENT_UID.to_string(),
+            )
+            .await
+            .unwrap();
+            assert!(moved);
+            config.record_ui_file().await;
+
+            // A save records its own hash, so only an edit before the first one checks the
+            // hash recorded at startup.
+            let migrated = std::fs::read_to_string(&path_ui).unwrap();
+            std::fs::write(&path_ui, "{\"restored\":1}").unwrap();
+            let err = config
+                .save_ui_config_file("{}".to_string())
+                .await
+                .unwrap_err();
+            assert!(crate::config_health::is_changed_on_disk(&err));
+            std::fs::write(&path_ui, migrated).unwrap();
+
+            config.save_ui_config_file("{}".to_string()).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&path_ui).unwrap(), "{}");
+
+            std::fs::write(&path_ui, "{\"restored\":1}").unwrap();
+            let err = config
+                .save_ui_config_file("{}".to_string())
+                .await
+                .unwrap_err();
+            assert!(crate::config_health::is_changed_on_disk(&err));
+            assert_eq!(
+                std::fs::read_to_string(&path_ui).unwrap(),
+                "{\"restored\":1}"
+            );
+        });
+    }
+
     #[test]
     fn ui_save_refused_when_missing_file_appears() {
         cc_fs::test_runtime(async {
@@ -4676,6 +4768,7 @@ mod tests {
             )
             .await
             .unwrap();
+            config.record_ui_file().await;
             std::fs::write(&path_ui, "{\"restored\":1}").unwrap();
             let err = config
                 .save_ui_config_file("{}".to_string())

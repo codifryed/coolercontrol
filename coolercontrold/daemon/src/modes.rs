@@ -17,7 +17,7 @@ use crate::api::actor::ModeHandle;
 use crate::api::modes::ActiveModesDto;
 use crate::api::CCError;
 use crate::config::Config;
-use crate::config_health::StoreFile;
+use crate::config_health::{is_changed_on_disk, StoreFile};
 use crate::device::{ChannelName, DeviceUID, UID};
 use crate::engine::main::Engine;
 use crate::listeners::power_profile::PowerProfiles;
@@ -238,7 +238,10 @@ impl ModeController {
         // Before the save, during which a Mode may become active.
         self.broadcast_active_mode(None, None, None);
         if let Err(err) = self.save_modes_data().await {
-            error!("Error saving mode data: {err}");
+            // The store has already warned of a change on disk.
+            if is_changed_on_disk(&err).not() {
+                error!("Error saving mode data: {err}");
+            }
         }
     }
 
