@@ -6,6 +6,7 @@ use crate::device::{
     DeviceUID, DriverInfo, DriverType, Duty, LcdInfo, LcdMode, LcdModeType, LightingMode,
     LightingModeType, SpeedOptions, Temp, TempInfo, TempStatus, UID,
 };
+use crate::grpc_api::cc_device_service::SERVICE_ID_PREFIX;
 use crate::grpc_api::device_service::v1::{
     device_service_client, CustomFunctionOneRequest, EnableManualFanControlRequest,
     FixedDutyRequest, HealthRequest, HealthResponse, InitializeDeviceRequest, LcdRequest,
@@ -89,6 +90,8 @@ const DEVICES_PER_PLUGIN_MAX: usize = u8::MAX as usize + 1;
 #[derive(Debug)]
 pub struct ListedDevice {
     pub id: ServiceDeviceID,
+    /// Earlier daemons saved the device under this name.
+    pub sent_name: String,
     pub legacy_uid: UID,
     pub device: Device,
 }
@@ -415,45 +418,19 @@ impl DeviceServiceClient {
         let identifiers = Self::unique_identifiers(service_id, &devices_response.devices);
         let mut devices = Vec::with_capacity(identifiers.len());
         let indexed = (0..=u8::MAX).zip(devices_response.devices);
-        for ((index, device_res), identifier) in indexed.zip(identifiers) {
+        for ((index, mut device_res), identifier) in indexed.zip(identifiers) {
             let legacy_uid =
                 Device::legacy_plugin_uid(&device_res.name, index, device_res.uid_info.as_deref());
+            let sent_name = device_res.name.clone();
+            Self::name_linked_device(service_id, &mut device_res);
             let device_info = device_res
                 .info
-                .map_or_else(DeviceInfo::default, |info_res| DeviceInfo {
-                    channels: Self::map_device_info_channels(info_res.channels),
-                    temps: Self::map_device_info_temps(info_res.temps),
-                    lighting_speeds: info_res.lighting_speeds,
-                    temp_min: info_res.temp_min.map_or(0, safe_u8_temp),
-                    // The defaults `device_info.proto` promises plugins that omit these.
-                    temp_max: info_res.temp_max.map_or(100, safe_u8_temp),
-                    profile_max_length: info_res
-                        .profile_max_length
-                        .map_or(17, |length| safe_u8(length, "profile_max_length")),
-                    profile_min_length: info_res
-                        .profile_min_length
-                        .map_or(2, |length| safe_u8(length, "profile_min_length")),
-                    model: info_res.model,
-                    thinkpad_fan_control: None,
-                    fan_control_toggle: None,
-                    amd_gpu_overdrive: None,
-                    per_thread_freq: None,
-                    details: Vec::new(),
-                    driver_info: info_res.driver_info.map_or_else(
-                        || DriverInfo {
-                            drv_type: DriverType::External,
-                            ..Default::default()
-                        },
-                        |d| DriverInfo {
-                            drv_type: DriverType::External,
-                            name: d.name,
-                            version: d.version,
-                            locations: Self::add_address_to_locations(client_address, d.locations),
-                        },
-                    ),
+                .map_or_else(DeviceInfo::default, |info_res| {
+                    Self::map_device_info(client_address, info_res)
                 });
             devices.push(ListedDevice {
                 id: device_res.id,
+                sent_name,
                 legacy_uid,
                 device: Device::new(
                     device_res.name,
@@ -467,6 +444,35 @@ impl DeviceServiceClient {
             });
         }
         devices
+    }
+
+    /// A linked daemon leads its device names with its hostname, which can change and may mean
+    /// nothing to the user. The plugin ID is the name the user gave that daemon. The model gets
+    /// it too, since the UI shows a model in place of the name.
+    fn name_linked_device(service_id: &ServiceId, device_res: &mut models::v1::Device) {
+        debug_assert!(service_id.is_empty().not());
+        let Some(info) = device_res.info.as_mut() else {
+            return;
+        };
+        let Some(driver_info) = info.driver_info.as_ref() else {
+            return;
+        };
+        let Some(own_name) = Self::name_without_hostname(&driver_info.locations, &device_res.name)
+        else {
+            return;
+        };
+        device_res.name = format!("{service_id}: {own_name}");
+        if let Some(model) = info.model.as_mut().filter(|model| model.is_empty().not()) {
+            *model = format!("{service_id}: {model}");
+        }
+    }
+
+    /// None unless a linked daemon sent the device.
+    fn name_without_hostname<'a>(locations: &[String], name: &'a str) -> Option<&'a str> {
+        locations
+            .iter()
+            .filter_map(|location| location.strip_prefix(SERVICE_ID_PREFIX))
+            .find_map(|hostname| name.strip_prefix(hostname)?.strip_prefix('-'))
     }
 
     /// One per device, in list order. Assigned in device ID order, so that devices sharing a
@@ -509,6 +515,41 @@ impl DeviceServiceClient {
             &[&by_id],
         );
         identifier
+    }
+
+    fn map_device_info(client_address: &str, info_res: models::v1::DeviceInfo) -> DeviceInfo {
+        DeviceInfo {
+            channels: Self::map_device_info_channels(info_res.channels),
+            temps: Self::map_device_info_temps(info_res.temps),
+            lighting_speeds: info_res.lighting_speeds,
+            temp_min: info_res.temp_min.map_or(0, safe_u8_temp),
+            // The defaults `device_info.proto` promises plugins that omit these.
+            temp_max: info_res.temp_max.map_or(100, safe_u8_temp),
+            profile_max_length: info_res
+                .profile_max_length
+                .map_or(17, |length| safe_u8(length, "profile_max_length")),
+            profile_min_length: info_res
+                .profile_min_length
+                .map_or(2, |length| safe_u8(length, "profile_min_length")),
+            model: info_res.model,
+            thinkpad_fan_control: None,
+            fan_control_toggle: None,
+            amd_gpu_overdrive: None,
+            per_thread_freq: None,
+            details: Vec::new(),
+            driver_info: info_res.driver_info.map_or_else(
+                || DriverInfo {
+                    drv_type: DriverType::External,
+                    ..Default::default()
+                },
+                |d| DriverInfo {
+                    drv_type: DriverType::External,
+                    name: d.name,
+                    version: d.version,
+                    locations: Self::add_address_to_locations(client_address, d.locations),
+                },
+            ),
+        }
     }
 
     fn map_device_info_channels(

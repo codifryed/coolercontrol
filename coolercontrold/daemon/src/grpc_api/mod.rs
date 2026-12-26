@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-mod cc_device_service;
+pub mod cc_device_service;
 
 use crate::api::actor::{DeviceHandle, StatusHandle};
 use crate::grpc_api::cc_device_service::CCDeviceService;

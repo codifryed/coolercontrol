@@ -717,7 +717,7 @@ impl ServicePluginRepo {
             .map(|listed| LegacyUid {
                 legacy: listed.legacy_uid.clone(),
                 current: listed.device.uid.clone(),
-                device_name: listed.device.name.clone(),
+                device_name: listed.sent_name.clone(),
             })
             .collect();
         let device_service_conn = Rc::new(DeviceServiceConnection {
@@ -2233,7 +2233,9 @@ mod tests {
         use crate::device::uid_migration::UidMigration;
         use crate::device::{Device, DeviceInfo, DeviceType, DeviceUID};
         use crate::grpc_api::device_service::v1::ListDevicesResponse;
-        use crate::grpc_api::models::v1::Device as ProtoDevice;
+        use crate::grpc_api::models::v1::{
+            Device as ProtoDevice, DeviceInfo as ProtoDeviceInfo, DriverInfo as ProtoDriverInfo,
+        };
         use crate::overrides::OverridesController;
         use crate::repositories::repository::DeviceLock;
         use crate::repositories::service_plugin::client_proxy::{
@@ -2496,6 +2498,75 @@ mod tests {
             });
         }
 
+        /// A device as a daemon on `hostname` lists it.
+        fn linked(hostname: &str, name: &str, model: Option<&str>) -> ProtoDevice {
+            ProtoDevice {
+                info: Some(ProtoDeviceInfo {
+                    model: model.map(str::to_owned),
+                    driver_info: Some(ProtoDriverInfo {
+                        locations: vec![format!("coolercontrold-{hostname}")],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..listed(name, &format!("{hostname}-{name}"), Some("shared"))
+            }
+        }
+
+        async fn name_and_model(service_id: &str, device: ProtoDevice) -> (String, Option<String>) {
+            let registered = register(vec![(service_id, vec![device])]).await;
+            let (device, _) = registered.devices.values().next().unwrap();
+            let device = device.borrow();
+            (device.name.clone(), device.info.model.clone())
+        }
+
+        #[test]
+        fn a_linked_daemons_device_is_named_after_the_plugin() {
+            crate::rt::test_runtime(async {
+                let sensors = linked("local-coolercontrol", "Custom Sensors", None);
+                assert_eq!(
+                    name_and_model("GeHomeAss", sensors).await,
+                    ("GeHomeAss: Custom Sensors".to_owned(), None)
+                );
+                let drive = linked("GeServer", "drivetemp", Some("ST2000LX001-1RG1"));
+                assert_eq!(
+                    name_and_model("Gerver", drive).await,
+                    (
+                        "Gerver: drivetemp".to_owned(),
+                        Some("Gerver: ST2000LX001-1RG1".to_owned())
+                    )
+                );
+            });
+        }
+
+        // The UI falls back to the name only while the model is empty.
+        #[test]
+        fn a_linked_daemons_empty_model_stays_empty() {
+            crate::rt::test_runtime(async {
+                let (_, model) = name_and_model("nas", linked("host", "hub", Some(""))).await;
+                assert_eq!(model, Some(String::new()));
+            });
+        }
+
+        #[test]
+        fn any_other_plugin_names_its_own_devices() {
+            crate::rt::test_runtime(async {
+                let mut own_location = linked("usb", "Fan Hub", Some("Hub 3000"));
+                let own_info = own_location.info.as_mut().unwrap();
+                own_info.driver_info.as_mut().unwrap().locations = vec!["usb".to_owned()];
+                let own_name = ProtoDevice {
+                    name: "Fan Hub".to_owned(),
+                    ..linked("usb", "Fan Hub", Some("Hub 3000"))
+                };
+                for (device, name) in [(own_location, "usb-Fan Hub"), (own_name, "Fan Hub")] {
+                    assert_eq!(
+                        name_and_model("plugin", device).await,
+                        (name.to_owned(), Some("Hub 3000".to_owned()))
+                    );
+                }
+            });
+        }
+
         /// A config as an earlier daemon left it, with a setting under the shared UID that was
         /// last used by the device called `name`.
         fn config_from_before(name: &str) -> (Rc<Config>, DeviceUID) {
@@ -2551,6 +2622,22 @@ mod tests {
                     assert_eq!(settings_count(&config, &registered.uid_of(HA)), 0);
                     assert_eq!(settings_count(&config, &legacy), 0);
                 }
+            });
+        }
+
+        #[test]
+        #[serial]
+        fn settings_saved_under_a_linked_daemons_hostname_follow_the_device() {
+            crate::rt::test_runtime(async {
+                let sensors = linked("nas", "Custom Sensors", None);
+                let registered = register(vec![("Gerver", vec![sensors])]).await;
+                let (config, legacy) = config_from_before(NAS);
+
+                migrate(&registered, &config, Vec::new()).await;
+
+                let current = registered.uid_of("Gerver: Custom Sensors");
+                assert_eq!(settings_count(&config, &current), 1);
+                assert_eq!(settings_count(&config, &legacy), 0);
             });
         }
 
