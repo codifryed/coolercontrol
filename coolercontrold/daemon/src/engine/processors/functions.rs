@@ -161,43 +161,19 @@ impl FunctionStandardPreProcessor {
     ) {
         let Some(temp_source_device_lock) = temp_source_device_option else {
             log_missing_temp_device(data);
-            if metadata.last_applied_temp.is_none() {
-                metadata.temp_hist_stack.clear();
-            }
             metadata.temp_hist_stack.push_back(EMERGENCY_MISSING_TEMP);
             return;
         };
-        let temp_source_device = temp_source_device_lock.borrow();
-        if metadata.last_applied_temp.is_none() {
-            metadata.temp_hist_stack.clear();
-            metadata
-                .temp_hist_stack
-                .extend(temp_source_device.temp_tail(
-                    &data.profile.temp_source.temp_name,
-                    metadata.ideal_stack_size,
-                ));
-            if metadata.temp_hist_stack.is_empty() {
+        // Never seeded from the history: after a start or wake that is zeros up to the latest
+        // reading, and the oldest entry is the one applied.
+        let current_temp_celsius = temp_source_device_lock
+            .borrow()
+            .latest_temp(&data.profile.temp_source.temp_name)
+            .unwrap_or_else(|| {
                 log_missing_temp_sensor(data);
-                metadata.temp_hist_stack.push_back(EMERGENCY_MISSING_TEMP);
-                return;
-            }
-        } else {
-            let current_temp_celsius = if temp_source_device.history_len() == 0 {
                 EMERGENCY_MISSING_TEMP
-            } else {
-                temp_source_device
-                    .latest_temp(&data.profile.temp_source.temp_name)
-                    .unwrap_or_else(|| {
-                        log_missing_temp_sensor(data);
-                        EMERGENCY_MISSING_TEMP
-                    })
-            };
-            metadata.temp_hist_stack.push_back(current_temp_celsius);
-        }
-        debug_assert!(
-            !metadata.temp_hist_stack.is_empty(),
-            "temp stack must not be empty after fill"
-        );
+            });
+        metadata.temp_hist_stack.push_back(current_temp_celsius);
     }
 
     fn apply_hysteresis<'a>(
@@ -391,10 +367,13 @@ impl FunctionStandardPreProcessor {
         while metadata.temp_hist_stack.len() > metadata.ideal_stack_size {
             metadata.temp_hist_stack.pop_front();
         }
-        debug_assert!(
+        assert!(
             metadata.temp_hist_stack.len() <= metadata.ideal_stack_size,
             "stack must be within the ideal size after sync"
         );
+        // Room for one temp over the ideal size, as each tick pushes before it pops.
+        let additional = metadata.ideal_stack_size + 1 - metadata.temp_hist_stack.len();
+        metadata.temp_hist_stack.reserve_exact(additional);
     }
 }
 
@@ -432,12 +411,10 @@ impl Processor for FunctionStandardPreProcessor {
         Self::fill_temp_stack(metadata, data, temp_source_device_option);
 
         if metadata.last_applied_temp.is_none() {
-            // The first run applies right away, also with a full stack, as hysteresis has no
-            // applied temp to compare against.
-            if let Some(&temp_to_apply) = metadata.temp_hist_stack.front() {
-                data.temp = Some(temp_to_apply);
-                metadata.last_applied_temp = Some(temp_to_apply);
-            }
+            // The first run applies right away, as hysteresis has no applied temp to compare
+            // against.
+            data.temp = metadata.temp_hist_stack.back().copied();
+            metadata.last_applied_temp = data.temp;
             return data;
         }
         if metadata.temp_hist_stack.len() > metadata.ideal_stack_size {
@@ -2162,6 +2139,198 @@ mod tests {
         });
 
         assert_eq!(allocations, 0);
+    }
+
+    struct HysteresisTest {
+        profile: std::rc::Rc<NormalizedGraphProfile>,
+        processor: FunctionStandardPreProcessor,
+        source: std::rc::Rc<std::cell::RefCell<crate::device::Device>>,
+    }
+
+    impl HysteresisTest {
+        /// A response delay of 3 ticks.
+        fn new(source_exists: bool) -> Self {
+            use crate::device::{Device, DeviceInfo, DeviceType};
+            use crate::engine::Processor;
+            let profile = create_test_profile(Function {
+                kind: FunctionKind::Standard {
+                    deviance: Some(2.0),
+                    only_downward: Some(false),
+                    response_delay: Some(3),
+                    stabilization_window_up: 0,
+                    stabilization_window_down: 0,
+                },
+                ..Default::default()
+            });
+            assert_eq!(profile.ideal_stack_size, 3);
+            let source = std::rc::Rc::new(std::cell::RefCell::new(Device::new(
+                "test-device".to_string(),
+                DeviceType::Hwmon,
+                0,
+                None,
+                DeviceInfo::default(),
+                None,
+                1.0,
+            )));
+            let mut devices = HashMap::new();
+            if source_exists {
+                devices.insert("test-device".to_string(), std::rc::Rc::clone(&source));
+            }
+            let processor = FunctionStandardPreProcessor::new(std::rc::Rc::new(devices));
+            processor.init_state(&profile.profile_uid);
+            Self {
+                profile,
+                processor,
+                source,
+            }
+        }
+
+        /// Stores a status, without the sensor for `None`.
+        fn report(&self, reading: Option<f64>) {
+            use crate::device::{Status, TempStatus};
+            let temps = reading.map(|temp| TempStatus {
+                name: "test-temp".to_string(),
+                temp,
+            });
+            self.source.borrow_mut().set_status(Status {
+                temps: temps.into_iter().collect(),
+                ..Default::default()
+            });
+        }
+
+        /// The temp that one tick applies.
+        fn process(&self) -> Option<f64> {
+            use crate::engine::Processor;
+            let mut data = SpeedProfileData {
+                profile: std::rc::Rc::clone(&self.profile),
+                temp: None,
+                duty: None,
+                processing_started: true,
+                safety_latch_triggered: false,
+            };
+            self.processor.process(&mut data);
+            data.temp
+        }
+
+        fn ticks(&self, reading: Option<f64>, tick_count: usize) -> Vec<Option<f64>> {
+            (0..tick_count)
+                .map(|_| {
+                    self.report(reading);
+                    self.process()
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_missing_temp_source_applies_the_emergency_temp_on_the_first_run() {
+        let no_device = HysteresisTest::new(false);
+        assert_eq!(no_device.process(), Some(100.0));
+
+        let no_history = HysteresisTest::new(true);
+        assert_eq!(no_history.process(), Some(100.0));
+
+        let no_sensor = HysteresisTest::new(true);
+        assert_eq!(no_sensor.ticks(None, 1), [Some(100.0)]);
+    }
+
+    #[test]
+    fn a_temp_source_lost_and_found_goes_through_the_response_delay() {
+        let t = HysteresisTest::new(true);
+        assert_eq!(t.ticks(Some(50.0), 3), [Some(50.0), None, None]);
+        assert_eq!(t.ticks(None, 3), [None, None, Some(100.0)]);
+        assert_eq!(t.ticks(Some(50.0), 3), [None, None, Some(50.0)]);
+    }
+
+    #[cfg(feature = "gated-tests")]
+    fn standard_profile(only_downward: bool) -> std::rc::Rc<NormalizedGraphProfile> {
+        let function = Function {
+            kind: FunctionKind::Standard {
+                deviance: Some(2.0),
+                only_downward: Some(only_downward),
+                response_delay: Some(30),
+                stabilization_window_up: 0,
+                stabilization_window_down: 0,
+            },
+            ..Default::default()
+        };
+        let mut profile = std::rc::Rc::unwrap_or_clone(create_test_profile(function));
+        profile.speed_profile = vec![(0.0, 0), (100.0, 100)];
+        std::rc::Rc::new(profile)
+    }
+
+    /// Returns the allocations of each tick, and the temp stack's final length.
+    #[cfg(feature = "gated-tests")]
+    fn standard_tick_allocations(
+        profile: &std::rc::Rc<NormalizedGraphProfile>,
+        temps_celsius: &[f64],
+    ) -> (Vec<u64>, usize) {
+        use crate::device::{Device, DeviceInfo, DeviceType, Status, TempStatus};
+        use crate::engine::Processor;
+        let device = std::rc::Rc::new(std::cell::RefCell::new(Device::new(
+            "test-device".to_string(),
+            DeviceType::Hwmon,
+            0,
+            None,
+            DeviceInfo::default(),
+            None,
+            1.0,
+        )));
+        let processor = FunctionStandardPreProcessor::new(std::rc::Rc::new(HashMap::from([(
+            "test-device".to_string(),
+            std::rc::Rc::clone(&device),
+        )])));
+        processor.init_state(&profile.profile_uid);
+        // A duty above every target lets the falling temps reach the stack with only_downward.
+        processor
+            .channel_settings_metadata
+            .borrow_mut()
+            .get_mut(&profile.profile_uid)
+            .unwrap()
+            .last_applied_duty = Some(MAX_DUTY);
+
+        let mut allocations_per_tick = Vec::with_capacity(temps_celsius.len());
+        for &temp in temps_celsius {
+            device.borrow_mut().set_status(Status {
+                temps: vec![TempStatus {
+                    name: "test-temp".to_string(),
+                    temp,
+                }],
+                ..Default::default()
+            });
+            let mut data = SpeedProfileData {
+                profile: std::rc::Rc::clone(profile),
+                temp: None,
+                duty: None,
+                processing_started: true,
+                safety_latch_triggered: false,
+            };
+            let (_, allocations) = crate::alloc_count::count_allocations(|| {
+                processor.process(&mut data);
+            });
+            allocations_per_tick.push(allocations);
+        }
+        let metadata = processor.channel_settings_metadata.borrow();
+        let stack_len = metadata[&profile.profile_uid].temp_hist_stack.len();
+        (allocations_per_tick, stack_len)
+    }
+
+    #[test]
+    #[cfg(feature = "gated-tests")]
+    fn a_standard_tick_allocates_only_on_the_first_run() {
+        // Falling temps fill the stack, the rise clears it with only_downward, then it refills.
+        let falling = (0..50).map(|tick| 90.0 - f64::from(tick));
+        let temps_celsius: Vec<f64> = falling.clone().chain([95.0]).chain(falling).collect();
+        for only_downward in [false, true] {
+            let profile = standard_profile(only_downward);
+            assert_eq!(profile.ideal_stack_size, 30);
+
+            let (allocations, stack_len) = standard_tick_allocations(&profile, &temps_celsius);
+
+            assert_eq!(stack_len, profile.ideal_stack_size);
+            assert_eq!(allocations[0], 1, "the stack is reserved up front");
+            assert!(allocations[1..].iter().all(|&count| count == 0));
+        }
     }
 
     // Random inputs differ per run, so these run in CI only, not in distro builds.

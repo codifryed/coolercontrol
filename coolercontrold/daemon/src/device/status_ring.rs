@@ -689,6 +689,21 @@ impl StatusRing {
         true
     }
 
+    pub fn rewrite_latest_channels(&mut self, rewrite: impl Fn(&str, &mut ChannelSample)) {
+        let Some(latest) = self.len.checked_sub(1) else {
+            return;
+        };
+        let slot = self.slot(latest);
+        for index in 0..self.layout.channels.len() {
+            let column = &self.layout.channels[index];
+            let Some(mut sample) = channel_in(&self.bytes, self.capacity, column, slot) else {
+                continue;
+            };
+            rewrite(&column.name, &mut sample);
+            self.set_channel(slot, index, sample);
+        }
+    }
+
     pub fn zeroed_names_at(&self, index: usize) -> ZeroedNames {
         let slot = self.slot(index);
         let mut temps = Vec::with_capacity(self.layout.temps.len());
