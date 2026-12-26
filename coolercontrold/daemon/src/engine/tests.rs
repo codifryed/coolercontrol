@@ -1684,7 +1684,6 @@ mod engine_tests {
                 .unwrap();
 
             let scope_result = moro_local::async_scope!(|scope| {
-                // First run applies initial temp (20C from create_temp)
                 set_temp_status(&device, &temp_channel_name, 40.);
                 engine.process_scheduled_speeds(scope);
 
@@ -2110,8 +2109,6 @@ mod engine_tests {
             })
             .await;
 
-            // 10 cycles: the seeded 20C applies 30%, then the ramp to the 45C
-            // target of 34% takes 4 more single-percent steps.
             process_cycles(&engine, &device, &temp_channel_name, 45., 10).await;
             let settled_count = set_speeds.borrow().len();
             assert_eq!(
@@ -2471,6 +2468,78 @@ mod engine_tests {
             .await;
             assert_eq!(t.tick(60.).await, vec![75]);
             assert!(no_writes(&t.ticks(60., 3).await));
+        });
+    }
+
+    /// `setup_window_test` leaves the history as startup and wake do: zeros before one reading.
+    #[test]
+    #[serial]
+    fn the_first_tick_with_a_response_delay_applies_the_current_temp() {
+        cc_fs::test_runtime(async {
+            for only_downward in [false, true] {
+                let t = setup_window_test(window_test_curve(), 1, |config| {
+                    create_standard_function(config, 5, 2.0, only_downward)
+                })
+                .await;
+                assert_eq!(t.tick(60.).await, vec![75], "{only_downward}");
+                assert!(no_writes(&t.ticks(60., 6).await), "{only_downward}");
+            }
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_drop_right_after_the_first_tick_waits_for_the_whole_response_delay() {
+        cc_fs::test_runtime(async {
+            let t = setup_window_test(window_test_curve(), 1, |config| {
+                create_standard_function(config, 5, 2.0, true)
+            })
+            .await;
+            assert_eq!(t.tick(60.).await, vec![75]);
+            let held = t.ticks(40., 4).await;
+            assert!(no_writes(&held), "{held:?}");
+            assert_eq!(t.tick(40.).await, vec![50]);
+        });
+    }
+
+    /// Replaying the readings from before the Profile was applied would lag the fan behind the
+    /// temp, then make it jump.
+    #[test]
+    #[serial]
+    fn a_profile_applied_mid_session_ignores_earlier_readings() {
+        const HELD: Option<Duty> = None;
+        let steady = [60., 60., 60., 60., 60., 60., 60.];
+        let rising = [60., 64., 68., 72., 76., 80., 84.];
+        let falling = [60., 56., 52., 48., 44., 40., 36.];
+        let at_once = [60, 64, 68, 72, 76, 80, 84].map(Some);
+        let held = [Some(60), HELD, HELD, HELD, HELD, HELD, HELD];
+        let rise_after_delay = [Some(60), HELD, HELD, HELD, HELD, Some(64), Some(68)];
+        let fall_after_delay = [Some(60), HELD, HELD, HELD, HELD, Some(56), Some(52)];
+        cc_fs::test_runtime(async {
+            for (only_downward, temps, expected) in [
+                (false, steady, held),
+                (false, rising, rise_after_delay),
+                (false, falling, fall_after_delay),
+                (true, steady, held),
+                (true, rising, at_once),
+                (true, falling, fall_after_delay),
+            ] {
+                // Each duty equals its temp.
+                let t = setup_window_test(vec![(0., 0), (100., 100)], 1, |config| {
+                    create_standard_function(config, 5, 2.0, only_downward)
+                })
+                .await;
+                for earlier in [40., 44., 48., 52., 56.] {
+                    set_temp_status(&t.device, &t.temp_name, earlier);
+                }
+
+                let mut written = Vec::with_capacity(temps.len());
+                for temp in temps {
+                    written.push(t.tick(temp).await.last().copied());
+                }
+
+                assert_eq!(written, expected, "{only_downward} {temps:?}");
+            }
         });
     }
 
@@ -4084,17 +4153,28 @@ mod engine_tests {
     }
 
     fn setup_paired_kicks() -> PairedKicks {
-        let h = setup_harness();
-        let device_uid = h.device.borrow().uid.clone();
-        let fan = create_controllable_fan(&h.device, "fan1");
+        let device = Rc::new(RefCell::new(Device::new(
+            "Test Device".to_string(),
+            DeviceType::Hwmon,
+            0,
+            None,
+            DeviceInfo::default(),
+            None,
+            1.0,
+        )));
+        let device_uid = device.borrow().uid.clone();
+        let all_devices = Rc::new(HashMap::from([(device_uid.clone(), Rc::clone(&device))]));
+        let config = Rc::new(Config::init_default_config().unwrap());
+        config.create_device_list(&all_devices);
+        let fan = create_controllable_fan(&device, "fan1");
         let temp_source = TempSource {
             device_uid: device_uid.clone(),
-            temp_name: create_temp(&h.device, "temp1"),
+            temp_name: create_temp(&device, "temp1"),
         };
         let points = vec![(0.0, 70), (100.0, 70)];
-        let profile_uid = create_graph_profile_with_temp_source(&h.config, points, temp_source);
-        h.calibration_store
-            .insert_unsaved((device_uid.clone(), fan), sample_smooth_calibration());
+        let profile_uid = create_graph_profile_with_temp_source(&config, points, temp_source);
+        let calibration_store = Rc::new(crate::calibration::CalibrationStore::empty());
+        calibration_store.insert_unsaved((device_uid.clone(), fan), sample_smooth_calibration());
         let stub = Rc::new(StubRepo {
             write_meeting: Some(Rc::new(tokio::sync::Barrier::new(2))),
             ..StubRepo::new(DeviceType::Hwmon)
@@ -4103,19 +4183,20 @@ mod engine_tests {
             hwmon: Some(Rc::clone(&stub) as Rc<dyn Repository>),
             ..Default::default()
         };
+        let fan_state_map = Rc::new(crate::calibration::FanStateMap::new());
         let engine = Engine::new(
-            Rc::new(HashMap::from([(device_uid.clone(), h.device)])),
+            all_devices,
             &Rc::new(repos.build()),
-            h.config,
-            h.calibration_store,
-            Rc::clone(&h.fan_state_map),
+            config,
+            calibration_store,
+            Rc::clone(&fan_state_map),
             Rc::new(crate::overrides::OverridesController::empty()),
         );
         PairedKicks {
             engine,
             device_uid,
             profile_uid,
-            fan_state_map: h.fan_state_map,
+            fan_state_map,
             stub,
         }
     }

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Rewrites each stored channel's `duty` into true-duty space, as the device stores it.
+//! Rewrites each stored channel's `duty` into true-duty space.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -124,8 +124,9 @@ mod tests {
     use super::*;
     use crate::calibration::curve::{Calibration, CurveKind, DutySample};
     use crate::calibration::state::{ChannelEntry, FanState};
-    use crate::device::{ChannelStatus, Status, RPM};
+    use crate::device::{ChannelStatus, DeviceInfo, DeviceType, Status, RPM};
     use chrono::Local;
+    use std::collections::HashMap;
 
     fn cal_with_samples(samples: &[(u8, RPM)]) -> Calibration {
         let pairs: Vec<DutySample> = samples
@@ -267,6 +268,54 @@ mod tests {
         let mut status = status_with_rpm_channel("fan1", 12.0, 0);
         augmenter.augment(&mut status, &device);
         assert_eq!(status.channels[0].duty, Some(0.0));
+    }
+
+    #[test]
+    fn install_maps_the_reading_seeded_at_startup_to_true_duty() {
+        let mut seeded = Device::new(
+            "Test Device".to_string(),
+            DeviceType::Hwmon,
+            1,
+            None,
+            DeviceInfo::default(),
+            None,
+            1.0,
+        );
+        seeded.initialize_status_history_with(
+            status_with_channels(vec![("calibrated", 30.0), ("uncalibrated", 30.0)]),
+            1.0,
+        );
+        let device_uid = seeded.uid.clone();
+        let store = Rc::new(CalibrationStore::empty());
+        store.insert_unsaved(
+            (device_uid.clone(), "calibrated".to_string()),
+            cal_with_samples(&[
+                (0, 0),
+                (10, 400),
+                (30, 600),
+                (50, 1000),
+                (75, 1500),
+                (100, 2000),
+            ]),
+        );
+        let state = Rc::new(FanStateMap::new());
+        let devices = HashMap::from([(device_uid.clone(), Rc::new(RefCell::new(seeded)))]);
+        let augmenter: Rc<dyn StatusAugmenter> =
+            Rc::new(CalibrationStatusAugmenter::new(store, state));
+
+        install_augmenter_on_all_devices(&devices, &augmenter);
+
+        let device = devices[&device_uid].borrow();
+        // Duties 30 and 31 give 600 and 620 rpm, so 610: 13% of the way from the 400 rpm floor
+        // to 2000.
+        assert_eq!(
+            device.latest_channel("calibrated").unwrap().duty,
+            Some(13.0)
+        );
+        assert_eq!(
+            device.latest_channel("uncalibrated").unwrap().duty,
+            Some(30.0)
+        );
     }
 
     #[test]

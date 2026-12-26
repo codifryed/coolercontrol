@@ -49,8 +49,8 @@ pub type RPM = u32;
 pub type Mhz = u32;
 pub type Watts = f64;
 
-/// Run on each channel before a device stores it, so the calibration true-duty rewrite reaches
-/// every reader.
+/// Maps a channel's device duty to true duty, on each write and once at install for the reading
+/// seeded before it, so the rewrite reaches every reader.
 pub trait StatusAugmenter {
     fn augment_channel(
         &self,
@@ -344,7 +344,16 @@ impl Device {
         }
     }
 
+    /// Repositories seed the history before the calibrations are loaded, so its one real reading
+    /// still holds device duties.
     pub fn set_status_augmenter(&mut self, augmenter: Rc<dyn StatusAugmenter>) {
+        assert!(
+            self.status_augmenter.is_none(),
+            "a second install maps true duties again"
+        );
+        self.history.rewrite_latest_channels(|name, sample| {
+            augmenter.augment_channel(&self.uid, name, sample);
+        });
         self.status_augmenter = Some(augmenter);
     }
 
@@ -419,11 +428,6 @@ impl Device {
         } else {
             None
         }
-    }
-
-    pub fn temp_tail(&self, name: &str, count: usize) -> impl Iterator<Item = Temp> {
-        let len = self.history_len();
-        (len.saturating_sub(count)..len).filter_map(move |index| self.temp_at(index, name))
     }
 
     pub fn backfill_channel_duty(
@@ -536,6 +540,8 @@ impl Device {
         };
         let latest = self.status_at(index);
         self.initialize_status_history_with(latest, poll_rate);
+        // The status copied here was recorded before the calibrations were loaded.
+        self.stats = DeviceStats::default();
     }
 
     /// Used on wake from sleep, when cached values are stale but no real reading is available
@@ -1491,6 +1497,20 @@ mod tests {
     }
 
     #[test]
+    fn initializing_from_the_latest_status_leaves_no_stats() {
+        let mut device = make_test_device();
+        device.set_status(status_with(
+            vec![("liquid", 30.0)],
+            vec![channel("fan1", Some(32.0), Some(760))],
+        ));
+
+        device.initialize_status_history_from_latest(POLL_RATE);
+
+        assert!(device.stats().temps.is_empty());
+        assert!(device.stats().channels.is_empty());
+    }
+
+    #[test]
     fn zero_status_history_does_not_record_stats() {
         let mut device = make_test_device();
         device.initialize_status_history_with(
@@ -1877,6 +1897,47 @@ mod tests {
         let latest = device.latest_status().unwrap();
         let fan1 = latest.channels.iter().find(|c| c.name == "fan1").unwrap();
         assert_eq!(fan1.duty, Some(77.0));
+    }
+
+    #[test]
+    fn installing_an_augmenter_rewrites_only_the_seeded_reading() {
+        let mut device = make_test_device();
+        device.initialize_status_history_with(
+            status_with(
+                vec![("liquid", 30.0)],
+                vec![channel("fan1", Some(32.0), Some(760))],
+            ),
+            POLL_RATE,
+        );
+        let history_before = device.history_statuses();
+
+        device.set_status_augmenter(Rc::new(FixedDutyAugmenter {
+            target_duty: 21.0,
+            invocations: RefCell::new(0),
+        }));
+
+        let history = device.history_statuses();
+        let (seeded, padding) = history.split_last().unwrap();
+        let (seeded_before, padding_before) = history_before.split_last().unwrap();
+        // Not `assert_eq!`: a failure would print an hour of entries.
+        assert!(padding == padding_before);
+        let mut expected = seeded_before.clone();
+        expected.channels[0].duty = Some(21.0);
+        assert_eq!(*seeded, expected);
+        assert!(device.stats().channels.is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "a second install maps true duties again")]
+    fn installing_a_second_augmenter_panics() {
+        let mut device = make_test_device();
+        let augmenter = Rc::new(FixedDutyAugmenter {
+            target_duty: 21.0,
+            invocations: RefCell::new(0),
+        });
+        device.set_status_augmenter(augmenter.clone());
+
+        device.set_status_augmenter(augmenter);
     }
 
     /// Regression: the CPU joule-counter reports 0.0 watts at init, as there is no prior delta,

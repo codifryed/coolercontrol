@@ -119,11 +119,6 @@ impl Engine {
             all_devices.clone(),
             repos_by_type.clone(),
         ));
-        // Install the true-duty augmenter on every known device. The
-        // augmenter fires inside each `set_status`'s `Arc::make_mut`,
-        // so a calibrated channel's mapping piggybacks on the existing
-        // mutation instead of a second hot-path pass that would
-        // deep-clone the history whenever an API reader holds a clone.
         let augmenter: Rc<dyn crate::device::StatusAugmenter> =
             Rc::new(calibration::CalibrationStatusAugmenter::new(
                 Rc::clone(&calibration_store),
