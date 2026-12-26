@@ -131,9 +131,10 @@ clean: clean-app
 clean-app:
 	@-$(RM) -rf resources/app/*
 
+install: release += --release
 install:
 	@mkdir -p $(DESTDIR)$(prefix)/bin
-	@install -m755 ./target/release/$(executable) $(DESTDIR)$(prefix)/bin/
+	@install -m755 ./target/$(if $(strip $(release)),release,debug)/$(executable) $(DESTDIR)$(prefix)/bin/
 
 uninstall:
 	@-$(RM) -f $(DESTDIR)$(prefix)/bin/$(executable)
