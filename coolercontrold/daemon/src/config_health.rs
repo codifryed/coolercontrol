@@ -163,6 +163,8 @@ pub struct StoreFile {
     /// Held from the check to the record, so a second save cannot see the first's
     /// write before it is recorded and take it for a change on disk.
     write_lock: tokio::sync::Mutex<()>,
+    /// Warned once until a save lands: the UI saves often, and each refusal has the same cause.
+    change_reported: Cell<bool>,
     /// None in tests and in stores that never write.
     backups: Option<Rc<AutoBackups>>,
 }
@@ -174,6 +176,7 @@ impl StoreFile {
             refusal: health.ensure_usable(path).err(),
             known: Cell::new(Known::Unread),
             write_lock: tokio::sync::Mutex::new(()),
+            change_reported: Cell::new(false),
             backups: None,
         }
     }
@@ -189,6 +192,22 @@ impl StoreFile {
     }
 
     pub async fn write(&self, contents: String) -> Result<()> {
+        self.write_quietly(contents)
+            .await
+            .inspect_err(|err| self.report_change(err))
+    }
+
+    fn report_change(&self, err: &anyhow::Error) {
+        if is_changed_on_disk(err).not() {
+            return;
+        }
+        if self.change_reported.replace(true).not() {
+            warn!("{err}");
+        }
+    }
+
+    /// Does not warn of a change on disk: the restart that loads it is already under way.
+    pub async fn write_quietly(&self, contents: String) -> Result<()> {
         self.ensure_usable()?;
         assert!(
             contents.trim().is_empty().not(),
@@ -204,6 +223,7 @@ impl StoreFile {
             .await
             .with_context(|| format!("Writing {}", self.path.display()))?;
         self.known.set(Known::Read(written));
+        self.change_reported.set(false);
         assert_ne!(self.known.get(), Known::Unread);
         Ok(())
     }
@@ -471,6 +491,28 @@ mod tests {
             std::fs::write(&path, "second").unwrap();
             file.write("fourth".to_string()).await.unwrap();
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "fourth");
+        });
+    }
+
+    #[test]
+    fn store_file_reports_a_change_once_until_a_save_lands() {
+        cc_fs::test_runtime(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config-ui.json");
+            std::fs::write(&path, "hand edit").unwrap();
+            let file = StoreFile::new(&path, &ConfigHealth::default());
+            file.record_read("read");
+
+            assert!(file.write_quietly("new".to_string()).await.is_err());
+            assert!(file.change_reported.get().not());
+            assert!(file.write("new".to_string()).await.is_err());
+            assert!(file.change_reported.get());
+            assert!(file.write("newer".to_string()).await.is_err());
+            assert!(file.change_reported.get());
+
+            std::fs::write(&path, "read").unwrap();
+            file.write("new".to_string()).await.unwrap();
+            assert!(file.change_reported.get().not());
         });
     }
 

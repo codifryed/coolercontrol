@@ -353,6 +353,7 @@ async fn run_daemon(parts: DaemonParts) -> Result<()> {
         watchdog,
         run_token,
     } = parts;
+    config.record_ui_file().await;
     let all_devices = create_devices_map(&repos).await;
     config.create_device_list(&all_devices);
     overrides_controller.capture_detected_names(&all_devices, &config);
@@ -1165,7 +1166,7 @@ async fn shutdown(repos: Repos, config: Rc<Config>) -> Result<()> {
     if config.health().safe_mode() {
         info!("Safe mode: no settings are saved at shutdown.");
     } else {
-        match config.save_config_file().await {
+        match config.save_config_file_at_shutdown().await {
             Ok(()) => {}
             // A hand edit or restore while running, which the next start loads.
             Err(err) if config_health::is_changed_on_disk(&err) => info!(

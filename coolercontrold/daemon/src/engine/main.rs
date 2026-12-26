@@ -1000,7 +1000,7 @@ impl Engine {
                 .await;
         }
         if dropped_stale {
-            if let Err(err) = self.config.save_config_file().await {
+            if let Err(err) = self.config.save_config_file_at_shutdown().await {
                 log_save_failure(
                     "Stale LCD shutdown settings not dropped",
                     "Failed to save config after dropping stale LCD shutdown settings",
@@ -1053,7 +1053,7 @@ impl Engine {
                                 kind: SettingKind::Lcd { lcd: lcd_settings },
                             };
                             self.config.set_device_setting(device_uid, &config_setting);
-                            self.config.save_config_file().await
+                            self.config.save_config_file_at_shutdown().await
                         }
                         .await
                         .inspect_err(|err| {
@@ -2314,8 +2314,8 @@ impl Engine {
     }
 }
 
-/// Logs a failed config save: at DEBUG when refused because the file changed on
-/// disk, which the user did on purpose, else at WARN.
+/// Logs a failed save at shutdown: at DEBUG when refused because the file changed on
+/// disk, which the next start loads, else at WARN.
 fn log_save_failure(not_saved: &str, failed: &str, err: &anyhow::Error) {
     if is_changed_on_disk(err) {
         debug!("{not_saved}: {err}");
