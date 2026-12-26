@@ -25,6 +25,8 @@ use crate::grpc_api::models::v1::status::FanSpeed;
 use crate::VERSION;
 use tonic::{Request, Response, Status};
 
+pub const SERVICE_ID_PREFIX: &str = "coolercontrold-";
+
 pub struct CCDeviceService {
     service_id: String,
     version: String,
@@ -42,7 +44,7 @@ impl CCDeviceService {
     ) -> Self {
         let hostname = sysinfo::System::host_name().unwrap_or_default();
         Self {
-            service_id: format!("coolercontrold-{hostname}"),
+            service_id: format!("{SERVICE_ID_PREFIX}{hostname}"),
             version: VERSION.to_string(),
             hostname,
             device_handle,
@@ -82,7 +84,7 @@ impl CCDeviceService {
         };
         models::v1::Device {
             id: device_dto.uid.clone(),
-            // Sub-CC-Daemons expose their devices with the hostname prefix
+            // The daemon that lists these finds the hostname by this form and by `locations`.
             name: format!("{}-{}", self.hostname, device_dto.name),
             uid_info: Some(device_dto.uid),
             info: Some(device_info),
