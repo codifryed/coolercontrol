@@ -14,8 +14,8 @@ CARGO := $(shell command -v cargo)
 	ci-install ci-test ci-test-ui ci-test-daemon ci-test-qt \
 	ci-check ci-fmt ci-local pr-check validate-metadata \
 	copyright-check copyright-fix \
-	clean clean-ui install install-data install-source uninstall dev-run dev-install openapi man \
-	openapi-check api-fuzz fuzz fuzz-all dev-setup dev-purge dev-shell dev-gui
+	clean clean-ui install install-data install-source uninstall dev-run dev-install \
+	dev-install-debug openapi man openapi-check api-fuzz fuzz fuzz-all dev-setup dev-purge dev-shell dev-gui
 
 # Run `make help` for the common developer targets.
 help:
@@ -47,6 +47,7 @@ help:
 	@printf '    make install          Install daemon + Qt binaries (DESTDIR aware)\n'
 	@printf '    make install-source   Build + install everything from source (sudo)\n'
 	@printf '    make dev-install      Install release binaries + restart the service\n'
+	@printf '    make dev-install-debug  Install a debug daemon + restart the service\n'
 	@printf '    make clean            Remove all build artifacts\n\n'
 	@printf '  \033[1mDev container\033[0m (see CONTRIBUTING.md)\n'
 	@printf '    make dev-setup        Symlink ccont into ~/.local/bin and build\n'
@@ -326,6 +327,13 @@ pr-check: validate-metadata
 dev-install:
 	@$(sudo_keepalive) \
 	$(MAKE) build && sudo $(MAKE) install && sudo systemctl restart coolercontrold
+
+# For long runs on real hardware with debug_assert! and overflow checks on. A failed one shows as
+# "panicked" in the journal. `make dev-install` puts the release build back.
+dev-install-debug:
+	@$(sudo_keepalive) \
+	$(MAKE) build-ui && $(MAKE) -C $(daemon_dir) build release= && \
+	sudo $(MAKE) -C $(daemon_dir) install release= && sudo systemctl restart coolercontrold
 
 validate-metadata:
 	@appstream-util --version || true
