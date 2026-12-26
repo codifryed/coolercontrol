@@ -24,13 +24,18 @@
 //! (for example the kernel hwmon driver and liquidctl) gets two distinct UIDs, matching how the
 //! daemon models them as separate devices.
 //!
+//! A plugin chooses its own identifiers, so they are only unique within that plugin. The plugin's ID
+//! is part of the identifier for its devices, rather than being added on a collision: a UID must not
+//! depend on which other plugins are connected. The hash of a plugin device also carries
+//! `PLUGIN_UID_SEPARATOR` after the `DeviceType`.
+//!
 //! Uniqueness is best-effort. We cannot always obtain a true per-device identifier, so two
 //! indistinguishable devices (identical model, no serial, no distinct path) can derive the same
 //! UID. `assign_unique` enforces uniqueness within a detection batch so that such a collision never
 //! silently drops a device from a uid-keyed map.
 //!
-//! When a repository does move a device onto a better identifier, `migrate_uid_in_file` re-keys
-//! the JSON stores that name the old UID.
+//! When a repository does move a device onto a better identifier, `uid_migration` moves its saved
+//! settings along.
 
 use std::collections::HashSet;
 use std::ops::Not;
@@ -43,6 +48,13 @@ use sha2::{Digest, Sha256};
 use crate::cc_fs;
 use crate::device::{Device, DeviceType, UID};
 
+/// Never part of UTF-8 text, so no name or identifier a plugin sends can give it a legacy UID that
+/// equals the current UID of a device, and with it that device's settings.
+const PLUGIN_UID_SEPARATOR: u8 = 0xFF;
+
+/// Startup migrates hwmon and plugin devices at the same time, and each rewrites whole files.
+static STORE_REWRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Repoints every reference to `legacy` in a JSON store that has not been loaded yet, so no
 /// reload is needed. A textual replacement is sound: a UID is 64 hex chars and cannot be a
 /// substring of anything else in these files. A file that already names `current` is left
@@ -51,6 +63,7 @@ pub async fn migrate_uid_in_file(path: &Path, legacy: &UID, current: &UID) -> Re
     debug_assert_eq!(legacy.len(), 64);
     debug_assert_eq!(current.len(), 64);
     debug_assert_ne!(legacy, current);
+    let _rewrite = STORE_REWRITE.lock().await;
     let Ok(contents) = cc_fs::read_txt(path).await else {
         return Ok(false);
     };
@@ -76,9 +89,25 @@ impl Device {
         device_id: Option<&String>,
     ) -> UID {
         let mut hasher = Sha256::new();
-        hasher.update(d_type.clone().to_string());
+        hasher.update(d_type.to_string());
+        if d_type == DeviceType::ServicePlugin {
+            hasher.update([PLUGIN_UID_SEPARATOR]);
+        }
         if let Some(d_id) = device_id {
             hasher.update(d_id);
+        } else {
+            hasher.update(name);
+            hasher.update([type_index]);
+        }
+        crate::hashutil::to_lower_hex(&hasher.finalize())
+    }
+
+    /// The UID a plugin device had before the plugin's ID became part of it.
+    pub fn legacy_plugin_uid(name: &str, type_index: u8, uid_info: Option<&str>) -> UID {
+        let mut hasher = Sha256::new();
+        hasher.update(DeviceType::ServicePlugin.to_string());
+        if let Some(uid_info) = uid_info {
+            hasher.update(uid_info);
         } else {
             hasher.update(name);
             hasher.update([type_index]);

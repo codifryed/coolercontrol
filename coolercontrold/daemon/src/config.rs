@@ -359,6 +359,14 @@ impl Config {
             .map(str::to_owned)
     }
 
+    /// Whether anything besides the `devices` list, which keeps every device, names this UID.
+    pub fn has_references_to(&self, device_uid: &str) -> bool {
+        debug_assert_eq!(device_uid.len(), 64);
+        let listed = usize::from(self.device_name(device_uid).is_some());
+        let named = self.document.borrow().to_string();
+        named.matches(device_uid).count() > listed
+    }
+
     pub fn device_names(&self) -> Vec<(UID, String)> {
         let document = self.document.borrow();
         let Some(devices) = document.get("devices").and_then(Item::as_table) else {
@@ -3751,6 +3759,25 @@ mod tests {
         assert!(doc.contains(&format!("[settings.{CURRENT_UID}]")));
         assert!(doc.contains("SSD OS"), "the settings payload must survive");
         assert_eq!(doc.matches(CURRENT_UID).count(), 3);
+    }
+
+    #[test]
+    fn a_device_that_is_only_listed_has_no_references() {
+        let listed = format!("[devices]\n{LEGACY_UID} = \"Pump\"\n\n");
+        assert!(config_from(&listed).has_references_to(LEGACY_UID).not());
+
+        for reference in [
+            format!("[device-settings.{LEGACY_UID}]\nfan1 = {{ speed_fixed = 42 }}\n"),
+            format!("[settings.{LEGACY_UID}]\ndisable = true\n"),
+            format!(
+                "[[profiles]]\nuid = \"p1\"\n\
+                 temp_source = {{ temp_name = \"temp1\", device_uid = \"{LEGACY_UID}\" }}\n"
+            ),
+        ] {
+            let config = config_from(&format!("{listed}{reference}"));
+            assert!(config.has_references_to(LEGACY_UID), "{reference}");
+            assert!(config.has_references_to(OTHER_UID).not());
+        }
     }
 
     // A non-temperature sensor's source sits under `channel_source`, which the temp_source

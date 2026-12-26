@@ -5,6 +5,7 @@ pub mod health;
 mod status_refill;
 mod status_ring;
 pub mod uid;
+pub mod uid_migration;
 
 use std::cell::Cell;
 use std::fmt::Debug;

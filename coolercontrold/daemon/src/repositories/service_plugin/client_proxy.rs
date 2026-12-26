@@ -15,11 +15,12 @@
 //! (a device, especially a plugin doing direct EC I/O, cannot take concurrent commands), and
 //! holding the lock where the call runs makes it immune to main-side cancellation.
 
-use super::client::DeviceServiceClient;
+use super::client::{DeviceServiceClient, ListedDevice};
+use super::service_management::ServiceId;
 use super::service_manifest::ServiceManifest;
 use super::service_plugin_repo::ServiceDeviceID;
 use super::trust;
-use crate::device::{ChannelStatus, Device, DeviceUID, Duty, Temp, TempStatus};
+use crate::device::{ChannelStatus, DeviceUID, Duty, Temp, TempStatus};
 use crate::grpc_api::device_service::v1::{HealthResponse, ListDevicesResponse};
 use crate::setting::{LcdSettings, LightingSettings, TempSource};
 use anyhow::{anyhow, Result};
@@ -132,12 +133,13 @@ impl DeviceServiceClientHandle {
         rx.await?
     }
 
-    pub async fn list_devices(&self) -> Result<Vec<(ServiceDeviceID, Device)>> {
+    pub async fn list_devices(&self, service_id: &ServiceId) -> Result<Vec<ListedDevice>> {
         let (tx, rx) = oneshot::channel();
         self.send(DeviceServiceRequest::ListDevices { respond_to: tx })
             .await?;
         let response = rx.await??;
         Ok(DeviceServiceClient::map_devices(
+            service_id,
             &self.client_address,
             self.poll_rate,
             response,
@@ -516,7 +518,7 @@ pub mod tests {
             let uid: DeviceUID = "dev-1".to_owned();
             let calls = async {
                 assert!(handle.health().await.is_ok());
-                assert!(handle.list_devices().await.is_ok());
+                assert!(handle.list_devices(&"plugin".to_string()).await.is_ok());
                 handle
                     .with_device_ids(vec![(uid.clone(), "svc-1".to_owned())])
                     .await;
@@ -616,7 +618,7 @@ pub mod tests {
             let uid: DeviceUID = "dev-x".to_owned();
             let err = handle.health().await.unwrap_err();
             assert!(err.to_string().contains("dispatcher"));
-            assert!(handle.list_devices().await.is_err());
+            assert!(handle.list_devices(&"plugin".to_string()).await.is_err());
             assert!(handle.initialize_device(&uid).await.is_err());
             assert!(handle.status(&uid).await.is_err());
             assert!(handle.reset_channel(&uid, "fan1").await.is_err());
@@ -640,7 +642,7 @@ pub mod tests {
     fn list_devices_maps_empty_response_to_no_devices() {
         crate::rt::test_runtime(async {
             let (handle, mut request_rx) = DeviceServiceClientHandle::for_test();
-            let call = async { handle.list_devices().await.unwrap() };
+            let call = async { handle.list_devices(&"plugin".to_string()).await.unwrap() };
             let serve = async {
                 match request_rx.recv().await.expect("list_devices request") {
                     DeviceServiceRequest::ListDevices { respond_to } => {

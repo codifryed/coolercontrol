@@ -3,6 +3,7 @@
 
 use crate::config::Config;
 use crate::device::health::FailsafeRef;
+use crate::device::uid_migration::UidMigration;
 use crate::device::{
     ChannelExtensionNames, ChannelKind, ChannelStatus, DeviceInfo, DeviceType, DeviceUID, Status,
     StatusWriter, TempStatus, UID,
@@ -13,7 +14,7 @@ use crate::overrides::OverridesController;
 use crate::repositories::device_summary;
 use crate::repositories::failsafe::{self, FailsafeStatusData};
 use crate::repositories::repository::{DeviceList, DeviceLock, Repository};
-use crate::repositories::service_plugin::client;
+use crate::repositories::service_plugin::client::{self, ListedDevice};
 use crate::repositories::service_plugin::client_proxy::DeviceServiceClientHandle;
 use crate::repositories::service_plugin::plugin_controller::{
     remove_runtime_services, remove_service, secure_plugin_files,
@@ -141,6 +142,15 @@ struct DeviceServiceConnection {
     id: ServiceId,
     version: String,
     client: DeviceServiceClientHandle,
+    legacy_uids: Vec<LegacyUid>,
+}
+
+/// Saved settings may still name it.
+#[derive(Debug)]
+struct LegacyUid {
+    legacy: UID,
+    current: DeviceUID,
+    device_name: String,
 }
 
 pub struct ServicePluginRepo {
@@ -690,7 +700,7 @@ impl ServicePluginRepo {
         devices: &RefCell<HashMap<DeviceUID, (DeviceLock, Rc<DeviceServiceConnection>)>>,
     ) -> Option<Rc<DeviceServiceConnection>> {
         assert!(service_id.is_empty().not());
-        let devices_response = match client.list_devices().await {
+        let devices_response = match client.list_devices(service_id).await {
             Ok(devices_response) => devices_response,
             Err(err) => {
                 error!("Error listing devices for {service_id}: {err}");
@@ -699,15 +709,24 @@ impl ServicePluginRepo {
         };
         let device_ids = devices_response
             .iter()
-            .map(|(service_device_id, device)| (device.uid.clone(), service_device_id.clone()))
+            .map(|listed| (listed.device.uid.clone(), listed.id.clone()))
             .collect();
         client.with_device_ids(device_ids).await;
+        let legacy_uids = devices_response
+            .iter()
+            .map(|listed| LegacyUid {
+                legacy: listed.legacy_uid.clone(),
+                current: listed.device.uid.clone(),
+                device_name: listed.device.name.clone(),
+            })
+            .collect();
         let device_service_conn = Rc::new(DeviceServiceConnection {
             id: service_id.clone(),
             version,
             client,
+            legacy_uids,
         });
-        for (_, device) in devices_response {
+        for ListedDevice { device, .. } in devices_response {
             devices.borrow_mut().insert(
                 device.uid.clone(),
                 (
@@ -835,6 +854,56 @@ impl ServicePluginRepo {
                 );
             }
         });
+    }
+
+    async fn migrate_saved_settings(&self) {
+        let connections = self
+            .services
+            .values()
+            .filter_map(|(connection, _)| connection.clone())
+            .collect();
+        let migration = UidMigration::new(Rc::clone(&self.config), Rc::clone(&self.overrides));
+        Self::migrate_legacy_uids(connections, &self.config, &self.overrides, &migration).await;
+    }
+
+    /// Plugins could share a legacy UID, and the settings saved under it belong to the device
+    /// whose name was saved with it. In plugin ID order, so that two devices which also share
+    /// that name do not depend on which plugin connects first.
+    async fn migrate_legacy_uids(
+        mut connections: Vec<Rc<DeviceServiceConnection>>,
+        config: &Config,
+        overrides: &OverridesController,
+        migration: &UidMigration,
+    ) {
+        connections.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        for legacy_uid in connections.iter().flat_map(|conn| &conn.legacy_uids) {
+            let LegacyUid {
+                legacy,
+                current,
+                device_name,
+            } = legacy_uid;
+            let Some(saved_name) = config.device_name(legacy) else {
+                continue;
+            };
+            if saved_name != *device_name {
+                if config.has_references_to(legacy) {
+                    info!(
+                        "{} starts without the settings saved for {}, which had the same UID",
+                        overrides.log_device_name(current, device_name),
+                        overrides.log_device_name(legacy, &saved_name)
+                    );
+                }
+                continue;
+            }
+            let moved = migration.migrate(legacy, current).await;
+            if moved > 0 {
+                info!(
+                    "Moved {moved} saved setting(s) for {} onto a UID that no other plugin can \
+                     share",
+                    overrides.log_device_name(current, device_name)
+                );
+            }
+        }
     }
 
     // `devices` is local to initialization: the service scope that inserts into it has finished,
@@ -1219,6 +1288,7 @@ impl Repository for ServicePluginRepo {
             &self.api_up_token,
         )
         .await;
+        self.migrate_saved_settings().await;
 
         let devices_to_remove = Rc::new(RefCell::new(Vec::new()));
         self.init_devices_concurrently(
@@ -1755,6 +1825,7 @@ mod tests {
                 id: manifest.id.clone(),
                 version: "1.0.0".to_string(),
                 client,
+                legacy_uids: Vec::new(),
             });
             let mut info = DeviceInfo::default();
             info.channels.insert(FAN.to_string(), speed_channel());
@@ -2086,6 +2157,7 @@ mod tests {
                 id: "plugin".to_string(),
                 version: "1.0.0".to_string(),
                 client,
+                legacy_uids: Vec::new(),
             });
             let device = Device::new(
                 "plugin device".to_string(),
@@ -2155,13 +2227,25 @@ mod tests {
     }
 
     mod register {
-        use super::super::ServicePluginRepo;
+        use super::super::{DeviceServiceConnection, ServicePluginRepo};
+        use crate::cc_fs;
+        use crate::config::Config;
+        use crate::device::uid_migration::UidMigration;
+        use crate::device::{Device, DeviceInfo, DeviceType, DeviceUID};
+        use crate::grpc_api::device_service::v1::ListDevicesResponse;
+        use crate::grpc_api::models::v1::Device as ProtoDevice;
+        use crate::overrides::OverridesController;
+        use crate::repositories::repository::DeviceLock;
         use crate::repositories::service_plugin::client_proxy::{
             DeviceServiceClientHandle, DeviceServiceRequest,
         };
+        use crate::setting::{Setting, SettingKind};
         use anyhow::anyhow;
+        use serial_test::serial;
         use std::cell::RefCell;
         use std::collections::HashMap;
+        use std::path::PathBuf;
+        use std::rc::Rc;
 
         #[test]
         fn a_failed_device_listing_does_not_register_the_service() {
@@ -2190,6 +2274,401 @@ mod tests {
 
                 assert!(registered.is_none());
                 assert!(devices.borrow().is_empty());
+            });
+        }
+
+        struct Registered {
+            connections: Vec<Rc<DeviceServiceConnection>>,
+            devices: HashMap<DeviceUID, (DeviceLock, Rc<DeviceServiceConnection>)>,
+        }
+
+        impl Registered {
+            fn names(&self) -> Vec<String> {
+                let mut names: Vec<String> = self
+                    .devices
+                    .values()
+                    .map(|(device, _)| device.borrow().name.clone())
+                    .collect();
+                names.sort_unstable();
+                names
+            }
+
+            fn uid_of(&self, name: &str) -> DeviceUID {
+                let (uid, _) = self
+                    .devices
+                    .iter()
+                    .find(|(_, (device, _))| device.borrow().name == name)
+                    .expect("the device is registered");
+                uid.clone()
+            }
+        }
+
+        /// Registers one plugin per entry, in order.
+        async fn register(plugins: Vec<(&str, Vec<ProtoDevice>)>) -> Registered {
+            let devices = RefCell::new(HashMap::new());
+            let mut connections = Vec::new();
+            for (service_id, listed) in plugins {
+                let (client, mut requests) = DeviceServiceClientHandle::for_test();
+                let plugin = async {
+                    let Some(DeviceServiceRequest::ListDevices { respond_to }) =
+                        requests.recv().await
+                    else {
+                        panic!("expected a list devices request");
+                    };
+                    assert!(respond_to
+                        .send(Ok(ListDevicesResponse { devices: listed }))
+                        .is_ok());
+                    let Some(DeviceServiceRequest::WithDeviceIds { respond_to, .. }) =
+                        requests.recv().await
+                    else {
+                        panic!("expected the device IDs");
+                    };
+                    assert!(respond_to.send(()).is_ok());
+                };
+                let service_id = service_id.to_owned();
+                let (registered, ()) = tokio::join!(
+                    ServicePluginRepo::register_device_service(
+                        &service_id,
+                        client,
+                        "1.0.0".to_owned(),
+                        &devices,
+                    ),
+                    plugin
+                );
+                connections.push(registered.expect("the plugin is usable"));
+            }
+            Registered {
+                connections,
+                devices: devices.into_inner(),
+            }
+        }
+
+        fn listed(id: &str, name: &str, uid_info: Option<&str>) -> ProtoDevice {
+            ProtoDevice {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                uid_info: uid_info.map(str::to_owned),
+                info: None,
+            }
+        }
+
+        #[test]
+        fn two_plugins_with_the_same_uid_info_keep_both_devices() {
+            crate::rt::test_runtime(async {
+                let registered = register(vec![
+                    ("ha", vec![listed("a", "ha-Custom Sensors", Some("shared"))]),
+                    (
+                        "nas",
+                        vec![listed("a", "nas-Custom Sensors", Some("shared"))],
+                    ),
+                ])
+                .await;
+                assert_eq!(
+                    registered.names(),
+                    ["ha-Custom Sensors", "nas-Custom Sensors"]
+                );
+            });
+        }
+
+        #[test]
+        fn two_plugins_without_uid_info_keep_both_devices() {
+            crate::rt::test_runtime(async {
+                let registered = register(vec![
+                    ("one", vec![listed("hub", "Fan Hub", None)]),
+                    ("two", vec![listed("hub", "Fan Hub", None)]),
+                ])
+                .await;
+                assert_eq!(registered.names(), ["Fan Hub", "Fan Hub"]);
+            });
+        }
+
+        #[test]
+        fn one_plugin_with_repeated_or_blank_uid_info_keeps_every_device() {
+            crate::rt::test_runtime(async {
+                let registered = register(vec![(
+                    "plugin",
+                    vec![
+                        listed("1", "first", Some("shared")),
+                        listed("2", "second", Some("shared")),
+                        listed("3", "third", Some("")),
+                        listed("4", "fourth", Some("")),
+                    ],
+                )])
+                .await;
+                assert_eq!(registered.names(), ["first", "fourth", "second", "third"]);
+            });
+        }
+
+        #[test]
+        fn a_repeated_uid_info_gives_the_same_uids_in_any_list_order() {
+            crate::rt::test_runtime(async {
+                let first = || listed("1", "first", Some("shared"));
+                let second = || listed("2", "second", Some("shared"));
+                let before = register(vec![("plugin", vec![first(), second()])]).await;
+                let after = register(vec![("plugin", vec![second(), first()])]).await;
+                assert_eq!(before.uid_of("first"), after.uid_of("first"));
+                assert_eq!(before.uid_of("second"), after.uid_of("second"));
+            });
+        }
+
+        const HA: &str = "ha-Custom Sensors";
+        const NAS: &str = "nas-Custom Sensors";
+
+        fn ha() -> (&'static str, Vec<ProtoDevice>) {
+            ("ha", vec![listed("a", HA, Some("shared"))])
+        }
+
+        fn nas() -> (&'static str, Vec<ProtoDevice>) {
+            ("nas", vec![listed("a", NAS, Some("shared"))])
+        }
+
+        #[test]
+        fn a_uid_does_not_depend_on_the_other_plugins() {
+            crate::rt::test_runtime(async {
+                let alone = register(vec![ha()]).await.uid_of(HA);
+                assert_eq!(register(vec![ha(), nas()]).await.uid_of(HA), alone);
+                assert_eq!(register(vec![nas(), ha()]).await.uid_of(HA), alone);
+            });
+        }
+
+        #[test]
+        fn without_uid_info_a_uid_survives_a_rename_and_a_new_position() {
+            crate::rt::test_runtime(async {
+                let before = register(vec![(
+                    "plugin",
+                    vec![
+                        listed("hub", "Hub", None),
+                        listed("pump", "Pump", Some(" ")),
+                    ],
+                )])
+                .await;
+                let after = register(vec![(
+                    "plugin",
+                    vec![listed("pump", "Pump", None), listed("hub", "Renamed", None)],
+                )])
+                .await;
+                assert_eq!(before.uid_of("Hub"), after.uid_of("Renamed"));
+                assert_eq!(before.uid_of("Pump"), after.uid_of("Pump"));
+            });
+        }
+
+        // A changed formula would orphan every saved plugin setting. Expected value computed
+        // apart, as sha256 of "ServicePlugin" + 0xFF + "ha/shared".
+        #[test]
+        fn the_uid_formula_is_fixed() {
+            crate::rt::test_runtime(async {
+                assert_eq!(
+                    register(vec![ha()]).await.uid_of(HA),
+                    "7f074d18aae96da9f664345420f2c5eef9820ea789df131e4fbc6d603cb68bce"
+                );
+            });
+        }
+
+        // Saved settings are only found through the exact old UID. Expected values computed apart,
+        // as sha256 of "ServicePlugin" + name + list position. Not in ID order, since the current
+        // UIDs are assigned in that order.
+        #[test]
+        fn without_uid_info_the_old_uid_follows_the_list_position() {
+            crate::rt::test_runtime(async {
+                let registered = register(vec![(
+                    "plugin",
+                    vec![listed("pump", "Pump", None), listed("hub", "Hub", None)],
+                )])
+                .await;
+                let old_uids: Vec<(&str, &str)> = registered.connections[0]
+                    .legacy_uids
+                    .iter()
+                    .map(|uid| (uid.device_name.as_str(), uid.legacy.as_str()))
+                    .collect();
+                assert_eq!(
+                    old_uids,
+                    [
+                        (
+                            "Pump",
+                            "3ee386928f7ed67febd0ea5ad35668176ea238c8b691940559aa28e8567da5fd"
+                        ),
+                        (
+                            "Hub",
+                            "33718a11fe1a540c51fddd9c7a61d103979e99c96b33f387bb689041df00b791"
+                        ),
+                    ]
+                );
+            });
+        }
+
+        /// A config as an earlier daemon left it, with a setting under the shared UID that was
+        /// last used by the device called `name`.
+        fn config_from_before(name: &str) -> (Rc<Config>, DeviceUID) {
+            let device = Device::new(
+                name.to_owned(),
+                DeviceType::ServicePlugin,
+                0,
+                None,
+                DeviceInfo::default(),
+                None,
+                1.0,
+            );
+            let legacy = Device::legacy_plugin_uid(name, 0, Some("shared"));
+            let config = Config::init_default_config().unwrap();
+            config.create_device_list(&Rc::new(HashMap::from([(
+                legacy.clone(),
+                Rc::new(RefCell::new(device)),
+            )])));
+            config.set_device_setting(
+                &legacy,
+                &Setting {
+                    channel_name: "fan1".to_owned(),
+                    kind: SettingKind::SpeedFixed { speed_fixed: 42 },
+                },
+            );
+            (Rc::new(config), legacy)
+        }
+
+        fn settings_count(config: &Config, uid: &DeviceUID) -> usize {
+            config.get_device_settings(uid).unwrap().len()
+        }
+
+        async fn migrate(registered: &Registered, config: &Rc<Config>, stores: Vec<PathBuf>) {
+            let overrides = Rc::new(OverridesController::empty());
+            let migration = UidMigration::new(Rc::clone(config), Rc::clone(&overrides))
+                .with_json_stores(stores);
+            let connections = registered.connections.clone();
+            ServicePluginRepo::migrate_legacy_uids(connections, config, &overrides, &migration)
+                .await;
+        }
+
+        #[test]
+        #[serial]
+        fn settings_under_a_shared_uid_go_to_the_device_they_were_saved_for() {
+            crate::rt::test_runtime(async {
+                for plugins in [vec![ha(), nas()], vec![nas(), ha()]] {
+                    let registered = register(plugins).await;
+                    let (config, legacy) = config_from_before(NAS);
+
+                    migrate(&registered, &config, Vec::new()).await;
+
+                    assert_eq!(settings_count(&config, &registered.uid_of(NAS)), 1);
+                    assert_eq!(settings_count(&config, &registered.uid_of(HA)), 0);
+                    assert_eq!(settings_count(&config, &legacy), 0);
+                }
+            });
+        }
+
+        #[test]
+        #[serial]
+        fn settings_two_plugins_could_claim_go_to_the_first_plugin_id() {
+            crate::rt::test_runtime(async {
+                let first = || ("a-plugin", vec![listed("hub", "Hub", Some("shared"))]);
+                let last = || ("b-plugin", vec![listed("hub", "Hub", Some("shared"))]);
+                for plugins in [vec![first(), last()], vec![last(), first()]] {
+                    let registered = register(plugins).await;
+                    let (config, legacy) = config_from_before("Hub");
+
+                    migrate(&registered, &config, Vec::new()).await;
+
+                    for connection in &registered.connections {
+                        let expected = usize::from(connection.id == "a-plugin");
+                        let current = &connection.legacy_uids[0].current;
+                        assert_eq!(settings_count(&config, current), expected);
+                    }
+                    assert_eq!(settings_count(&config, &legacy), 0);
+                }
+            });
+        }
+
+        // Its old UID would otherwise be the other plugin's UID of today.
+        #[test]
+        #[serial]
+        fn a_plugin_cannot_take_settings_by_naming_another_plugin() {
+            crate::rt::test_runtime(async {
+                let (config, _) = config_from_before(NAS);
+                let nas_only = register(vec![nas()]).await;
+                migrate(&nas_only, &config, Vec::new()).await;
+                let nas_uid = nas_only.uid_of(NAS);
+                let (nas_device, _) = &nas_only.devices[&nas_uid];
+                config.create_device_list(&Rc::new(HashMap::from([(
+                    nas_uid.clone(),
+                    Rc::clone(nas_device),
+                )])));
+
+                let imitator =
+                    register(vec![("evil", vec![listed("a", NAS, Some("nas/shared"))])]).await;
+                migrate(&imitator, &config, Vec::new()).await;
+
+                assert_eq!(settings_count(&config, &nas_uid), 1);
+                assert_eq!(settings_count(&config, &imitator.uid_of(NAS)), 0);
+            });
+        }
+
+        // The second device falls back to its id, which joins to the `uid_info` it sent.
+        #[test]
+        #[serial]
+        fn an_old_uid_never_equals_the_new_one() {
+            crate::rt::test_runtime(async {
+                let registered = register(vec![(
+                    "plugin",
+                    vec![
+                        listed("1", "first", Some("plugin/2")),
+                        listed("2", "second", Some("plugin/2")),
+                    ],
+                )])
+                .await;
+                for legacy_uid in &registered.connections[0].legacy_uids {
+                    assert_ne!(legacy_uid.legacy, legacy_uid.current);
+                }
+            });
+        }
+
+        #[test]
+        fn a_plugin_cannot_list_devices_without_limit() {
+            crate::rt::test_runtime(async {
+                let same = listed("same", "same", Some("same"));
+                let registered = register(vec![("plugin", vec![same; 1000])]).await;
+                assert_eq!(registered.devices.len(), 256);
+            });
+        }
+
+        #[test]
+        #[serial]
+        fn settings_wait_for_a_plugin_that_is_offline() {
+            crate::rt::test_runtime(async {
+                let (config, legacy) = config_from_before(NAS);
+
+                let ha_only = register(vec![ha()]).await;
+                migrate(&ha_only, &config, Vec::new()).await;
+                assert_eq!(settings_count(&config, &ha_only.uid_of(HA)), 0);
+                assert_eq!(settings_count(&config, &legacy), 1);
+
+                let both = register(vec![ha(), nas()]).await;
+                migrate(&both, &config, Vec::new()).await;
+                assert_eq!(settings_count(&config, &both.uid_of(NAS)), 1);
+            });
+        }
+
+        #[test]
+        #[serial]
+        fn a_restored_backup_is_migrated_again() {
+            crate::rt::test_runtime(async {
+                let dir = tempfile::tempdir().unwrap();
+                let alerts = dir.path().join("alerts.json");
+                let registered = register(vec![nas()]).await;
+                let current = registered.uid_of(NAS);
+
+                // The upgrade, then a start from the backup taken before it.
+                for _ in 0..2 {
+                    let (config, legacy) = config_from_before(NAS);
+                    cc_fs::write(&alerts, legacy.clone().into_bytes())
+                        .await
+                        .unwrap();
+
+                    // The second pass is the start after, which has nothing left to move.
+                    for _ in 0..2 {
+                        migrate(&registered, &config, vec![alerts.clone()]).await;
+                        assert_eq!(settings_count(&config, &current), 1);
+                        assert_eq!(settings_count(&config, &legacy), 0);
+                        assert_eq!(cc_fs::read_txt(&alerts).await.unwrap(), current);
+                    }
+                }
             });
         }
     }

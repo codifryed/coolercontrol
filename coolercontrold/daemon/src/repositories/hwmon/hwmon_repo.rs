@@ -59,6 +59,7 @@ use crate::cc_fs;
 use crate::cc_fs::ReadIndex;
 use crate::config::Config;
 use crate::device::health::{FailsafeRef, UnreachableRef};
+use crate::device::uid_migration::UidMigration;
 use crate::device::{
     ChannelAttribute, ChannelExtensionNames, ChannelInfo, ChannelKind, ChannelName, ChannelSample,
     ChannelStatus, Device, DeviceDetail, DeviceInfo, DeviceType, DeviceUID, DriverInfo, DriverType,
@@ -566,16 +567,6 @@ struct DutyCacheEntry {
 /// staggered across this window per channel.
 const DUTY_CACHE_VERIFY_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Every JSON store that names a device by UID.
-fn default_uid_side_stores() -> Vec<PathBuf> {
-    vec![
-        crate::paths::alert_config_file().to_path_buf(),
-        crate::paths::mode_config_file().to_path_buf(),
-        crate::paths::calibration_config_file().to_path_buf(),
-        crate::paths::ui_config_file().to_path_buf(),
-    ]
-}
-
 pub struct HwmonRepo {
     config: Rc<Config>,
     /// Owns both the user's own name overrides and the lm-sensors labels under them.
@@ -632,8 +623,7 @@ pub struct HwmonRepo {
 
     device_delays: HashMap<DeviceUID, u16>,
 
-    /// JSON stores rewritten when a device moves off its legacy UID.
-    uid_side_stores: Vec<PathBuf>,
+    uid_migration: UidMigration,
 
     /// Permit timeouts and init threshold are derived from
     /// `poll_rate` and frozen in `new()`; `poll_rate` is restart-only.
@@ -661,6 +651,7 @@ impl HwmonRepo {
         let slow_device_init_threshold = slow_device_init_threshold_for(poll_rate);
         let drivetemp_ioctl_timeout = drivetemp_ioctl_timeout_for(poll_rate);
         let device_io_reply_timeout = device_io::reply_timeout_for(poll_rate);
+        let uid_migration = UidMigration::new(Rc::clone(&config), Rc::clone(&overrides));
         Self {
             config,
             overrides,
@@ -682,7 +673,7 @@ impl HwmonRepo {
                 .filter_map(|loc| cc_fs::canonicalize(loc).ok())
                 .collect(),
             device_delays: HashMap::new(),
-            uid_side_stores: default_uid_side_stores(),
+            uid_migration,
             hardware_support: None,
             device_read_permit_timeout,
             device_write_permit_timeout,
@@ -702,13 +693,6 @@ impl HwmonRepo {
         hardware_support: Rc<HardwareSupportController>,
     ) -> Self {
         self.hardware_support = Some(hardware_support);
-        self
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    fn with_uid_side_stores(mut self, uid_side_stores: Vec<PathBuf>) -> Self {
-        self.uid_side_stores = uid_side_stores;
         self
     }
 
@@ -1580,11 +1564,7 @@ impl HwmonRepo {
         if assigned_uids.contains(&legacy_uid) {
             return Ok(());
         }
-        let mut rewrites = self.config.migrate_device_uid(&legacy_uid, device_uid);
-        rewrites += usize::from(
-            self.migrate_legacy_uid_side_stores(&legacy_uid, device_uid)
-                .await,
-        );
+        let rewrites = self.uid_migration.migrate(&legacy_uid, device_uid).await;
         if rewrites == 0 {
             return Ok(());
         }
@@ -1593,39 +1573,6 @@ impl HwmonRepo {
              so they no longer depend on a sysfs path that can change between boots"
         );
         Ok(())
-    }
-
-    /// Overrides are already in memory so they move through their controller; the JSON stores
-    /// load after device detection and are still on disk. Failures are swallowed: a stale entry
-    /// beats aborting startup.
-    async fn migrate_legacy_uid_side_stores(
-        &self,
-        legacy_uid: &DeviceUID,
-        device_uid: &DeviceUID,
-    ) -> bool {
-        let mut migrated = false;
-        match self
-            .overrides
-            .migrate_device_uid(legacy_uid, device_uid)
-            .await
-        {
-            Ok(moved) => migrated |= moved,
-            Err(err) => warn!("Could not migrate label overrides to the new device UID: {err}"),
-        }
-        for store in &self.uid_side_stores {
-            // An invalid store is the user's to repair and is never rewritten.
-            if self.config.health().problem_at(store).is_some() {
-                continue;
-            }
-            match crate::device::uid::migrate_uid_in_file(store, legacy_uid, device_uid).await {
-                Ok(moved) => migrated |= moved,
-                Err(err) => warn!(
-                    "Could not migrate {} to the new device UID: {err}",
-                    store.display()
-                ),
-            }
-        }
-        migrated
     }
 
     /// Logs only on the 2nd occurrence: the first can be initialization, where some devices are
@@ -9901,15 +9848,21 @@ mod uid_migration_tests {
             let legacy_uid =
                 Device::create_uid_from("spd5118", DeviceType::Hwmon, 0, Some(&legacy_id));
             let our_uid = Device::create_uid_from("spd5118", DeviceType::Hwmon, 0, Some(&our_id));
-            let stores: Vec<PathBuf> = default_uid_side_stores()
-                .iter()
-                .map(|store| root.join(store.file_name().unwrap()))
-                .collect();
+            let stores: Vec<PathBuf> = [
+                "alerts.json",
+                "modes.json",
+                "calibrations.json",
+                "config-ui.json",
+            ]
+            .iter()
+            .map(|store| root.join(store))
+            .collect();
             for store in &stores {
                 let contents = format!(r#"{{"device_uid":"{legacy_uid}"}}"#);
                 cc_fs::write(store, contents.into_bytes()).await.unwrap();
             }
-            let repo = repo_with_setting(&legacy_uid).with_uid_side_stores(stores.clone());
+            let mut repo = repo_with_setting(&legacy_uid);
+            repo.uid_migration = repo.uid_migration.with_json_stores(stores.clone());
             let assigned: HashSet<UID> = [our_uid.clone()].into_iter().collect();
 
             repo.migrate_legacy_device_uid(
@@ -9934,57 +9887,6 @@ mod uid_migration_tests {
                     "{name} drops the legacy UID"
                 );
             }
-        });
-    }
-
-    // Pins the production store list, since the migration test runs on tempdir copies.
-    #[test]
-    fn default_uid_side_stores_cover_every_json_store() {
-        let expected = [
-            crate::paths::alert_config_file(),
-            crate::paths::mode_config_file(),
-            crate::paths::calibration_config_file(),
-            crate::paths::ui_config_file(),
-        ];
-        assert_eq!(default_uid_side_stores(), expected);
-    }
-
-    #[test]
-    fn migration_skips_a_store_marked_invalid() {
-        use crate::config_health::{ConfigHealth, FileClass, FileProblem};
-        cc_fs::test_runtime(async {
-            let dir = tempfile::tempdir().unwrap();
-            let healthy = dir.path().join("modes.json");
-            let invalid = dir.path().join("alerts.json");
-            let legacy_uid = "a".repeat(64);
-            let our_uid = "b".repeat(64);
-            let contents = format!(r#"{{"device_uid":"{legacy_uid}"}}"#);
-            for store in [&healthy, &invalid] {
-                cc_fs::write(store, contents.clone().into_bytes())
-                    .await
-                    .unwrap();
-            }
-            let health = ConfigHealth::new(vec![FileProblem {
-                name: "alerts.json".to_string(),
-                path: invalid.clone(),
-                class: FileClass::Feature,
-                error: "broken".to_string(),
-            }]);
-            let config = Config::init_default_config().unwrap().with_health(health);
-            let repo = HwmonRepo::new(
-                Rc::new(config),
-                vec![],
-                Rc::new(crate::overrides::OverridesController::empty()),
-            )
-            .with_uid_side_stores(vec![healthy.clone(), invalid.clone()]);
-
-            let migrated = repo
-                .migrate_legacy_uid_side_stores(&legacy_uid, &our_uid)
-                .await;
-
-            assert!(migrated);
-            assert!(cc_fs::read_txt(&healthy).await.unwrap().contains(&our_uid));
-            assert_eq!(cc_fs::read_txt(&invalid).await.unwrap(), contents);
         });
     }
 }

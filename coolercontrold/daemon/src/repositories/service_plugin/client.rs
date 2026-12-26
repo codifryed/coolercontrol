@@ -4,7 +4,7 @@
 use crate::device::{
     ChannelExtensionNames, ChannelInfo, ChannelKind, ChannelStatus, Device, DeviceInfo, DeviceType,
     DeviceUID, DriverInfo, DriverType, Duty, LcdInfo, LcdMode, LcdModeType, LightingMode,
-    LightingModeType, SpeedOptions, Temp, TempInfo, TempStatus,
+    LightingModeType, SpeedOptions, Temp, TempInfo, TempStatus, UID,
 };
 use crate::grpc_api::device_service::v1::{
     device_service_client, CustomFunctionOneRequest, EnableManualFanControlRequest,
@@ -24,9 +24,9 @@ use crate::repositories::service_plugin::transport::PluginChannel;
 use crate::repositories::service_plugin::{transport, trust};
 use crate::setting::{LcdSettings, LightingSettings, TempSource};
 use anyhow::{anyhow, Result};
-use log::{debug, error};
+use log::{debug, error, warn};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::default::Default;
 use std::future::Future;
 use std::ops::Not;
@@ -80,6 +80,17 @@ pub fn credential_refusal(err: &anyhow::Error) -> Option<String> {
 pub struct NoReply {
     service_id: ServiceId,
     action: String,
+}
+
+/// One per `type_index`.
+const DEVICES_PER_PLUGIN_MAX: usize = u8::MAX as usize + 1;
+
+/// A device as a plugin listed it.
+#[derive(Debug)]
+pub struct ListedDevice {
+    pub id: ServiceDeviceID,
+    pub legacy_uid: UID,
+    pub device: Device,
 }
 
 type PluginClient = device_service_client::DeviceServiceClient<PluginChannel>;
@@ -388,12 +399,25 @@ impl DeviceServiceClient {
     /// Static so the main-side proxy handle can map without the sidecar-resident client: `Device`
     /// is `!Send` and cannot be built on the sidecar and sent back.
     pub fn map_devices(
+        service_id: &ServiceId,
         client_address: &str,
         poll_rate: f64,
-        devices_response: ListDevicesResponse,
-    ) -> Vec<(ServiceDeviceID, Device)> {
-        let mut devices = vec![];
-        for (index, device_res) in devices_response.devices.into_iter().enumerate() {
+        mut devices_response: ListDevicesResponse,
+    ) -> Vec<ListedDevice> {
+        let listed_count = devices_response.devices.len();
+        if listed_count > DEVICES_PER_PLUGIN_MAX {
+            warn!(
+                "Plugin {service_id} lists {listed_count} devices. Only the first \
+                 {DEVICES_PER_PLUGIN_MAX} are used."
+            );
+            devices_response.devices.truncate(DEVICES_PER_PLUGIN_MAX);
+        }
+        let identifiers = Self::unique_identifiers(service_id, &devices_response.devices);
+        let mut devices = Vec::with_capacity(identifiers.len());
+        let indexed = (0..=u8::MAX).zip(devices_response.devices);
+        for ((index, device_res), identifier) in indexed.zip(identifiers) {
+            let legacy_uid =
+                Device::legacy_plugin_uid(&device_res.name, index, device_res.uid_info.as_deref());
             let device_info = device_res
                 .info
                 .map_or_else(DeviceInfo::default, |info_res| DeviceInfo {
@@ -428,21 +452,63 @@ impl DeviceServiceClient {
                         },
                     ),
                 });
-            #[allow(clippy::cast_possible_truncation)]
-            devices.push((
-                device_res.id,
-                Device::new(
+            devices.push(ListedDevice {
+                id: device_res.id,
+                legacy_uid,
+                device: Device::new(
                     device_res.name,
                     DeviceType::ServicePlugin,
-                    index as u8,
+                    index,
                     None,
                     device_info,
-                    device_res.uid_info,
+                    Some(identifier),
                     poll_rate,
                 ),
-            ));
+            });
         }
         devices
+    }
+
+    /// One per device, in list order. Assigned in device ID order, so that devices sharing a
+    /// `uid_info` do not swap UIDs when the plugin lists them in another order.
+    fn unique_identifiers(service_id: &ServiceId, devices: &[models::v1::Device]) -> Vec<String> {
+        assert!(devices.len() <= DEVICES_PER_PLUGIN_MAX);
+        let mut positions: Vec<usize> = (0..devices.len()).collect();
+        positions.sort_by_key(|position| devices[*position].id.as_str());
+        let mut assigned_uids = HashSet::with_capacity(devices.len());
+        let mut identifiers = vec![String::new(); devices.len()];
+        for position in positions {
+            identifiers[position] =
+                Self::unique_identifier(service_id, &mut assigned_uids, &devices[position]);
+        }
+        debug_assert_eq!(assigned_uids.len(), devices.len());
+        identifiers
+    }
+
+    /// Led by the plugin's ID, since plugins choose the rest without knowing of each other: every
+    /// linked daemon sends the same `uid_info` for its Custom Sensors. The `/` cannot be part of a
+    /// plugin ID, so no two pairs join to the same identifier.
+    fn unique_identifier(
+        service_id: &ServiceId,
+        assigned_uids: &mut HashSet<UID>,
+        device_res: &models::v1::Device,
+    ) -> String {
+        debug_assert!(service_id.is_empty().not());
+        debug_assert!(service_id.contains('/').not());
+        let by_id = format!("{service_id}/{}", device_res.id);
+        let by_uid_info = device_res
+            .uid_info
+            .as_deref()
+            .filter(|uid_info| uid_info.trim().is_empty().not())
+            .map(|uid_info| format!("{service_id}/{uid_info}"));
+        let (identifier, _) = Device::assign_unique(
+            assigned_uids,
+            DeviceType::ServicePlugin,
+            &device_res.name,
+            by_uid_info.as_deref().unwrap_or(&by_id),
+            &[&by_id],
+        );
+        identifier
     }
 
     fn map_device_info_channels(
