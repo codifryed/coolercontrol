@@ -137,8 +137,8 @@ fn device_read_permit_timeout_for(poll_rate: f64) -> Duration {
 ///
 /// Per device, so the worst case scales predictably with device count instead of letting one slow
 /// device starve the rest. Sized against `TimeoutStopSec=10`: healthy devices reset in
-/// milliseconds, so only a wedged one ever spends the budget.
-const SHUTDOWN_RESET_TIMEOUT: Duration = Duration::from_secs(1);
+/// milliseconds, one in conflict adds its write backoffs, and only a wedged one should spend it.
+pub const SHUTDOWN_RESET_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[allow(clippy::cast_precision_loss)]
 fn device_write_permit_timeout_for(poll_rate: f64) -> Duration {
@@ -3209,7 +3209,9 @@ impl Repository for HwmonRepo {
         }
         // Tight systemd-sleep window (1-3 s). No permit taken:
         // ThinkPad EC tolerates concurrent ops with preload, and
-        // waiting could blow the suspend budget.
+        // waiting could blow the suspend budget. A refused write
+        // waiting to retry would land after the hand-back, so its
+        // retries are cancelled.
         for (device_uid, (_device_lock, hwmon_driver)) in &self.devices {
             if hwmon_driver.name != devices::DEVICE_NAME_THINK_PAD {
                 continue;
@@ -3233,6 +3235,7 @@ impl Repository for HwmonRepo {
                     "Setting ThinkPad device: {device_uid} channel: {} to auto mode for sleep",
                     channel_info.name
                 );
+                hwmon_driver.io.cancel_write_retries();
                 let write_fut = fans::set_pwm_enable(
                     fans::PWM_ENABLE_AUTO_VALUE,
                     &hwmon_driver.path,
@@ -3257,6 +3260,8 @@ impl Repository for HwmonRepo {
                         );
                     }
                 }
+                // For a write refused while the hand-back itself was retrying.
+                hwmon_driver.io.cancel_write_retries();
             }
         }
     }
@@ -6774,6 +6779,117 @@ mod prepare_for_sleep_tests {
 
             let after = cc_fs::read_sysfs(&dir.join("pwm1_enable")).await.unwrap();
             assert_eq!(after.trim(), "1");
+        });
+    }
+
+    /// Runs `write` against the fan, and the sleep hand-back beside it, each after its delay. The
+    /// EC refuses the first `refusals` writes that reach it. Returns the outcome of `write` and
+    /// every value sent, in order.
+    async fn write_beside_hand_back(
+        pwm_enable_initial: &[u8],
+        write_delay: Duration,
+        hand_back_delay: Duration,
+        mut refusals: usize,
+        write: impl AsyncFnOnce(&HwmonDriverInfo) -> Result<()>,
+    ) -> (Result<()>, Vec<String>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("dev");
+        seed_pwm_dir(&dir, pwm_enable_initial).await;
+        let mut repo = empty_repo();
+        let fan = thinkpad_fan(1, "fan1", &dir, Some(2));
+        insert_thinkpad_device(&mut repo, 1, dir.clone(), vec![fan]);
+        take_every_fan1(&repo);
+        let (io, mut recorder) = DeviceIo::recording_for_test();
+        for (_, driver) in repo.devices.values_mut() {
+            Rc::get_mut(driver).unwrap().io = io.clone();
+        }
+        let driver = Rc::clone(&repo.devices.values().next().unwrap().1);
+        tokio::time::pause();
+
+        let writing = async {
+            rt::sleep(write_delay).await;
+            write(&driver).await
+        };
+        let handing_back = async {
+            rt::sleep(hand_back_delay).await;
+            repo.prepare_for_sleep().await;
+        };
+        let (result, ()) = recorder
+            .serve_driver(
+                futures_util::future::join(writing, handing_back),
+                |path, value| {
+                    if refusals > 0 {
+                        refusals -= 1;
+                        return Err(std::io::Error::from_raw_os_error(nix::libc::EBUSY).into());
+                    }
+                    // The enable check after a duty write reads the mode back.
+                    std::fs::write(path, value).unwrap();
+                    Ok(())
+                },
+            )
+            .await;
+        let values = recorder.values().into_iter().map(str::to_owned).collect();
+        (result, values)
+    }
+
+    /// Inside the first backoff, 25 ms.
+    const DURING_BACKOFF: Duration = Duration::from_millis(10);
+
+    async fn enable_manual(driver: &HwmonDriverInfo) -> Result<()> {
+        let fan = &driver.channels[0];
+        fans::set_pwm_enable_if_not_already(1, &driver.path, fan, &driver.io).await
+    }
+
+    #[test]
+    #[serial]
+    fn a_refused_manual_mode_is_not_retried_over_the_sleep_hand_back() {
+        cc_fs::test_runtime(async {
+            let (result, values) =
+                write_beside_hand_back(b"2", Duration::ZERO, DURING_BACKOFF, 1, enable_manual)
+                    .await;
+
+            assert!(result.is_err());
+            assert_eq!(values, ["1", "2"]);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_refused_full_speed_is_not_retried_over_the_sleep_hand_back() {
+        cc_fs::test_runtime(async {
+            let (result, values) =
+                write_beside_hand_back(b"1", Duration::ZERO, DURING_BACKOFF, 1, async |driver| {
+                    thinkpad::set_to_full_speed(&driver.path, &driver.channels[0], &driver.io).await
+                })
+                .await;
+
+            assert!(result.is_err());
+            assert_eq!(values, ["255", "2"]);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_mode_refused_while_the_sleep_hand_back_retries_is_not_retried_over_it() {
+        cc_fs::test_runtime(async {
+            let (result, values) =
+                write_beside_hand_back(b"2", DURING_BACKOFF, Duration::ZERO, 2, enable_manual)
+                    .await;
+
+            assert!(result.is_err());
+            assert_eq!(values, ["2", "1", "2"]);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn the_sleep_hand_back_keeps_its_own_retries() {
+        cc_fs::test_runtime(async {
+            let (_, values) =
+                write_beside_hand_back(b"1", Duration::ZERO, Duration::ZERO, 1, async |_| Ok(()))
+                    .await;
+
+            assert_eq!(values, ["2", "2"]);
         });
     }
 
