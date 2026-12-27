@@ -155,6 +155,8 @@ impl DeviceIo {
             write_replies: ReplyPool::default(),
             liveness,
             write_time: Rc::default(),
+            write_conflict_reported: Cell::new(false),
+            write_retry_epoch: Cell::new(0),
         })))
     }
 
@@ -429,6 +431,8 @@ impl DeviceIo {
             write_replies: ReplyPool::default(),
             liveness: WorkerLiveness(Arc::downgrade(&running)),
             write_time: Rc::default(),
+            write_conflict_reported: Cell::new(false),
+            write_retry_epoch: Cell::new(0),
         };
         (Self::Threaded(Rc::new(worker)), rx, running)
     }
@@ -459,6 +463,39 @@ impl DeviceIo {
         match self {
             Self::Inline(_) => None,
             Self::Threaded(worker) => Some(worker.liveness.clone()),
+        }
+    }
+
+    /// True only the first time per device, as one in constant conflict would otherwise tell the
+    /// user every tick.
+    #[must_use]
+    pub fn note_write_conflict(&self) -> bool {
+        match self {
+            Self::Inline(_) => false,
+            Self::Threaded(worker) => worker.write_conflict_reported.replace(true).not(),
+        }
+    }
+
+    /// Changes when `cancel_write_retries` is called: a refused write retries only while the epoch
+    /// it started in lasts.
+    #[must_use]
+    pub fn write_retry_epoch(&self) -> u32 {
+        match self {
+            Self::Inline(_) => 0,
+            Self::Threaded(worker) => worker.write_retry_epoch.get(),
+        }
+    }
+
+    /// Makes the refused writes now waiting to retry give up. A write that starts later still gets
+    /// its retries.
+    pub fn cancel_write_retries(&self) {
+        match self {
+            Self::Inline(_) => {}
+            Self::Threaded(worker) => {
+                // The next epoch. Only a change matters, so wrapping around is harmless.
+                let next_epoch = worker.write_retry_epoch.get().wrapping_add(1);
+                worker.write_retry_epoch.set(next_epoch);
+            }
         }
     }
 
@@ -679,6 +716,9 @@ pub struct Worker {
     write_replies: ReplyPool<Result<()>>,
     liveness: WorkerLiveness,
     write_time: Rc<TimeStats>,
+    write_conflict_reported: Cell<bool>,
+    /// A count and not a flag, so nothing has to clear it on wake.
+    write_retry_epoch: Cell<u32>,
 }
 
 /// Whether a worker thread still runs.
@@ -956,6 +996,14 @@ impl WriteRecorder {
     pub fn writes(&self) -> &[(PathBuf, String)] {
         &self.writes
     }
+
+    #[must_use]
+    pub fn values(&self) -> Vec<&str> {
+        self.writes
+            .iter()
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
 }
 
 /// One batch's slots and results, sent to the worker and back so a warm batch allocates neither.
@@ -1212,6 +1260,16 @@ mod tests {
             assert!(wedged.write_value(&path, b"1".to_vec()).await.is_err());
             assert_eq!(wedged_time.stats_ms().count, 0);
         });
+    }
+
+    #[test]
+    fn a_write_conflict_is_news_once_per_device() {
+        let (io, _rx) = DeviceIo::wedged_for_test(TEST_TIMEOUT);
+        let (other, _other_rx) = DeviceIo::wedged_for_test(TEST_TIMEOUT);
+
+        assert!(io.note_write_conflict());
+        assert!(io.clone().note_write_conflict().not());
+        assert!(other.note_write_conflict());
     }
 
     /// The cache lives on the worker where nothing else can see it, so reuse was otherwise only

@@ -4,11 +4,10 @@
 use crate::config::Config;
 use crate::repositories::hwmon::device_io::DeviceIo;
 use crate::repositories::hwmon::fans::{
-    check_parsing_8, set_pwm_duty, set_pwm_enable_if_not_already, PWM_ENABLE_MANUAL_VALUE,
+    set_pwm_duty, set_pwm_enable_if_not_already, PWM_ENABLE_MANUAL_VALUE,
 };
 use crate::repositories::hwmon::hwmon_repo::{HwmonChannelInfo, HwmonDriverInfo};
 use anyhow::{anyhow, Result};
-use log::debug;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -19,8 +18,6 @@ const PWM_ENABLE_THINKPAD_FULL_SPEED: u8 = 0;
 /// Appended to those errors so the log says what to do about it.
 pub const FAN_CONTROL_HINT: &str =
     " If fan control is disabled for this ThinkPad, enable it on the device's page.";
-
-macro_rules! format_pwm_enable { ($($arg:tt)*) => {{ format!("pwm{}_enable", $($arg)*) }}; }
 
 pub async fn apply_speed_fixed(
     config: &Rc<Config>,
@@ -74,28 +71,7 @@ pub async fn set_to_full_speed(
     // set to 100% first for consistent pwm duty-reporting behavior
     // (the driver doesn't automatically set the duty to 100% in full-speed mode)
     set_pwm_duty(base_path, channel_info, 100, io).await?;
-    let path_pwm_enable = base_path.join(format_pwm_enable!(channel_info.number));
-    let current_pwm_enable = io
-        .read_value(&path_pwm_enable)
-        .await
-        .and_then(check_parsing_8)?;
-    if current_pwm_enable != PWM_ENABLE_THINKPAD_FULL_SPEED {
-        io.write_value(
-            &path_pwm_enable,
-            PWM_ENABLE_THINKPAD_FULL_SPEED.to_string().into_bytes(),
-        )
-                .await
-                .inspect(|()| {
-                    debug!("Applied pwm_enable for {} of {PWM_ENABLE_THINKPAD_FULL_SPEED}", path_pwm_enable.display());
-                })
-                .map_err(|err| {
-                    anyhow!(
-                        "Not able to set pwm_enable of {PWM_ENABLE_THINKPAD_FULL_SPEED}. \
-                        Most likely because of a permissions issue or driver limitation; Error: {err}"
-                    )
-                })?;
-    }
-    Ok(())
+    set_pwm_enable_if_not_already(PWM_ENABLE_THINKPAD_FULL_SPEED, base_path, channel_info, io).await
 }
 
 #[cfg(test)]
@@ -104,7 +80,7 @@ mod tests {
     use super::*;
     use crate::cc_fs;
     use crate::config::Config;
-    use crate::repositories::hwmon::fans::pwm_value_to_duty;
+    use crate::repositories::hwmon::fans::{check_parsing_8, pwm_value_to_duty};
     use crate::repositories::hwmon::hwmon_repo::{
         AutoCurveInfo, ChannelReadSlots, HwmonChannelCapabilities, HwmonChannelType,
     };
@@ -374,6 +350,37 @@ mod tests {
                 PWM_ENABLE_THINKPAD_FULL_SPEED.to_string()
             );
             assert_eq!(current_duty, 100.);
+        });
+    }
+
+    #[test]
+    fn full_speed_refused_by_a_conflict_is_written_again() {
+        crate::rt::test_runtime(async {
+            tokio::time::pause();
+            let ctx = setup();
+            std::fs::write(ctx.test_base_path.join("pwm1_enable"), "1").unwrap();
+            let channel_info = HwmonChannelInfo {
+                pwm_enable_default: Some(2),
+                ..Default::default()
+            };
+            let (io, mut recorder) = DeviceIo::recording_for_test();
+            let mut refusals = 0;
+
+            let result = recorder
+                .serve_driver(
+                    set_to_full_speed(&ctx.test_base_path, &channel_info, &io),
+                    |path, _| {
+                        if path.ends_with("pwm1_enable") && refusals == 0 {
+                            refusals += 1;
+                            return Err(std::io::Error::from_raw_os_error(nix::libc::EBUSY).into());
+                        }
+                        Ok(())
+                    },
+                )
+                .await;
+
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(recorder.values(), ["255", "0", "0"]);
         });
     }
 }

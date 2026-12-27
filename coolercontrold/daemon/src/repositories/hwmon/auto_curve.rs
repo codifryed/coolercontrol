@@ -20,7 +20,8 @@
 use crate::device::{Duty, Temp};
 use crate::repositories::hwmon::device_io::DeviceIo;
 use crate::repositories::hwmon::fans::{
-    PWM_ENABLE_AUTO_VALUE, PWM_ENABLE_MANUAL_VALUE, PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE,
+    WriteRetryBudget, PWM_ENABLE_AUTO_VALUE, PWM_ENABLE_MANUAL_VALUE,
+    PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE,
 };
 use crate::repositories::hwmon::hwmon_repo::{AutoCurveInfo, HwmonChannelInfo};
 use crate::repositories::hwmon::{devices, fans, temps};
@@ -29,6 +30,7 @@ use anyhow::{anyhow, Context, Result};
 use log::{debug, error, warn};
 use regex::Regex;
 use std::collections::HashMap;
+use std::fmt::Display;
 use std::ops::{Not, RangeInclusive};
 use std::path::Path;
 
@@ -307,6 +309,7 @@ pub async fn apply_curve(
     device_name: &str,
     io: &DeviceIo,
 ) -> Result<()> {
+    let budget = &mut WriteRetryBudget::full();
     match &fan_channel_info.auto_curve {
         AutoCurveInfo::None => Ok(()),
         AutoCurveInfo::PWM { point_length } => {
@@ -314,14 +317,27 @@ pub async fn apply_curve(
                 let interpolated_pwms = interpolate_kraken3_curve(speed_profile);
                 fans::set_pwm_enable(PWM_ENABLE_MANUAL_VALUE, base_path, fan_channel_info, io)
                     .await?;
-                apply_kraken3_curve(base_path, fan_channel_info.number, interpolated_pwms, io)
-                    .await?;
+                apply_kraken3_curve(
+                    base_path,
+                    fan_channel_info.number,
+                    interpolated_pwms,
+                    io,
+                    budget,
+                )
+                .await?;
             } else {
                 let normalized_curve =
                     normalize_speed_profile(speed_profile, *point_length as usize);
                 fans::set_pwm_enable(PWM_ENABLE_MANUAL_VALUE, base_path, fan_channel_info, io)
                     .await?;
-                apply_pwm_curve(base_path, fan_channel_info.number, normalized_curve, io).await?;
+                apply_pwm_curve(
+                    base_path,
+                    fan_channel_info.number,
+                    normalized_curve,
+                    io,
+                    budget,
+                )
+                .await?;
             }
             fans::set_pwm_enable(PWM_ENABLE_AUTO_VALUE, base_path, fan_channel_info, io).await
         }
@@ -337,7 +353,14 @@ pub async fn apply_curve(
             if is_temp_sel(base_path, fan_channel_info.number) {
                 fans::set_pwm_enable(PWM_ENABLE_MANUAL_VALUE, base_path, fan_channel_info, io)
                     .await?;
-                apply_pwm_curve(base_path, fan_channel_info.number, normalized_curve, io).await?;
+                apply_pwm_curve(
+                    base_path,
+                    fan_channel_info.number,
+                    normalized_curve,
+                    io,
+                    budget,
+                )
+                .await?;
                 fans::set_pwm_enable(
                     PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE,
                     base_path,
@@ -348,12 +371,20 @@ pub async fn apply_curve(
             } else {
                 fans::set_pwm_enable(PWM_ENABLE_MANUAL_VALUE, base_path, fan_channel_info, io)
                     .await?;
-                apply_temp_curve(base_path, temp_channel_info.number, normalized_curve, io).await?;
+                apply_temp_curve(
+                    base_path,
+                    temp_channel_info.number,
+                    normalized_curve,
+                    io,
+                    budget,
+                )
+                .await?;
                 apply_temp_curve_to_pwm_channel(
                     base_path,
                     temp_channel_info.number,
                     fan_channel_info.number,
                     io,
+                    budget,
                 )
                 .await?;
                 fans::set_pwm_enable(PWM_ENABLE_AUTO_VALUE, base_path, fan_channel_info, io).await
@@ -418,11 +449,12 @@ async fn apply_pwm_curve(
     pwm_channel_number: u8,
     normalized_curve: Vec<(CurveTemp, CurvePWM)>,
     io: &DeviceIo,
+    budget: &mut WriteRetryBudget,
 ) -> Result<()> {
     for (index, (temp, pwm)) in normalized_curve.into_iter().enumerate() {
         let point = index + 1;
-        set_pwm_auto_point_pwm(base_path, pwm_channel_number, point, pwm, io).await?;
-        set_pwm_auto_point_temp(base_path, pwm_channel_number, point, temp, io).await?;
+        set_pwm_auto_point_pwm(base_path, pwm_channel_number, point, pwm, io, budget).await?;
+        set_pwm_auto_point_temp(base_path, pwm_channel_number, point, temp, io, budget).await?;
     }
     Ok(())
 }
@@ -433,17 +465,18 @@ async fn set_pwm_auto_point_pwm(
     point_number: usize,
     pwm: CurvePWM,
     io: &DeviceIo,
+    budget: &mut WriteRetryBudget,
 ) -> Result<()> {
     let auto_point_pwm_path =
         base_path.join(format_pwm_auto_point_pwm!(pwm_channel_number, point_number));
-    io.write_value(&auto_point_pwm_path, pwm.to_string().into_bytes())
-        .await
-        .map_err(|err| {
-            anyhow!(
-                "Unable to set Auto Point PWM value {pwm} for {} Reason: {err}",
-                auto_point_pwm_path.display()
-            )
-        })
+    write_curve_value(
+        &auto_point_pwm_path,
+        "Auto Point PWM value",
+        pwm,
+        io,
+        budget,
+    )
+    .await
 }
 
 async fn set_pwm_auto_point_temp(
@@ -452,19 +485,20 @@ async fn set_pwm_auto_point_temp(
     point_number: usize,
     temp: CurveTemp,
     io: &DeviceIo,
+    budget: &mut WriteRetryBudget,
 ) -> Result<()> {
     let auto_point_temp_path = base_path.join(format_pwm_auto_point_temp!(
         pwm_channel_number,
         point_number
     ));
-    io.write_value(&auto_point_temp_path, temp.to_string().into_bytes())
-        .await
-        .map_err(|err| {
-            anyhow!(
-                "Unable to set Auto Point Temperature value {temp} for {} Reason: {err}",
-                auto_point_temp_path.display()
-            )
-        })
+    write_curve_value(
+        &auto_point_temp_path,
+        "Auto Point Temperature value",
+        temp,
+        io,
+        budget,
+    )
+    .await
 }
 
 async fn apply_temp_curve(
@@ -472,11 +506,12 @@ async fn apply_temp_curve(
     temp_channel_number: u8,
     normalized_curve: Vec<(CurveTemp, CurvePWM)>,
     io: &DeviceIo,
+    budget: &mut WriteRetryBudget,
 ) -> Result<()> {
     for (index, (temp, pwm)) in normalized_curve.into_iter().enumerate() {
         let point = index + 1;
-        set_temp_auto_point_pwm(base_path, temp_channel_number, point, pwm, io).await?;
-        set_temp_auto_point_temp(base_path, temp_channel_number, point, temp, io).await?;
+        set_temp_auto_point_pwm(base_path, temp_channel_number, point, pwm, io, budget).await?;
+        set_temp_auto_point_temp(base_path, temp_channel_number, point, temp, io, budget).await?;
     }
     Ok(())
 }
@@ -487,19 +522,20 @@ async fn set_temp_auto_point_pwm(
     point_number: usize,
     pwm: CurvePWM,
     io: &DeviceIo,
+    budget: &mut WriteRetryBudget,
 ) -> Result<()> {
     let auto_point_pwm_path = base_path.join(format_temp_auto_point_pwm!(
         temp_channel_number,
         point_number
     ));
-    io.write_value(&auto_point_pwm_path, pwm.to_string().into_bytes())
-        .await
-        .map_err(|err| {
-            anyhow!(
-                "Unable to set Auto Point PWM value {pwm} for {} Reason: {err}",
-                auto_point_pwm_path.display()
-            )
-        })
+    write_curve_value(
+        &auto_point_pwm_path,
+        "Auto Point PWM value",
+        pwm,
+        io,
+        budget,
+    )
+    .await
 }
 
 async fn set_temp_auto_point_temp(
@@ -508,19 +544,20 @@ async fn set_temp_auto_point_temp(
     point_number: usize,
     temp: CurveTemp,
     io: &DeviceIo,
+    budget: &mut WriteRetryBudget,
 ) -> Result<()> {
     let auto_point_temp_path = base_path.join(format_temp_auto_point_temp!(
         temp_channel_number,
         point_number
     ));
-    io.write_value(&auto_point_temp_path, temp.to_string().into_bytes())
-        .await
-        .map_err(|err| {
-            anyhow!(
-                "Unable to set Auto Point Temperature value {temp} for {} Reason: {err}",
-                auto_point_temp_path.display()
-            )
-        })
+    write_curve_value(
+        &auto_point_temp_path,
+        "Auto Point Temperature value",
+        temp,
+        io,
+        budget,
+    )
+    .await
 }
 
 async fn apply_temp_curve_to_pwm_channel(
@@ -528,14 +565,33 @@ async fn apply_temp_curve_to_pwm_channel(
     temp_channel_number: u8,
     pwm_channel_number: u8,
     io: &DeviceIo,
+    budget: &mut WriteRetryBudget,
 ) -> Result<()> {
     let pwm_auto_channel_path = base_path.join(format_pwm_auto_channels_temp!(pwm_channel_number));
-    io.write_value(&pwm_auto_channel_path, temp_channel_number.to_string().into_bytes())
+    write_curve_value(
+        &pwm_auto_channel_path,
+        "PWM Auto Channel temperature source value",
+        temp_channel_number,
+        io,
+        budget,
+    )
+    .await
+}
+
+async fn write_curve_value(
+    path: &Path,
+    value_name: &str,
+    value: impl Display,
+    io: &DeviceIo,
+    budget: &mut WriteRetryBudget,
+) -> Result<()> {
+    let write = async || io.write_value(path, value.to_string().into_bytes()).await;
+    fans::write_with_retries(io, budget, || path.to_path_buf(), write)
         .await
         .map_err(|err| {
             anyhow!(
-                "Unable to set PWM Auto Channel temperature source value {temp_channel_number} for {} Reason: {err}",
-                pwm_auto_channel_path.display()
+                "Unable to set {value_name} {value} for {} Reason: {err}",
+                path.display()
             )
         })
 }
@@ -655,6 +711,7 @@ async fn apply_kraken3_curve(
     pwm_channel_number: u8,
     interpolated_pwms: Vec<CurvePWM>,
     io: &DeviceIo,
+    budget: &mut WriteRetryBudget,
 ) -> Result<()> {
     if interpolated_pwms.len() != POINT_LENGTH_NZXT_KRAKEN3 as usize {
         return Err(anyhow!(
@@ -667,7 +724,7 @@ async fn apply_kraken3_curve(
     for (index, pwm) in interpolated_pwms.into_iter().enumerate() {
         let point = index + 1;
         // kraken3 points use the temp prefix: see `init_kraken3_auto_curve`.
-        set_temp_auto_point_pwm(base_path, pwm_channel_number, point, pwm, io).await?;
+        set_temp_auto_point_pwm(base_path, pwm_channel_number, point, pwm, io, budget).await?;
     }
     Ok(())
 }
@@ -677,8 +734,11 @@ async fn apply_kraken3_curve(
 mod tests {
     use super::*;
     use crate::repositories::hwmon::hwmon_repo::HwmonChannelCapabilities;
+    use crate::rt;
+    use nix::libc;
     use serial_test::serial;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     struct HwmonFileContext {
         _dir: tempfile::TempDir,
@@ -1004,6 +1064,7 @@ mod tests {
                 channel.number,
                 curve.clone(),
                 &DeviceIo::default(),
+                &mut WriteRetryBudget::full(),
             )
             .await;
 
@@ -1051,6 +1112,7 @@ mod tests {
                 temp_source_channel.number,
                 curve.clone(),
                 &DeviceIo::default(),
+                &mut WriteRetryBudget::full(),
             )
             .await;
 
@@ -1083,6 +1145,7 @@ mod tests {
                 temp_channel_number,
                 pwm_channel_number,
                 &DeviceIo::default(),
+                &mut WriteRetryBudget::full(),
             )
             .await;
 
@@ -1118,6 +1181,7 @@ mod tests {
                 channel.number,
                 pwms.clone(),
                 &DeviceIo::default(),
+                &mut WriteRetryBudget::full(),
             )
             .await;
 
@@ -1204,7 +1268,15 @@ mod tests {
                 .await
                 .unwrap();
 
-            let res = set_pwm_auto_point_pwm(test_base_path, 2, 3, 150, &DeviceIo::default()).await;
+            let res = set_pwm_auto_point_pwm(
+                test_base_path,
+                2,
+                3,
+                150,
+                &DeviceIo::default(),
+                &mut WriteRetryBudget::full(),
+            )
+            .await;
 
             assert!(res.is_ok());
             let val = cc_fs::read_sysfs(test_base_path.join("pwm2_auto_point3_pwm"))
@@ -1224,8 +1296,15 @@ mod tests {
                 .await
                 .unwrap();
 
-            let res =
-                set_pwm_auto_point_temp(test_base_path, 3, 2, 45_000, &DeviceIo::default()).await;
+            let res = set_pwm_auto_point_temp(
+                test_base_path,
+                3,
+                2,
+                45_000,
+                &DeviceIo::default(),
+                &mut WriteRetryBudget::full(),
+            )
+            .await;
 
             assert!(res.is_ok());
             let val = cc_fs::read_sysfs(test_base_path.join("pwm3_auto_point2_temp"))
@@ -1245,8 +1324,15 @@ mod tests {
                 .await
                 .unwrap();
 
-            let res =
-                set_temp_auto_point_pwm(test_base_path, 2, 1, 200, &DeviceIo::default()).await;
+            let res = set_temp_auto_point_pwm(
+                test_base_path,
+                2,
+                1,
+                200,
+                &DeviceIo::default(),
+                &mut WriteRetryBudget::full(),
+            )
+            .await;
 
             assert!(res.is_ok());
             let val = cc_fs::read_sysfs(test_base_path.join("temp2_auto_point1_pwm"))
@@ -1266,8 +1352,15 @@ mod tests {
                 .await
                 .unwrap();
 
-            let res =
-                set_temp_auto_point_temp(test_base_path, 3, 4, 60_000, &DeviceIo::default()).await;
+            let res = set_temp_auto_point_temp(
+                test_base_path,
+                3,
+                4,
+                60_000,
+                &DeviceIo::default(),
+                &mut WriteRetryBudget::full(),
+            )
+            .await;
 
             assert!(res.is_ok());
             let val = cc_fs::read_sysfs(test_base_path.join("temp3_auto_point4_temp"))
@@ -1275,5 +1368,232 @@ mod tests {
                 .unwrap();
             assert_eq!(val.trim(), "60000");
         });
+    }
+
+    const CURVE: [(Temp, Duty); 2] = [(30., 20), (60., 100)];
+
+    /// What `CURVE` puts in the files of a fan with two points of its own, in order.
+    const PWM_CURVE_WRITES: [(&str, &str); 6] = [
+        ("pwm1_enable", "1"),
+        ("pwm1_auto_point1_pwm", "51"),
+        ("pwm1_auto_point1_temp", "30000"),
+        ("pwm1_auto_point2_pwm", "255"),
+        ("pwm1_auto_point2_temp", "60000"),
+        ("pwm1_enable", "2"),
+    ];
+
+    struct Applied {
+        result: Result<()>,
+        writes: Vec<(String, String)>,
+        waited: Duration,
+    }
+
+    impl Applied {
+        fn writes(&self) -> Vec<(&str, &str)> {
+            self.writes
+                .iter()
+                .map(|(file, value)| (file.as_str(), value.as_str()))
+                .collect()
+        }
+
+        /// The paused clock moves only for a backoff, but its timers round up to a millisecond.
+        fn assert_waited_ms(&self, expected_ms: u128) {
+            let waited_ms = self.waited.as_millis();
+            assert!(waited_ms >= expected_ms, "waited {waited_ms} ms");
+            assert!(waited_ms < expected_ms + 10, "waited {waited_ms} ms");
+        }
+    }
+
+    /// `errno` gets the file name and which try of that value this is, and returns the refusal.
+    fn apply_refusing(
+        auto_curve: AutoCurveInfo,
+        errno: impl Fn(&str, usize) -> Option<i32>,
+    ) -> Applied {
+        apply_while(auto_curve, |_, file, tried| errno(file, tried))
+    }
+
+    fn apply_while(
+        auto_curve: AutoCurveInfo,
+        errno: impl Fn(&DeviceIo, &str, usize) -> Option<i32>,
+    ) -> Applied {
+        rt::test_runtime(async {
+            tokio::time::pause();
+            let dir = tempfile::tempdir().unwrap();
+            let fan = HwmonChannelInfo {
+                number: 1,
+                pwm_enable_default: Some(2),
+                auto_curve,
+                ..Default::default()
+            };
+            let temp = HwmonChannelInfo {
+                number: 1,
+                name: "temp1".to_string(),
+                ..Default::default()
+            };
+            let (io, mut recorder) = DeviceIo::recording_for_test();
+            let mut tries: HashMap<(String, String), usize> = HashMap::new();
+            let started = tokio::time::Instant::now();
+
+            let result = recorder
+                .serve_driver(
+                    apply_curve(dir.path(), &fan, &CURVE, &temp, "nct6798", &io),
+                    |path, value| {
+                        let file = path.file_name().unwrap().to_str().unwrap();
+                        let tried = tries
+                            .entry((file.to_string(), value.to_string()))
+                            .or_default();
+                        *tried += 1;
+                        match errno(&io, file, *tried) {
+                            Some(errno) => Err(std::io::Error::from_raw_os_error(errno).into()),
+                            None => Ok(()),
+                        }
+                    },
+                )
+                .await;
+
+            let writes = recorder
+                .writes()
+                .iter()
+                .map(|(path, value)| {
+                    let file = path.file_name().unwrap().to_str().unwrap();
+                    (file.to_string(), value.clone())
+                })
+                .collect();
+            Applied {
+                result,
+                writes,
+                waited: started.elapsed(),
+            }
+        })
+    }
+
+    fn two_pwm_points() -> AutoCurveInfo {
+        AutoCurveInfo::PWM { point_length: 2 }
+    }
+
+    #[test]
+    fn a_curve_point_refused_once_is_written_again() {
+        let applied = apply_refusing(two_pwm_points(), |file, tried| {
+            (file == "pwm1_auto_point1_temp" && tried == 1).then_some(libc::EBUSY)
+        });
+
+        assert!(applied.result.is_ok(), "{:?}", applied.result);
+        let mut expected = PWM_CURVE_WRITES.to_vec();
+        expected.insert(2, PWM_CURVE_WRITES[2]);
+        assert_eq!(applied.writes(), expected);
+        applied.assert_waited_ms(25);
+    }
+
+    #[test]
+    fn four_short_refusals_fit_one_curve() {
+        let refused = [
+            "temp1_auto_point1_pwm",
+            "temp1_auto_point1_temp",
+            "temp1_auto_point2_pwm",
+            "pwm1_auto_channels_temp",
+        ];
+        let auto_curve = AutoCurveInfo::Temp {
+            temp_lengths: HashMap::from([("temp1".to_string(), 2)]),
+        };
+
+        let applied = apply_refusing(auto_curve, |file, tried| {
+            (refused.contains(&file) && tried == 1).then_some(libc::EBUSY)
+        });
+
+        assert!(applied.result.is_ok(), "{:?}", applied.result);
+        assert_eq!(
+            applied.writes(),
+            [
+                ("pwm1_enable", "1"),
+                ("temp1_auto_point1_pwm", "51"),
+                ("temp1_auto_point1_pwm", "51"),
+                ("temp1_auto_point1_temp", "30000"),
+                ("temp1_auto_point1_temp", "30000"),
+                ("temp1_auto_point2_pwm", "255"),
+                ("temp1_auto_point2_pwm", "255"),
+                ("temp1_auto_point2_temp", "60000"),
+                ("pwm1_auto_channels_temp", "1"),
+                ("pwm1_auto_channels_temp", "1"),
+                ("pwm1_enable", "2"),
+            ]
+        );
+        applied.assert_waited_ms(100);
+    }
+
+    #[test]
+    fn a_curve_refused_at_every_point_stops_once_its_budget_is_spent() {
+        let applied = apply_refusing(AutoCurveInfo::PWM { point_length: 40 }, |file, tried| {
+            (file.contains("auto_point") && tried == 1).then_some(libc::EBUSY)
+        });
+
+        assert!(applied.result.is_err());
+        // The mode, four points that took two tries each, and the fifth, refused for good.
+        assert_eq!(applied.writes.len(), 1 + 4 * 2 + 1);
+        assert_eq!(applied.writes()[9], ("pwm1_auto_point3_pwm", "255"));
+        applied.assert_waited_ms(100);
+    }
+
+    #[test]
+    fn a_curve_point_that_stays_refused_stops_the_curve() {
+        let applied = apply_refusing(two_pwm_points(), |file, _| {
+            (file == "pwm1_auto_point1_pwm").then_some(libc::EBUSY)
+        });
+
+        let message = applied.result.as_ref().unwrap_err().to_string();
+        assert!(message.contains("after 3 tries"), "{message}");
+        let point = PWM_CURVE_WRITES[1];
+        assert_eq!(applied.writes(), [PWM_CURVE_WRITES[0], point, point, point]);
+        applied.assert_waited_ms(100);
+    }
+
+    #[test]
+    fn a_backoff_that_no_longer_fits_the_budget_is_not_waited() {
+        let applied = apply_refusing(two_pwm_points(), |file, tried| match file {
+            "pwm1_auto_point1_pwm" => (tried == 1).then_some(libc::EBUSY),
+            "pwm1_auto_point1_temp" => Some(libc::EBUSY),
+            _ => None,
+        });
+
+        assert!(applied.result.is_err());
+        let [mode, pwm, temp, ..] = PWM_CURVE_WRITES;
+        assert_eq!(applied.writes(), [mode, pwm, pwm, temp, temp]);
+        // 25 ms each: the second point's 75 ms does not fit the 50 ms left.
+        applied.assert_waited_ms(50);
+    }
+
+    #[test]
+    fn the_modes_around_a_curve_do_not_spend_its_budget() {
+        let applied = apply_refusing(two_pwm_points(), |file, tried| {
+            let refusals = if file == "pwm1_enable" { 2 } else { 1 };
+            (tried <= refusals).then_some(libc::EBUSY)
+        });
+
+        assert!(applied.result.is_ok(), "{:?}", applied.result);
+        applied.assert_waited_ms(300);
+    }
+
+    #[test]
+    fn a_curve_point_refused_as_invalid_is_not_written_again() {
+        let applied = apply_refusing(two_pwm_points(), |file, _| {
+            (file == "pwm1_auto_point1_pwm").then_some(libc::EINVAL)
+        });
+
+        assert!(applied.result.is_err());
+        assert_eq!(applied.writes(), PWM_CURVE_WRITES[..2]);
+        applied.assert_waited_ms(0);
+    }
+
+    #[test]
+    fn a_curve_point_waiting_to_retry_gives_up_at_the_sleep_hand_back() {
+        let applied = apply_while(two_pwm_points(), |io, file, tried| {
+            if file == "pwm1_auto_point1_pwm" && tried == 1 {
+                io.cancel_write_retries();
+                return Some(libc::EBUSY);
+            }
+            None
+        });
+
+        assert!(applied.result.is_err());
+        assert_eq!(applied.writes(), PWM_CURVE_WRITES[..2]);
     }
 }

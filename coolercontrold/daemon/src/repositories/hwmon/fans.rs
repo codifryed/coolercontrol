@@ -7,18 +7,20 @@ use crate::diagnostics::support::{self, ChannelDiagnosis, ChannelEvidence};
 use crate::repositories::hwmon::device_io::{DeviceIo, READ_BATCH_MAX};
 use crate::repositories::hwmon::hwmon_repo::{
     AutoCurveInfo, ChannelReadSlots, HwmonChannelCapabilities, HwmonChannelInfo, HwmonChannelType,
-    HwmonDriverInfo,
+    HwmonDriverInfo, SHUTDOWN_RESET_TIMEOUT,
 };
 use crate::repositories::hwmon::{apple, auto_curve, devices, probe};
+use crate::rt;
 use anyhow::{anyhow, Context, Result};
 use futures_util::future::{join3, join_all};
-use log::{debug, error, info, log_enabled, trace, warn};
+use log::{debug, error, info, log, log_enabled, trace, warn, Level};
 use regex::Regex;
 use std::collections::HashMap;
 use std::io::{Error, ErrorKind};
 use std::ops::Not;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 const PATTERN_PWM_FILE_NUMBER: &str = r"^pwm(?P<number>\d+)$";
 const PATTERN_FAN_INPUT_FILE_NUMBER: &str = r"^fan(?P<number>\d+)_input$";
@@ -48,6 +50,32 @@ const BOARD_FIRMWARE_MODES: [(&str, u8, Option<u8>); 3] = [
 /// Fan channels one batched pass can decide for. Channel numbers are `u8` and unique per device.
 const FAN_CHANNELS_MAX: usize = u8::MAX as usize + 1;
 const _: () = assert!(FAN_CHANNELS_MAX * 2 <= READ_BATCH_MAX);
+
+/// The wait before each retry of a refused write, so the length is the most retries one can get.
+const WRITE_RETRY_BACKOFFS: [Duration; 2] = [Duration::from_millis(25), Duration::from_millis(75)];
+/// Every backoff once, so a write with a budget of its own gets all its retries.
+const WRITE_RETRY_BUDGET: Duration = {
+    let mut backoff_total = Duration::ZERO;
+    let mut index = 0;
+    while index < WRITE_RETRY_BACKOFFS.len() {
+        backoff_total = backoff_total.saturating_add(WRITE_RETRY_BACKOFFS[index]);
+        index += 1;
+    }
+    backoff_total
+};
+/// Fans of one device that can use every backoff in one shutdown reset.
+const BUSY_FANS_PER_RESET: u128 = 6;
+/// Retry budgets of a change that still holds the permit when the reset starts: a firmware curve
+/// has the most, one for its points and one for each of the two modes around them.
+const HOLDER_BUDGETS: u128 = 3;
+// The reset hands fans back one after another, so the waits of the busy ones add up, and past the
+// timeout the healthy fans behind them would keep their last duty. This bounds the waits only, not
+// the writes themselves, nor the second set of waits of a restore that falls back.
+const _: () = {
+    // Every budget is spent in full at worst.
+    let waits_ms_max = (BUSY_FANS_PER_RESET + HOLDER_BUDGETS) * WRITE_RETRY_BUDGET.as_millis();
+    assert!(waits_ms_max < SHUTDOWN_RESET_TIMEOUT.as_millis());
+};
 
 macro_rules! format_fan_input { ($($arg:tt)*) => {{ format!("fan{}_input", $($arg)*) }}; }
 macro_rules! format_fan_label { ($($arg:tt)*) => {{ format!("fan{}_label", $($arg)*) }}; }
@@ -978,10 +1006,7 @@ async fn write_with_refusal_fallback(
     let Some(fallback) = fallback else {
         return Err(refused);
     };
-    let is_refusal = refused
-        .downcast_ref::<Error>()
-        .is_some_and(|io_err| io_err.raw_os_error() == Some(nix::libc::EINVAL));
-    if is_refusal.not() {
+    if cc_fs::raw_errno(&refused) != Some(nix::libc::EINVAL) {
         return Err(refused);
     }
     write(fallback).await.map_err(|err| {
@@ -1040,7 +1065,12 @@ async fn write_pwm_enable(
     pwm_enable_value: u8,
     io: &DeviceIo,
 ) -> Result<()> {
-    io.write_value(path_pwm_enable, pwm_enable_value.to_string().into_bytes())
+    let write = async || {
+        io.write_value(path_pwm_enable, pwm_enable_value.to_string().into_bytes())
+            .await
+    };
+    let budget = &mut WriteRetryBudget::full();
+    write_with_retries(io, budget, || path_pwm_enable.to_path_buf(), write)
         .await
         .inspect(|()| {
             debug!(
@@ -1073,7 +1103,11 @@ pub async fn set_pwm_duty(
             .clone()
             .unwrap_or_else(|| base_path.join(format_pwm!(channel_info.number)))
     };
-    io.write_one(channel_info.read_slot.pwm, pwm_value, pwm_path)
+    let write = async || {
+        io.write_one(channel_info.read_slot.pwm, pwm_value, pwm_path)
+            .await
+    };
+    write_with_retries(io, &mut WriteRetryBudget::full(), pwm_path, write)
         .await
         .map_err(|err| {
             anyhow!(
@@ -1081,6 +1115,91 @@ pub async fn set_pwm_duty(
                 pwm_path().display()
             )
         })
+}
+
+/// The backoff waits left to a group of writes. The points of a firmware curve share one: 40 or more
+/// writes under one device permit, which the shutdown reset waits for, must not each add their own.
+pub struct WriteRetryBudget {
+    remaining: Duration,
+}
+
+impl WriteRetryBudget {
+    #[must_use]
+    pub fn full() -> Self {
+        Self {
+            remaining: WRITE_RETRY_BUDGET,
+        }
+    }
+
+    /// False, and nothing is spent, if `backoff` no longer fits.
+    fn spend(&mut self, backoff: Duration) -> bool {
+        let Some(remaining) = self.remaining.checked_sub(backoff) else {
+            return false;
+        };
+        self.remaining = remaining;
+        true
+    }
+}
+
+/// Retried here and not by the callers, so the device permit they hold spans every try. The sleep
+/// hand-back takes no permit, so it cancels the waiting retries: one landing later would undo it.
+/// `path` is built only if the line is logged.
+pub async fn write_with_retries(
+    io: &DeviceIo,
+    budget: &mut WriteRetryBudget,
+    path: impl FnOnce() -> PathBuf,
+    mut write: impl AsyncFnMut() -> Result<()>,
+) -> Result<()> {
+    let retry_epoch = io.write_retry_epoch();
+    let Err(mut refused) = write().await else {
+        return Ok(());
+    };
+    let mut tries = 1;
+    for backoff in WRITE_RETRY_BACKOFFS {
+        if cc_fs::is_retryable_write(&refused).not() {
+            break;
+        }
+        if budget.spend(backoff).not() {
+            break;
+        }
+        rt::sleep(backoff).await;
+        if io.write_retry_epoch() != retry_epoch {
+            break;
+        }
+        tries += 1;
+        match write().await {
+            Ok(()) => {
+                log_retried_write(io, path, tries, &refused);
+                return Ok(());
+            }
+            Err(err) => refused = err,
+        }
+    }
+    if tries == 1 {
+        return Err(refused);
+    }
+    let message = format!("{refused} after {tries} tries");
+    // The errno stays in the chain, as in `write_pwm_enable`.
+    Err(refused.context(message))
+}
+
+fn log_retried_write(
+    io: &DeviceIo,
+    path: impl FnOnce() -> PathBuf,
+    tries: usize,
+    refused: &anyhow::Error,
+) {
+    let level = if io.note_write_conflict() {
+        Level::Info
+    } else {
+        Level::Debug
+    };
+    log!(
+        level,
+        "Writing {} worked on try {tries}, after: {refused}. Another driver, the BIOS/ACPI or \
+         another tool is probably using the same chip.",
+        path().display()
+    );
 }
 
 pub fn pwm_value_to_duty(pwm_value: u8) -> f64 {
@@ -2483,6 +2602,147 @@ mod tests {
                 .and_then(Error::raw_os_error);
             assert_eq!(errno, Some(nix::libc::EISDIR), "{refused:#}");
             assert!(refused.to_string().contains("Unable to set pwm_enable"));
+        });
+    }
+
+    /// Answers the first writes with `errnos`, one each, and accepts the rest.
+    fn refusing_first(errnos: &[i32]) -> impl FnMut(&Path, &str) -> Result<()> + '_ {
+        let mut errnos = errnos.iter();
+        move |_, _| match errnos.next() {
+            Some(errno) => Err(Error::from_raw_os_error(*errno).into()),
+            None => Ok(()),
+        }
+    }
+
+    #[test]
+    fn a_duty_refused_by_a_conflict_is_written_again() {
+        rt::test_runtime(async {
+            tokio::time::pause();
+            let (io, mut recorder) = DeviceIo::recording_for_test();
+            let fan = fan_restoring(Some(2));
+            let base_path = Path::new("dev");
+
+            let result = recorder
+                .serve_driver(
+                    set_pwm_duty(base_path, &fan, 100, &io),
+                    refusing_first(&[nix::libc::EBUSY]),
+                )
+                .await;
+
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(recorder.values(), ["255", "255"]);
+        });
+    }
+
+    #[test]
+    fn a_pwm_enable_refused_by_a_conflict_is_written_again() {
+        rt::test_runtime(async {
+            tokio::time::pause();
+            let (io, mut recorder) = DeviceIo::recording_for_test();
+            let fan = fan_restoring(Some(2));
+            let base_path = Path::new("dev");
+
+            let result = recorder
+                .serve_driver(
+                    set_pwm_enable(PWM_ENABLE_MANUAL_VALUE, base_path, &fan, &io),
+                    refusing_first(&[nix::libc::EBUSY, nix::libc::ENXIO]),
+                )
+                .await;
+
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(recorder.values(), ["1", "1", "1"]);
+        });
+    }
+
+    #[test]
+    fn a_lasting_conflict_fails_after_three_tries() {
+        rt::test_runtime(async {
+            tokio::time::pause();
+            let (io, mut recorder) = DeviceIo::recording_for_test();
+            let fan = fan_restoring(Some(2));
+            let base_path = Path::new("dev");
+            let busy = [nix::libc::EBUSY; 3];
+
+            let enable = recorder
+                .serve_driver(
+                    set_pwm_enable(PWM_ENABLE_MANUAL_VALUE, base_path, &fan, &io),
+                    refusing_first(&busy),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(recorder.values(), ["1", "1", "1"]);
+            assert_eq!(cc_fs::raw_errno(&enable), Some(nix::libc::EBUSY));
+            assert!(enable.to_string().contains("after 3 tries"), "{enable}");
+
+            let duty = recorder
+                .serve_driver(set_pwm_duty(base_path, &fan, 0, &io), refusing_first(&busy))
+                .await
+                .unwrap_err();
+            assert_eq!(recorder.values()[3..], ["0", "0", "0"]);
+            assert!(duty.to_string().contains("after 3 tries"), "{duty}");
+        });
+    }
+
+    #[test]
+    fn a_refusal_another_try_cannot_change_is_not_written_again() {
+        rt::test_runtime(async {
+            tokio::time::pause();
+            let (io, mut recorder) = DeviceIo::recording_for_test();
+            let fan = fan_restoring(Some(2));
+
+            let refused = recorder
+                .serve_driver(
+                    set_pwm_duty(Path::new("dev"), &fan, 0, &io),
+                    refusing_first(&[nix::libc::EINVAL]),
+                )
+                .await
+                .unwrap_err();
+
+            assert_eq!(recorder.values(), ["0"]);
+            assert!(refused.to_string().contains("tries").not(), "{refused}");
+        });
+    }
+
+    #[test]
+    fn a_write_the_device_never_answered_is_not_sent_again() {
+        rt::test_runtime(async {
+            tokio::time::pause();
+            let (io, mut requests) = DeviceIo::wedged_for_test(Duration::from_millis(10));
+            let fan = fan_restoring(Some(2));
+
+            let result = set_pwm_duty(Path::new("dev"), &fan, 0, &io).await;
+
+            assert!(result.is_err());
+            assert!(requests.try_recv().is_ok());
+            assert!(requests.try_recv().is_err(), "the write was sent twice");
+        });
+    }
+
+    #[test]
+    fn a_restore_refused_after_a_conflict_still_falls_back() {
+        rt::test_runtime(async {
+            tokio::time::pause();
+            let dir = tempfile::tempdir().unwrap();
+            // `serve_driver` reads the current mode from here, and manual asks for a restore.
+            std::fs::write(dir.path().join("pwm1_enable"), "1").unwrap();
+            let fan = fan_restoring(Some(PWM_ENABLE_NCT6775_SMART_FAN_IV_VALUE));
+
+            let (io, mut recorder) = DeviceIo::recording_for_test();
+
+            let result = recorder
+                .serve_driver(
+                    set_pwm_enable_to_default_or_auto(
+                        dir.path(),
+                        &fan,
+                        Some(PWM_ENABLE_AUTO_VALUE),
+                        &io,
+                    ),
+                    refusing_first(&[nix::libc::EBUSY, nix::libc::EINVAL]),
+                )
+                .await;
+
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(recorder.values(), ["5", "5", "2"]);
         });
     }
 
