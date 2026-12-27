@@ -361,10 +361,15 @@ impl GraphProfileCommander {
     /// The duty is logged after the write, because only the dispatch knows
     /// which device duty a calibrated channel was given.
     pub async fn set_device_speed(&self, device_uid: &UID, channel_name: &str, duty_to_set: u8) {
-        let device_type = self.all_devices[device_uid].borrow().d_type;
+        let device = &self.all_devices[device_uid];
+        let device_type = device.borrow().d_type;
         let Some(writer) = self.duty_writers_by_type.get(&device_type) else {
             return;
         };
+        let rpm = device
+            .borrow()
+            .latest_channel(channel_name)
+            .and_then(|sample| sample.rpm);
         let write_result = calibration::dispatch(
             &self.fan_state_map,
             &self.calibration_store,
@@ -372,6 +377,7 @@ impl GraphProfileCommander {
             device_uid,
             channel_name,
             duty_to_set,
+            rpm,
         )
         .await;
         if let Ok(applied) = &write_result {
@@ -531,7 +537,7 @@ impl GraphProfileCommander {
 mod tests {
     use super::*;
     use crate::calibration::RepoWriter;
-    use crate::device::{Device, DeviceInfo, DeviceType};
+    use crate::device::{ChannelStatus, Device, DeviceInfo, DeviceType, Status};
     use crate::engine::commanders::by_device;
     use crate::repositories::repository::StubRepo;
     use std::cell::Cell;
@@ -558,7 +564,7 @@ mod tests {
     ) -> (GraphProfileCommander, Vec<UID>) {
         let mut devices = HashMap::new();
         for type_index in 0..device_count {
-            let device = Device::new(
+            let mut device = Device::new(
                 "nct6687".to_string(),
                 DeviceType::Hwmon,
                 type_index,
@@ -567,6 +573,16 @@ mod tests {
                 None,
                 1.0,
             );
+            let channels = [FAN, PUMP].map(|name| ChannelStatus {
+                name: name.to_string(),
+                rpm: Some(800),
+                ..Default::default()
+            });
+            let status = Status {
+                channels: channels.into(),
+                ..Default::default()
+            };
+            device.initialize_status_history_with(status, 1.0);
             devices.insert(device.uid.clone(), Rc::new(RefCell::new(device)));
         }
         let device_uids = devices.keys().cloned().collect();
@@ -693,6 +709,13 @@ mod tests {
         // future per write. The first apply warms the writer.
         let repo = StubRepo::new(DeviceType::Hwmon);
         let (commander, device_uids) = commander_over_hwmon_devices(2, repo);
+        for device_uid in &device_uids {
+            let device = commander.all_devices[device_uid].borrow();
+            // Each write reads the latest RPM, so the count covers that lookup.
+            assert!([FAN, PUMP]
+                .iter()
+                .all(|name| device.latest_channel(name).is_some()));
+        }
         let mut duties = vec![
             graph_duty(&device_uids[0], FAN, 40),
             graph_duty(&device_uids[1], FAN, 50),

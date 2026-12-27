@@ -4112,6 +4112,21 @@ mod engine_tests {
 
     #[test]
     #[serial]
+    fn a_firmware_curve_counts_as_driving_the_channel() {
+        // The firmware may stop the fan, so a coasting one needs its kick afterwards.
+        cc_fs::test_runtime(async {
+            let h = setup_harness();
+            let key = (h.device.borrow().uid.clone(), "fan1".to_string());
+            assert!(h.fan_state_map.is_driven(&key).not());
+
+            let _ = apply_firmware_curve_profile(&h, vec![(30.0, 0), (70.0, 100)]).await;
+
+            assert!(h.fan_state_map.is_driven(&key));
+        });
+    }
+
+    #[test]
+    #[serial]
     fn reset_forgets_kick_in_flight() {
         // Resetting a channel mid-kick must drop the dispatcher
         // state, so the deferred walk-down and sustain writes abort
@@ -4139,6 +4154,72 @@ mod engine_tests {
             let entry = h.fan_state_map.entry(&key);
             assert_eq!(entry.state, FanState::Off);
             assert!(entry.commanded_true_duty.is_none());
+        });
+    }
+
+    /// `fan1` already turns. Also returns its sustain duty for 50%, which is below its kick.
+    fn setup_spinning_calibrated_fan() -> (MockHarness, Duty) {
+        use crate::device::ChannelStatus;
+        let h = setup_harness();
+        create_controllable_fan(&h.device, "fan1");
+        let status = Status {
+            temps: vec![TempStatus {
+                name: "temp1".to_string(),
+                temp: 20.0,
+            }],
+            channels: vec![ChannelStatus {
+                name: "fan1".to_string(),
+                rpm: Some(800),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        h.device
+            .borrow_mut()
+            .initialize_status_history_with(status, 1.0);
+        let mut calibration = sample_smooth_calibration();
+        for sample in &mut calibration.down_curve[1..] {
+            // 300 RPM more than on the way up, so each speed holds at 15% less duty.
+            sample.rpm = (sample.rpm + 300).min(calibration.rpm_max);
+        }
+        let mapped = calibration.true_to_device(50).unwrap();
+        assert!(mapped.kick > mapped.sustain);
+        let device_uid = h.device.borrow().uid.clone();
+        h.calibration_store
+            .insert_unsaved((device_uid, "fan1".to_string()), calibration);
+        (h, mapped.sustain)
+    }
+
+    #[test]
+    #[serial]
+    fn a_profile_on_a_spinning_calibrated_fan_starts_at_its_sustain_duty() {
+        cc_fs::test_runtime(async {
+            let (h, sustain) = setup_spinning_calibrated_fan();
+            let device_uid = h.device.borrow().uid.clone();
+            let profile_uid = flat_graph_profile(&h.config, &device_uid, "temp1", 50);
+
+            h.engine
+                .set_profile(&device_uid, "fan1", &profile_uid)
+                .await
+                .unwrap();
+
+            assert_eq!(tick(&h.engine, &h.set_speeds).await, vec![sustain]);
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn a_fixed_speed_on_a_spinning_calibrated_fan_starts_at_its_sustain_duty() {
+        cc_fs::test_runtime(async {
+            let (h, sustain) = setup_spinning_calibrated_fan();
+            let device_uid = h.device.borrow().uid.clone();
+
+            h.engine
+                .set_fixed_speed(&device_uid, "fan1", 50)
+                .await
+                .unwrap();
+
+            assert_eq!(*h.set_speeds.borrow(), vec![sustain]);
         });
     }
 

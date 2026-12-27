@@ -55,6 +55,10 @@ const RAMP_MIN_RISING_GAPS: u32 = 4;
 /// the per-fan calibrated start floor regardless of this constant.
 const KICK_RPM_BOOST_PERCENT: u32 = 15;
 
+/// A calibrated floor can read high: one fan holds 227 RPM at the duty calibrated to 285, 20% less.
+const SUSTAINED_RPM_TOLERANCE_PERCENT: u32 = 25;
+const _: () = assert!(SUSTAINED_RPM_TOLERANCE_PERCENT < 100);
+
 /// A (device-duty, RPM) sample. Curves are sorted ascending by `duty`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct DutySample {
@@ -181,6 +185,8 @@ pub struct DispatchPlan {
     pub kick_duration_ms: u32,
     /// Whether that kick steps down to sustain or drops in one write.
     pub walk_after_kick: bool,
+    /// A slower fan may be coasting to a stop, and sustain alone may not hold it.
+    pub sustained_rpm_min: RPM,
 }
 
 impl Calibration {
@@ -197,6 +203,7 @@ impl Calibration {
             mapped,
             kick_duration_ms: self.kick_duration_ms_effective(),
             walk_after_kick: self.walk_after_kick_enabled(),
+            sustained_rpm_min: self.sustained_rpm_min(),
         })
     }
 
@@ -398,6 +405,14 @@ impl Calibration {
         let above = u64::from(rpm - rpm_floor);
         let result = (above * 100).div_ceil(range);
         u8::try_from(result.min(100)).unwrap_or(100)
+    }
+
+    /// Never 0, so a stopped fan is always below it.
+    fn sustained_rpm_min(&self) -> RPM {
+        // The floor less the tolerance: 285 RPM gives 213.
+        let rpm_kept =
+            u64::from(self.rpm_floor()) * u64::from(100 - SUSTAINED_RPM_TOLERANCE_PERCENT) / 100;
+        u32::try_from(rpm_kept).unwrap_or(RPM::MAX).max(1)
     }
 
     /// RPM at `min_sustain_duty` on the down-curve: lowest RPM the fan

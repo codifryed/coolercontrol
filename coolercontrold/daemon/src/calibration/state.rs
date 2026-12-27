@@ -9,6 +9,7 @@ use crate::device::Duty;
 use indexmap::{Equivalent, IndexMap};
 use std::cell::{Cell, RefCell};
 use std::hash::Hash;
+use std::ops::Not;
 
 /// `commanded_true_duty` lets the status augmenter recover the user-facing
 /// duty exactly when the hardware-reported device duty's preimage still
@@ -27,6 +28,14 @@ impl ChannelEntry {
             state: FanState::Off,
             under_diagnosis: false,
             commanded_true_duty: None,
+        }
+    }
+
+    pub fn turned_on(self, true_duty: Duty) -> Self {
+        Self {
+            state: FanState::On,
+            commanded_true_duty: Some(true_duty),
+            ..self
         }
     }
 }
@@ -70,9 +79,12 @@ impl FanState {
 }
 
 /// Looked up by `&ChannelKey` or by `&ChannelRef`, so the duty write path builds no owned key.
+///
+/// An entry means that the daemon has driven the channel since it started, so its fan may be
+/// stopping, whatever its RPM says. Only `forget` removes one.
 pub struct FanStateMap {
     inner: RefCell<IndexMap<ChannelKey, ChannelEntry>>,
-    /// Not kept per entry: a reset removes the entry, while a kick from before it is unanswered.
+    /// Not kept per entry: a reset ends the kick's state, while the kick itself is unanswered.
     last_kick_id: Cell<u64>,
 }
 
@@ -119,6 +131,13 @@ impl FanStateMap {
         debug_assert_eq!(inner.get(&key), Some(&entry));
     }
 
+    pub fn is_driven<Q>(&self, key: &Q) -> bool
+    where
+        Q: Hash + Equivalent<ChannelKey> + ?Sized,
+    {
+        self.inner.borrow().contains_key(key)
+    }
+
     pub fn is_under_diagnosis<Q>(&self, key: &Q) -> bool
     where
         Q: Hash + Equivalent<ChannelKey> + ?Sized,
@@ -139,7 +158,7 @@ impl FanStateMap {
 
     /// Resetting to `Off` prevents a stale pre-diagnosis `Kicking` from firing
     /// its deferred sustain-write over the sweep's raw writes, and lets the
-    /// post-sweep restore do a fresh `Off -> Kicking` under the new calibration.
+    /// post-sweep restore start afresh under the new calibration.
     /// The commanded cache is cleared so the post-sweep augmenter does not match
     /// stale values against the new calibration's curves.
     pub fn begin_diagnosis(&self, key: ChannelKey) {
@@ -166,22 +185,23 @@ impl FanStateMap {
     }
 
     /// Stop driving a channel: back to `Off` with no commanded duty, so a kick in flight
-    /// aborts and the next start kicks again. Keeps `under_diagnosis`, which only the sweep
-    /// that set it may clear.
+    /// aborts and the next start from rest kicks again. Keeps `under_diagnosis`, which only the
+    /// sweep that set it may clear.
     pub fn stop_driving<Q>(&self, key: &Q)
     where
         Q: Hash + Equivalent<ChannelKey> + ?Sized,
     {
-        let mut inner = self.inner.borrow_mut();
-        let under_diagnosis = inner.get(key).is_some_and(|entry| entry.under_diagnosis);
-        if under_diagnosis {
-            if let Some(entry) = inner.get_mut(key) {
-                entry.state = FanState::Off;
-                entry.commanded_true_duty = None;
-            }
-        } else {
-            inner.swap_remove(key);
+        if let Some(entry) = self.inner.borrow_mut().get_mut(key) {
+            entry.state = FanState::Off;
+            entry.commanded_true_duty = None;
         }
+    }
+
+    /// The firmware drives the channel by a curve of ours, and may stop its fan, so this counts as
+    /// driven also for a channel without an entry.
+    pub fn hand_to_firmware(&self, key: ChannelRef<'_>) {
+        debug_assert!(self.is_under_diagnosis(&key).not());
+        self.replace(key, ChannelEntry::default_off());
     }
 
     /// For a takeover of the channel, which makes an unanswered kick void. One already answered
@@ -199,7 +219,11 @@ impl FanStateMap {
         }
     }
 
-    pub fn forget(&self, key: &ChannelKey) {
+    /// Only for a channel whose first write failed: it counts as not driven again.
+    pub fn forget<Q>(&self, key: &Q)
+    where
+        Q: Hash + Equivalent<ChannelKey> + ?Sized,
+    {
         self.inner.borrow_mut().swap_remove(key);
     }
 
@@ -217,7 +241,6 @@ impl FanStateMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ops::Not;
 
     fn k(dev: &str, chan: &str) -> ChannelKey {
         (dev.to_string(), chan.to_string())
@@ -357,14 +380,14 @@ mod tests {
                 commanded_true_duty: None,
             },
         );
-        assert_eq!(map.len(), 1);
+        assert!(map.is_driven(&key));
         map.forget(&key);
-        assert_eq!(map.len(), 0);
+        assert!(map.is_driven(&key).not());
         assert_eq!(map.entry(&key).state, FanState::Off);
     }
 
     #[test]
-    fn stop_driving_drops_a_channel_not_under_diagnosis() {
+    fn stop_driving_keeps_the_channel_marked_as_driven() {
         let map = FanStateMap::new();
         let key = k("dev-a", "fan1");
         map.replace(
@@ -380,7 +403,7 @@ mod tests {
         map.stop_driving(&ChannelRef::from(&key));
 
         assert_eq!(map.entry(&key), ChannelEntry::default_off());
-        assert!(map.is_empty());
+        assert!(map.is_driven(&key));
     }
 
     #[test]

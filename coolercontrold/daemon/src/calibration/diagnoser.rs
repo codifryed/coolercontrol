@@ -43,9 +43,18 @@ pub struct DiagnosisSettings {
     pub saturation_extreme_duty_min: Duty,
     /// Relative tolerance (percent of largest sample in the window).
     pub stability_tolerance_percent: u8,
+    /// Readings that must stop moving one way before a step counts as settled.
+    /// Longer than `stability_window`: a slow fan creeps by less per reading
+    /// than any tolerance that still allows for tach noise.
+    pub creep_window: u32,
+    pub creep_tolerance_rpm: RPM,
     pub status_poll_interval_ms: u32,
-    /// Fraction of `step_settle_cap_ms` to wait for the RPM value to
-    /// change after a write before accepting the cache. A timestamp
+    /// The most a steady tach may vary by itself. Only a larger change proves
+    /// that the fan answered a write; set too low, the RPM of the step before
+    /// is recorded.
+    pub steady_noise_max_rpm: RPM,
+    /// Fraction of `step_settle_cap_ms` to wait for that change
+    /// after a write before accepting the cache. A timestamp
     /// advance proves only that the loop ticked; an RPM change proves
     /// a fresh post-write read landed. Fallback covers non-controllable
     /// fans, faulty sensors, and genuinely-stopped low-duty cases.
@@ -66,7 +75,10 @@ impl Default for DiagnosisSettings {
             stability_tolerance_rpm_extremes: 15,
             saturation_extreme_duty_min: 90,
             stability_tolerance_percent: 3,
+            creep_window: 5,
+            creep_tolerance_rpm: 4,
             status_poll_interval_ms: 50,
+            steady_noise_max_rpm: 10,
             fresh_read_cap_percent: 50,
         }
     }
@@ -544,11 +556,9 @@ where
 
     let cap_ms = host.step_settle_cap_ms(device_uid);
     let poll_period_ms = host.poll_period_ms(device_uid).max(1);
-    let window_size = (settings.stability_window as usize).max(1);
-    let abs_tolerance_rpm = settings.stability_tolerance_rpm;
     let mut waited_ms: u32 = 0;
     let mut last_seen_ts = host.latest_status_timestamp_ms(device_uid).await;
-    let mut window: VecDeque<RPM> = VecDeque::with_capacity(window_size);
+    let mut window = SettleWindow::new(settings, settings.stability_tolerance_rpm);
 
     while waited_ms < cap_ms {
         if cancellation.is_cancelled() {
@@ -566,18 +576,13 @@ where
             // cap_ms instead of returning a tiny duration. Samples below the
             // threshold are not pushed, keeping "not yet spinning" noise out
             // of the window.
-            if rpm >= settings.start_rpm_min
-                && push_and_check_stable(
-                    &mut window,
-                    rpm,
-                    window_size,
-                    abs_tolerance_rpm,
-                    settings.stability_tolerance_percent,
-                )
-            {
-                let ticks = waited_ms.div_ceil(poll_period_ms).max(1);
-                let bucketed = ticks.saturating_add(1).saturating_mul(poll_period_ms);
-                return Ok(bucketed.clamp(poll_period_ms, cap_ms));
+            if rpm >= settings.start_rpm_min {
+                window.push(rpm);
+                if window.is_stable() {
+                    let ticks = waited_ms.div_ceil(poll_period_ms).max(1);
+                    let bucketed = ticks.saturating_add(1).saturating_mul(poll_period_ms);
+                    return Ok(bucketed.clamp(poll_period_ms, cap_ms));
+                }
             }
         }
         host.sleep_millis(settings.status_poll_interval_ms).await;
@@ -820,7 +825,7 @@ fn next_down_duty(duty: Duty, zone_top: Duty, duty_floor: Duty) -> Option<Duty> 
     Some(duty.saturating_sub(step).max(duty_floor))
 }
 
-/// Cap-exhausted (unstable) samples mark firmware-kick oscillation; the
+/// Unstable samples mark firmware-kick oscillation; the
 /// sustain floor must sit above them (see `derive_min_stable_duty`).
 async fn perform_down_sweep<H>(
     host: &H,
@@ -949,7 +954,6 @@ async fn settle_and_sample<H: DiagnosisHost + ?Sized>(
 ) -> Result<(RPM, bool), DiagnosisFailure> {
     host.sleep_millis(settings.min_settle_ms).await;
     let cap_ms = host.step_settle_cap_ms(device_uid);
-    let window_size = (settings.stability_window as usize).max(1);
     // Cache-acceptance cap for stuck sensor / stopped-fan / non-controllable.
     let fresh_read_cap_ms = u32::try_from(
         u64::from(cap_ms).saturating_mul(u64::from(settings.fresh_read_cap_percent.min(100))) / 100,
@@ -959,7 +963,7 @@ async fn settle_and_sample<H: DiagnosisHost + ?Sized>(
     let mut waited_ms: u32 = settings.min_settle_ms;
     let mut last_seen_ts = host.latest_status_timestamp_ms(device_uid).await;
     let mut saw_rpm_change = false;
-    let mut window: VecDeque<RPM> = VecDeque::with_capacity(window_size);
+    let mut window = SettleWindow::new(settings, abs_tolerance_rpm);
 
     loop {
         wait_for_fresh_status(
@@ -985,23 +989,15 @@ async fn settle_and_sample<H: DiagnosisHost + ?Sized>(
         // Fresh post-write read proven by an RPM change OR fresh-read cap
         // elapsing (assume the stuck reading is real).
         if saw_rpm_change || waited_ms >= fresh_read_cap_ms {
-            if push_and_check_stable(
-                &mut window,
-                rpm,
-                window_size,
-                abs_tolerance_rpm,
-                settings.stability_tolerance_percent,
-            ) {
-                return Ok((median_of(&window), true));
+            window.push(rpm);
+            if window.is_settled() {
+                return Ok((window.median_rpm(), true));
             }
         }
         if waited_ms >= cap_ms {
-            // `was_stable = false` lifts the sustain floor in
-            // `derive_min_stable_duty`.
-            if window.is_empty() {
-                window.push_back(rpm);
-            }
-            return Ok((median_of(&window), false));
+            // A fan still creeping here stays stable: `false` marks oscillation
+            // and lifts the sustain floor in `derive_min_stable_duty`.
+            return Ok((window.median_rpm(), window.is_stable()));
         }
     }
 }
@@ -1027,24 +1023,10 @@ async fn sample_with_temp_check<H: DiagnosisHost + ?Sized>(
         .current_rpm(device_uid, channel_name)
         .await
         .unwrap_or(0);
-    if rpm != pre_write_rpm {
+    if rpm.abs_diff(pre_write_rpm) > settings.steady_noise_max_rpm {
         *saw_rpm_change = true;
     }
     Ok(rpm)
-}
-
-fn push_and_check_stable(
-    window: &mut VecDeque<RPM>,
-    rpm: RPM,
-    window_size: usize,
-    abs_tolerance_rpm: RPM,
-    pct_tolerance: u8,
-) -> bool {
-    if window.len() == window_size {
-        window.pop_front();
-    }
-    window.push_back(rpm);
-    window.len() == window_size && is_stable(window, abs_tolerance_rpm, pct_tolerance)
 }
 
 async fn wait_for_fresh_status<H: DiagnosisHost + ?Sized>(
@@ -1073,32 +1055,84 @@ async fn wait_for_fresh_status<H: DiagnosisHost + ?Sized>(
     }
 }
 
-/// The absolute tolerance covers low RPM, where the percent rounds to
-/// almost nothing; the percent covers high RPM.
-fn is_stable(window: &VecDeque<RPM>, abs_tolerance_rpm: RPM, pct_tolerance: u8) -> bool {
-    let Some(&max) = window.iter().max() else {
-        return false;
-    };
-    let Some(&min) = window.iter().min() else {
-        return false;
-    };
-    let spread = max.saturating_sub(min);
-    let pct = (u64::from(max) * u64::from(pct_tolerance) / 100)
-        .try_into()
-        .unwrap_or(RPM::MAX);
-    let tolerance = abs_tolerance_rpm.max(pct);
-    spread <= tolerance
+/// The latest readings of one step. Creep is judged over all of them, stability and the sampled
+/// speed only over the newest `stability_window`.
+struct SettleWindow {
+    readings: VecDeque<RPM>,
+    readings_max: usize,
+    stability_window: usize,
+    abs_tolerance_rpm: RPM,
+    tolerance_percent: u8,
+    creep_tolerance_rpm: RPM,
 }
 
-/// The window is small (default 3), so sorting a clone is the simplest
-/// correct approach.
-fn median_of(window: &VecDeque<RPM>) -> RPM {
-    if window.is_empty() {
-        return 0;
+impl SettleWindow {
+    fn new(settings: &DiagnosisSettings, abs_tolerance_rpm: RPM) -> Self {
+        let stability_window = (settings.stability_window as usize).max(1);
+        let readings_max = (settings.creep_window as usize).max(stability_window);
+        Self {
+            readings: VecDeque::with_capacity(readings_max),
+            readings_max,
+            stability_window,
+            abs_tolerance_rpm,
+            tolerance_percent: settings.stability_tolerance_percent,
+            creep_tolerance_rpm: settings.creep_tolerance_rpm,
+        }
     }
-    let mut buf: Vec<RPM> = window.iter().copied().collect();
-    buf.sort_unstable();
-    buf[buf.len() / 2]
+
+    fn push(&mut self, rpm: RPM) {
+        if self.readings.len() == self.readings_max {
+            self.readings.pop_front();
+        }
+        self.readings.push_back(rpm);
+        debug_assert!(self.readings.len() <= self.readings_max);
+    }
+
+    /// The absolute tolerance covers low RPM, where the percent rounds to
+    /// almost nothing; the percent covers high RPM.
+    fn is_stable(&self) -> bool {
+        if self.readings.len() < self.stability_window {
+            return false;
+        }
+        let rpm_max = self.newest().max().unwrap_or(0);
+        let rpm_min = self.newest().min().unwrap_or(0);
+        // The tolerated share of the fastest reading; `u64` keeps the product from overflowing.
+        let percent_tolerance_rpm = (u64::from(rpm_max) * u64::from(self.tolerance_percent) / 100)
+            .try_into()
+            .unwrap_or(RPM::MAX);
+        rpm_max.abs_diff(rpm_min) <= self.abs_tolerance_rpm.max(percent_tolerance_rpm)
+    }
+
+    fn is_settled(&self) -> bool {
+        if self.readings.len() < self.readings_max {
+            return false;
+        }
+        self.is_stable() && self.is_creeping().not()
+    }
+
+    /// Tach noise reverses direction within a few readings; a fan still on its
+    /// way to a new speed does not.
+    fn is_creeping(&self) -> bool {
+        let (Some(&first), Some(&last)) = (self.readings.front(), self.readings.back()) else {
+            return false;
+        };
+        let one_way = self.readings.iter().is_sorted() || self.readings.iter().rev().is_sorted();
+        one_way && first.abs_diff(last) > self.creep_tolerance_rpm
+    }
+
+    /// 0 for a window without readings.
+    fn median_rpm(&self) -> RPM {
+        let mut sorted: Vec<RPM> = self.newest().collect();
+        sorted.sort_unstable();
+        // Half the length is the middle index, the upper one for an even count.
+        sorted.get(sorted.len() / 2).copied().unwrap_or(0)
+    }
+
+    fn newest(&self) -> impl Iterator<Item = RPM> + '_ {
+        // Skips the older readings, which only the creep check covers.
+        let older_count = self.readings.len().saturating_sub(self.stability_window);
+        self.readings.iter().skip(older_count).copied()
+    }
 }
 
 /// Duty is the only thing that advances monotonically across a
@@ -1152,6 +1186,9 @@ mod tests {
         unstable_below_duty: Cell<Duty>,
         unstable_swing_rpm: Cell<RPM>,
         read_counter: Cell<usize>,
+        // One reading per second since the last duty write; the last one holds.
+        rpm_log: RefCell<Vec<RPM>>,
+        last_write_ms: Cell<i64>,
         // Cancels the token when the write at this step lands, so a test
         // can cancel during a chosen phase.
         cancel_at_step: RefCell<Option<(usize, CancellationToken)>>,
@@ -1186,6 +1223,8 @@ mod tests {
                 unstable_below_duty: Cell::new(0),
                 unstable_swing_rpm: Cell::new(0),
                 read_counter: Cell::new(0),
+                rpm_log: RefCell::new(Vec::new()),
+                last_write_ms: Cell::new(0),
                 cancel_at_step: RefCell::new(None),
             }
         }
@@ -1266,6 +1305,18 @@ mod tests {
                 self.stale_reads_remaining.set(remaining - 1);
                 return Some(self.stale_rpm.get());
             }
+            if let Some(&rpm_last) = self.rpm_log.borrow().last() {
+                let elapsed_ms = self.status_timestamp_ms.get() - self.last_write_ms.get();
+                // Milliseconds to whole seconds: one log entry per second.
+                let index = usize::try_from(elapsed_ms / 1000).unwrap();
+                return Some(
+                    self.rpm_log
+                        .borrow()
+                        .get(index)
+                        .copied()
+                        .unwrap_or(rpm_last),
+                );
+            }
             let duty = self.last_written_duty.get();
             let base = self.rpm_for_duty.borrow().get(&duty).copied()?;
             let swing = self.unstable_swing_rpm.get();
@@ -1321,6 +1372,7 @@ mod tests {
             }
             self.duty_writes.borrow_mut().push(duty);
             self.last_written_duty.set(duty);
+            self.last_write_ms.set(self.status_timestamp_ms.get());
             Ok(())
         }
 
@@ -2298,24 +2350,126 @@ mod tests {
         });
     }
 
+    const LOG_UP: [RPM; 18] = [
+        226, 226, 228, 355, 355, 357, 359, 362, 365, 368, 370, 372, 374, 376, 378, 380, 382, 382,
+    ];
+    const LOG_DOWN: [RPM; 18] = [
+        706, 706, 567, 567, 564, 561, 558, 555, 552, 549, 546, 543, 540, 537, 535, 533, 531, 529,
+    ];
+    const LOG_DOWN_TO_FLOOR: [RPM; 18] = [
+        466, 464, 352, 350, 347, 245, 245, 245, 245, 245, 243, 243, 243, 241, 241, 241, 241, 241,
+    ];
+
+    /// The fan still creeps at the 16-poll cap: the steps up and down to 20% are sampled 62 and
+    /// 69 RPM short of where they settle.
+    const CREEP_LEFT_RPM_MAX: RPM = 75;
+
+    /// Samples one mid-range step at the daemon's default 1 s poll rate.
+    async fn sample_logged_step(rpm_log: &[RPM]) -> (RPM, bool, i64) {
+        let host = MockHost::new();
+        host.rpm_log.replace(rpm_log.to_vec());
+        host.step_cap_ms.set(16_000);
+        let settings = DiagnosisSettings {
+            status_poll_interval_ms: 1000,
+            ..DiagnosisSettings::default()
+        };
+        let (rpm, was_stable) = sweep_step(
+            &host,
+            &settings,
+            &"dev-a".to_string(),
+            "fan1",
+            &CancellationToken::new(),
+            50,
+            DiagnosisPhase::UpSweep,
+            false,
+            0,
+        )
+        .await
+        .expect("the step is sampled");
+        (rpm, was_stable, host.status_timestamp_ms.get())
+    }
+
+    #[test]
+    fn a_slow_fan_is_sampled_after_it_answers_the_step() {
+        crate::rt::test_runtime(async {
+            // Logged on an Aquacomputer Octo: it ignores a new duty for 2 s, jumps,
+            // then creeps for over a minute.
+            let steps: [(&str, &[RPM], RPM); 3] = [
+                ("10 to 20%", &LOG_UP, 442),
+                ("30 to 20%", &LOG_DOWN, 464),
+                ("20 to 10%", &LOG_DOWN_TO_FLOOR, 227),
+            ];
+            for (step, rpm_log, rpm_settled) in steps {
+                let (rpm, was_stable, _) = sample_logged_step(rpm_log).await;
+
+                assert!(
+                    rpm.abs_diff(rpm_settled) <= CREEP_LEFT_RPM_MAX,
+                    "{step}: sampled {rpm}, settles at {rpm_settled}"
+                );
+                assert!(
+                    was_stable,
+                    "{step}: a creeping fan is not an oscillating one"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn tach_noise_is_not_taken_for_the_answer_to_a_step() {
+        crate::rt::test_runtime(async {
+            let mut rpm_log = [226, 228].repeat(3);
+            rpm_log.push(442);
+
+            let (rpm, _, _) = sample_logged_step(&rpm_log).await;
+
+            assert_eq!(rpm, 442);
+        });
+    }
+
+    #[test]
+    fn a_steady_fan_with_a_noisy_tach_is_not_held_to_the_cap() {
+        crate::rt::test_runtime(async {
+            let mut rpm_log = vec![300, 500];
+            rpm_log.extend([507, 498, 512].repeat(6));
+
+            let (rpm, was_stable, elapsed_ms) = sample_logged_step(&rpm_log).await;
+
+            assert!((498..=512).contains(&rpm), "sampled {rpm}");
+            assert!(was_stable);
+            assert!(elapsed_ms <= 8000, "took {elapsed_ms} ms");
+        });
+    }
+
+    #[test]
+    fn a_fan_that_keeps_swinging_is_reported_unstable() {
+        crate::rt::test_runtime(async {
+            let rpm_log = [300, 600].repeat(12);
+
+            let (_, was_stable, _) = sample_logged_step(&rpm_log).await;
+
+            assert!(was_stable.not());
+        });
+    }
+
+    /// Every other setting at its default.
+    fn settle_window(readings: &[RPM], abs_tolerance_rpm: RPM) -> SettleWindow {
+        let mut window = SettleWindow::new(&DiagnosisSettings::default(), abs_tolerance_rpm);
+        for &rpm in readings {
+            window.push(rpm);
+        }
+        window
+    }
+
     #[test]
     fn is_stable_returns_true_when_window_fits_absolute_tolerance() {
         // The absolute tolerance covers very low RPMs, where the percent
         // tolerance rounds to zero.
-        let mut window: VecDeque<RPM> = VecDeque::with_capacity(3);
-        window.push_back(100);
-        window.push_back(125);
-        window.push_back(115);
-        assert!(is_stable(&window, 30, 3));
+        assert!(settle_window(&[100, 125, 115], 30).is_stable());
     }
 
     #[test]
     fn is_stable_extreme_tolerance_is_stricter() {
-        let mut window: VecDeque<RPM> = VecDeque::with_capacity(3);
-        window.push_back(100);
-        window.push_back(125);
-        window.push_back(115);
-        assert!(is_stable(&window, 15, 3).not());
+        assert!(settle_window(&[100, 125, 115], 15).is_stable().not());
     }
 
     fn up_sweep_duties(duty_floor: Duty) -> Vec<Duty> {
@@ -2610,30 +2764,43 @@ mod tests {
 
     #[test]
     fn is_stable_returns_true_when_window_fits_percent_tolerance() {
-        let mut window: VecDeque<RPM> = VecDeque::with_capacity(3);
-        window.push_back(2000);
-        window.push_back(2020);
-        window.push_back(2050);
         // spread = 50; 3% of 2050 = 61, which beats the absolute 30.
-        assert!(is_stable(&window, 30, 3));
+        assert!(settle_window(&[2000, 2020, 2050], 30).is_stable());
     }
 
     #[test]
     fn is_stable_returns_false_when_window_exceeds_tolerance() {
-        let mut window: VecDeque<RPM> = VecDeque::with_capacity(3);
-        window.push_back(0);
-        window.push_back(400);
-        window.push_back(800);
-        assert!(is_stable(&window, 30, 3).not());
+        assert!(settle_window(&[0, 400, 800], 30).is_stable().not());
     }
 
     #[test]
-    fn median_of_returns_middle_element_after_sort() {
-        let mut window: VecDeque<RPM> = VecDeque::with_capacity(3);
-        window.push_back(1500);
-        window.push_back(900);
-        window.push_back(1200);
-        assert_eq!(median_of(&window), 1200);
+    fn median_rpm_is_the_middle_of_the_newest_readings() {
+        let window = settle_window(&[3000, 3000, 1500, 900, 1200], 30);
+        assert_eq!(window.median_rpm(), 1200);
+    }
+
+    #[test]
+    fn a_window_judges_stability_by_its_newest_readings_and_creep_by_all() {
+        // (readings, is stable, is settled)
+        let cases: [(&[RPM], bool, bool); 6] = [
+            (&[500, 501], false, false),
+            (&[500, 501, 500], true, false),
+            (&[900, 700, 500, 501, 500], true, true),
+            (&[500, 502, 504, 506, 508], true, false),
+            (&[500, 501, 502, 503, 504], true, true),
+            (&[500, 500, 500, 500, 700], false, false),
+        ];
+        for (readings, is_stable, is_settled) in cases {
+            let window = settle_window(readings, 30);
+            assert_eq!(window.is_stable(), is_stable, "{readings:?}");
+            assert_eq!(window.is_settled(), is_settled, "{readings:?}");
+        }
+    }
+
+    #[test]
+    fn a_full_window_drops_its_oldest_reading() {
+        let window = settle_window(&[100, 500, 501, 500, 501, 500], 30);
+        assert_eq!(window.readings, [500, 501, 500, 501, 500]);
     }
 
     #[test]
