@@ -10,12 +10,12 @@
 // pedantic similar_names would hurt readability.
 #![allow(clippy::similar_names)]
 
-use super::curve::{DispatchPlan, MappedDuty};
+use super::curve::DispatchPlan;
 use super::state::{ChannelEntry, FanState, FanStateMap};
 use super::store::CalibrationStore;
 use super::ChannelRef;
 use crate::api::CCError;
-use crate::device::{Duty, UID};
+use crate::device::{Duty, RPM, UID};
 use crate::repositories::repository::{Repository, VoidedWrite};
 use crate::rt;
 use anyhow::Result;
@@ -194,9 +194,10 @@ pub async fn dispatch(
     device_uid: &UID,
     channel_name: &str,
     true_duty: Duty,
+    rpm: Option<RPM>,
 ) -> Result<AppliedDuty> {
     let channel = ChannelRef::new(device_uid, channel_name);
-    let outcome = dispatch_core(state, store, writer, channel, true_duty).await?;
+    let outcome = dispatch_core(state, store, writer, channel, true_duty, rpm).await?;
     let applied = outcome.applied();
     if let DispatchOutcome::SustainPending {
         kick_duration_ms,
@@ -238,6 +239,7 @@ async fn dispatch_core(
     writer: &Rc<impl DutyWriter + 'static>,
     channel: ChannelRef<'_>,
     true_duty: Duty,
+    rpm: Option<RPM>,
 ) -> Result<DispatchOutcome> {
     if state.is_under_diagnosis(&channel) {
         return Ok(DispatchOutcome::Done(AppliedDuty::Skipped));
@@ -258,7 +260,7 @@ async fn dispatch_core(
             device_duty: 0,
         }));
     }
-    dispatch_mapped(state, writer, plan, channel, true_duty).await
+    dispatch_mapped(state, writer, plan, channel, true_duty, rpm).await
 }
 
 async fn dispatch_mapped(
@@ -267,10 +269,17 @@ async fn dispatch_mapped(
     plan: DispatchPlan,
     channel: ChannelRef<'_>,
     true_duty: Duty,
+    rpm: Option<RPM>,
 ) -> Result<DispatchOutcome> {
     let mapped = plan.mapped;
     let entry = state.entry(&channel);
     match entry.state {
+        FanState::Off if state.is_driven(&channel).not() && keeps_spinning(plan, rpm) => {
+            start_at_sustain(state, writer, channel, mapped.sustain, true_duty).await?;
+            Ok(DispatchOutcome::Done(AppliedDuty::Mapped {
+                device_duty: mapped.sustain,
+            }))
+        }
         FanState::Off => start_kick(state, writer, channel, entry, plan, true_duty).await,
         FanState::KickQueued { .. } | FanState::Kicking { .. } => {
             update_kick_target(state, channel, entry, mapped.sustain, true_duty);
@@ -279,12 +288,20 @@ async fn dispatch_mapped(
             }))
         }
         FanState::On => {
-            write_sustain_on(state, writer, channel, entry, mapped, true_duty).await?;
+            let on = entry.turned_on(true_duty);
+            write_sustain_on(state, writer, channel, on, mapped.sustain).await?;
             Ok(DispatchOutcome::Done(AppliedDuty::Mapped {
                 device_duty: mapped.sustain,
             }))
         }
     }
+}
+
+/// Holds only for a channel not driven yet: a fan the daemon stopped may still turn, and once
+/// marked `On` it is never kicked.
+fn keeps_spinning(plan: DispatchPlan, rpm: Option<RPM>) -> bool {
+    debug_assert!(plan.sustained_rpm_min > 0, "a stopped fan needs its kick");
+    rpm.is_some_and(|rpm| rpm >= plan.sustained_rpm_min)
 }
 
 async fn handle_write_zero(
@@ -404,21 +421,32 @@ async fn write_sustain_on(
     state: &Rc<FanStateMap>,
     writer: &Rc<impl DutyWriter + 'static>,
     channel: ChannelRef<'_>,
-    prior: ChannelEntry,
-    mapped: MappedDuty,
+    on: ChannelEntry,
+    sustain_duty: Duty,
+) -> Result<()> {
+    debug_assert_eq!(on.state, FanState::On);
+    state.replace(channel, on);
+    writer
+        .write_device_duty(channel.device_uid, channel.channel_name, sustain_duty)
+        .await
+}
+
+/// A failed write leaves the channel not driven, so a fan that stops before the next one still
+/// gets its kick. Not if a newer change replaced the entry meanwhile.
+async fn start_at_sustain(
+    state: &Rc<FanStateMap>,
+    writer: &Rc<impl DutyWriter + 'static>,
+    channel: ChannelRef<'_>,
+    sustain_duty: Duty,
     true_duty: Duty,
 ) -> Result<()> {
-    state.replace(
-        channel,
-        ChannelEntry {
-            state: FanState::On,
-            under_diagnosis: prior.under_diagnosis,
-            commanded_true_duty: Some(true_duty),
-        },
-    );
-    writer
-        .write_device_duty(channel.device_uid, channel.channel_name, mapped.sustain)
-        .await
+    debug_assert!(state.is_driven(&channel).not());
+    let on = ChannelEntry::default_off().turned_on(true_duty);
+    let written = write_sustain_on(state, writer, channel, on, sustain_duty).await;
+    if written.is_err() && state.entry(&channel) == on {
+        state.forget(&channel);
+    }
+    written
 }
 
 pub async fn complete_kick(
@@ -627,6 +655,14 @@ mod tests {
         }
     }
 
+    /// Its kick is far above its sustain duty.
+    fn boosted_cal() -> Calibration {
+        Calibration {
+            kick_boost_override: Some(true),
+            ..smooth_cal()
+        }
+    }
+
     fn stepped_cal() -> Calibration {
         let up = build_curve(|i| {
             if i < 5 {
@@ -688,8 +724,8 @@ mod tests {
         let writer = Rc::new(LastDutyWriter::default());
 
         let (applied, allocations) = crate::alloc_count::count_allocations(|| {
-            let unmapped = dispatch(&state, &store, &writer, &device_uid, "fan1", 42);
-            let mapped = dispatch(&state, &store, &writer, &device_uid, "fan2", 50);
+            let unmapped = dispatch(&state, &store, &writer, &device_uid, "fan1", 42, None);
+            let mapped = dispatch(&state, &store, &writer, &device_uid, "fan2", 50, None);
             (
                 crate::rt::poll_to_end(unmapped).0.expect("ok"),
                 crate::rt::poll_to_end(mapped).0.expect("ok"),
@@ -709,9 +745,17 @@ mod tests {
             let state = Rc::new(FanStateMap::new());
             let store = CalibrationStore::empty();
             let (writer, writes) = MockWriter::make();
-            let applied = dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 42)
-                .await
-                .expect("ok");
+            let applied = dispatch(
+                &state,
+                &store,
+                &writer,
+                &"dev-a".to_string(),
+                "fan1",
+                42,
+                None,
+            )
+            .await
+            .expect("ok");
             assert_eq!(applied, AppliedDuty::Unmapped);
             assert_eq!(
                 writes.borrow().as_slice(),
@@ -728,9 +772,17 @@ mod tests {
             let store = CalibrationStore::empty();
             store.insert_unsaved(k("dev-a", "fan1"), stepped_cal());
             let (writer, writes) = MockWriter::make();
-            let applied = dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 42)
-                .await
-                .expect("ok");
+            let applied = dispatch(
+                &state,
+                &store,
+                &writer,
+                &"dev-a".to_string(),
+                "fan1",
+                42,
+                None,
+            )
+            .await
+            .expect("ok");
             assert_eq!(applied, AppliedDuty::Unmapped);
             assert_eq!(writes.borrow().len(), 1);
             assert_eq!(writes.borrow()[0].2, 42);
@@ -748,9 +800,17 @@ mod tests {
             let store = CalibrationStore::empty();
             store.insert_unsaved(k("dev-a", "fan1"), smooth_cal());
             let (writer, writes) = MockWriter::make();
-            let applied = dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 42)
-                .await
-                .expect("ok");
+            let applied = dispatch(
+                &state,
+                &store,
+                &writer,
+                &"dev-a".to_string(),
+                "fan1",
+                42,
+                None,
+            )
+            .await
+            .expect("ok");
             assert_eq!(applied, AppliedDuty::Skipped);
             assert!(writes.borrow().is_empty());
         });
@@ -766,10 +826,17 @@ mod tests {
                     let store = CalibrationStore::empty();
                     store.insert_unsaved(k("dev-a", "fan1"), smooth_cal());
                     let (writer, writes) = MockWriter::make();
-                    let applied =
-                        dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 50)
-                            .await
-                            .expect("ok");
+                    let applied = dispatch(
+                        &state,
+                        &store,
+                        &writer,
+                        &"dev-a".to_string(),
+                        "fan1",
+                        50,
+                        None,
+                    )
+                    .await
+                    .expect("ok");
                     // The timer is never driven here, so the deferred sustain
                     // write never fires before the LocalSet is dropped.
                     assert_eq!(writes.borrow().len(), 1);
@@ -808,17 +875,32 @@ mod tests {
                     let (writer, writes) = MockWriter::make_failing_first();
                     let mapped = smooth_cal().true_to_device(50).expect("smooth");
 
-                    let failed =
-                        dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 50).await;
+                    let failed = dispatch(
+                        &state,
+                        &store,
+                        &writer,
+                        &"dev-a".to_string(),
+                        "fan1",
+                        50,
+                        None,
+                    )
+                    .await;
                     assert!(failed.is_err());
                     assert!(writes.borrow().is_empty());
                     // The prior entry is back: the failed duty was never commanded.
                     assert_eq!(state.entry(&key), ChannelEntry::default_off());
 
-                    let applied =
-                        dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 50)
-                            .await
-                            .expect("retry kicks");
+                    let applied = dispatch(
+                        &state,
+                        &store,
+                        &writer,
+                        &"dev-a".to_string(),
+                        "fan1",
+                        50,
+                        None,
+                    )
+                    .await
+                    .expect("retry kicks");
                     assert_eq!(
                         applied,
                         AppliedDuty::Kick {
@@ -841,6 +923,132 @@ mod tests {
         });
     }
 
+    #[test]
+    fn an_undriven_fan_at_a_sustained_speed_is_not_kicked() {
+        crate::rt::test_runtime(async {
+            let state = Rc::new(FanStateMap::new());
+            let store = CalibrationStore::empty();
+            let key = k("dev-a", "fan1");
+            store.insert_unsaved(key.clone(), boosted_cal());
+            let (writer, writes) = MockWriter::make();
+
+            // The least that counts as sustained: 100 RPM less the 25% tolerance.
+            let applied = dispatch(&state, &store, &writer, &key.0, "fan1", 10, Some(75))
+                .await
+                .expect("ok");
+
+            let sustain = boosted_cal().true_to_device(10).expect("smooth").sustain;
+            assert_eq!(
+                applied,
+                AppliedDuty::Mapped {
+                    device_duty: sustain
+                }
+            );
+            assert_eq!(
+                writes.borrow().as_slice(),
+                &[(key.0.clone(), key.1.clone(), sustain)]
+            );
+            let entry = state.entry(&key);
+            assert_eq!(entry.state, FanState::On);
+            assert_eq!(entry.commanded_true_duty, Some(10));
+        });
+    }
+
+    #[test]
+    fn a_fan_that_may_not_keep_spinning_is_kicked() {
+        crate::rt::test_runtime(async {
+            let local = tokio::task::LocalSet::new();
+            local
+                .run_until(async {
+                    // The calibration sustains 100 RPM at the least, less the 25% tolerance.
+                    for rpm in [None, Some(0), Some(74)] {
+                        let state = Rc::new(FanStateMap::new());
+                        let store = CalibrationStore::empty();
+                        let key = k("dev-a", "fan1");
+                        store.insert_unsaved(key.clone(), boosted_cal());
+                        let (writer, writes) = MockWriter::make();
+
+                        dispatch(&state, &store, &writer, &key.0, "fan1", 10, rpm)
+                            .await
+                            .expect("ok");
+
+                        let kick = boosted_cal().true_to_device(10).expect("smooth").kick;
+                        assert_eq!(
+                            writes.borrow().as_slice(),
+                            &[(key.0.clone(), key.1.clone(), kick)],
+                            "{rpm:?}"
+                        );
+                    }
+                })
+                .await;
+        });
+    }
+
+    #[test]
+    fn a_fan_commanded_to_zero_is_kicked_while_it_still_turns() {
+        crate::rt::test_runtime(async {
+            let local = tokio::task::LocalSet::new();
+            local
+                .run_until(async {
+                    let state = Rc::new(FanStateMap::new());
+                    let store = CalibrationStore::empty();
+                    let key = k("dev-a", "fan1");
+                    store.insert_unsaved(key.clone(), boosted_cal());
+                    let (writer, writes) = MockWriter::make();
+
+                    for true_duty in [0, 10] {
+                        dispatch(
+                            &state,
+                            &store,
+                            &writer,
+                            &key.0,
+                            "fan1",
+                            true_duty,
+                            Some(700),
+                        )
+                        .await
+                        .expect("ok");
+                    }
+
+                    let kick = boosted_cal().true_to_device(10).expect("smooth").kick;
+                    let duties: Vec<Duty> = writes.borrow().iter().map(|write| write.2).collect();
+                    assert_eq!(duties, vec![0, kick]);
+                })
+                .await;
+        });
+    }
+
+    #[test]
+    fn a_fan_that_stops_after_a_failed_first_write_is_kicked() {
+        crate::rt::test_runtime(async {
+            let local = tokio::task::LocalSet::new();
+            local
+                .run_until(async {
+                    let state = Rc::new(FanStateMap::new());
+                    let store = CalibrationStore::empty();
+                    let key = k("dev-a", "fan1");
+                    store.insert_unsaved(key.clone(), boosted_cal());
+                    let (writer, writes) = MockWriter::make_failing_first();
+
+                    let failed =
+                        dispatch(&state, &store, &writer, &key.0, "fan1", 10, Some(700)).await;
+                    assert!(failed.is_err());
+                    assert!(state.is_driven(&key).not());
+
+                    dispatch(&state, &store, &writer, &key.0, "fan1", 10, Some(0))
+                        .await
+                        .expect("ok");
+
+                    let kick = boosted_cal().true_to_device(10).expect("smooth").kick;
+                    assert_eq!(
+                        writes.borrow().as_slice(),
+                        &[(key.0.clone(), key.1.clone(), kick)]
+                    );
+                })
+                .await;
+        });
+    }
+
     /// Answers its first write only when told to, and every later one at once.
     struct LateFirstAnswer {
         first_answer: RefCell<Option<oneshot::Receiver<Result<()>>>>,
@@ -856,6 +1064,88 @@ mod tests {
                 None => Ok(()),
             }
         }
+    }
+
+    #[test]
+    fn a_coasting_fan_is_kicked_after_a_cancelled_sweep() {
+        crate::rt::test_runtime(async {
+            let state = Rc::new(FanStateMap::new());
+            let store = CalibrationStore::empty();
+            let key = k("dev-a", "fan1");
+            store.insert_unsaved(key.clone(), boosted_cal());
+            let (writer, writes) = MockWriter::make();
+
+            // The sweep writes its raw duties past the dispatch, 0 among them.
+            state.begin_diagnosis(key.clone());
+            state.set_under_diagnosis(key.clone(), false);
+            dispatch(&state, &store, &writer, &key.0, "fan1", 10, Some(700))
+                .await
+                .expect("ok");
+
+            let kick = boosted_cal().true_to_device(10).expect("smooth").kick;
+            assert_eq!(
+                writes.borrow().as_slice(),
+                &[(key.0.clone(), key.1.clone(), kick)]
+            );
+        });
+    }
+
+    #[test]
+    fn a_coasting_fan_is_kicked_after_a_takeover_voids_its_kick() {
+        crate::rt::test_runtime(async {
+            let state = Rc::new(FanStateMap::new());
+            let store = CalibrationStore::empty();
+            let key = k("dev-a", "fan1");
+            store.insert_unsaved(key.clone(), boosted_cal());
+            let writer = Rc::new(LateFirstAnswer {
+                first_answer: RefCell::default(),
+                duties: RefCell::default(),
+            });
+            dispatch(&state, &store, &writer, &key.0, "fan1", 0, Some(700))
+                .await
+                .expect("ok");
+            let (answer_kick, kick_answer) = oneshot::channel();
+            writer.first_answer.replace(Some(kick_answer));
+            let takeover = async {
+                state.end_queued_kick(&key);
+                answer_kick.send(Err(VoidedWrite.into())).unwrap();
+                dispatch(&state, &store, &writer, &key.0, "fan1", 10, Some(700)).await
+            };
+
+            let voided = dispatch(&state, &store, &writer, &key.0, "fan1", 30, Some(700));
+            let (voided, newer) = futures_util::join!(voided, takeover);
+
+            assert!(voided.is_err());
+            assert!(newer.is_ok(), "{newer:?}");
+            let kick_at = |true_duty| boosted_cal().true_to_device(true_duty).unwrap().kick;
+            assert_eq!(
+                writer.duties.borrow().as_slice(),
+                &[0, kick_at(30), kick_at(10)]
+            );
+        });
+    }
+
+    #[test]
+    fn a_coasting_fan_is_kicked_after_a_reset() {
+        crate::rt::test_runtime(async {
+            let state = Rc::new(FanStateMap::new());
+            let store = CalibrationStore::empty();
+            let key = k("dev-a", "fan1");
+            store.insert_unsaved(key.clone(), boosted_cal());
+            let (writer, writes) = MockWriter::make();
+
+            dispatch(&state, &store, &writer, &key.0, "fan1", 0, Some(700))
+                .await
+                .expect("ok");
+            state.stop_driving(&key);
+            dispatch(&state, &store, &writer, &key.0, "fan1", 10, Some(700))
+                .await
+                .expect("ok");
+
+            let kick = boosted_cal().true_to_device(10).expect("smooth").kick;
+            let duties: Vec<Duty> = writes.borrow().iter().map(|write| write.2).collect();
+            assert_eq!(duties, vec![0, kick]);
+        });
     }
 
     #[test]
@@ -887,10 +1177,10 @@ mod tests {
                         Ok(())
                     };
                     answer_first.send(first_written).unwrap();
-                    dispatch(&state, &store, &writer, &device_uid, "fan1", 70).await
+                    dispatch(&state, &store, &writer, &device_uid, "fan1", 70, None).await
                 };
 
-                let older = dispatch(&state, &store, &writer, &device_uid, "fan1", 50);
+                let older = dispatch(&state, &store, &writer, &device_uid, "fan1", 50, None);
                 let (older, newer) = futures_util::join!(older, newer_change);
                 complete_kick(&state, &writer, (&key).into(), LABEL).await;
 
@@ -922,8 +1212,15 @@ mod tests {
                 });
                 let ticks = async {
                     for true_duty in [60, 70] {
-                        let ticked =
-                            dispatch(&state, &store, &writer, &device_uid, "fan1", true_duty);
+                        let ticked = dispatch(
+                            &state,
+                            &store,
+                            &writer,
+                            &device_uid,
+                            "fan1",
+                            true_duty,
+                            None,
+                        );
                         let sustain = smooth_cal().true_to_device(true_duty).unwrap().sustain;
                         let applied = ticked.await.unwrap();
                         assert_eq!(applied, AppliedDuty::Retargeted { sustain });
@@ -937,7 +1234,7 @@ mod tests {
                     answer_first.send(answer).unwrap();
                 };
 
-                let kick = dispatch(&state, &store, &writer, &device_uid, "fan1", 50);
+                let kick = dispatch(&state, &store, &writer, &device_uid, "fan1", 50, None);
                 let (kicked, ()) = futures_util::join!(kick, ticks);
                 // Virtual time, long past the kick window and the walk-down.
                 rt::sleep(Duration::from_secs(600)).await;
@@ -969,13 +1266,28 @@ mod tests {
                     let store = CalibrationStore::empty();
                     store.insert_unsaved(k("dev-a", "fan1"), smooth_cal());
                     let (writer, writes) = MockWriter::make();
-                    dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 50)
-                        .await
-                        .expect("kick");
-                    let applied =
-                        dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 0)
-                            .await
-                            .expect("zero");
+                    dispatch(
+                        &state,
+                        &store,
+                        &writer,
+                        &"dev-a".to_string(),
+                        "fan1",
+                        50,
+                        None,
+                    )
+                    .await
+                    .expect("kick");
+                    let applied = dispatch(
+                        &state,
+                        &store,
+                        &writer,
+                        &"dev-a".to_string(),
+                        "fan1",
+                        0,
+                        None,
+                    )
+                    .await
+                    .expect("zero");
                     assert_eq!(applied, AppliedDuty::Mapped { device_duty: 0 });
                     let log = writes.borrow().clone();
                     assert_eq!(log.len(), 2);
@@ -1000,14 +1312,29 @@ mod tests {
                     store.insert_unsaved(k("dev-a", "fan1"), smooth_cal());
                     let (writer, writes) = MockWriter::make();
                     let cal = smooth_cal();
-                    dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 50)
-                        .await
-                        .expect("kick");
+                    dispatch(
+                        &state,
+                        &store,
+                        &writer,
+                        &"dev-a".to_string(),
+                        "fan1",
+                        50,
+                        None,
+                    )
+                    .await
+                    .expect("kick");
                     assert_eq!(writes.borrow().len(), 1);
-                    let applied =
-                        dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 70)
-                            .await
-                            .expect("mid-kick update");
+                    let applied = dispatch(
+                        &state,
+                        &store,
+                        &writer,
+                        &"dev-a".to_string(),
+                        "fan1",
+                        70,
+                        None,
+                    )
+                    .await
+                    .expect("mid-kick update");
                     assert_eq!(writes.borrow().len(), 1, "no extra hardware write");
                     let expected_sustain = cal.true_to_device(70).expect("smooth").sustain;
                     assert_eq!(
@@ -1050,10 +1377,17 @@ mod tests {
                     let store = CalibrationStore::empty();
                     store.insert_unsaved(key.clone(), smooth_cal());
                     let (writer, writes) = MockWriter::make();
-                    let applied =
-                        dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 80)
-                            .await
-                            .expect("ok");
+                    let applied = dispatch(
+                        &state,
+                        &store,
+                        &writer,
+                        &"dev-a".to_string(),
+                        "fan1",
+                        80,
+                        None,
+                    )
+                    .await
+                    .expect("ok");
                     let expected = smooth_cal().true_to_device(80).expect("smooth").sustain;
                     assert_eq!(
                         applied,
@@ -1234,9 +1568,17 @@ mod tests {
             cal.kick_duration_override_ms = Some(0);
             store.insert_unsaved(k("dev-a", "fan1"), cal.clone());
             let (writer, writes) = MockWriter::make();
-            dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 50)
-                .await
-                .expect("kick");
+            dispatch(
+                &state,
+                &store,
+                &writer,
+                &"dev-a".to_string(),
+                "fan1",
+                50,
+                None,
+            )
+            .await
+            .expect("kick");
             assert_eq!(writes.borrow().len(), 1);
             let mapped = cal.true_to_device(50).expect("smooth");
             assert_eq!(writes.borrow()[0].2, mapped.kick);
@@ -1260,16 +1602,17 @@ mod tests {
                 .run_until(async {
                     let state = Rc::new(FanStateMap::new());
                     let store = CalibrationStore::empty();
-                    let key = k("dev-a", "fan1");
+                    let device_uid = "dev-a".to_string();
+                    let key = k(&device_uid, "fan1");
                     store.insert_unsaved(key.clone(), smooth_cal());
                     let (writer, _writes) = MockWriter::make();
 
-                    dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 50)
+                    dispatch(&state, &store, &writer, &device_uid, "fan1", 50, None)
                         .await
                         .expect("kick");
                     assert_eq!(state.entry(&key).commanded_true_duty, Some(50));
 
-                    dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 70)
+                    dispatch(&state, &store, &writer, &device_uid, "fan1", 70, None)
                         .await
                         .expect("update");
                     assert_eq!(state.entry(&key).commanded_true_duty, Some(70));
@@ -1278,12 +1621,12 @@ mod tests {
                     assert_eq!(state.entry(&key).state, FanState::On);
                     assert_eq!(state.entry(&key).commanded_true_duty, Some(70));
 
-                    dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 40)
+                    dispatch(&state, &store, &writer, &device_uid, "fan1", 40, None)
                         .await
                         .expect("on-write");
                     assert_eq!(state.entry(&key).commanded_true_duty, Some(40));
 
-                    dispatch(&state, &store, &writer, &"dev-a".to_string(), "fan1", 0)
+                    dispatch(&state, &store, &writer, &device_uid, "fan1", 0, None)
                         .await
                         .expect("zero");
                     assert_eq!(state.entry(&key).state, FanState::Off);

@@ -4796,7 +4796,7 @@ mod coalescer_tests {
             let state = Rc::new(crate::calibration::FanStateMap::new());
             let store = crate::calibration::CalibrationStore::empty();
             let dispatch = |duty| {
-                crate::calibration::dispatch(&state, &store, &duty_writer, &uid, "fan1", duty)
+                crate::calibration::dispatch(&state, &store, &duty_writer, &uid, "fan1", duty, None)
             };
             for duty in [40, 50] {
                 dispatch(duty).await.unwrap();

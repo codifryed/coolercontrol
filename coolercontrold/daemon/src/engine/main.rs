@@ -228,6 +228,10 @@ impl Engine {
                 self.hand_over(device_uid, channel_name, async {
                     self.take_manual_control(repo, device_uid, channel_name)
                         .await?;
+                    let rpm = device_lock
+                        .borrow()
+                        .latest_channel(channel_name)
+                        .and_then(|sample| sample.rpm);
                     let written = calibration::dispatch(
                         &self.fan_state_map,
                         &self.calibration_store,
@@ -235,6 +239,7 @@ impl Engine {
                         device_uid,
                         channel_name,
                         speed_fixed,
+                        rpm,
                     )
                     .await;
                     if let Err(refusal) = &written {
@@ -629,7 +634,7 @@ impl Engine {
         let key: ChannelKey = (device_uid.clone(), channel_name.to_string());
         // The firmware owns the channel now, so the dispatcher's
         // kick/sustain state for it is stale.
-        self.fan_state_map.forget(&key);
+        self.fan_state_map.hand_to_firmware((&key).into());
         // Present: `hw_curve_source` returns no source for a Profile without one.
         let speed_profile = profile.speed_profile().unwrap();
         // A calibrated channel's curve is drawn in true-duty, which the
@@ -1428,7 +1433,7 @@ impl Engine {
             .overlay_commander
             .rewrite_next_tick_all_commanders(&channel);
         if is_scheduled {
-            // The firmware may have stopped the fan, so it needs a kick again.
+            // The firmware may have stopped the fan, so it may need a kick again.
             self.fan_state_map
                 .stop_driving(&ChannelRef::new(device_uid, channel_name));
         }
@@ -1896,8 +1901,8 @@ impl Engine {
         Ok(Some(cal))
     }
 
-    /// `Ok(true)` if an entry existed. Drops the in-memory status and
-    /// `FanStateMap` entry so the popover stops rendering the cached
+    /// `Ok(true)` if an entry existed. Drops the in-memory status and resets
+    /// the `FanStateMap` entry so the popover stops rendering the cached
     /// `Completed` view and any in-flight `complete_kick` is defused.
     pub async fn delete_calibration(&self, key: &ChannelKey) -> Result<bool> {
         let existed = self.calibration_store.has(key);
