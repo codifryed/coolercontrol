@@ -2,8 +2,8 @@
 
 is the main daemon containing the core logic for interfacing with devices, and is installed as
 "coolercontrold". It is meant to run in the background as a system daemon. It handles all device
-communication and data management and processing, additionally connecting to the
-`coolercontrol-liqctld` daemon for liquidctl supported devices.
+communication and data management and processing, additionally connecting to its embedded `liqctld`
+service for liquidctl supported devices.
 
 It has a REST API that services client programs, such as the Desktop Application and Web UI.
 Additionally, the Web UI is embedded in the daemon for access over a local browser without the need

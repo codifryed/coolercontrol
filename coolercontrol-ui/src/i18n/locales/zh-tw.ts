@@ -421,7 +421,7 @@ export default {
                     '感測器資料的輪詢速率（以秒為單位）。\n較高的輪詢速率將減少資源使用，較低的將提高回應能力。\n小於1.0的速率應謹慎使用。',
                 compressApiPayload: '啟用API負載壓縮',
                 liquidctlIntegration:
-                    '停用此功能將完全停用Liquidctl整合，\n無論coolercontrol-liqctld套件的安裝狀態如何。如果可用，將改用HWMon驅動程式。',
+                    '停用此功能將完全停用Liquidctl整合，\n無論liquidctl套件的安裝狀態如何。如果可用，將改用HWMon驅動程式。',
                 liquidctlDeviceInit:
                     '注意：僅在您或其他程式\n正在處理liquidctl裝置初始化時停用此功能。這可以幫助避免與其他程式的衝突。',
                 hideDuplicateDevices:
@@ -438,7 +438,7 @@ export default {
                 debugLogging:
                     '記錄詳細的 DEBUG 輸出以便排查問題。\n輸出量很大，收集完日誌後請關閉。\n日誌頁面會說明如何收集。',
                 copyThemeCode: '複製代表目前自訂主題的精簡代碼。\n可貼到聊天或論壇分享。',
-                pasteThemeCode: '透過他人分享的代碼 (cct1:...) 套用自訂主題。',
+                pasteThemeCode: '透過他人分享的代碼 (cct2:...) 套用自訂主題。',
             },
             applySettingAndRestart:
                 '變更此設定需要重新啟動守護行程和UI。您確定要立即執行此操作嗎？',

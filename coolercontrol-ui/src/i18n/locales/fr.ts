@@ -393,7 +393,7 @@ export default {
             compressApiPayload:
                 "Activer la compression de la réponse pour réduire la taille de la charge utile de l'API,\nmais notez que cela augmentera l'utilisation du CPU.",
             liquidctlIntegration:
-                "Désactiver cela désactivera complètement l'intégration de Liquidctl,\nindépendamment de l'état d'installation du package coolercontrol-liqctld. Si disponible, les pilotes HWMon seront utilisés à la place.",
+                "Désactiver cela désactivera complètement l'intégration de Liquidctl,\nindépendamment de l'état d'installation du package liquidctl. Si disponible, les pilotes HWMon seront utilisés à la place.",
             liquidctlDeviceInit:
                 "Attention : Désactivez cela UNIQUEMENT si vous, ou un autre programme, gérez l'initialisation de l'appareil liquidctl. Cela peut aider à éviter les conflits avec d'autres programmes.",
             hideDuplicateDevices: 'Masquer les appareils en double',
@@ -456,7 +456,7 @@ export default {
                     "Le taux auquel les données du capteur sont interrogées (en secondes).\nUn taux d'interrogation plus élevé réduira l'utilisation des ressources, et un taux plus bas augmentera la réactivité.\nUn taux inférieur à 1,0 doit être utilisé avec précaution.",
                 compressApiPayload: "Activer la compression de la charge utile de l'API",
                 liquidctlIntegration:
-                    "Désactiver cela désactivera complètement l'intégration de Liquidctl,\nindépendamment de l'état d'installation du package coolercontrol-liqctld. Si disponible, les pilotes HWMon seront utilisés à la place.",
+                    "Désactiver cela désactivera complètement l'intégration de Liquidctl,\nindépendamment de l'état d'installation du package liquidctl. Si disponible, les pilotes HWMon seront utilisés à la place.",
                 liquidctlDeviceInit:
                     "Attention : Désactivez cela UNIQUEMENT si vous, ou un autre programme, gérez l'initialisation de l'appareil liquidctl.\nCela peut aider à éviter les conflits avec d'autres programmes.",
                 hideDuplicateDevices:
@@ -476,7 +476,7 @@ export default {
                 copyThemeCode:
                     'Copier un code compact représentant votre thème personnalisé actuel.\nPartagez-le dans des chats ou forums.',
                 pasteThemeCode:
-                    "Appliquer un thème personnalisé depuis un code (cct1:...) qu'on vous a partagé.",
+                    "Appliquer un thème personnalisé depuis un code (cct2:...) qu'on vous a partagé.",
             },
             applySettingAndRestart:
                 "Changer ce paramètre nécessite un redémarrage du daemon et de l'interface utilisateur. Êtes-vous sûr de vouloir le faire maintenant?",

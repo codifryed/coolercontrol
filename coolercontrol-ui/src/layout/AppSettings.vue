@@ -775,7 +775,7 @@ const applyPastedThemeCode = (): void => {
                                 <UiInput
                                     v-model="pasteCodeInput"
                                     class="flex-1 font-mono text-xs"
-                                    placeholder="cct1:..."
+                                    placeholder="cct2:..."
                                     @keyup.enter="applyPastedThemeCode"
                                 />
                                 <UiButton

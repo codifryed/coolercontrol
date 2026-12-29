@@ -451,7 +451,7 @@ export default {
                     'Die Rate, mit der Sensordaten abgefragt werden (in Sekunden).\nEine höhere Abfragerate reduziert die Ressourcennutzung, und eine niedrigere erhöht die Reaktionsfähigkeit.\nEine Rate von weniger als 1,0 sollte mit Vorsicht verwendet werden.',
                 compressApiPayload: 'API-Payload-Komprimierung aktivieren',
                 liquidctlIntegration:
-                    'Durch Deaktivieren wird die Liquidctl-Integration vollständig deaktiviert, \nunabhängig vom Installationsstatus des coolercontrol-liqctld \nPakets. Falls verfügbar, werden stattdessen HWMon-Treiber verwendet.',
+                    'Durch Deaktivieren wird die Liquidctl-Integration vollständig deaktiviert, \nunabhängig vom Installationsstatus des liquidctl \nPakets. Falls verfügbar, werden stattdessen HWMon-Treiber verwendet.',
                 liquidctlDeviceInit:
                     'Vorsicht: Deaktivieren Sie dies NUR, wenn Sie oder ein anderes Programm\ndie liquidctl-Geräteinitialisierung handhaben.\nDies kann helfen, Konflikte mit anderen Programmen zu vermeiden.',
                 hideDuplicateDevices:
@@ -471,7 +471,7 @@ export default {
                 copyThemeCode:
                     'Einen kompakten Code für dein aktuelles benutzerdefiniertes Theme kopieren.\nTeile ihn in Chats oder Foren.',
                 pasteThemeCode:
-                    'Ein benutzerdefiniertes Theme aus einem geteilten Code (cct1:...) anwenden.',
+                    'Ein benutzerdefiniertes Theme aus einem geteilten Code (cct2:...) anwenden.',
             },
             applySettingAndRestart:
                 'Das Ändern dieser Einstellung erfordert einen Neustart des Daemons und der UI. Möchten Sie das jetzt tun?',

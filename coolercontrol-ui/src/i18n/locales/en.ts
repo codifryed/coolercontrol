@@ -440,7 +440,7 @@ export default {
                     'The rate at which sensor data is polled (in seconds).\nA higher poll rate will reduce resource usage, and a lower will increase responsiveness.\nA rate of less than 1.0 should be used with caution.',
                 compressApiPayload: 'Enable API payload compression',
                 liquidctlIntegration:
-                    'Disabling this will fully deactivate Liquidctl integration, \nregardless of the installation status of the coolercontrol-liqctld \npackage. If available, HWMon drivers will be utilized instead.',
+                    'Disabling this will fully deactivate Liquidctl integration, \nregardless of the installation status of the liquidctl \npackage. If available, HWMon drivers will be utilized instead.',
                 liquidctlDeviceInit:
                     'Caution: Disable this ONLY if you, or another program,\nare handling liquidctl device initialization.\nThis can help avoid conflicts with other programs.',
                 hideDuplicateDevices:
@@ -459,7 +459,7 @@ export default {
                     'Log detailed DEBUG output for troubleshooting.\nThe output is large, so turn this off once the logs are collected.\nThe Logs page shows how to collect them.',
                 copyThemeCode:
                     'Copy a compact code representing your current custom theme.\nShare it by pasting into chat or forums.',
-                pasteThemeCode: 'Apply a custom theme from a code (cct1:...) shared with you.',
+                pasteThemeCode: 'Apply a custom theme from a code (cct2:...) shared with you.',
             },
             applySettingAndRestart:
                 'Changing this setting requires a daemon and UI restart. Are you sure want to do this now?',

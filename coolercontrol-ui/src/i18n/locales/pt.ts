@@ -447,7 +447,7 @@ export default {
                     'A taxa em que os dados do sensor são pesquisados (em segundos).\nUma taxa de pesquisa mais alta reduzirá o uso de recursos, e uma taxa mais baixa aumentará a capacidade de resposta.\nUma taxa inferior a 1,0 deve ser usada com cautela.',
                 compressApiPayload: 'Habilitar a compressão da carga útil da API',
                 liquidctlIntegration:
-                    'Desativar isso desativará completamente a integração do Liquidctl,\nindependentemente do estado de instalação do pacote coolercontrol-liqctld.\nSe disponível, os drivers HWMon serão utilizados em vez disso.',
+                    'Desativar isso desativará completamente a integração do Liquidctl,\nindependentemente do estado de instalação do pacote liquidctl.\nSe disponível, os drivers HWMon serão utilizados em vez disso.',
                 liquidctlDeviceInit:
                     'Cuidado: Desative isso SOMENTE se você, ou outro programa,\nestiver lidando com a inicialização do dispositivo liquidctl.\nIsso pode ajudar a evitar conflitos com outros programas.',
                 hideDuplicateDevices:
@@ -467,7 +467,7 @@ export default {
                 copyThemeCode:
                     'Copia um código compacto que representa o tema personalizado atual.\nCompartilhe em chats ou fóruns.',
                 pasteThemeCode:
-                    'Aplica um tema personalizado a partir de um código (cct1:...) compartilhado com você.',
+                    'Aplica um tema personalizado a partir de um código (cct2:...) compartilhado com você.',
             },
             applySettingAndRestart:
                 'Alterar esta configuração requer uma reinicialização do daemon e da interface do usuário. Você tem certeza de que deseja fazer isso agora?',

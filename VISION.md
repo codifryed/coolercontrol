@@ -56,9 +56,9 @@ This is a key feature as configuration file controls are not officially supporte
 complexities involved with CC's feature set. See the
 [coolercontrold README](coolercontrold/README.md) for more detailed information.
 
-## coolercontrol-liqctld Daemon
+## liqctld Service
 
-This is a service daemon that interfaces directly with the
+This is a service daemon, embedded in coolercontrold, that interfaces directly with the
 [liquidctl](https://github.com/liquidctl/liquidctl) Python API and uses IPC to communicate with the
 main coolercontrold daemon. Its scope is limited to providing device access and detailed information
 to the coolercontrold daemon. See the

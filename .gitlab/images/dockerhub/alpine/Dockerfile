@@ -49,7 +49,6 @@ RUN chmod +x /entrypoint.sh
 RUN coolercontrold --version
 
 EXPOSE 11987
-EXPOSE 11988
 
 # supervise-daemon orphans reparent to PID 1, which has to reap them, or a plugin stop waits
 # on a zombie supervisor. -s keeps reaping when docker --init already runs as PID 1.
