@@ -28,6 +28,7 @@ pub mod port_io;
 pub mod shell_command;
 pub mod superio;
 
+use std::ops::Not;
 use std::path::Path;
 
 use log::info;
@@ -35,8 +36,6 @@ use serde::Serialize;
 
 #[cfg(target_arch = "x86_64")]
 use log::{debug, warn};
-#[cfg(target_arch = "x86_64")]
-use std::ops::Not;
 
 #[cfg(target_arch = "x86_64")]
 use chip_db::ChipDatabase;
@@ -65,6 +64,8 @@ pub struct DetectionResults {
     /// not run. See `kernel_probe`.
     pub kernel_probed: Vec<KernelProbedDriver>,
     pub environment: EnvironmentInfo,
+    /// Whether the I/O ports were probed, so that no chips means none were found.
+    pub probe_ran: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -220,6 +221,7 @@ impl DetectionResults {
             signature_rejected: Vec::new(),
             kernel_probed: Vec::new(),
             environment,
+            probe_ran: false,
         }
     }
 }
@@ -275,6 +277,7 @@ fn process_results(
         signature_rejected,
         kernel_probed: Vec::new(),
         environment: env_info,
+        probe_ran: true,
     }
 }
 
@@ -287,7 +290,7 @@ pub fn output_results(results: &DetectionResults) {
     }
     if results.detected_chips.is_empty() {
         info!("No Super-I/O chips detected.");
-        if results.environment.is_container {
+        if results.environment.is_container && results.probe_ran.not() {
             info!("  (Running inside a container - hardware probing may be limited)");
         }
         if results.environment.is_secure_boot {
@@ -390,9 +393,13 @@ mod tests {
             has_dev_port: true,
         };
 
+        let unprobed = detect_without_probe(&env, env_info.clone(), false);
+        assert!(unprobed.probe_ran.not());
+
         let results = process_results(&Vec::new(), false, &env, env_info);
         assert!(results.detected_chips.is_empty());
         assert!(results.blacklisted.is_empty());
+        assert!(results.probe_ran);
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -470,6 +477,7 @@ mod tests {
                 is_secure_boot: false,
                 has_dev_port: true,
             },
+            probe_ran: true,
         };
         // Should not panic
         output_results(&results);
@@ -500,6 +508,7 @@ mod tests {
                 is_secure_boot: false,
                 has_dev_port: true,
             },
+            probe_ran: true,
         };
         // Should not panic
         output_results(&results);
