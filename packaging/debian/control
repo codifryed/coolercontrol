@@ -12,7 +12,7 @@ Build-Depends:
  libdrm-dev,
 # coolercontrol:
  build-essential,
- cmake (>= 3.15),
+ cmake (>= 3.19),
  libgl1-mesa-dev,
  libqt6opengl6-dev,
  qt6-base-dev,

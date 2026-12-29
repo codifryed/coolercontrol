@@ -46,7 +46,7 @@ pub const ENV_VARS: &[EnvVarDoc] = &[
     },
     EnvVarDoc {
         name: ENV_PORT,
-        description: "Port the REST API listens on. The gRPC API takes this port plus one.",
+        description: "Port the REST and gRPC APIs listen on.",
         values: "a port number",
         default: "the config `port` setting, otherwise 11987",
     },

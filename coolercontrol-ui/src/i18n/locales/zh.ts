@@ -421,7 +421,7 @@ export default {
                     '轮询传感器数据的速率（以秒为单位）。\n更高的轮询速率将减少资源使用，更低的轮询速率将提高响应速度。\n低于1.0的速率应谨慎使用。',
                 compressApiPayload: '启用API负载压缩',
                 liquidctlIntegration:
-                    '禁用此功能将完全停用Liquidctl集成，\n无论coolercontrol-liqctld包的安装状态如何。\n如果可用，将使用HWMon驱动程序代替。',
+                    '禁用此功能将完全停用Liquidctl集成，\n无论liquidctl包的安装状态如何。\n如果可用，将使用HWMon驱动程序代替。',
                 liquidctlDeviceInit:
                     '注意：仅当您或其他程序正在处理liquidctl设备初始化时才禁用此功能。\n这可以帮助避免与其他程序的冲突。',
                 hideDuplicateDevices:
@@ -438,7 +438,7 @@ export default {
                 debugLogging:
                     '记录详细的 DEBUG 输出以便排查问题。\n输出量很大，收集完日志后请关闭。\n日志页面会说明如何收集。',
                 copyThemeCode: '复制代表当前自定义主题的紧凑代码。\n可粘贴到聊天或论坛分享。',
-                pasteThemeCode: '通过他人分享的代码 (cct1:...) 应用自定义主题。',
+                pasteThemeCode: '通过他人分享的代码 (cct2:...) 应用自定义主题。',
             },
             applySettingAndRestart: '更改此设置需要重启守护进程和界面。确定要立即执行此操作吗？',
             restartHeader: '应用设置并重启',

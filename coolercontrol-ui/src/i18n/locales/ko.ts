@@ -438,7 +438,7 @@ export default {
                     '센서 데이터 (몇 초 정도의) 수집 속도입니다.\n수집 속도가 높을수록 리소스 사용량이 줄어들고, 낮을수록 응답 속도가 향상됩니다.\n1.0 미만의 속도는 주의해서 사용해야 합니다.',
                 compressApiPayload: 'API 페이로드 압축 활성화',
                 liquidctlIntegration:
-                    '이 기능을 비활성화하면 coolercontrol-liqctld 패키지의 설치 상태와\n관계없이 Liquidctl 통합 기능이 완전히 비활성화됩니다.\n사용 가능한 경우 HWMon 드라이버가 대신 사용됩니다.',
+                    '이 기능을 비활성화하면 liquidctl 패키지의 설치 상태와\n관계없이 Liquidctl 통합 기능이 완전히 비활성화됩니다.\n사용 가능한 경우 HWMon 드라이버가 대신 사용됩니다.',
                 liquidctlDeviceInit:
                     '주의: Liquidctl 장치 초기화를 본인 또는 다른 프로그램에서\n처리하는 경우에만 이 옵션을 비활성화하세요.\n이렇게 하면 다른 프로그램과의 충돌을 방지할 수 있습니다.',
                 hideDuplicateDevices:
@@ -457,7 +457,7 @@ export default {
                     '문제 해결을 위해 자세한 DEBUG 출력을 기록합니다.\n출력량이 많으므로 로그를 수집한 후에는 꺼 주세요.\n로그 페이지에서 수집 방법을 확인할 수 있습니다.',
                 copyThemeCode:
                     '현재 커스텀 테마를 나타내는 짧은 코드를 복사합니다.\n채팅이나 포럼에서 공유하세요.',
-                pasteThemeCode: '공유받은 코드 (cct1:...) 로 커스텀 테마를 적용합니다.',
+                pasteThemeCode: '공유받은 코드 (cct2:...) 로 커스텀 테마를 적용합니다.',
             },
             applySettingAndRestart:
                 '이 설정을 변경하려면 데몬과 UI를 다시 시작해야 합니다. 지금 다시 시작할까요?',
