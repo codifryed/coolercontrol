@@ -1473,7 +1473,14 @@ export default {
                 startingPointNote:
                     'Ein allgemeiner Ausgangspunkt für Ihr Lüfter-Setup, gedacht zum Anpassen und nicht zum unveränderten Übernehmen.',
                 replaces: 'ersetzt {name}',
-                generated: '{count} Profile erstellt.',
+                created: 'Setup erstellt',
+                tuneTitle: 'Dies ist ein Ausgangspunkt, kein fertiges Setup',
+                tuneIntro:
+                    'Dies sind allgemeine Empfehlungen. Jedes System ist anders, daher müssen Sie sie an Ihres anpassen:',
+                tuneCheckFans: 'Prüfen Sie, ob jeder Lüfter wie erwartet reagiert.',
+                tuneWatchTemps: 'Beobachten Sie Ihre Temperaturen unter realer Last.',
+                tuneAdjust:
+                    'Passen Sie die Lüfterkurven und Funktionen an Ihre Anforderungen an Kühlung und Lautstärke an.',
                 generateError: 'Profile konnten nicht erstellt werden.',
                 applyError: 'Die Profile konnten nicht erstellt werden.',
                 caseFans: 'Gehäuselüfter',

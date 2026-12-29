@@ -1459,7 +1459,14 @@ export default {
                 startingPointNote:
                     'Un punto de partida general para su configuración de ventiladores, pensado para ajustarse y no para dejarse tal cual.',
                 replaces: 'reemplaza {name}',
-                generated: '{count} perfiles generados.',
+                created: 'Configuración creada',
+                tuneTitle: 'Esto es un punto de partida, no una configuración terminada',
+                tuneIntro:
+                    'Son recomendaciones generales. Cada sistema es diferente, así que tendrá que ajustarlas al suyo:',
+                tuneCheckFans: 'Compruebe que cada ventilador responde como espera.',
+                tuneWatchTemps: 'Vigile las temperaturas con una carga real.',
+                tuneAdjust:
+                    'Ajuste las curvas de los ventiladores y las Funciones a sus necesidades de refrigeración y ruido.',
                 generateError: 'No se pudieron generar los perfiles.',
                 applyError: 'No se pudieron crear los perfiles.',
                 caseFans: 'Ventiladores de la caja',

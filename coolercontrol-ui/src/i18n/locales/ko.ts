@@ -1425,7 +1425,13 @@ export default {
                 startingPointNote:
                     '팬 설정을 위한 일반적인 출발점이며, 그대로 두기보다 조정해서 사용하도록 만들어졌습니다.',
                 replaces: '{name} 대체',
-                generated: '프로필 {count}개를 생성했습니다.',
+                created: '설정이 생성되었습니다',
+                tuneTitle: '이것은 출발점이며 완성된 설정이 아닙니다',
+                tuneIntro:
+                    '일반적인 권장 설정입니다. 시스템마다 다르므로 사용 중인 시스템에 맞게 조정해야 합니다:',
+                tuneCheckFans: '모든 팬이 예상대로 반응하는지 확인하세요.',
+                tuneWatchTemps: '실제 부하에서 온도를 지켜보세요.',
+                tuneAdjust: '원하는 냉각 성능과 소음 수준에 맞게 팬 곡선과 함수를 조정하세요.',
                 generateError: '프로필을 생성할 수 없습니다.',
                 applyError: '프로필을 만들 수 없습니다.',
                 caseFans: '케이스 팬',
