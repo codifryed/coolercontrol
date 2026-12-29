@@ -853,7 +853,7 @@ async fn run_sensors_detection(config: &Rc<Config>) -> Option<cc_detect::Detecti
                     chip.name, chip.driver, chip.module_status
                 );
             }
-            if results.detected_chips.is_empty() && !results.environment.is_container {
+            if results.detected_chips.is_empty() && results.probe_ran {
                 info!("No Super-I/O chips detected");
             }
             Some(results)

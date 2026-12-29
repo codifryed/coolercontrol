@@ -381,6 +381,7 @@ pub struct ProbeEnvironment {
     pub is_secure_boot: bool,
     pub has_dev_port: bool,
     pub is_portable_chassis: bool,
+    pub probe_ran: bool,
 }
 
 /// SMBIOS chassis types for portable machines: Portable, Laptop, Notebook,
@@ -423,6 +424,7 @@ pub fn findings_from_detection(
         is_secure_boot: results.environment.is_secure_boot,
         has_dev_port: results.environment.has_dev_port,
         is_portable_chassis,
+        probe_ran: results.probe_ran,
     };
     let mut findings = derive_system_findings(
         detection_supported,
@@ -534,9 +536,12 @@ fn blocked_probe_matters(environment: &ProbeEnvironment, bound_drivers: &HashSet
     superio_driver_bound.not()
 }
 
-/// Secure Boot is checked first because it is the cause users are least likely
-/// to suspect: its kernel lockdown blocks the I/O port probe.
+/// Secure Boot outranks the other blockers because it is the cause users are
+/// least likely to suspect: its kernel lockdown blocks the I/O port probe.
 fn environment_blocker(environment: &ProbeEnvironment) -> Option<EnvironmentBlocker> {
+    if environment.probe_ran {
+        return None;
+    }
     if environment.is_secure_boot {
         return Some(EnvironmentBlocker::SecureBoot);
     }
@@ -966,6 +971,7 @@ mod tests {
                         is_secure_boot: false,
                         has_dev_port: true,
                     },
+                    probe_ran: true,
                 })
                 .await;
 
@@ -1011,6 +1017,7 @@ mod tests {
                         is_secure_boot: false,
                         has_dev_port: true,
                     },
+                    probe_ran: true,
                 })
                 .await;
 
@@ -1249,6 +1256,7 @@ mod tests {
             is_secure_boot: true,
             has_dev_port: false,
             is_portable_chassis: false,
+            probe_ran: false,
         };
         let findings = derive_system_findings(true, &[], &[], &environment, &HashSet::new());
         assert_eq!(
@@ -1257,6 +1265,25 @@ mod tests {
                 reason: EnvironmentBlocker::SecureBoot
             }]
         );
+    }
+
+    #[test]
+    fn container_blocks_only_a_probe_that_did_not_run() {
+        let mut results = cc_detect::DetectionResults::empty(cc_detect::EnvironmentInfo {
+            is_container: true,
+            is_secure_boot: false,
+            has_dev_port: true,
+        });
+        let bound = HashSet::new();
+        assert_eq!(
+            findings_from_detection(true, &results, &bound, false),
+            vec![SystemFinding::BlockedByEnvironment {
+                reason: EnvironmentBlocker::Container
+            }]
+        );
+
+        results.probe_ran = true;
+        assert!(findings_from_detection(true, &results, &bound, false).is_empty());
     }
 
     /// The bound in-tree case is the MSI and ASUS one: its channels already
@@ -1389,12 +1416,14 @@ mod tests {
             is_secure_boot: false,
             has_dev_port: true,
             is_portable_chassis: false,
+            probe_ran: true,
         }
     }
 
     fn secure_boot_environment() -> ProbeEnvironment {
         ProbeEnvironment {
             is_secure_boot: true,
+            probe_ran: false,
             ..clear_environment()
         }
     }
