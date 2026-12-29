@@ -50,6 +50,15 @@
     background: rgb(var(--colors-bg-one) / 0);
 }
 
+/* reka injects a rule hiding its select viewport's scrollbar. The doubled
+   attribute outranks it regardless of stylesheet order. */
+[data-reka-select-viewport][data-reka-select-viewport] {
+    scrollbar-width: auto;
+}
+[data-reka-select-viewport][data-reka-select-viewport]::-webkit-scrollbar {
+    display: block;
+}
+
 /* Buttons */
 /*::-webkit-scrollbar-button:single-button {*/
 /*background-color: #bbbbbb;*/
