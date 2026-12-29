@@ -43,10 +43,6 @@ const itemClass =
         <template #trigger>
             <slot name="trigger" />
         </template>
-        <DropdownMenuItem :class="itemClass" @select="autoCreateThisFan">
-            <svg-icon type="mdi" :path="mdiAutoFix" :size="15" class="text-text-color-secondary" />
-            {{ t('layout.shell.coolingPage.setupMenu.autoCreateThisFan') }}
-        </DropdownMenuItem>
         <DropdownMenuItem :class="itemClass" @select="createNewProfile">
             <svg-icon
                 type="mdi"
@@ -65,11 +61,11 @@ const itemClass =
             />
             {{ t('layout.shell.coolingPage.setupMenu.calibrateThisFan') }}
         </DropdownMenuItem>
-        <DropdownMenuSeparator class="my-1 h-px bg-border-one" />
-        <DropdownMenuItem :class="itemClass" @select="autoCreateAllFans">
+        <DropdownMenuItem :class="itemClass" @select="autoCreateThisFan">
             <svg-icon type="mdi" :path="mdiAutoFix" :size="15" class="text-text-color-secondary" />
-            {{ t('layout.shell.coolingPage.setupMenu.autoCreateAllFans') }}
+            {{ t('layout.shell.coolingPage.setupMenu.autoCreateThisFan') }}
         </DropdownMenuItem>
+        <DropdownMenuSeparator class="my-1 h-px bg-border-one" />
         <DropdownMenuItem :class="itemClass" @select="calibrateAllFans">
             <svg-icon
                 type="mdi"
@@ -78,6 +74,10 @@ const itemClass =
                 class="text-text-color-secondary"
             />
             {{ t('layout.shell.coolingPage.setupMenu.calibrateAllFans') }}
+        </DropdownMenuItem>
+        <DropdownMenuItem :class="itemClass" @select="autoCreateAllFans">
+            <svg-icon type="mdi" :path="mdiAutoFix" :size="15" class="text-text-color-secondary" />
+            {{ t('layout.shell.coolingPage.setupMenu.autoCreateAllFans') }}
         </DropdownMenuItem>
     </UiDropdownMenu>
 </template>

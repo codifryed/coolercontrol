@@ -1660,13 +1660,14 @@ export const useSettingsStore = defineStore('settings', () => {
         deviceUID: UID,
         channelName: string,
         setting: DeviceSettingWriteProfileDTO,
-    ): Promise<void> {
+    ): Promise<boolean> {
         const successful = await deviceStore.daemonClient.saveDeviceSettingProfile(
             deviceUID,
             channelName,
             setting,
         )
         await handleSaveDeviceSettingResponse(deviceUID, successful)
+        return successful
     }
 
     async function saveDaemonDeviceSettingLcd(

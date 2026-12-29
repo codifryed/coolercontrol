@@ -1433,7 +1433,14 @@ export default {
                 startingPointNote:
                     'A general starting point for your fan setup, meant to be tweaked rather than left as-is.',
                 replaces: 'replaces {name}',
-                generated: 'Generated {count} profiles.',
+                created: 'Setup created',
+                tuneTitle: 'This is a starting point, not a finished setup',
+                tuneIntro:
+                    'These are general recommendations. Every system is different, so expect to adjust them for yours:',
+                tuneCheckFans: 'Check that every fan responds the way you expect.',
+                tuneWatchTemps: 'Watch your temperatures under a real load.',
+                tuneAdjust:
+                    'Adjust the fan curves and Functions to suit your cooling and noise needs.',
                 generateError: 'Could not generate profiles.',
                 applyError: 'Could not create the profiles.',
                 caseFans: 'Case fans',

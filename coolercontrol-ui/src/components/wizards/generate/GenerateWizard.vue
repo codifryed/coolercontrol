@@ -6,7 +6,14 @@
 <script setup lang="ts">
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon'
-import { mdiAlertOutline, mdiArrowLeft, mdiAutoFix, mdiContentSaveOutline, mdiMinus } from '@mdi/js'
+import {
+    mdiAlertOutline,
+    mdiArrowLeft,
+    mdiAutoFix,
+    mdiCheckCircleOutline,
+    mdiContentSaveOutline,
+    mdiMinus,
+} from '@mdi/js'
 import PanelHeader from '@/shell/PanelHeader.vue'
 import UiButton from '@/shell/ui/UiButton.vue'
 import UiScrollArea from '@/shell/ui/UiScrollArea.vue'
@@ -14,7 +21,7 @@ import UiSelect from '@/shell/ui/UiSelect.vue'
 import UiGroupedSelect from '@/shell/ui/UiGroupedSelect.vue'
 import UiToggleGroup from '@/shell/ui/UiToggleGroup.vue'
 import { type UiOptionGroup } from '@/shell/ui/UiGroupedListbox.vue'
-import { computed, inject, nextTick, ref, watch, type Ref } from 'vue'
+import { computed, inject, nextTick, onUnmounted, ref, watch, type Ref } from 'vue'
 import type { DynamicDialogInstance } from '@/shell/dialog'
 import { useI18n } from 'vue-i18n'
 import { useToolWizards } from '@/composables/useToolWizards.ts'
@@ -298,6 +305,8 @@ const proposal: Ref<GenerateProfilesResponse | null> = ref(null)
 const building: Ref<boolean> = ref(false)
 const applying: Ref<boolean> = ref(false)
 
+const closed = new Promise<void>((resolve) => onUnmounted(resolve))
+
 const buildPreview = async (): Promise<void> => {
     building.value = true
     const response = await deviceStore.daemonClient.generateProfiles(buildRequest())
@@ -341,6 +350,8 @@ const anyEntityCreated = computed<boolean>(
 const fanLabel = (deviceUID: string, channelName: string): string =>
     fanRows.value.find((row) => row.deviceUID === deviceUID && row.channelName === channelName)
         ?.label ?? channelName
+
+const failedAssignments: Ref<GenerateProfilesResponse['assignments']> = ref([])
 
 const currentProfileName = (deviceUID: string, channelName: string): string | undefined => {
     const profileUid = settingsStore.allDaemonDeviceSettings
@@ -430,26 +441,20 @@ const createAndApply = async (): Promise<void> => {
             unpersistedProfileUIDs.pop()
         }
         for (const assignment of proposal.value.assignments) {
-            await settingsStore.saveDaemonDeviceSettingProfile(
+            const successful = await settingsStore.saveDaemonDeviceSettingProfile(
                 assignment.device_uid,
                 assignment.channel_name,
                 new DeviceSettingWriteProfileDTO(assignment.profile_uid),
             )
+            if (!successful) failedAssignments.value.push(assignment)
         }
     } finally {
         applying.value = false
     }
-    toast.add({
-        severity: 'success',
-        summary: t('common.success'),
-        detail: t('components.wizards.generate.generated', {
-            count: proposal.value.profiles.length,
-        }),
-        life: 4000,
-    })
-    closeDialog()
+    step.value = 5
     // Reload so the new entities surface: the menu tree is event-driven and new sensors add
-    // device channels.
+    // device channels. It waits for the wizard to close, or it would wipe the tuning notice.
+    await closed
     await deviceStore.waitAndReload(1)
 }
 </script>
@@ -596,7 +601,20 @@ const createAndApply = async (): Promise<void> => {
                     </small>
                 </div>
 
-                <div v-else class="flex flex-col gap-y-3">
+                <div v-else-if="step === 4" class="flex flex-col gap-y-3">
+                    <!-- A warning, not an aside: a generated setup nearly always needs
+                         tweaking, and the user should know that before creating it. -->
+                    <div class="flex items-start gap-x-2 ml-1 mb-1">
+                        <svg-icon
+                            type="mdi"
+                            class="shrink-0 mt-0.5 text-warning"
+                            :path="mdiAlertOutline"
+                            :size="deviceStore.getREMSize(1.2)"
+                        />
+                        <span class="text-sm">
+                            {{ t('components.wizards.generate.startingPointNote') }}
+                        </span>
+                    </div>
                     <small class="ml-1 font-light text-sm">
                         {{ t('components.wizards.generate.previewIntro') }}
                     </small>
@@ -664,19 +682,6 @@ const createAndApply = async (): Promise<void> => {
                         <div class="ml-1 pb-1 border-b border-border-one text-sm font-semibold">
                             {{ t('components.wizards.generate.willCreateHeader') }}
                         </div>
-                        <!-- A warning, not an aside: a generated setup nearly always needs
-                             tweaking, and the user should know that before creating it. -->
-                        <div class="flex items-start gap-x-2 ml-1 mb-1">
-                            <svg-icon
-                                type="mdi"
-                                class="shrink-0 mt-0.5 text-warning"
-                                :path="mdiAlertOutline"
-                                :size="deviceStore.getREMSize(1.2)"
-                            />
-                            <span class="text-sm">
-                                {{ t('components.wizards.generate.startingPointNote') }}
-                            </span>
-                        </div>
                         <div
                             v-for="profile in proposal?.profiles ?? []"
                             :key="profile.uid"
@@ -715,10 +720,75 @@ const createAndApply = async (): Promise<void> => {
                         </small>
                     </div>
                 </div>
+
+                <div v-else class="flex flex-col gap-y-4">
+                    <div v-if="failedAssignments.length > 0" class="flex items-start gap-x-2 ml-1">
+                        <svg-icon
+                            type="mdi"
+                            class="shrink-0 text-error"
+                            :path="mdiAlertOutline"
+                            :size="deviceStore.getREMSize(1.5)"
+                        />
+                        <div class="flex min-w-0 flex-col gap-y-1">
+                            <span class="text-lg font-semibold">
+                                {{ t('common.toast.settingsError') }}
+                            </span>
+                            <div
+                                v-for="assignment in failedAssignments"
+                                :key="assignment.device_uid + assignment.channel_name"
+                                class="flex min-w-0 items-baseline gap-x-2"
+                            >
+                                <span class="truncate">{{
+                                    fanLabel(assignment.device_uid, assignment.channel_name)
+                                }}</span>
+                                <span class="truncate text-sm text-text-color-secondary">{{
+                                    deviceLabel(assignment.device_uid)
+                                }}</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div v-else class="flex items-center gap-x-2 ml-1">
+                        <svg-icon
+                            type="mdi"
+                            class="shrink-0 text-success"
+                            :path="mdiCheckCircleOutline"
+                            :size="deviceStore.getREMSize(1.5)"
+                        />
+                        <span class="text-lg font-semibold">
+                            {{ t('components.wizards.generate.created') }}
+                        </span>
+                    </div>
+                    <div
+                        class="flex items-start gap-x-3 rounded-lg border border-warning bg-warning/10 p-4"
+                    >
+                        <svg-icon
+                            type="mdi"
+                            class="shrink-0 text-warning"
+                            :path="mdiAlertOutline"
+                            :size="deviceStore.getREMSize(1.5)"
+                        />
+                        <div class="flex flex-col gap-y-2">
+                            <span class="font-semibold">
+                                {{ t('components.wizards.generate.tuneTitle') }}
+                            </span>
+                            <span>{{ t('components.wizards.generate.tuneIntro') }}</span>
+                            <ul class="list-disc pl-5 flex flex-col gap-y-1">
+                                <li>{{ t('components.wizards.generate.tuneCheckFans') }}</li>
+                                <li>{{ t('components.wizards.generate.tuneWatchTemps') }}</li>
+                                <li>{{ t('components.wizards.generate.tuneAdjust') }}</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
             </UiScrollArea>
         </div>
 
-        <div class="flex flex-row justify-between mt-4 shrink-0">
+        <div v-if="step === 5" class="flex flex-row justify-end mt-4 shrink-0">
+            <UiButton variant="solid" class="w-32" @click="closeDialog">
+                {{ t('common.finish') }}
+            </UiButton>
+        </div>
+        <div v-else class="flex flex-row justify-between mt-4 shrink-0">
             <UiButton v-if="step === 1" variant="ghost" class="w-24 bg-bg-one" @click="closeDialog">
                 {{ t('common.cancel') }}
             </UiButton>

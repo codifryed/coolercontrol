@@ -1473,7 +1473,14 @@ export default {
                 startingPointNote:
                     'Un point de départ général pour votre configuration de ventilateurs, destiné à être ajusté plutôt que laissé tel quel.',
                 replaces: 'remplace {name}',
-                generated: '{count} profils générés.',
+                created: 'Configuration créée',
+                tuneTitle: 'Ceci est un point de départ, pas une configuration terminée',
+                tuneIntro:
+                    'Ce sont des recommandations générales. Chaque système est différent, vous devrez donc les adapter au vôtre :',
+                tuneCheckFans: 'Vérifiez que chaque ventilateur réagit comme prévu.',
+                tuneWatchTemps: 'Surveillez vos températures sous une charge réelle.',
+                tuneAdjust:
+                    'Ajustez les courbes des ventilateurs et les Fonctions selon vos besoins en refroidissement et en bruit.',
                 generateError: 'Impossible de générer les profils.',
                 applyError: 'Impossible de créer les profils.',
                 caseFans: 'Ventilateurs du boîtier',
