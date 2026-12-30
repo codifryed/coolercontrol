@@ -19,8 +19,8 @@ static TUNING_TOML: &str = include_str!("../../../resources/auto_profiles.toml")
 /// The shape a generated curve must have to read as a curve in the UI rather than a cliff. The
 /// graph is drawn on an axis spanning the curve's own points, so too few points or too narrow a
 /// span produces a near-vertical line across an empty chart. A band whose signal has a narrower
-/// usable range (the radiator Delta tops out near 15C) pads the span with repeated duties instead
-/// of stretching the ramp past what the sensor reaches.
+/// usable range (the radiator Delta tops out near 15C) pads the span beyond it rather than
+/// stretching the ramp past what the sensor reaches.
 pub const MIN_CURVE_POINTS: usize = 3;
 pub const MIN_CURVE_TEMP_SPREAD: Temp = 20.0;
 
@@ -237,11 +237,6 @@ fn validate_curve(kind: &str, preset: &str, curve: &[(Temp, Duty)]) -> Result<()
             curve.len()
         ));
     }
-    for &(_, duty) in curve {
-        if duty > 100 {
-            return Err(format!("{kind}.{preset} curve duty {duty} exceeds 100"));
-        }
-    }
     if curve.windows(2).all(|w| w[0].0 < w[1].0).not() {
         return Err(format!(
             "{kind}.{preset} curve temps must strictly increase"
@@ -251,7 +246,14 @@ fn validate_curve(kind: &str, preset: &str, curve: &[(Temp, Duty)]) -> Result<()
         return Err(format!("{kind}.{preset} curve duties must not decrease"));
     }
     // Indexing is safe: the length check above guarantees at least MIN_CURVE_POINTS points.
-    let spread = curve[curve.len() - 1].0 - curve[0].0;
+    let (last_temp, last_duty) = curve[curve.len() - 1];
+    // The engine appends a 100% point only to curves it runs itself, not to firmware curves.
+    if last_duty != 100 {
+        return Err(format!(
+            "{kind}.{preset} curve must end at 100% duty, got {last_duty}%"
+        ));
+    }
+    let spread = last_temp - curve[0].0;
     if spread < MIN_CURVE_TEMP_SPREAD {
         return Err(format!(
             "{kind}.{preset} curve must span at least {MIN_CURVE_TEMP_SPREAD}C, got {spread}C"
@@ -368,6 +370,22 @@ mod tests {
         }
     }
 
+    /// The amdgpu firmware write drops the extra points before the last one, which undercools.
+    #[test]
+    fn gpu_fan_curves_fit_the_amd_firmware_curve() {
+        const AMD_FIRMWARE_CURVE_POINTS: usize = 5;
+        for preset in [Preset::Silent, Preset::Balanced, Preset::Performance] {
+            let SetupEntry::Graph { curve, .. } = TUNING.gpu_fan.get(preset) else {
+                panic!("the {preset} GPU fan is a graph");
+            };
+            assert!(
+                curve.len() <= AMD_FIRMWARE_CURVE_POINTS,
+                "{preset} has {} points",
+                curve.len()
+            );
+        }
+    }
+
     fn opening_duty(entry: &SetupEntry) -> Duty {
         match entry {
             SetupEntry::Graph { curve, .. } => curve[0].1,
@@ -448,7 +466,7 @@ mod tests {
 
     #[test]
     fn rejects_non_monotonic_curve() {
-        let bad = with_first_curve_replaced("curve = [[45.0, 25], [40.0, 40], [75.0, 70]]");
+        let bad = with_first_curve_replaced("curve = [[45.0, 25], [40.0, 40], [75.0, 100]]");
         let config: TuningConfig =
             toml_edit::de::from_str(&bad).expect("still parses structurally");
         assert!(config.validate().is_err());
@@ -465,6 +483,14 @@ mod tests {
     #[test]
     fn rejects_curve_with_narrow_spread() {
         let bad = with_first_curve_replaced("curve = [[45.0, 25], [50.0, 40], [55.0, 100]]");
+        let config: TuningConfig =
+            toml_edit::de::from_str(&bad).expect("still parses structurally");
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_curve_ending_below_full_speed() {
+        let bad = with_first_curve_replaced("curve = [[45.0, 25], [60.0, 40], [85.0, 99]]");
         let config: TuningConfig =
             toml_edit::de::from_str(&bad).expect("still parses structurally");
         assert!(config.validate().is_err());
