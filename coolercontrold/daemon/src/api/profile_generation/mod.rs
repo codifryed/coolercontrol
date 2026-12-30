@@ -2897,6 +2897,40 @@ mod tests {
         assert!(checked > 0, "the full config proposes graphs");
     }
 
+    /// Neither the minimum duty floor nor the calibration conversion may lower a curve's end.
+    #[test]
+    fn graph_profiles_end_at_full_speed() {
+        for preset in [Preset::Silent, Preset::Balanced, Preset::Performance] {
+            let mut request = full_request();
+            request.global_preset = preset;
+            let channels: Vec<ChannelKey> = request
+                .assignments
+                .iter()
+                .map(|fan| (fan.device_uid.clone(), fan.channel_name.clone()))
+                .collect();
+            let floored = DeviceContext {
+                min_duty_by_channel: channels.iter().cloned().map(|key| (key, 50)).collect(),
+                ..test_context()
+            };
+            let calibrated = DeviceContext {
+                calibrated_channels: channels.into_iter().collect(),
+                ..test_context()
+            };
+            for context in [test_context(), floored, calibrated] {
+                let response = propose(&request, &context).expect("generates");
+                let mut checked = 0_usize;
+                for profile in &response.profiles {
+                    let Some(curve) = profile.speed_profile() else {
+                        continue;
+                    };
+                    assert_eq!(curve[curve.len() - 1].1, 100, "{}", profile.name);
+                    checked += 1;
+                }
+                assert!(checked > 0, "the full config proposes graphs");
+            }
+        }
+    }
+
     fn full_request() -> GenerateProfilesRequest {
         let all_kinds = [
             ("dev-mb-1", "fan1", FanKind::CpuCooler),

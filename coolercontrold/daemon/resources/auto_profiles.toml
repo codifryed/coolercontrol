@@ -13,11 +13,14 @@
 #
 # Rules the validator enforces:
 #   - Every curve's temps strictly increase, its duties never decrease, and no duty exceeds 100.
+#   - Every curve ends at 100%, as the UI editor requires of hand-made Graph Profiles. The engine
+#     appends a 100% point only to curves it runs itself, not to firmware curves, so a lower end
+#     would be the fastest a firmware-run fan ever goes.
 #   - Every curve needs at least 3 points spanning at least 20C. The UI draws the graph on an axis
 #     spanning the curve's own points, so fewer points or a narrower span render as a cliff across
 #     an empty chart. When a signal's usable range is narrower than 20C (the radiator Delta tops
-#     out near 15C), reach the top duty at the reachable knee and pad the rest of the span with
-#     repeated duties rather than stretching the ramp past what the sensor ever reads.
+#     out near 15C), reach the working top duty at the reachable knee and pad the rest of the span
+#     out to the final 100% rather than stretching the ramp past what the sensor ever reads.
 #   - Every `function = "name"` must reference a table under [functions].
 #   - [scale] nominal_dead_zone_percent must be within 0..=99.
 #   - Every kind must define all three presets (silent, balanced, performance).
@@ -128,11 +131,15 @@ function = "performance"
 
 # ---------------------------------------------------------------------------
 # GPU fan. Follows the GPU temp. The low-temp 0% entries preserve the card's zero-RPM idle, so the
-# floor is NOT clamped to the channel minimum in code. Silent and Balanced repeat that 0% right up
-# to the knee so the fans stay stopped until it: interpolating up from a single 0% point trickles
-# duty in well below the knee, which spins a card designed to sit still until it is under load, and
-# lands a card that has a minimum duty floor on that floor. Performance has no 0% entry and keeps
-# its fans turning from idle.
+# floor is NOT clamped to the channel minimum in code. Silent and Balanced place their last 0% point
+# 1C below the knee so the fans stay stopped until it: interpolating up from a lower 0% point
+# trickles duty in well below the knee, which spins a card designed to sit still until it is under
+# load, and lands a card that has a minimum duty floor on that floor. Performance has no 0% entry
+# and keeps its fans turning from idle.
+#
+# Keep these curves to 5 points, the most AMD RDNA3/4 firmware takes. Points past that are dropped
+# from just before the last one, which lowers the duty there. Silent therefore has no earlier 0%
+# point; the first point's duty applies below it anyway.
 #
 # These curves are also the GPU member of a radiator Mix, which is why the 0% opening matters
 # twice: as a Mix member the curve must be able to contribute nothing, or an idle card would hold
@@ -140,7 +147,7 @@ function = "performance"
 # ---------------------------------------------------------------------------
 [gpu_fan.silent]
 type = "graph"
-curve = [[45.0, 0], [54.0, 0], [55.0, 30], [70.0, 60], [83.0, 90]]
+curve = [[54.0, 0], [55.0, 30], [70.0, 60], [83.0, 90], [95.0, 100]]
 smoothing = { ema_window_seconds = 8 }
 function = "identity"
 
@@ -207,6 +214,7 @@ duty = 100
 # A loop's usable range is narrow at both bands, so each curve reaches its top duty where the
 # signal really tops out and then holds it flat out to the 20C span the UI needs. A running loop
 # sits between 24C and 35C, so the liquid curves are at full speed by 35C; Delta ends near 15C.
+# Silent Delta tops out at 90% there to stay quiet, and uses the rest of the span to reach 100%.
 #
 # Selecting a GPU temp mixes one in, reusing the [gpu_fan] curves above: radiator fans move the
 # case air the card heats even though the loop never carries that heat. Those curves open at 0%, so
@@ -214,7 +222,7 @@ duty = 100
 # ---------------------------------------------------------------------------
 [aio_radiator.delta.silent]
 type = "graph"
-curve = [[4.0, 20], [10.0, 55], [16.0, 90], [24.0, 90]]
+curve = [[4.0, 20], [10.0, 55], [16.0, 90], [24.0, 100]]
 function = "identity"
 
 [aio_radiator.delta.balanced]
@@ -252,7 +260,7 @@ function = "performance"
 # ---------------------------------------------------------------------------
 [case.member.silent]
 type = "graph"
-curve = [[50.0, 20], [65.0, 40], [78.0, 70]]
+curve = [[50.0, 20], [65.0, 40], [78.0, 70], [90.0, 100]]
 smoothing = { ema_window_seconds = 8 }
 function = "identity"
 
