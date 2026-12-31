@@ -1,15 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Guy Boldon, Eren Simsek and contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Qt has no translation pipeline, so the SPA pushes the strings Qt's own dialogs and
-// tray need and Qt caches them. A second Linguist pipeline was rejected: translators
+// Qt has no translation pipeline, so the SPA pushes the strings Qt's own dialogs, the
+// tray and the Mini Monitor need and Qt caches them. A second Linguist pipeline was rejected: translators
 // would have to keep it in sync. The cache is required anyway: once the renderer is
 // discarded to the tray there is nobody left to ask.
 //
 // Keys are written out literally on purpose: the unused-key sweep only sees literal
 // translate calls and would prune keys built from a template literal.
 
-/** Kept in sync with the C++ side by qtStrings.spec.ts. */
+/** Kept in sync with the desktop programs by qtStrings.spec.ts. */
 export const QT_STRING_KEYS = [
     'closePrompt.title',
     'closePrompt.body',
@@ -23,6 +23,30 @@ export const QT_STRING_KEYS = [
     'tray.modes',
     'tray.sensors',
     'tray.daemons',
+    'tray.miniMonitor',
+    'mini.title',
+    'mini.dashboard',
+    'mini.modes',
+    'mini.noMode',
+    'mini.useFullWindow',
+    'mini.openFullWindow',
+    'mini.connecting',
+    'mini.connectionLost',
+    'mini.loginNeeded',
+    'mini.untrustedCertificate',
+    'mini.channel',
+    'mini.current',
+    'mini.range',
+    'mini.average',
+    'mini.percentUnit',
+    'mini.tempUnit',
+    'mini.rpmUnit',
+    'mini.mhzUnit',
+    'mini.ghzUnit',
+    'mini.wattUnit',
+    'mini.rpmAxis',
+    'mini.krpmAxis',
+    'mini.wattsAxis',
     'cert.title',
     'cert.changedTitle',
     'cert.body',
@@ -90,6 +114,30 @@ export function buildQtStrings(t: Translate): Record<string, string> {
         'tray.modes': t('desktop.tray.modes'),
         'tray.sensors': t('desktop.tray.sensors'),
         'tray.daemons': t('desktop.tray.daemons'),
+        'tray.miniMonitor': t('desktop.tray.miniMonitor'),
+        'mini.title': t('layout.settings.miniMonitor'),
+        'mini.dashboard': t('models.channelViewType.dashboard'),
+        'mini.modes': t('desktop.tray.modes'),
+        'mini.noMode': t('layout.shell.homePage.noActiveMode'),
+        'mini.useFullWindow': t('desktop.mini.useFullWindow'),
+        'mini.openFullWindow': t('desktop.mini.openFullWindow'),
+        'mini.connecting': t('desktop.mini.connecting'),
+        'mini.connectionLost': t('desktop.mini.connectionLost'),
+        'mini.loginNeeded': t('desktop.mini.loginNeeded'),
+        'mini.untrustedCertificate': t('desktop.mini.untrustedCertificate'),
+        'mini.channel': t('components.sensorTable.channel'),
+        'mini.current': t('components.sensorTable.current'),
+        'mini.range': t('components.sensorTable.range'),
+        'mini.average': t('components.sensorTable.average'),
+        'mini.percentUnit': t('common.percentUnit'),
+        'mini.tempUnit': t('common.tempUnit'),
+        'mini.rpmUnit': t('common.rpmAbbr'),
+        'mini.mhzUnit': t('common.mhzAbbr'),
+        'mini.ghzUnit': t('common.ghzAbbr'),
+        'mini.wattUnit': t('common.wattAbbr'),
+        'mini.rpmAxis': t('components.axisOptions.rpmMhz'),
+        'mini.krpmAxis': t('components.axisOptions.krpmGhz'),
+        'mini.wattsAxis': t('components.axisOptions.watts'),
         'cert.title': t('desktop.cert.title'),
         'cert.changedTitle': t('desktop.cert.changedTitle'),
         'cert.body': t('desktop.cert.body'),

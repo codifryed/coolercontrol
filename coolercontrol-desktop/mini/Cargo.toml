@@ -1,0 +1,39 @@
+[package]
+name = "coolercontrol-mini"
+description = "Small window with the CoolerControl dashboards"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+documentation.workspace = true
+readme.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "coolercontrol-mini"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = [
+  "clock",
+  "std",
+] }
+coolercontrol-client = { path = "../client" }
+cxx = "1.0"
+log = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }
+cxx-build = { version = "1.0", features = ["parallel"] }
+qt-build-utils = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

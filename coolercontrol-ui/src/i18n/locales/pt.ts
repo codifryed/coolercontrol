@@ -361,6 +361,7 @@ export default {
             },
             desktop: 'Desktop',
             startInTray: 'Iniciar na bandeja',
+            miniMonitor: 'Mini monitor',
             closeToTray: 'Fechar para a bandeja',
             zoom: 'Zoom',
             desktopStartupDelay: 'Atraso de inicialização do desktop',
@@ -430,6 +431,8 @@ export default {
                 lineThickness: 'Ajustar a espessura das linhas dos gráficos no painel',
                 startInTray:
                     'No início, a janela principal da interface do usuário será ocultada e apenas\no ícone da bandeja do sistema será visível.',
+                miniMonitor:
+                    'Abre o pequeno mini monitor com os seus painéis em vez da janela completa.\nO menu da bandeja tem a mesma opção.',
                 closeToTray:
                     'Fechar a janela do aplicativo deixará o aplicativo em execução na bandeja do sistema',
                 zoom: 'Definir manualmente o nível de zoom da interface do usuário.',
@@ -1731,6 +1734,16 @@ export default {
             modes: 'Modos',
             sensors: 'Sensores',
             daemons: 'Daemons',
+            miniMonitor: 'Mi&ni monitor',
+        },
+        mini: {
+            useFullWindow: 'Usar a janela completa',
+            openFullWindow: 'Abrir a janela completa',
+            connecting: 'A ligar…',
+            connectionLost: 'Ligação ao daemon perdida. A ligar novamente…',
+            loginNeeded: 'Inicie sessão primeiro na janela completa.',
+            untrustedCertificate:
+                'O certificado do daemon não é de confiança. Abra a janela completa para o verificar.',
         },
         cert: {
             title: 'Certificado do daemon não verificado',

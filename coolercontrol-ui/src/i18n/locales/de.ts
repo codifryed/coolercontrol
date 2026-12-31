@@ -364,6 +364,7 @@ export default {
             },
             desktop: 'Desktop',
             startInTray: 'Im Tray starten',
+            miniMonitor: 'Mini-Monitor',
             closeToTray: 'In Tray minimieren',
             zoom: 'Zoom',
             desktopStartupDelay: 'Desktop-Startverzögerung',
@@ -434,6 +435,8 @@ export default {
                 lineThickness: 'Passen Sie die Linienstärke der Diagramme im Dashboard an',
                 startInTray:
                     'Beim Start wird das Hauptfenster der Benutzeroberfläche ausgeblendet und nur\ndas Symbol im Systemtray ist sichtbar.',
+                miniMonitor:
+                    'Öffnet den kleinen Mini-Monitor mit Ihren Dashboards statt des großen Fensters.\nDas Tray-Menü hat denselben Schalter.',
                 closeToTray:
                     'Wenn Sie das Anwendungsfenster schließen, bleibt die App im Systemtray aktiv',
                 zoom: 'Legen Sie manuell den Zoom-Level der Benutzeroberfläche fest.',
@@ -1748,6 +1751,16 @@ export default {
             modes: 'Modi',
             sensors: 'Sensoren',
             daemons: 'Daemons',
+            miniMonitor: '&Mini-Monitor',
+        },
+        mini: {
+            useFullWindow: 'Großes Fenster verwenden',
+            openFullWindow: 'Großes Fenster öffnen',
+            connecting: 'Verbindung wird hergestellt…',
+            connectionLost: 'Verbindung zum Daemon verloren. Verbindung wird wiederhergestellt…',
+            loginNeeded: 'Melden Sie sich zuerst im großen Fenster an.',
+            untrustedCertificate:
+                'Dem Zertifikat des Daemons wird nicht vertraut. Öffnen Sie das große Fenster, um es zu prüfen.',
         },
         cert: {
             title: 'Nicht verifiziertes Daemon-Zertifikat',

@@ -18,6 +18,9 @@ git add CHANGELOG.md \
     coolercontrol-ui/package.json \
     coolercontrol-ui/package-lock.json \
     coolercontrol/constants.h \
+    coolercontrol-desktop/Cargo.toml \
+    coolercontrol-desktop/Cargo.lock \
+    coolercontrol-desktop/window/constants.h \
     packaging/metadata/org.coolercontrol.CoolerControl.metainfo.xml \
     packaging/debian/changelog \
     packaging/man/coolercontrol.1 \

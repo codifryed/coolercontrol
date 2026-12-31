@@ -807,6 +807,18 @@ const applyPastedThemeCode = (): void => {
                             <UiSwitch v-model="settingsStore.startInSystemTray" />
                         </UiSettingRow>
                         <UiSettingRow
+                            v-if="settingsStore.useMiniMonitor != null"
+                            id="setting-mini-monitor"
+                            :highlighted="highlightId === 'setting-mini-monitor'"
+                            :label="t('layout.settings.miniMonitor')"
+                            :description="t('layout.settings.tooltips.miniMonitor')"
+                        >
+                            <UiSwitch
+                                :model-value="settingsStore.useMiniMonitor"
+                                @update:model-value="settingsStore.setUseMiniMonitor"
+                            />
+                        </UiSettingRow>
+                        <UiSettingRow
                             id="setting-close-to-tray"
                             :highlighted="highlightId === 'setting-close-to-tray'"
                             :label="t('layout.settings.closeToTray')"

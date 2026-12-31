@@ -343,6 +343,7 @@ export default {
             },
             desktop: '桌面應用程式',
             startInTray: '啟動時最小化到託盤',
+            miniMonitor: '迷你監控',
             closeToTray: '關閉時最小化到託盤',
             zoom: '縮放',
             desktopStartupDelay: '桌面啟動延遲',
@@ -406,6 +407,8 @@ export default {
                 fullScreen: '切換全螢幕模式',
                 lineThickness: '調整儀表板上圖表的線條粗細',
                 startInTray: '啟動時，主UI視窗將隱藏，僅\n系統匣圖示可見。',
+                miniMonitor:
+                    '開啟顯示儀表板的小型迷你監控，而不是完整視窗。\n託盤選單中有相同的開關。',
                 closeToTray: '關閉應用程式視窗將使應用程式在系統匣中繼續執行',
                 zoom: '手動設定UI縮放級別。',
                 zoomDesktopTextScale:
@@ -1633,6 +1636,15 @@ export default {
             modes: '模式',
             sensors: '感測器',
             daemons: '守護行程',
+            miniMonitor: '迷你監控(&M)',
+        },
+        mini: {
+            useFullWindow: '使用完整視窗',
+            openFullWindow: '開啟完整視窗',
+            connecting: '正在連線…',
+            connectionLost: '與守護行程的連線已中斷。正在重新連線…',
+            loginNeeded: '請先在完整視窗中登入。',
+            untrustedCertificate: '守護行程的憑證不受信任。請開啟完整視窗進行檢查。',
         },
         cert: {
             title: '未驗證的守護行程憑證',

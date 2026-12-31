@@ -235,6 +235,14 @@ export const useSettingsStore = defineStore('settings', () => {
     const startInSystemTray: Ref<boolean> = ref(false)
     const closeToSystemTray: Ref<boolean> = ref(false)
     const desktopStartupDelay: Ref<number> = ref(0)
+    // Undefined where there is no Mini Monitor to choose. The tray owns the choice and
+    // swaps the windows at once, so it is not part of the settings saved together.
+    const useMiniMonitor: Ref<boolean | undefined> = ref()
+    const setUseMiniMonitor = (use: boolean): void => {
+        useMiniMonitor.value = use
+        // @ts-ignore - window.ipc is the QWebChannel bridge, present only in the Qt app.
+        window.ipc?.setUseMiniMonitor?.(use)
+    }
     const themeMode: Ref<string> = ref(ThemeMode.SYSTEM)
     // Colors from outside the UI: the desktop's, pushed by the Qt app, or an
     // embedding page's. Null in a plain browser tab and on any desktop that
@@ -424,8 +432,8 @@ export const useSettingsStore = defineStore('settings', () => {
                 desktopStartupDelay.value = await ipc.getStartupDelay()
                 closeToSystemTray.value = await ipc.getCloseToTray()
                 uiScale.value = (await ipc.getZoomFactor()) * 100
-                // Optional throughout: a Qt app older than this feature has neither
-                // the getter nor the signal, and must not fail the whole block.
+                // Optional throughout: a Qt app older than these features has neither
+                // the getters nor the signals, and must not fail the whole block.
                 systemPalette.value = parseSystemPalette((await ipc.getSystemPalette?.()) ?? '')
                 // The accent and the light/dark preference can both change while
                 // the app runs, so follow them rather than reading once.
@@ -436,6 +444,13 @@ export const useSettingsStore = defineStore('settings', () => {
                 desktopZoomFactor.value = (await ipc.getDesktopZoomFactor?.()) ?? 1
                 ipc.desktopZoomFactorChanged?.connect((factor: number) => {
                     desktopZoomFactor.value = factor
+                })
+                useMiniMonitor.value = await ipc.getUseMiniMonitor?.()
+                ipc.useMiniMonitorChanged?.connect((use: boolean) => {
+                    useMiniMonitor.value = use
+                })
+                ipc.closeToTrayChanged?.connect((closeToTray: boolean) => {
+                    closeToSystemTray.value = closeToTray
                 })
             } catch (err: any) {
                 console.error('Failed to get desktop setting: ', err)
@@ -1869,6 +1884,8 @@ export const useSettingsStore = defineStore('settings', () => {
         chartLineScale,
         startInSystemTray,
         closeToSystemTray,
+        useMiniMonitor,
+        setUseMiniMonitor,
         desktopStartupDelay,
         themeMode,
         systemPalette,

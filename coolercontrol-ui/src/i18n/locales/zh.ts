@@ -343,6 +343,7 @@ export default {
             },
             desktop: '桌面应用',
             startInTray: '启动时最小化到托盘',
+            miniMonitor: '迷你监控',
             closeToTray: '关闭时最小化到托盘',
             zoom: '缩放',
             desktopStartupDelay: '桌面启动延迟',
@@ -406,6 +407,8 @@ export default {
                 fullScreen: '切换全屏模式',
                 lineThickness: '调整仪表盘上图表的线条粗细',
                 startInTray: '启动时，主界面窗口将隐藏，只显示系统托盘图标。',
+                miniMonitor:
+                    '打开显示仪表盘的小型迷你监控，而不是完整窗口。\n托盘菜单中有相同的开关。',
                 closeToTray: '关闭应用程序窗口将使应用程序在系统托盘中继续运行',
                 zoom: '手动设置界面缩放级别。',
                 zoomDesktopTextScale:
@@ -1630,6 +1633,15 @@ export default {
             modes: '模式',
             sensors: '传感器',
             daemons: '守护进程',
+            miniMonitor: '迷你监控(&M)',
+        },
+        mini: {
+            useFullWindow: '使用完整窗口',
+            openFullWindow: '打开完整窗口',
+            connecting: '正在连接…',
+            connectionLost: '与守护进程的连接已断开。正在重新连接…',
+            loginNeeded: '请先在完整窗口中登录。',
+            untrustedCertificate: '守护进程的证书不受信任。请打开完整窗口进行检查。',
         },
         cert: {
             title: '未验证的守护进程证书',

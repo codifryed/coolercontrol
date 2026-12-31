@@ -7,6 +7,9 @@ node_modules/
 coolercontrold/.cargo/
 coolercontrold/target/
 coolercontrold/vendor/
+coolercontrol-desktop/target/
+coolercontrol-desktop/target-ccont/
+coolercontrol-desktop/vendor/
 .cargo/
 .npm/
 .pip/

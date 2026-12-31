@@ -78,6 +78,7 @@ const rebuild = (): void => {
         alerts: settingsStore.alerts,
         pluginIds: deviceStore.plugins.map((plugin) => plugin.id),
         isQtApp: deviceStore.isQtApp(),
+        hasMiniMonitor: settingsStore.useMiniMonitor != null,
         t,
         tEn,
     })

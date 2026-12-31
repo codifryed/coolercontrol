@@ -1,0 +1,326 @@
+{
+    "devices": [
+        {
+            "uid": "hwmon-2",
+            "name": "hwmon-2",
+            "type": "Hwmon",
+            "type_index": 2
+        },
+        {
+            "uid": "cpu-2",
+            "name": "cpu-2",
+            "type": "CPU",
+            "type_index": 2
+        },
+        {
+            "uid": "hwmon-1",
+            "name": "hwmon-1",
+            "type": "Hwmon",
+            "type_index": 1
+        },
+        {
+            "uid": "plugin",
+            "name": "plugin",
+            "type": "ServicePlugin",
+            "type_index": 1
+        },
+        {
+            "uid": "gpu",
+            "name": "gpu",
+            "type": "GPU",
+            "type_index": 1
+        },
+        {
+            "uid": "cpu-1",
+            "name": "cpu-1",
+            "type": "CPU",
+            "type_index": 1
+        },
+        {
+            "uid": "custom",
+            "name": "custom",
+            "type": "CustomSensors",
+            "type_index": 1
+        },
+        {
+            "uid": "aio",
+            "name": "aio",
+            "type": "Liquidctl",
+            "type_index": 1
+        }
+    ],
+    "statuses": [
+        {
+            "uid": "hwmon-2",
+            "status_history": [
+                {
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "temps": [
+                        {
+                            "name": "temp1",
+                            "temp": 30
+                        },
+                        {
+                            "name": "temp10",
+                            "temp": 30
+                        },
+                        {
+                            "name": "temp2",
+                            "temp": 30
+                        }
+                    ],
+                    "channels": [
+                        {
+                            "name": "fan10"
+                        },
+                        {
+                            "name": "fan2"
+                        },
+                        {
+                            "name": "pwm1"
+                        },
+                        {
+                            "name": "Fan1"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "uid": "cpu-2",
+            "status_history": [
+                {
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "temps": [
+                        {
+                            "name": "Package id 1",
+                            "temp": 30
+                        }
+                    ],
+                    "channels": [
+                        {
+                            "name": "CPU Load"
+                        },
+                        {
+                            "name": "CPU Freq Thread 1"
+                        },
+                        {
+                            "name": "CPU Freq Thread 0"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "uid": "hwmon-1",
+            "status_history": [
+                {
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "temps": [
+                        {
+                            "name": "Composite",
+                            "temp": 30
+                        }
+                    ],
+                    "channels": [
+                        {
+                            "name": "fan1"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "uid": "plugin",
+            "status_history": [
+                {
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "temps": [
+                        {
+                            "name": "Coolant",
+                            "temp": 30
+                        }
+                    ],
+                    "channels": [
+                        {
+                            "name": "Pump"
+                        },
+                        {
+                            "name": "CPU Freq Thread 0"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "uid": "gpu",
+            "status_history": [
+                {
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "temps": [
+                        {
+                            "name": "GPU Temp",
+                            "temp": 30
+                        },
+                        {
+                            "name": "GPU Temp Hotspot",
+                            "temp": 30
+                        }
+                    ],
+                    "channels": [
+                        {
+                            "name": "GPU Load"
+                        },
+                        {
+                            "name": "fan1"
+                        },
+                        {
+                            "name": "GPU Freq"
+                        },
+                        {
+                            "name": "GPU Power"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "uid": "cpu-1",
+            "status_history": [
+                {
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "temps": [
+                        {
+                            "name": "Tctl",
+                            "temp": 30
+                        },
+                        {
+                            "name": "Tccd1",
+                            "temp": 30
+                        }
+                    ],
+                    "channels": [
+                        {
+                            "name": "CPU Freq Thread 10"
+                        },
+                        {
+                            "name": "CPU Freq Thread 2"
+                        },
+                        {
+                            "name": "CPU Load"
+                        },
+                        {
+                            "name": "CPU Freq Average"
+                        },
+                        {
+                            "name": "CPU Power"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "uid": "custom",
+            "status_history": [
+                {
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "temps": [
+                        {
+                            "name": "sensor1",
+                            "temp": 30
+                        },
+                        {
+                            "name": "sensor10",
+                            "temp": 30
+                        },
+                        {
+                            "name": "sensor2",
+                            "temp": 30
+                        }
+                    ],
+                    "channels": [
+                        {
+                            "name": "sensor3"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "uid": "aio",
+            "status_history": [
+                {
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "temps": [
+                        {
+                            "name": "liquid",
+                            "temp": 30
+                        }
+                    ],
+                    "channels": [
+                        {
+                            "name": "pump"
+                        },
+                        {
+                            "name": "fan"
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "colors": {
+        "custom": {
+            "sensor3": "rgb(47, 153, 89)",
+            "sensor1": "rgb(28, 133, 66)",
+            "sensor2": "rgb(10, 114, 50)",
+            "sensor10": "rgb(1, 92, 37)"
+        },
+        "cpu-1": {
+            "CPU Freq Average": "rgb(246, 87, 63)",
+            "CPU Load": "rgb(239, 69, 51)",
+            "CPU Power": "rgb(230, 53, 42)",
+            "Tccd1": "rgb(217, 39, 35)",
+            "Tctl": "rgb(203, 28, 30)",
+            "CPU Freq Thread 2": "rgb(148, 82, 224)",
+            "CPU Freq Thread 10": "rgb(160, 67, 222)"
+        },
+        "cpu-2": {
+            "CPU Load": "rgb(187, 21, 26)",
+            "Package id 1": "rgb(171, 16, 23)",
+            "CPU Freq Thread 0": "rgb(175, 53, 219)",
+            "CPU Freq Thread 1": "rgb(193, 38, 217)"
+        },
+        "gpu": {
+            "fan1": "#f2844b",
+            "GPU Freq": "#f89540",
+            "GPU Load": "#fca636",
+            "GPU Power": "#feba2c",
+            "GPU Temp": "#fcce25",
+            "GPU Temp Hotspot": "#f7e425"
+        },
+        "aio": {
+            "fan": "rgb(110, 64, 170)",
+            "pump": "rgb(102, 77, 191)",
+            "liquid": "rgb(90, 93, 208)"
+        },
+        "hwmon-1": {
+            "fan1": "rgb(76, 110, 219)",
+            "Composite": "rgb(61, 130, 225)"
+        },
+        "hwmon-2": {
+            "Fan1": "rgb(47, 150, 224)",
+            "fan2": "rgb(35, 171, 216)",
+            "fan10": "rgb(28, 190, 203)",
+            "pwm1": "rgb(25, 208, 184)",
+            "temp1": "rgb(29, 223, 163)",
+            "temp2": "rgb(40, 234, 141)",
+            "temp10": "rgb(58, 242, 120)"
+        },
+        "plugin": {
+            "CPU Freq Thread 0": "rgb(171, 60, 178)",
+            "Pump": "rgb(210, 62, 167)",
+            "Coolant": "rgb(242, 69, 145)"
+        }
+    }
+}
