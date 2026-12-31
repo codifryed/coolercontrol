@@ -13,12 +13,41 @@ import en from '@/i18n/locales/en.ts'
 import { QT_STRING_KEYS, buildQtStrings } from '@/shell/qtStrings.ts'
 
 // The Qt sources sit outside this package, so import.meta.glob cannot reach them.
-const qtDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../coolercontrol')
-const readQtSources = (): string =>
-    readdirSync(qtDir)
-        .filter((f) => f.endsWith('.cpp'))
-        .map((f) => readFileSync(join(qtDir, f), 'utf8'))
+const root = join(dirname(fileURLToPath(import.meta.url)), '../../../..')
+const readSources = (dir: string, extension: string): string =>
+    readdirSync(join(root, dir))
+        .filter((f) => f.endsWith(extension))
+        .map((f) => readFileSync(join(root, dir, f), 'utf8'))
         .join('\n')
+
+/** Where each program looks its strings up, and the prefix it leaves out. */
+const LOOKUPS: { dir: string; extension: string; call: RegExp; prefix: string }[] = [
+    { dir: 'coolercontrol', extension: '.cpp', call: /uiString\(\s*"([\w.-]+)"/g, prefix: '' },
+    {
+        dir: 'coolercontrol-desktop/window',
+        extension: '.cpp',
+        call: /uiString\(\s*"([\w.-]+)"/g,
+        prefix: '',
+    },
+    {
+        dir: 'coolercontrol-desktop/tray/src',
+        extension: '.rs',
+        call: /\btext\(\s*"([\w.-]+)"/g,
+        prefix: '',
+    },
+    {
+        dir: 'coolercontrol-desktop/mini',
+        extension: '.cpp',
+        call: /\btext\(\s*"([\w.-]+)"/g,
+        prefix: 'mini.',
+    },
+    {
+        dir: 'coolercontrol-desktop/mini/src',
+        extension: '.rs',
+        call: /\btext\(\s*"([\w.-]+)"/g,
+        prefix: 'mini.',
+    },
+]
 
 const resolve = (root: any, key: string): boolean => {
     let node = root
@@ -37,9 +66,7 @@ describe('qt string bridge', () => {
     })
 
     it('resolves every pushed key in the english locale', () => {
-        const missing = Object.keys(buildQtStrings((k) => k))
-            .map((k) => `desktop.${k}`)
-            .filter((k) => !resolve(en, k))
+        const missing = Object.values(buildQtStrings((k) => k)).filter((k) => !resolve(en, k))
         expect(missing).toEqual([])
     })
 
@@ -100,10 +127,8 @@ describe('qt string bridge', () => {
 
     // Guards the half of the contract TypeScript cannot see: Qt asks for these by
     // string literal, so a key dropped here becomes a silent English fallback there.
-    it('pushes every key the Qt app looks up', () => {
-        const cpp = readQtSources()
-        expect(cpp.length).toBeGreaterThan(0)
-        const looked = [...cpp.matchAll(/uiString\(\s*"([a-zA-Z0-9._-]+)"/g)].map((m) => m[1])
+    it.each(LOOKUPS)('pushes every key $dir looks up', ({ dir, extension, call, prefix }) => {
+        const looked = [...readSources(dir, extension).matchAll(call)].map((m) => prefix + m[1])
         expect(looked.length).toBeGreaterThan(0)
         const pushed = new Set(QT_STRING_KEYS as readonly string[])
         expect([...new Set(looked)].filter((k) => !pushed.has(k))).toEqual([])

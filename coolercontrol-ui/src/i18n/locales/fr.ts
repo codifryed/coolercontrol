@@ -364,6 +364,7 @@ export default {
             },
             desktop: 'Bureau',
             startInTray: "Démarrer dans la barre d'état",
+            miniMonitor: 'Mini-moniteur',
             closeToTray: "Réduire dans la barre d'état",
             zoom: 'Zoom',
             desktopStartupDelay: 'Délai de démarrage du bureau',
@@ -439,6 +440,8 @@ export default {
                     "Ajuster l'épaisseur des lignes des graphiques sur le tableau de bord",
                 startInTray:
                     "Au démarrage, la fenêtre principale de l'interface utilisateur sera masquée et seul\nle symbole de la barre d'état système sera visible.",
+                miniMonitor:
+                    'Ouvre le petit mini-moniteur avec vos tableaux de bord au lieu de la fenêtre complète.\nLe menu de la zone de notification propose la même option.',
                 closeToTray:
                     "Fermer la fenêtre de l'application laissera l'application en cours d'exécution dans la barre d'état système",
                 zoom: "Définir manuellement le niveau de zoom de l'interface utilisateur.",
@@ -1748,6 +1751,16 @@ export default {
             modes: 'Modes',
             sensors: 'Capteurs',
             daemons: 'Démons',
+            miniMonitor: 'Mi&ni-moniteur',
+        },
+        mini: {
+            useFullWindow: 'Utiliser la fenêtre complète',
+            openFullWindow: 'Ouvrir la fenêtre complète',
+            connecting: 'Connexion…',
+            connectionLost: 'Connexion au démon perdue. Reconnexion…',
+            loginNeeded: "Connectez-vous d'abord dans la fenêtre complète.",
+            untrustedCertificate:
+                "Le certificat du démon n'est pas approuvé. Ouvrez la fenêtre complète pour le vérifier.",
         },
         cert: {
             title: 'Certificat du démon non vérifié',

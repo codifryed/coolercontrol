@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["client", "mini", "tray", "window"]
+
+[workspace.package]
+version = "5.2.1"
+authors = ["Guy Boldon <gb@guyboldon.com>"]
+edition = "2024"
+rust-version = "1.95"
+documentation = "https://docs.coolercontrol.org"
+readme = "README.md"
+homepage = "https://coolercontrol.org"
+repository = "https://gitlab.com/coolercontrol/coolercontrol"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+assert_is_empty = "allow"
+
+[profile.release]
+# The same as the daemon's.
+opt-level = 3
+lto = "thin"
+codegen-units = 6
+# Cargo strips by default, which would empty the distro debug packages.
+strip = "none"

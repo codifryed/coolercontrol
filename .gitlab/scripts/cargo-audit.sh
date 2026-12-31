@@ -2,7 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Guy Boldon and contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# cargo-audit.sh - fail on RustSec findings in the daemon lockfile.
+# cargo-audit.sh - fail on RustSec findings in a cargo workspace's lockfile.
+#
+# Usage: cargo-audit.sh <workspace>, such as coolercontrold. Run from the repository root.
 #
 # In a scheduled pipeline it also bumps each flagged crate within its semver
 # range and opens, or refreshes, a single MR with the new Cargo.lock. Fixes
@@ -12,16 +14,17 @@
 
 set -euo pipefail
 
-readonly BRANCH="security/cargo-audit"
+readonly WORKSPACE="${1:?usage: cargo-audit.sh <workspace>}"
+readonly BRANCH="security/cargo-audit-${WORKSPACE}"
 readonly TARGET="main"
 # Repo path, for the API. cargo audit reads .cargo/audit.toml from the
 # working directory, so the script runs inside the workspace.
-readonly LOCK="coolercontrold/Cargo.lock"
-readonly TITLE="fix(deps): update vulnerable crates"
+readonly LOCK="${WORKSPACE}/Cargo.lock"
+readonly TITLE="fix(deps): update vulnerable ${WORKSPACE} crates"
 # unmaintained stays a warning: a bump cannot fix it.
 readonly AUDIT=(cargo audit --deny unsound --deny yanked)
 
-cd coolercontrold
+cd "${WORKSPACE}"
 if "${AUDIT[@]}"; then
     exit 0
 fi

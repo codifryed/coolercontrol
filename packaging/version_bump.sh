@@ -27,8 +27,11 @@ eval NEW_VER="$(cargo get package.version)"
 cd "${REPO_ROOT}"
 echo "Setting all application version to $NEW_VER"
 
-cd coolercontrol
-sed -i -E 's|COOLER_CONTROL_VERSION = "[0-9]+\.[0-9]+\.[0-9]+"|COOLER_CONTROL_VERSION = "'"$NEW_VER"'"|' constants.h
+sed -i -E 's|COOLER_CONTROL_VERSION = "[0-9]+\.[0-9]+\.[0-9]+"|COOLER_CONTROL_VERSION = "'"$NEW_VER"'"|' \
+    coolercontrol/constants.h coolercontrol-desktop/window/constants.h
+cd coolercontrol-desktop
+# Not offline: that needs the crates of every platform downloaded.
+cargo set-version "${NEW_VER}"
 cd "${REPO_ROOT}"
 
 cd coolercontrol-ui

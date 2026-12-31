@@ -93,6 +93,7 @@ run_container() {
         -e CC_TARGET_DIR="target/${rust_triple}" \
         -e CC_GLIBC="${glibc}" \
         -e CC_QT_BUILD_DIR=build-ccont \
+        -e CC_QT_TARGET_DIR=target-ccont \
         -v coolercontrol-dev-cargo:/root/.cargo \
         -v coolercontrol-dev-npm:/root/.npm \
         -v coolercontrol-dev-trunk:/root/.cache/trunk \

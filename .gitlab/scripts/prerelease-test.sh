@@ -2,14 +2,14 @@
 # SPDX-FileCopyrightText: 2026 Guy Boldon and contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# prerelease-test.sh - run the daemon test suite from the shipped source tarballs.
+# prerelease-test.sh - test the daemon and build the desktop app from the shipped source tarballs.
 #
-# Usage: prerelease-test.sh <source-tarball> <vendor-tarball>
+# Usage: prerelease-test.sh <source-tarball> <daemon-vendor-tarball> <desktop-vendor-tarball>
 #
 # Tests what distros build: the source tarball (UI already built in) with the vendored crates,
 # offline. First the default suite in release mode, exactly as `make test` runs downstream, then
-# the gated tests, which only our own CI runs. Shared by the CI prerelease jobs and
-# `make prerelease-local`.
+# the gated tests, which only our own CI runs, then the desktop app's cargo build. Shared by the CI
+# prerelease jobs and `make prerelease-local`.
 #
 # Installs a toolchain on a Debian-family image that has none: RUST_VERSION, or else the build
 # images' pinned one. PRERELEASE_DENY_WARNINGS=1 first checks every target with warnings denied,
@@ -17,12 +17,13 @@
 
 set -euo pipefail
 
-if [[ $# -ne 2 ]]; then
-    echo "usage: $0 <source-tarball> <vendor-tarball>" >&2
+if [[ $# -ne 3 ]]; then
+    echo "usage: $0 <source-tarball> <daemon-vendor-tarball> <desktop-vendor-tarball>" >&2
     exit 2
 fi
 readonly SOURCE_TARBALL="$1"
-readonly VENDOR_TARBALL="$2"
+readonly DAEMON_VENDOR_TARBALL="$2"
+readonly DESKTOP_VENDOR_TARBALL="$3"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 readonly REPO_ROOT
 # A fixed path, so a cached target directory stays valid between runs.
@@ -41,7 +42,8 @@ install_toolchain() {
     fi
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        build-essential ca-certificates curl libdrm-dev pkg-config
+        build-essential ca-certificates curl libdrm-dev pkg-config \
+        qt6-base-dev qt6-webengine-dev
     export RUSTUP_HOME="${RUSTUP_HOME:-/usr/local/rustup}"
     export CARGO_HOME="${CARGO_HOME:-/usr/local/cargo}"
     curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal \
@@ -66,12 +68,16 @@ echo "rustc - ${rustc_version}"
 rm -rf "${SOURCE_DIR}"
 mkdir -p "${SOURCE_DIR}"
 tar -xzf "${SOURCE_TARBALL}" -C "${SOURCE_DIR}" --strip-components=1
-tar -xzf "${VENDOR_TARBALL}" -C "${SOURCE_DIR}/coolercontrold"
+tar -xzf "${DAEMON_VENDOR_TARBALL}" -C "${SOURCE_DIR}/coolercontrold"
+tar -xzf "${DESKTOP_VENDOR_TARBALL}" -C "${SOURCE_DIR}/coolercontrol-desktop"
 
 if [[ ${PRERELEASE_DENY_WARNINGS-} == 1 ]]; then
     # From the source tree, so cargo finds the vendored crates.
     (
         cd "${SOURCE_DIR}/coolercontrold"
+        RUSTFLAGS="-Dwarnings" cargo check --locked --all-targets
+        RUSTFLAGS="-Dwarnings" cargo check --locked --all-targets --features gated-tests
+        cd "${SOURCE_DIR}/coolercontrol-desktop"
         RUSTFLAGS="-Dwarnings" cargo check --locked --all-targets
         RUSTFLAGS="-Dwarnings" cargo check --locked --all-targets --features gated-tests
     )
@@ -81,3 +87,10 @@ fi
 export RUSTFLAGS=""
 make -C "${SOURCE_DIR}/coolercontrold" test
 make -C "${SOURCE_DIR}/coolercontrold" test FEATURES="--features gated-tests"
+
+make -C "${SOURCE_DIR}/coolercontrol-desktop" build
+make -C "${SOURCE_DIR}/coolercontrol-desktop" test
+make -C "${SOURCE_DIR}/coolercontrol-desktop" test FEATURES="--features gated-tests"
+"${SOURCE_DIR}/coolercontrol-desktop/target/release/coolercontrol" --version
+QT_QPA_PLATFORM=offscreen "${SOURCE_DIR}/coolercontrol-desktop/target/release/coolercontrol-window" --version
+"${SOURCE_DIR}/coolercontrol-desktop/target/release/coolercontrol-mini" --version

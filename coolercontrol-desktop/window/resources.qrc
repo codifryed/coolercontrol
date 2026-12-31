@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="org.coolercontrol.CoolerControl.svg">icons/org.coolercontrol.CoolerControl.svg</file>
+    </qresource>
+</RCC>

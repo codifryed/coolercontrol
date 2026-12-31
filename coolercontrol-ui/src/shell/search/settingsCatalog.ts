@@ -19,6 +19,7 @@ export interface SettingsEntry {
     labelKey: string
     keywords?: readonly string[]
     qtOnly?: boolean
+    miniMonitorOnly?: boolean
 }
 
 const GENERAL = 'layout.settings.general'
@@ -203,6 +204,13 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = Object.freeze([
         labelKey: 'layout.settings.startInTray',
         keywords: ['minimised', 'minimized', 'background', 'system tray'],
         qtOnly: true,
+    },
+    {
+        id: 'setting-mini-monitor',
+        cardKey: DESKTOP,
+        labelKey: 'layout.settings.miniMonitor',
+        keywords: ['small window', 'widget', 'compact', 'system tray'],
+        miniMonitorOnly: true,
     },
     {
         id: 'setting-close-to-tray',

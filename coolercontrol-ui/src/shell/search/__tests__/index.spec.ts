@@ -44,6 +44,7 @@ function deps(over: Partial<IndexDeps> = {}): IndexDeps {
         alerts: [],
         pluginIds: [],
         isQtApp: false,
+        hasMiniMonitor: false,
         t: (key) => key,
         tEn: (key) => key,
         ...over,
@@ -174,6 +175,15 @@ describe('buildIndex', () => {
         expect(web).not.toContain('page-settings-desktop')
         expect(qt).toContain('setting-start-in-tray')
         expect(qt).toContain('action-open-in-browser')
+    })
+
+    it('holds back the Mini Monitor setting in a desktop app without one', () => {
+        const old = buildIndex(deps({ isQtApp: true })).map((entry) => entry.id)
+        const current = buildIndex(deps({ isQtApp: true, hasMiniMonitor: true })).map(
+            (entry) => entry.id,
+        )
+        expect(old).not.toContain('setting-mini-monitor')
+        expect(current).toContain('setting-mini-monitor')
     })
 
     it('holds back the plugins page until a plugin is loaded', () => {

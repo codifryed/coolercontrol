@@ -7,6 +7,7 @@
 // @ts-ignore
 import SvgIcon from '@jamescoyle/vue-icon/lib/svg-icon.vue'
 import {
+    mdiArrowCollapse,
     mdiArrowLeft,
     mdiBellOutline,
     mdiBellRingOutline,
@@ -202,6 +203,25 @@ const isMobile = computed(() => width.value < 768)
                 {{ t('layout.shell.manageModes') }}
             </DropdownMenuItem>
         </UiDropdownMenu>
+        <!-- Where the Mini Monitor has the button that comes back. -->
+        <UiTooltip
+            v-if="settingsStore.useMiniMonitor != null"
+            :text="t('layout.settings.miniMonitor')"
+        >
+            <UiButton
+                id="mini-monitor-swap"
+                variant="outline"
+                size="icon"
+                :aria-label="t('layout.settings.miniMonitor')"
+                @click="settingsStore.setUseMiniMonitor(true)"
+            >
+                <svg-icon
+                    type="mdi"
+                    :path="mdiArrowCollapse"
+                    :size="deviceStore.getREMSize(1.25)"
+                />
+            </UiButton>
+        </UiTooltip>
         <!-- Mobile has no rail, so its Plugins/Access/Power entries live here. -->
         <UiDropdownMenu v-if="isMobile">
             <template #trigger>

@@ -1,0 +1,11 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="org.coolercontrol.CoolerControl.svg">../window/icons/org.coolercontrol.CoolerControl.svg</file>
+        <file alias="logo.svg">../../coolercontrol-ui/src/assets/logo.svg</file>
+    </qresource>
+    <qresource prefix="/fonts">
+        <file alias="sans-400.woff2">../../coolercontrol-ui/src/assets/fonts/ibm-plex-sans-latin-400.woff2</file>
+        <file alias="sans-600.woff2">../../coolercontrol-ui/src/assets/fonts/ibm-plex-sans-latin-600.woff2</file>
+        <file alias="mono-400.woff2">../../coolercontrol-ui/src/assets/fonts/ibm-plex-mono-latin-400.woff2</file>
+    </qresource>
+</RCC>

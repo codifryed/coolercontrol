@@ -354,6 +354,7 @@ export default {
             },
             desktop: 'Desktop',
             startInTray: 'Start in Tray',
+            miniMonitor: 'Mini Monitor',
             closeToTray: 'Close to Tray',
             zoom: 'Zoom',
             desktopStartupDelay: 'Desktop Startup Delay',
@@ -423,6 +424,8 @@ export default {
                 lineThickness: 'Adjust the line thickness of charts on the dashboard',
                 startInTray:
                     'Upon startup, the main UI window will be hidden and only\nthe system tray icon will be visible.',
+                miniMonitor:
+                    'Open the small Mini Monitor with your dashboards instead of the full window.\nThe tray menu has the same switch.',
                 closeToTray:
                     'Closing the application window will leave the app running in the system tray',
                 zoom: 'Manually set the UI Zoom level.',
@@ -1702,6 +1705,16 @@ export default {
             modes: 'Modes',
             sensors: 'Sensors',
             daemons: 'Daemons',
+            miniMonitor: '&Mini Monitor',
+        },
+        mini: {
+            useFullWindow: 'Use the full window',
+            openFullWindow: 'Open the full window',
+            connecting: 'Connecting…',
+            connectionLost: 'Connection to the daemon lost. Reconnecting…',
+            loginNeeded: 'Log in with the full window first.',
+            untrustedCertificate:
+                "The daemon's certificate is not trusted. Open the full window to check it.",
         },
         // Shown when the daemon cannot be reached, so the UI itself may never have
         // loaded. Qt falls back to English until a successful run caches these.

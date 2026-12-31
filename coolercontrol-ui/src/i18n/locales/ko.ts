@@ -355,6 +355,7 @@ export default {
             },
             desktop: '데스크톱',
             startInTray: '트레이에서 시작',
+            miniMonitor: '미니 모니터',
             closeToTray: '트레이에서 닫기',
             zoom: '확대/축소',
             desktopStartupDelay: '데스크톱 시작 지연',
@@ -422,6 +423,8 @@ export default {
                 lineThickness: '대시보드의 차트 선 굵기를 조정',
                 startInTray:
                     '시스템 시작 시 메인 UI 창은 숨겨지고\n시스템 트레이 아이콘만 표시됩니다.',
+                miniMonitor:
+                    '전체 창 대신 대시보드를 보여주는 작은 미니 모니터를 엽니다.\n트레이 메뉴에도 같은 스위치가 있습니다.',
                 closeToTray: '애플리케이션 창을 닫아도 앱은 시스템 트레이에서 계속 실행됩니다.',
                 zoom: 'UI 확대/축소 수준을 수동으로 설정합니다.',
                 zoomDesktopTextScale:
@@ -1695,6 +1698,16 @@ export default {
             modes: '모드',
             sensors: '센서',
             daemons: '데몬',
+            miniMonitor: '미니 모니터(&M)',
+        },
+        mini: {
+            useFullWindow: '전체 창 사용',
+            openFullWindow: '전체 창 열기',
+            connecting: '연결 중…',
+            connectionLost: '데몬과의 연결이 끊어졌습니다. 다시 연결하는 중…',
+            loginNeeded: '먼저 전체 창에서 로그인하십시오.',
+            untrustedCertificate:
+                '데몬의 인증서를 신뢰할 수 없습니다. 전체 창을 열어 확인하십시오.',
         },
         cert: {
             title: '확인되지 않은 데몬 인증서',

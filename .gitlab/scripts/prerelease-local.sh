@@ -51,7 +51,7 @@ docker run --rm -v "${REPO_ROOT}":/git:ro -v "${OUT}/export":/repo:ro -v "${OUT}
         mkdir /tmp/vendor
         tar -xzf "coolercontrol-${SAFE_REF}.tar.gz" -C /tmp/vendor --strip-components=1
         make -C /tmp/vendor vendor
-        cp /tmp/vendor/coolercontrold-vendor.tar.gz /out/
+        cp /tmp/vendor/coolercontrold-vendor.tar.gz /tmp/vendor/coolercontrol-desktop-vendor.tar.gz /out/
         chown -R "${UID_GID}" /out' >"${OUT}/logs/sources.log" 2>&1 || {
     tail -n 30 "${OUT}/logs/sources.log"
     exit 1
@@ -65,7 +65,8 @@ run_test() {
         -v "${OUT}/export":/repo:ro -v "${OUT}/sources":/sources:ro \
         -v "cc-prerelease-ubuntu-${release}-${arch}":/cache -e CARGO_TARGET_DIR=/cache/target "$@" \
         "${image}" bash /repo/.gitlab/scripts/prerelease-test.sh \
-        "/sources/coolercontrol-${SAFE_REF}.tar.gz" /sources/coolercontrold-vendor.tar.gz
+        "/sources/coolercontrol-${SAFE_REF}.tar.gz" /sources/coolercontrold-vendor.tar.gz \
+        /sources/coolercontrol-desktop-vendor.tar.gz
 }
 
 declare -A pids=()

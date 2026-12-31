@@ -1,0 +1,26 @@
+[package]
+name = "coolercontrol-window"
+description = "Desktop application window for CoolerControl"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+documentation.workspace = true
+readme.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "coolercontrol-window"
+path = "src/main.rs"
+# The C++ main replaces the test harness, so `cargo test` would open the app.
+test = false
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }
+qt-build-utils = "0.10"
+
+[lints]
+workspace = true

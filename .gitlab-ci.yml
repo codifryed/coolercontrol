@@ -316,6 +316,8 @@ test_msrv:
     # dh_auto_test.
     - rustup run "$MSRV" cargo check --locked --manifest-path coolercontrold/Cargo.toml --workspace
       --all-targets
+    # The desktop app promises the same floor: cargo refuses to build it if it needs a newer one.
+    - rustup run "$MSRV" cargo check --locked --manifest-path coolercontrol-desktop/Cargo.toml
 
 # Tests the daemon on musl, as built for the Alpine image.
 test_daemon_musl:
@@ -364,6 +366,9 @@ test_rust_latest:
 test_cargo_audit:
   stage: test
   needs: []
+  parallel:
+    matrix:
+      - WORKSPACE: [coolercontrold, coolercontrol-desktop]
   cache:
     - key:
         files:
@@ -376,7 +381,7 @@ test_cargo_audit:
       when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - .gitlab/scripts/cargo-audit.sh
+    - .gitlab/scripts/cargo-audit.sh "${WORKSPACE}"
 
 # Daily schedule only, like test_cargo_audit. OSV findings, dev dependencies included, fail the job.
 # Fix MRs come from dependabot.
@@ -440,9 +445,12 @@ prerelease_source:
     - !reference [.safe_registry_url, script]
     - |
       cp coolercontrold-vendor.tar.gz "coolercontrold-vendor-${SAFE_REF}.tar.gz"
+      cp coolercontrol-desktop-vendor.tar.gz "coolercontrol-desktop-vendor-${SAFE_REF}.tar.gz"
       curl --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "coolercontrol-${SAFE_REF}.tar.gz" "${PACKAGE_REGISTRY_URL}/coolercontrol-${SAFE_REF}.tar.gz"
       curl --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file coolercontrold-vendor.tar.gz "${PACKAGE_REGISTRY_URL}/coolercontrold-vendor.tar.gz"
       curl --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "coolercontrold-vendor-${SAFE_REF}.tar.gz" "${PACKAGE_REGISTRY_URL}/coolercontrold-vendor-${SAFE_REF}.tar.gz"
+      curl --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file coolercontrol-desktop-vendor.tar.gz "${PACKAGE_REGISTRY_URL}/coolercontrol-desktop-vendor.tar.gz"
+      curl --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "coolercontrol-desktop-vendor-${SAFE_REF}.tar.gz" "${PACKAGE_REGISTRY_URL}/coolercontrol-desktop-vendor-${SAFE_REF}.tar.gz"
   artifacts:
     name: 'coolercontrol-${CI_COMMIT_REF_SLUG} Source'
     paths:
@@ -501,10 +509,10 @@ prerelease_verify:
       dotenv: rehearsal.env
 
 # The source tarball and vendored crates, built offline in release mode: the default suite as
-# distros run it, then the gated tests. The oldest supported userland (the jammy image the release
-# packages are built in, with its pinned Rust) and the newest (ubuntu:rolling with the newest
-# stable Rust, as Arch and the AUR build), on native x86_64 and aarch64. The newest also fails on
-# any compiler warning, which its users would see.
+# distros run it, then the gated tests and the desktop app's cargo build. The oldest supported
+# userland (the jammy image the release packages are built in, with its pinned Rust) and the newest
+# (ubuntu:rolling with the newest stable Rust, as Arch and the AUR build), on native x86_64 and
+# aarch64. The newest also fails on any compiler warning, which its users would see.
 .prerelease_test:
   extends: .prerelease_rules
   stage: prerelease
@@ -515,6 +523,7 @@ prerelease_verify:
   script:
     - !reference [.safe_registry_url, script]
     - .gitlab/scripts/prerelease-test.sh "coolercontrol-${SAFE_REF}.tar.gz" coolercontrold-vendor.tar.gz
+      coolercontrol-desktop-vendor.tar.gz
 
 prerelease_ubuntu_old_x86_64:
   extends: .prerelease_test
@@ -1551,6 +1560,14 @@ release_create:
         - name: Daemon Vendored Cargo Dependencies (versioned)
           filepath: '/packages/coolercontrold-vendor-${CI_COMMIT_TAG}.tar.gz'
           url: '${PACKAGE_REGISTRY_URL}/coolercontrold-vendor-${CI_COMMIT_TAG}.tar.gz'
+          link_type: other
+        - name: Desktop Application Vendored Cargo Dependencies
+          filepath: '/packages/coolercontrol-desktop-vendor.tar.gz'
+          url: '${PACKAGE_REGISTRY_URL}/coolercontrol-desktop-vendor.tar.gz'
+          link_type: other
+        - name: Desktop Application Vendored Cargo Dependencies (versioned)
+          filepath: '/packages/coolercontrol-desktop-vendor-${CI_COMMIT_TAG}.tar.gz'
+          url: '${PACKAGE_REGISTRY_URL}/coolercontrol-desktop-vendor-${CI_COMMIT_TAG}.tar.gz'
           link_type: other
         - name: UI Build Assets x86_64
           filepath: '/packages/coolercontrol-ui-vendor.tar.gz'

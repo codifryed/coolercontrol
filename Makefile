@@ -4,18 +4,20 @@ liqctld_dir := 'coolercontrol-liqctld'
 daemon_dir := 'coolercontrold'
 ui_dir := 'coolercontrol-ui'
 qt_dir := 'coolercontrol'
+# The desktop app's cargo build (beta).
+desktop_dir := 'coolercontrol-desktop'
 
 CARGO := $(shell command -v cargo)
 
 .PHONY: help \
-	build build-ui build-daemon build-qt \
+	build build-ui build-daemon build-qt build-desktop \
 	build-offline build-daemon-offline build-ui-offline \
 	test test-ui test-daemon test-qt \
-	ci-install ci-test ci-test-ui ci-test-daemon ci-test-qt \
+	ci-install ci-test ci-test-ui ci-test-daemon ci-test-qt ci-test-desktop \
 	ci-check ci-fmt ci-local pr-check validate-metadata \
 	copyright-check copyright-fix \
 	clean clean-ui install install-data install-source uninstall dev-run dev-install \
-	dev-install-debug openapi man openapi-check api-fuzz fuzz fuzz-all dev-setup dev-purge dev-shell dev-gui
+	dev-install-desktop dev-install-debug openapi man openapi-check api-fuzz fuzz fuzz-all dev-setup dev-purge dev-shell dev-gui
 
 # Run `make help` for the common developer targets.
 help:
@@ -24,7 +26,8 @@ help:
 	@printf '    make build            Build everything (UI + daemon + Qt), release\n'
 	@printf '    make build-ui         Build just the Vue UI (embedded in the daemon)\n'
 	@printf '    make build-daemon     Build the Rust daemon (builds UI first)\n'
-	@printf '    make build-qt         Build the Qt desktop app\n\n'
+	@printf '    make build-qt         Build the Qt desktop app\n'
+	@printf '    make build-desktop    Build its cargo version (beta)\n\n'
 	@printf '  \033[1mTest & check\033[0m\n'
 	@printf '    make test             Run all tests (UI + daemon + Qt)\n'
 	@printf '    make test-daemon      Run daemon tests (Rust and liqctld)\n'
@@ -47,6 +50,7 @@ help:
 	@printf '    make install          Install daemon + Qt binaries (DESTDIR aware)\n'
 	@printf '    make install-source   Build + install everything from source (sudo)\n'
 	@printf '    make dev-install      Install release binaries + restart the service\n'
+	@printf '    make dev-install-desktop  The same with the new desktop app (beta)\n'
 	@printf '    make dev-install-debug  Install a debug daemon + restart the service\n'
 	@printf '    make clean            Remove all build artifacts\n\n'
 	@printf '  \033[1mDev container\033[0m (see CONTRIBUTING.md)\n'
@@ -66,6 +70,9 @@ build-daemon: build-ui
 
 build-qt:
 	@$(MAKE) -C $(qt_dir) build
+
+build-desktop:
+	@$(MAKE) -C $(desktop_dir) build
 
 build-ui:
 	@$(MAKE) -C $(ui_dir) build
@@ -148,7 +155,7 @@ ci-install:
 	@./trunk install --ci
 	@$(CARGO) install gitlab-report --locked
  
-ci-test: validate-metadata ci-test-ui ci-test-daemon ci-test-qt
+ci-test: validate-metadata ci-test-ui ci-test-daemon ci-test-qt ci-test-desktop
 
 ci-test-daemon:
 	@$(MAKE) -C $(daemon_dir) ci-test
@@ -158,6 +165,9 @@ ci-test-ui:
 
 ci-test-qt:
 	@$(MAKE) -C $(qt_dir) ci-test
+
+ci-test-desktop:
+	@$(MAKE) -C $(desktop_dir) ci-test
 
 ci-check:
 	@./trunk install --ci
@@ -190,6 +200,7 @@ copyright-fix:
 clean: clean-ui
 	@$(MAKE) -C $(daemon_dir) $@
 	@$(MAKE) -C $(qt_dir) $@
+	@$(MAKE) -C $(desktop_dir) $@
 	@-$(RM) -rf assets-built
 
 clean-ui:
@@ -252,6 +263,7 @@ endif
 uninstall:
 	@-$(MAKE) -C $(daemon_dir) $@
 	@-$(MAKE) -C $(qt_dir) $@
+	@-$(MAKE) -C $(desktop_dir) $@
 	@-$(RM) -f $(DESTDIR)/usr/share/applications/$(ap_id).desktop
 # Pre-5.0.0 source installs put it under /usr/local; drop that too.
 	@-$(RM) -f $(DESTDIR)/usr/local/share/applications/$(ap_id).desktop
@@ -296,7 +308,7 @@ dev-gui:
 	@./ccont gui
 
 # reproduce the CI pipeline locally: full clean, CI tooling, trunk checks, junit-producing tests
-ci-local: clean ci-install validate-metadata ci-check ci-test-ui ci-test-daemon ci-test-qt
+ci-local: clean ci-install validate-metadata ci-check ci-test-ui ci-test-daemon ci-test-qt ci-test-desktop
 
 # pre-PR gate: lints the committed branch diff only, then UI and daemon tests, clippy pedantic, Qt build
 # Daemon clippy and tests run in both profiles: debug as CI does (debug_assert!, overflow checks),
@@ -322,11 +334,18 @@ pr-check: validate-metadata
 	@$(MAKE) -C $(daemon_dir) test release= FEATURES="--features gated-tests"
 	@$(MAKE) -C $(daemon_dir) test FEATURES="--features gated-tests"
 	@$(MAKE) -C $(qt_dir) build
+	@$(MAKE) -C $(desktop_dir) ci-test
 
 # installs the release coolercontrold daemon and desktop app binaries: (need CC pre-installed)
 dev-install:
 	@$(sudo_keepalive) \
 	$(MAKE) build && sudo $(MAKE) install && sudo systemctl restart coolercontrold
+
+# The same with the cargo desktop app in place of the CMake one. `make dev-install` puts that back.
+dev-install-desktop:
+	@$(sudo_keepalive) \
+	$(MAKE) build-daemon && $(MAKE) build-desktop && sudo $(MAKE) -C $(daemon_dir) install && \
+	sudo $(MAKE) -C $(desktop_dir) install && sudo systemctl restart coolercontrold
 
 # For long runs on real hardware with debug_assert! and overflow checks on. A failed one shows as
 # "panicked" in the journal. `make dev-install` puts the release build back.

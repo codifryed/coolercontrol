@@ -358,6 +358,7 @@ export default {
             },
             desktop: 'デスクトップ',
             startInTray: 'トレイで起動',
+            miniMonitor: 'ミニモニター',
             closeToTray: 'トレイに閉じる',
             zoom: 'ズーム',
             desktopStartupDelay: 'デスクトップ起動遅延',
@@ -427,6 +428,8 @@ export default {
                 lineThickness: 'ダッシュボード上のチャートの線の太さを調整します',
                 startInTray:
                     '起動時に、メインUIウィンドウが非表示になり、\nシステムトレイアイコンのみが表示されます。',
+                miniMonitor:
+                    'フルウィンドウの代わりに、ダッシュボードを表示する小さなミニモニターを開きます。\nトレイメニューにも同じスイッチがあります。',
                 closeToTray:
                     'アプリケーションウィンドウを閉じると、アプリはシステムトレイで実行されたままになります',
                 zoom: '手動でUIズームレベルを設定します。',
@@ -1717,6 +1720,16 @@ export default {
             modes: 'モード',
             sensors: 'センサー',
             daemons: 'デーモン',
+            miniMonitor: 'ミニモニター(&M)',
+        },
+        mini: {
+            useFullWindow: 'フルウィンドウを使用',
+            openFullWindow: 'フルウィンドウを開く',
+            connecting: '接続中…',
+            connectionLost: 'デーモンとの接続が切れました。再接続中…',
+            loginNeeded: '先にフルウィンドウでログインしてください。',
+            untrustedCertificate:
+                'デーモンの証明書が信頼されていません。フルウィンドウを開いて確認してください。',
         },
         cert: {
             title: '検証されていないデーモン証明書',

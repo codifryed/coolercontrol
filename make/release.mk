@@ -41,3 +41,5 @@ assets-qt: build-qt
 vendor:
 	@$(MAKE) -C $(daemon_dir) vendor
 	@cd $(daemon_dir) && tar -czf ../coolercontrold-vendor.tar.gz vendor .cargo
+	@$(MAKE) -C $(desktop_dir) vendor
+	@cd $(desktop_dir) && tar -czf ../coolercontrol-desktop-vendor.tar.gz vendor .cargo

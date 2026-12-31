@@ -1,0 +1,43 @@
+[package]
+name = "coolercontrol"
+description = "System tray for CoolerControl, which starts the desktop window"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+documentation.workspace = true
+readme.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "coolercontrol"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = [
+  "clock",
+  "std",
+] }
+clap = { version = "4.6", features = ["derive"] }
+coolercontrol-client = { path = "../client" }
+# async-io rather than its default of tokio: nothing else here needs a runtime.
+ksni = { version = "0.3.9", default-features = false, features = [
+  "async-io",
+  "blocking",
+] }
+log = "0.4"
+png = "0.18"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+x11rb = { version = "0.13", default-features = false }
+# The version ksni uses.
+zbus = "5"
+
+[dev-dependencies]
+tempfile = "3"

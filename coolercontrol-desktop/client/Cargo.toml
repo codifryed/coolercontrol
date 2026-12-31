@@ -1,0 +1,48 @@
+[package]
+name = "coolercontrol-client"
+description = "Daemon connection and settings shared by the CoolerControl desktop programs"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+documentation.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Gates tests that depend on their build environment. Off by default, so distro builds skip them;
+# our CI enables them. See "Gated Tests" in coolercontrold/RUST_STYLE.md.
+gated-tests = []
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = [
+  "alloc",
+  "clock",
+  "serde",
+] }
+log = "0.4"
+ring = "0.17"
+# ring as the crypto provider, like the daemon: aws-lc would need cmake.
+rustls = { version = "0.23", default-features = false, features = [
+  "logging",
+  "ring",
+  "std",
+  "tls12",
+] }
+rustls-native-certs = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# The TLS connector is ours (see tls.rs), so none of ureq's own TLS or gzip.
+ureq = { version = "3.6", default-features = false }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = [
+  "crypto",
+  "ring",
+] }
+tempfile = "3"

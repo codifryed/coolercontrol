@@ -361,6 +361,7 @@ export default {
             },
             desktop: 'Escritorio',
             startInTray: 'Iniciar en bandeja',
+            miniMonitor: 'Mini monitor',
             closeToTray: 'Cerrar a bandeja',
             zoom: 'Zoom',
             desktopStartupDelay: 'Retraso de inicio de escritorio',
@@ -430,6 +431,8 @@ export default {
                 lineThickness: 'Ajustar el grosor de las líneas de los gráficos en el panel',
                 startInTray:
                     'Al iniciar, la ventana principal de la interfaz de usuario estará oculta y solo\nserá visible el icono de la bandeja del sistema.',
+                miniMonitor:
+                    'Abre el pequeño mini monitor con sus paneles en lugar de la ventana completa.\nEl menú de la bandeja tiene el mismo interruptor.',
                 closeToTray:
                     'Cerrar la ventana de la aplicación dejará la aplicación ejecutándose en la bandeja del sistema',
                 zoom: 'Establecer manualmente el nivel de zoom de la interfaz de usuario.',
@@ -1734,6 +1737,16 @@ export default {
             modes: 'Modos',
             sensors: 'Sensores',
             daemons: 'Demonios',
+            miniMonitor: 'Mi&ni monitor',
+        },
+        mini: {
+            useFullWindow: 'Usar la ventana completa',
+            openFullWindow: 'Abrir la ventana completa',
+            connecting: 'Conectando…',
+            connectionLost: 'Se perdió la conexión con el demonio. Reconectando…',
+            loginNeeded: 'Inicie sesión primero en la ventana completa.',
+            untrustedCertificate:
+                'El certificado del demonio no es de confianza. Abra la ventana completa para comprobarlo.',
         },
         cert: {
             title: 'Certificado del demonio no verificado',

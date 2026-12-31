@@ -40,6 +40,8 @@ export interface IndexDeps {
     alerts: readonly Named[]
     pluginIds: readonly string[]
     isQtApp: boolean
+    /** Not every desktop app has one. */
+    hasMiniMonitor: boolean
     t: (key: string) => string
     /** Indexed alongside `t` so English docs terminology still finds things. */
     tEn: (key: string) => string
@@ -76,6 +78,7 @@ export function buildIndex(deps: IndexDeps): SearchEntry[] {
 
     for (const entry of SETTINGS_ENTRIES) {
         if (entry.qtOnly === true && !deps.isQtApp) continue
+        if (entry.miniMonitorOnly === true && !deps.hasMiniMonitor) continue
         const crumbs = [t(SETTINGS), t(entry.cardKey)]
         if (entry.groupKey != null) crumbs.push(t(entry.groupKey))
         entries.push({
